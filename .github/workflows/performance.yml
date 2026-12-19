@@ -1,0 +1,47 @@
+name: Server idle baseline
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Native runner or full matrix
+        type: choice
+        required: true
+        default: ubuntu-24.04
+        options:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+          - macos-15
+          - windows-2025
+          - all
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: >-
+          ${{ fromJSON('{
+            "ubuntu-24.04": ["ubuntu-24.04"],
+            "ubuntu-24.04-arm": ["ubuntu-24.04-arm"],
+            "macos-15": ["macos-15"],
+            "windows-2025": ["windows-2025"],
+            "all": ["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "windows-2025"]
+          }')[inputs.target] }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Measure five release rounds
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B build.py perf --provision
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: baseline-${{ matrix.os }}
+          path: build/reports/perf/baseline-*.json
+          if-no-files-found: error
+          retention-days: 30
