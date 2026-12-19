@@ -62,7 +62,7 @@ fn item(i: &Item) -> Value {
     json!({"turnId":i.turn,"itemId":i.id,"role":i.role,"kind":"message","text":i.text,"attribution":attribution(&i.origin)})
 }
 
-fn event(id: &str, e: &Event) -> Result<Value> {
+pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
     let timestamp = OffsetDateTime::from_unix_timestamp(e.timestamp)
         .map_err(|_| StorageUnavailable)?
         .format(&Rfc3339)

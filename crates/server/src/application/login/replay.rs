@@ -69,6 +69,7 @@ pub(crate) enum Data {
 }
 
 pub(crate) struct Recovery {
+    pub revoked_at: i64,
     pub session: SessionId,
     pub server: String,
     pub high: i64,
