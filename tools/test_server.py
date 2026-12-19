@@ -147,6 +147,36 @@ class ServerTests(unittest.TestCase):
         self.database.unlink()
         self.stop(self.start()[0])
 
+    def test_startup_integrity_and_lock_release(self):
+        self.stop(self.start()[0])
+        with closing(sqlite3.connect(self.database)) as db:
+            db.executescript("""
+                CREATE TABLE secret_parent(id INTEGER PRIMARY KEY);
+                CREATE TABLE secret_child(id INTEGER REFERENCES secret_parent, label TEXT);
+                CREATE INDEX secret_index ON secret_child(label);
+                INSERT INTO secret_parent VALUES (1);
+                INSERT INTO secret_child VALUES (1, 'secret-payload');
+            """)
+        healthy = self.database.read_bytes()
+        for fault, reason in (("orphan", "foreign key"), ("index", "integrity")):
+            with self.subTest(fault=fault):
+                if fault == "orphan":
+                    with closing(sqlite3.connect(self.database)) as db:
+                        db.execute("PRAGMA foreign_keys=OFF")
+                        db.execute("DELETE FROM secret_parent")
+                        db.commit()
+                else:
+                    # Leave the index and table with different keys of identical size.
+                    self.assertEqual(healthy.count(b"secret-payload"), 2)
+                    self.database.write_bytes(healthy.replace(b"secret-payload", b"secret-damaged", 1))
+                before = self.database.read_bytes()
+                self.assertEqual(self.reject(reason=reason),
+                                 {"error": f"database: {reason} check failed", "kind": "InvalidInput"})
+                self.assertEqual(self.database.read_bytes(), before)
+                self.assertEqual(set(self.data.iterdir()), {self.database, self.data / "server.lock"})
+                self.database.write_bytes(healthy)
+                self.stop(self.start()[0])
+
     def test_reject_null_schema_version(self):
         self.stop(self.start()[0])
         with closing(sqlite3.connect(self.database)) as db:

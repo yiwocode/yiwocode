@@ -95,13 +95,15 @@ fn options(path: &Path) -> SqliteConnectOptions {
         .busy_timeout(Duration::from_secs(1))
 }
 
-async fn initialize(db: &mut SqliteConnection) -> sqlx::Result<()> {
+async fn initialize(db: &mut SqliteConnection) -> Result<()> {
     let mut tx = db.begin().await?;
     tx.execute("PRAGMA application_id = 0x5949574f").await?;
     tx.execute(CREATE_META).await?;
     tx.execute("INSERT INTO server_meta VALUES (1, lower(hex(randomblob(16))), 0)")
         .await?;
-    tx.commit().await
+    verify_metadata(&mut tx, &[]).await?;
+    check_integrity(&mut tx).await?;
+    tx.commit().await.map_err(Failure::from)
 }
 
 async fn validate(db: &mut SqliteConnection) -> sqlx::Result<bool> {
@@ -132,6 +134,36 @@ async fn validate(db: &mut SqliteConnection) -> sqlx::Result<bool> {
     Ok(rows == [true])
 }
 
+async fn verify_metadata(
+    db: &mut SqliteConnection,
+    steps: &[migrations::Migration],
+) -> Result<usize> {
+    if !validate(db).await? {
+        return Err(INVALID.into());
+    }
+    migrations::applied(db, steps).await
+}
+
+// SQLite omits CHECK expressions when parsing a read-only database. Use the
+// service connection before any migration SQL and before each commit.
+async fn check_integrity(db: &mut SqliteConnection) -> Result<()> {
+    // Limit the error count, not the coverage. A quick check skips index consistency.
+    let status: String = sqlx::query_scalar("PRAGMA main.integrity_check(1)")
+        .fetch_one(&mut *db)
+        .await?;
+    if status != "ok" {
+        return Err("database: integrity check failed".into());
+    }
+    if sqlx::query("PRAGMA main.foreign_key_check")
+        .fetch_optional(db)
+        .await?
+        .is_some()
+    {
+        return Err("database: foreign key check failed".into());
+    }
+    Ok(())
+}
+
 pub(crate) async fn open(path: DatabasePath) -> Result<SqliteConnection> {
     // Business features will supply reviewed migrations here.
     open_with(path, &[], recovery::LOCAL).await
@@ -154,13 +186,7 @@ async fn open_with(
             .immutable(true)
             .connect()
             .await?;
-        let result = async {
-            if !validate(&mut probe).await? {
-                return Err(INVALID.into());
-            }
-            migrations::applied(&mut probe, &steps).await
-        }
-        .await;
+        let result = verify_metadata(&mut probe, &steps).await;
         close(probe).await?;
         result?
     };
@@ -177,6 +203,12 @@ async fn open_with(
     let result = async {
         if path.fresh {
             initialize(&mut db).await?;
+        } else {
+            // Exercise write access without changing data. SQLite can fall back
+            // to a read-only handle even when read-write access was requested.
+            let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+            check_integrity(&mut tx).await?;
+            tx.rollback().await?;
         }
         for (index, step) in steps.iter().enumerate().skip(applied) {
             migrations::apply(&mut db, &steps, index)

@@ -110,6 +110,9 @@ pub(super) async fn apply(
         tx.execute(CREATE_HISTORY).await?;
     }
     tx.execute(step.sql).await?;
+    // A migration must not leave constraint checking disabled for verification
+    // or for subsequent writes on the same connection.
+    tx.execute("PRAGMA ignore_check_constraints = OFF").await?;
     sqlx::query("INSERT INTO schema_migrations (version, checksum) VALUES (?, ?)")
         .bind(step.version)
         .bind(step.checksum().as_slice())
@@ -125,8 +128,9 @@ pub(super) async fn apply(
         step.version
     )))
     .await?;
-    if applied(&mut tx, steps).await? != index + 1 {
+    if super::verify_metadata(&mut tx, steps).await? != index + 1 {
         return Err(INVALID.into());
     }
+    super::check_integrity(&mut tx).await?;
     tx.commit().await.map_err(Failure::from)
 }
