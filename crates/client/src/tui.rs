@@ -1,4 +1,5 @@
 //! Keyboard-only workbench. The active view exists only after verification.
+mod live;
 mod navigation;
 mod screen;
 
@@ -16,7 +17,7 @@ enum Panel {
     Home,
     Menu(navigation::Menu),
     Create(navigation::Choice),
-    Room(navigation::Room),
+    Room(Box<live::Room>),
     Draft(String),
     Attachment(String),
 }
@@ -153,20 +154,36 @@ impl Desk {
     }
 
     async fn drive(&mut self, screen: &Screen, prompts: &mut Prompts) -> Result<(), Error> {
-        loop {
+        'drive: loop {
             let confirm = self.render()?;
             prompts.check().await?;
-            while !event::poll(Duration::ZERO)? {
+            loop {
+                if self.due() && self.live(None, prompts).await? {
+                    continue 'drive;
+                }
+                if event::poll(Duration::ZERO)? {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(24)).await;
                 prompts.check().await?;
             }
-            let key = match event::read()? {
-                Event::Key(k) if k.kind != KeyEventKind::Release => {
-                    if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == Key::Char('c') {
-                        return Ok(());
-                    }
-                    k.code
+            let event = event::read()?;
+            if let Event::Key(k) = &event {
+                if k.kind == KeyEventKind::Release {
+                    continue;
                 }
+                if k.code == Key::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL)
+                    || self.quitting() && k.code == Key::Char('q')
+                {
+                    return Ok(());
+                }
+            }
+            if matches!(self.panel, Panel::Room(_)) {
+                self.live(Some(event), prompts).await?;
+                continue;
+            }
+            let key = match event {
+                Event::Key(k) => k.code,
                 Event::Paste(s) => {
                     if let Panel::Draft(text) | Panel::Attachment(text) = &mut self.panel
                         && text.len() + s.len() <= 8192
@@ -227,8 +244,7 @@ impl Desk {
                     self.panel = Panel::Services;
                     self.notice.clear();
                 }
-                (Panel::Menu(_) | Panel::Create(_) | Panel::Room(_), _)
-                | (Panel::Home, Key::Char('p' | 'l')) => {
+                (Panel::Menu(_) | Panel::Create(_), _) | (Panel::Home, Key::Char('p' | 'l')) => {
                     if let Err(error) = self.navigate(key, confirm, prompts).await {
                         if matches!(&error,Error::Io(e) if e.kind()==io::ErrorKind::Interrupted) {
                             return Err(error);

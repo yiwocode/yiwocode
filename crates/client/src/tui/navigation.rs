@@ -1,9 +1,9 @@
 //! Menus hold public identities only. Reopen a server-stored session by ID
 //! with fresh authorization. A failed attach never falls back to creation.
+use super::live::Room;
 use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire};
 use crate::sessions::{id, key};
 use serde::Deserialize;
-use serde_json::Value;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,7 +73,7 @@ pub(super) enum Action {
     Check(Choice),
     Create(Choice),
     Sessions,
-    Attach(String, String),
+    Attach(String),
     Disabled,
 }
 
@@ -129,28 +129,12 @@ impl Menu {
     }
 }
 
-pub(super) struct Room {
-    pub profile: String,
-    pub snapshot: Value,
-}
-
 impl Desk {
     pub(super) fn navigation(&self, frame: &mut Frame) -> bool {
         match &self.panel {
             Panel::Menu(menu) => menu.render(frame),
             Panel::Create(choice) => return choice.confirm(frame),
-            Panel::Room(room) => {
-                frame.title = "Session".into();
-                frame.rows.push(format!(
-                    "Session   {}",
-                    room.snapshot["sessionId"].as_str().unwrap_or_default()
-                ));
-                frame.rows.push(format!("Profile   {}", room.profile));
-                frame
-                    .rows
-                    .push(format!("Through   {}", room.snapshot["throughSeq"]));
-                frame.keys = " Esc home   q disconnect ".into();
-            }
+            Panel::Room(room) => room.render(frame),
             _ => (),
         }
         false
@@ -182,9 +166,12 @@ impl Desk {
             _ => return Ok(()),
         };
         let wire = Wire::new(self.target()?);
-        let session = self.book.session(&wire.server, &wire.user)?;
+        let mut session = self.book.session(&wire.server, &wire.user)?;
         let token = session.token().ok_or(Error::Denied)?;
         self.panel = wire.open_panel(action, token, prompts).await?;
+        if let Panel::Room(room) = &mut self.panel {
+            room.resume(&session.view("", room.id()).draft);
+        }
         Ok(())
     }
 }
@@ -338,11 +325,7 @@ impl Wire {
                     return Err(Error::Conflict);
                 }
                 let session = result["id"].as_str().ok_or(Error::Protocol)?;
-                let snapshot = self.attach(token, session, prompts).await?;
-                return Ok(Panel::Room(Room {
-                    profile: choice.profile,
-                    snapshot,
-                }));
+                return Ok(Panel::Room(Room::open(self, token, session).await?));
             }
             Action::Sessions => {
                 let mut menu = Menu::new(
@@ -357,14 +340,13 @@ impl Wire {
                     let title = row["title"].as_str().ok_or(Error::Protocol)?;
                     menu.entries.push((
                         format!("{sid}   {profile}   {title}"),
-                        Action::Attach(sid.into(), profile.into()),
+                        Action::Attach(sid.into()),
                     ));
                 }
                 menu
             }
-            Action::Attach(session, profile) => {
-                let snapshot = self.attach(token, &session, prompts).await?;
-                return Ok(Panel::Room(Room { profile, snapshot }));
+            Action::Attach(session) => {
+                return Ok(Panel::Room(Room::open(self, token, &session).await?));
             }
             Action::Disabled => return Err(Error::Denied),
         };

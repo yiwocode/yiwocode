@@ -41,7 +41,7 @@ fn output(replay: Replay) -> Value {
 }
 
 impl Wire {
-    async fn snapshot(&self, token: &str, session: &str) -> Result<Replay, Error> {
+    pub(crate) async fn snapshot(&self, token: &str, session: &str) -> Result<Replay, Error> {
         let info = self.request("server", None, Some(token), 200).await?;
         let info: Value = serde_json::from_slice(&info)?;
         let epoch = info["epoch"]
