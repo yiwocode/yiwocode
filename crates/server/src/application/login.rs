@@ -1,5 +1,6 @@
 //! Password checks and in-process authorization. Never accept a client-claimed login state.
 
+pub(crate) mod mfa;
 pub(crate) mod step_up;
 
 use crate::domain::login::{Action, Binding, Denial, Next, Policy, Purpose};
@@ -31,6 +32,8 @@ pub(crate) enum Failure {
     Verification(#[source] Cause),
     #[error("password verification busy")]
     Busy,
+    #[error("factor protection failed")]
+    Protection(#[source] Cause),
     #[error("proof generation failed")]
     Random(#[source] Cause),
     #[error("login clock unavailable")]
@@ -93,7 +96,7 @@ pub(crate) trait LoginStore {
 }
 
 /// Opaque, non-serializable result bound to one service instance and candidate device.
-/// Its next step is informational. Recheck the password gate on each protected operation.
+/// Its next step is informational. Recheck the login gate on each protected operation.
 pub struct PasswordSession {
     issuer: Arc<()>,
     pub(crate) binding: Binding,
@@ -116,7 +119,7 @@ impl PasswordSession {
             && self.policy == account.policy
     }
 
-    /// Return the only required setup step, or completion of the password stage.
+    /// Return the only required setup step, or completion of authentication.
     pub fn next(&self) -> Next {
         self.next
     }
@@ -150,13 +153,25 @@ impl<S: LoginStore> LoginFlow<S> {
             .store
             .finish(&attempt, verified, binding, &*self.clock)
             .await?;
+        self.session(attempt, next, issued, binding)
+    }
+
+    fn session(
+        &self,
+        attempt: Attempt,
+        next: Next,
+        issued: i64,
+        binding: Binding,
+    ) -> AuthResult<PasswordSession> {
         let mut account = attempt.account.ok_or(Failure::InvalidState)?;
         let mut expires = issued
             .checked_add(next.lifetime())
             .ok_or(Failure::InvalidState)?;
         if let Some(until) = account.policy.temporary_until {
             expires = expires.min(until);
-            account.policy.consumed_at = Some(issued);
+            if next == Next::ChangePassword {
+                account.policy.consumed_at = Some(issued);
+            }
         }
         Ok(PasswordSession {
             issuer: Arc::clone(&self.issuer),

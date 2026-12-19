@@ -1,11 +1,12 @@
 //! Assemble a direct server handler under the same exclusive lock as startup.
 
+use crate::application::login::mfa::{Enrollment, FactorCode, RecoveryCodes};
 use crate::application::login::step_up::RecentAuth;
 use crate::application::login::{Failure, LoginError, LoginFlow, PasswordSession};
-use crate::domain::login::{Action, Binding, Purpose};
+use crate::domain::login::{Action, Binding, Exposure, Purpose};
 use crate::infrastructure::{
     data, database,
-    login::{Store, replacement, verify},
+    login::{Protection, Store, replacement, verify},
 };
 use std::net::IpAddr;
 use std::path::Path;
@@ -22,7 +23,8 @@ pub struct PasswordService {
 
 impl PasswordService {
     /// Validate the root, migrate if needed and acquire exclusive use until close.
-    /// A running server or a different owner prevents opening the same root.
+    /// Local deployment only. Enrolled accounts still require their factor.
+    /// Use open_with_mfa to supply the key for enrollment or verification.
     pub async fn open(root: &Path) -> Result<Self, LoginError> {
         let lock = data::lock(root).map_err(|_| LoginError::Unavailable)?;
         let path = database::prepare(root).map_err(|_| LoginError::Unavailable)?;
@@ -38,12 +40,24 @@ impl PasswordService {
         };
         Ok(Self {
             flow: LoginFlow {
-                store: Store(db),
+                store: Store(db, None),
                 clock: Box::new(clock),
                 issuer: Arc::new(()),
             },
             _lock: lock,
         })
+    }
+
+    /// Open with a trusted deployment policy and an independent, persistent
+    /// 32-byte random key supplied by the host outside the database.
+    pub async fn open_with_mfa(
+        root: &Path,
+        exposure: Exposure,
+        key: Zeroizing<[u8; 32]>,
+    ) -> Result<Self, LoginError> {
+        let mut service = Self::open(root).await?;
+        service.flow.store.1 = Some(Protection { exposure, key });
+        Ok(service)
     }
 
     /// Check a password using a trusted peer address and server-established binding.
@@ -74,6 +88,7 @@ impl PasswordService {
     }
 
     /// Prove the current password for one purpose using a trusted device and peer.
+    /// Enrolled accounts must use reauthenticate_with_factor.
     /// Temporary credentials work only inside their original restricted login.
     pub async fn reauthenticate(
         &mut self,
@@ -87,9 +102,83 @@ impl PasswordService {
             return Err(LoginError::Denied);
         }
         self.flow
-            .reauthenticate(session, binding, peer.to_canonical(), purpose, |encoded| {
-                verify(encoded, password)
-            })
+            .reauthenticate(
+                session,
+                binding,
+                peer.to_canonical(),
+                purpose,
+                None,
+                |encoded| verify(encoded, password),
+            )
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Reauthenticate an enrolled account. A fresh factor is required in addition to the password.
+    pub async fn reauthenticate_with_factor(
+        &mut self,
+        login: &PasswordSession,
+        binding: Binding,
+        peer: IpAddr,
+        purpose: Purpose,
+        password: Zeroizing<String>,
+        factor: FactorCode,
+    ) -> Result<RecentAuth, LoginError> {
+        if password.len() > 512 {
+            return Err(LoginError::Denied);
+        }
+        self.flow
+            .reauthenticate(
+                login,
+                binding,
+                peer.to_canonical(),
+                purpose,
+                Some(factor),
+                |encoded| verify(encoded, password),
+            )
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Start enrollment or replacement. The original factor remains active until confirmation.
+    pub async fn enroll(
+        &mut self,
+        login: &PasswordSession,
+        binding: Binding,
+        proof: &RecentAuth,
+    ) -> Result<Enrollment, LoginError> {
+        self.flow
+            .enroll(login, binding, proof)
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Confirm a candidate TOTP. Success invalidates all prior sessions and requires fresh login.
+    pub async fn verify_enrollment(
+        &mut self,
+        login: &PasswordSession,
+        binding: Binding,
+        peer: IpAddr,
+        enrollment: &Enrollment,
+        code: Zeroizing<String>,
+    ) -> Result<RecoveryCodes, LoginError> {
+        self.flow
+            .confirm(login, binding, peer.to_canonical(), enrollment, &code)
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Finish a password challenge with one new TOTP or one unused recovery code.
+    /// Inspect the resulting session for any remaining setup requirement.
+    pub async fn verify_login(
+        &mut self,
+        login: &PasswordSession,
+        binding: Binding,
+        peer: IpAddr,
+        code: FactorCode,
+    ) -> Result<PasswordSession, LoginError> {
+        self.flow
+            .verify_login(login, binding, peer.to_canonical(), code)
             .await
             .map_err(LoginError::from)
     }
@@ -109,7 +198,7 @@ impl PasswordService {
             .map_err(LoginError::from)
     }
 
-    /// Check only the password stage. Device credentials, purpose-bound proofs,
+    /// Check only the current login stage. Device credentials, purpose-bound proofs,
     /// resource authorization and transactional rechecks remain the caller's responsibility.
     pub async fn check(
         &mut self,

@@ -109,9 +109,11 @@ async fn issue_fixture(
     binding: Binding,
     purpose: Purpose,
 ) -> RecentAuth {
-    flow.reauthenticate(session, binding, PEER, purpose, |_| async { Ok(true) })
-        .await
-        .unwrap()
+    flow.reauthenticate(session, binding, PEER, purpose, None, |_| async {
+        Ok(true)
+    })
+    .await
+    .unwrap()
 }
 
 fn candidate() -> Verifier {
@@ -221,7 +223,7 @@ async fn step_up_rechecks_before_issue_and_shares_both_login_budgets() -> sqlx::
         .await?;
     assert!(matches!(
         store
-            .issue(&session, &attempt, purpose, true, &|| Ok(1001))
+            .issue(&session, &attempt, purpose, true, None, &|| Ok(1001))
             .await,
         Err(Failure::Denied(_))
     ));
@@ -230,7 +232,7 @@ async fn step_up_rechecks_before_issue_and_shares_both_login_budgets() -> sqlx::
         assert!(matches!(
             service
                 .flow
-                .reauthenticate(&session, CLI, PEER, purpose, |_| async { Ok(false) })
+                .reauthenticate(&session, CLI, PEER, purpose, None, |_| async { Ok(false) })
                 .await,
             Err(Failure::Denied(_))
         ));
@@ -239,7 +241,7 @@ async fn step_up_rechecks_before_issue_and_shares_both_login_budgets() -> sqlx::
         assert!(matches!(
             service
                 .flow
-                .reauthenticate(&session, CLI, PEER, purpose, |_| async {
+                .reauthenticate(&session, CLI, PEER, purpose, None, |_| async {
                     panic!("throttled verification")
                 })
                 .await,
@@ -265,7 +267,7 @@ async fn step_up_rechecks_before_issue_and_shares_both_login_budgets() -> sqlx::
     assert!(matches!(
         service
             .flow
-            .reauthenticate(&session, CLI, PEER, purpose, |_| async {
+            .reauthenticate(&session, CLI, PEER, purpose, None, |_| async {
                 panic!("source throttled")
             })
             .await,
@@ -352,7 +354,7 @@ async fn step_up_concurrent_submissions_commit_once_and_invalidate_every_old_log
     )
     .await?;
     let mut rival = LoginFlow {
-        store: Store(db),
+        store: Store(db, None),
         issuer: Arc::clone(&service.flow.issuer),
         clock: Box::new(|| Ok(1000)),
     };
