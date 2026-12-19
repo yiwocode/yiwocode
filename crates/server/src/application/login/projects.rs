@@ -20,12 +20,65 @@ pub(crate) enum Operation {
         limit: u8,
     },
     Workspaces(ProjectId),
+    GitWriteCheck(ProjectId, String),
+    Membership(Change),
+}
+
+pub(crate) struct Change {
+    pub id: ProjectId,
+    pub target: String,
+    pub scope: Option<Scope>,
+    pub revision: i64,
+    pub key: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Scope {
+    View,
+    Execute,
+    GitWrite,
+    ExecuteAndGitWrite,
+}
+
+impl Scope {
+    pub(crate) fn decode(scope: &str) -> Option<Self> {
+        match scope {
+            "view" => Some(Self::View),
+            "execute" => Some(Self::Execute),
+            "gitWrite" => Some(Self::GitWrite),
+            "executeAndGitWrite" => Some(Self::ExecuteAndGitWrite),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn encode(self) -> &'static str {
+        match self {
+            Self::View => "view",
+            Self::Execute => "execute",
+            Self::GitWrite => "gitWrite",
+            Self::ExecuteAndGitWrite => "executeAndGitWrite",
+        }
+    }
+    pub(crate) fn can_execute(self, role: Role) -> bool {
+        role != Role::Viewer && matches!(self, Self::Execute | Self::ExecuteAndGitWrite)
+    }
+    pub(crate) fn can_write_git(self, role: Role) -> bool {
+        role != Role::Viewer && matches!(self, Self::GitWrite | Self::ExecuteAndGitWrite)
+    }
+}
+
+pub(crate) struct Workspace {
+    pub id: String,
+    pub overlap: bool,
+    pub execute: bool,
+    pub git_write: bool,
 }
 
 pub(crate) struct Project {
     pub id: ProjectId,
     pub name: String,
     pub workspace: String,
+    pub acl_revision: i64,
     pub revision: i64,
 }
 
@@ -33,7 +86,10 @@ pub(crate) enum Output {
     Registered(Project),
     Removed,
     Listed(Vec<Project>, Option<ProjectId>),
-    Default(String),
+    Default(Workspace),
+    WriteCheck(bool),
+    Granted(i64),
+    Revoked,
 }
 
 #[derive(thiserror::Error)]
@@ -73,7 +129,11 @@ pub(crate) trait ProjectStore: AuthorizationStore {
 
 impl Operation {
     pub(crate) fn authorize(&self, role: Role) -> ProjectResult<()> {
-        if matches!(self, Self::Register { .. } | Self::Remove { .. }) && !role.is_admin() {
+        if matches!(
+            self,
+            Self::Register { .. } | Self::Remove { .. } | Self::Membership(_)
+        ) && !role.is_admin()
+        {
             return Err(Error::Forbidden);
         }
         Ok(())

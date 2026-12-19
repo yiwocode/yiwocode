@@ -4,6 +4,7 @@ mod accounts;
 mod audit;
 mod authorization;
 mod device;
+mod membership;
 mod mfa;
 mod projects;
 mod revocation;

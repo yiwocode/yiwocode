@@ -1,7 +1,7 @@
 //! Decode project routes and emit the caller's public metadata only.
 
 use super::{Result, public, request::single, response::Reply};
-use crate::application::login::projects::{Error, Operation, Output, Project};
+use crate::application::login::projects::{Change, Error, Operation, Output, Project, Scope};
 use crate::domain::authorization::ProjectId;
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
@@ -35,6 +35,41 @@ pub(super) fn revision(request: &Request<()>) -> Result<i64> {
 }
 
 pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<Operation> {
+    if let Some((project, user)) = path
+        .strip_prefix("projects/")
+        .and_then(|p| p.split_once("/members/"))
+    {
+        let id = ProjectId::decode(project).ok_or(NotFound)?;
+        if user.is_empty()
+            || user.len() > 128
+            || !user
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(InvalidArgument);
+        }
+        let scope = match *request.method() {
+            Method::PUT => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Grant {
+                    scope: String,
+                }
+                let input: Grant =
+                    http::decode(http::VERSION, body).map_err(|_| InvalidArgument)?;
+                Some(Scope::decode(&input.scope).ok_or(InvalidArgument)?)
+            }
+            Method::DELETE => None,
+            _ => return Err(NotFound),
+        };
+        return Ok(Operation::Membership(Change {
+            id,
+            target: user.into(),
+            scope,
+            key: key(request)?,
+            revision: revision(request)?,
+        }));
+    }
     match (request.method(), path) {
         (&Method::POST, "projects") => {
             let input: Register = http::decode(http::VERSION, body).map_err(|_| InvalidArgument)?;
@@ -82,6 +117,17 @@ pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<O
                 revision: revision(request)?,
             })
         }
+        (&Method::GET, path) if path.ends_with("/git-write-check") => {
+            let (project, workspace) = path
+                .strip_prefix("projects/")
+                .and_then(|s| s.strip_suffix("/git-write-check"))
+                .and_then(|p| p.split_once("/workspaces/"))
+                .ok_or(NotFound)?;
+            Ok(Operation::GitWriteCheck(
+                ProjectId::decode(project).ok_or(NotFound)?,
+                workspace.into(),
+            ))
+        }
         (&Method::GET, path) => {
             let id = path
                 .strip_prefix("projects/")
@@ -95,7 +141,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<O
 }
 
 fn view(project: Project) -> Value {
-    json!({"id":project.id.encode(),"name":project.name,"revision":project.revision,"workspaceId":project.workspace})
+    json!({"id":project.id.encode(),"name":project.name,"revision":project.revision,"aclRevision":project.acl_revision,"workspaceId":project.workspace})
 }
 
 pub(super) fn reply(output: Output) -> Reply {
@@ -107,11 +153,13 @@ pub(super) fn reply(output: Output) -> Reply {
             "nextCursor":next.map(ProjectId::encode)})
             .to_string(),
         ),
-        Output::Default(id) => (
+        Output::Default(ws) => (
             StatusCode::OK,
-            json!({"items":[{"id":id,"default":true}],"nextCursor":null}).to_string(),
+            json!({"items":[{"id":ws.id,"default":true,"writableOverlap":ws.overlap,"execute":ws.execute,"gitWrite":ws.git_write}],"nextCursor":null}).to_string(),
         ),
-        Output::Removed => (StatusCode::NO_CONTENT, String::new()),
+        Output::Granted(revision) => (StatusCode::OK,json!({"aclRevision":revision}).to_string()),
+        Output::WriteCheck(overlap) => (StatusCode::OK,json!({"writableOverlap":overlap}).to_string()),
+        Output::Removed | Output::Revoked => (StatusCode::NO_CONTENT, String::new()),
     };
     let mut reply = Response::new(body);
     *reply.status_mut() = status;

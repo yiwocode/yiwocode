@@ -1,7 +1,7 @@
 //! Transactions cover the complete registration, default workspace and audit.
 //! Only directory identity lookup happens outside SQLite. No source writes.
 
-use super::{Store, authorization::current_authority, step_up::one};
+use super::{Store, authorization::current_authority, membership, step_up::one};
 use crate::application::login::{
     Clock, Failure, PasswordSession,
     projects::{Error, Operation, Output, Project, ProjectResult, ProjectStore},
@@ -22,6 +22,7 @@ fn project(row: &SqliteRow) -> ProjectResult<Project> {
         id,
         name: row.try_get("name")?,
         workspace: row.try_get("workspace_id")?,
+        acl_revision: row.try_get("acl_revision")?,
         revision: row.try_get("revision")?,
     })
 }
@@ -42,9 +43,13 @@ impl ProjectStore for Store {
             let permit = LOOKUPS.try_acquire().map_err(|_| Failure::Busy)?;
             let identity = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
+                let ancestors = path
+                    .match_indices('/')
+                    .map(|(index, _)| parent.identify(&path[..index]))
+                    .collect::<std::io::Result<Vec<_>>>()?;
                 parent
                     .identify(&path)
-                    .map(|id| (parent.identity.clone(), id))
+                    .map(|id| (parent.identity.clone(), id, ancestors))
             })
             .await
             .map_err(|e| Failure::Storage(Box::new(e)))?;
@@ -63,7 +68,9 @@ impl ProjectStore for Store {
                 let resolved = resolved.ok_or(Failure::InvalidState)?;
                 if let Some(row) = sqlx::query(
                     "SELECT p.project_id,p.name,p.revision,p.removed,p.root,
-                    p.parent_identity,p.root_identity,w.workspace_id FROM projects p
+                    p.parent_identity,p.root_identity,w.workspace_id,
+                    coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1)
+                    AS acl_revision FROM projects p
                     JOIN workspaces w ON p.project_id=w.project_id AND w.is_default=1
                     WHERE p.owner_id=? AND p.create_key=?",
                 )
@@ -77,7 +84,7 @@ impl ProjectStore for Store {
                     {
                         return Err(Error::Key);
                     }
-                    let (parent, identity) = resolved.map_err(Error::Directory)?;
+                    let (parent, identity, _) = resolved.map_err(Error::Directory)?;
                     if row.try_get::<i64, _>("removed")? != 0
                         || row.try_get::<&str, _>("parent_identity")? != parent
                         || row.try_get::<&str, _>("root_identity")? != identity
@@ -86,7 +93,7 @@ impl ProjectStore for Store {
                     }
                     Output::Registered(project(&row)?)
                 } else {
-                    let (parent, identity) = resolved.map_err(Error::Directory)?;
+                    let (parent, identity, ancestors) = resolved.map_err(Error::Directory)?;
                     let id: String = sqlx::query_scalar(
                         "INSERT INTO projects(project_id,owner_id,name,
                         parent_identity,root,root_identity,create_key)
@@ -102,6 +109,10 @@ impl ProjectStore for Store {
                     .fetch_optional(&mut *tx)
                     .await?
                     .ok_or(Error::Conflict)?;
+                    for ancestor in ancestors {
+                        one(sqlx::query("INSERT INTO project_ancestors VALUES (?,?)")
+                            .bind(&id).bind(ancestor).execute(&mut *tx).await?.rows_affected())?;
+                    }
                     let workspace: String = sqlx::query_scalar(
                         "INSERT INTO workspaces(workspace_id,project_id,is_default)
                         VALUES (lower(hex(randomblob(16))),?,1) RETURNING workspace_id",
@@ -116,6 +127,7 @@ impl ProjectStore for Store {
                         name,
                         workspace,
                         revision: 1,
+                        acl_revision: 1,
                     })
                 }
             }
@@ -156,10 +168,13 @@ impl ProjectStore for Store {
                 Output::Removed
             }
             Operation::List { after, limit } => {
-                let rows=sqlx::query("SELECT p.project_id,p.name,p.revision,w.workspace_id
+                let rows=sqlx::query("SELECT p.project_id,p.name,p.revision,w.workspace_id,
+                    coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1)
+                    AS acl_revision
                     FROM projects p JOIN workspaces w ON p.project_id=w.project_id AND w.is_default=1
-                    WHERE p.owner_id=? AND p.removed=0 AND p.project_id>? ORDER BY p.project_id LIMIT ?")
-                    .bind(&actor.user).bind(after.map(ProjectId::encode).unwrap_or_default())
+                    LEFT JOIN project_members m ON m.project_id=p.project_id AND m.user_id=?
+                    WHERE (p.owner_id=? OR m.user_id IS NOT NULL) AND p.removed=0 AND p.project_id>? ORDER BY p.project_id LIMIT ?")
+                    .bind(&actor.user).bind(&actor.user).bind(after.map(ProjectId::encode).unwrap_or_default())
                     .bind(i64::from(limit)+1).fetch_all(&mut *tx).await?;
                 let page = rows
                     .iter()
@@ -174,17 +189,20 @@ impl ProjectStore for Store {
                 Output::Listed(page, next)
             }
             Operation::Workspaces(id) => {
-                let workspace = sqlx::query_scalar(
-                    "SELECT w.workspace_id FROM projects p
-                    JOIN workspaces w ON w.project_id=p.project_id AND w.is_default=1
-                    WHERE p.owner_id=? AND p.project_id=? AND p.removed=0",
-                )
-                .bind(&actor.user)
-                .bind(id.encode())
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(Error::Missing)?;
-                Output::Default(workspace)
+                Output::Default(membership::workspace(&mut tx, &actor.user, role, id).await?)
+            }
+            Operation::GitWriteCheck(id, workspace) => {
+                let access = membership::workspace(&mut tx, &actor.user, role, id).await?;
+                if access.id != workspace {
+                    return Err(Error::Missing);
+                }
+                if !access.git_write {
+                    return Err(Error::Forbidden);
+                }
+                Output::WriteCheck(access.overlap)
+            }
+            Operation::Membership(change) => {
+                membership::change(&mut tx, actor, &server, now, change).await?
             }
         };
         if let Some((action, id)) = audit {
