@@ -210,6 +210,7 @@ pub(super) fn error(error: Error) -> ErrorCode {
         Error::Forbidden => Forbidden,
         Error::Invalid | Error::Directory(_) => InvalidArgument,
         Error::Missing => NotFound,
+        Error::Unsupported => UnsupportedCapability,
         Error::Conflict => Conflict,
         Error::Key => IdempotencyConflict,
     }

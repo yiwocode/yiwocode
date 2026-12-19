@@ -1,0 +1,54 @@
+//! Shared command normalization after HTTP or socket authentication.
+
+use crate::application::login::commands::{Intent, Submission};
+use crate::domain::authorization::SessionId;
+use yiwocode_protocol::{
+    command::{Command, Operation, Part, Route},
+    error::ErrorCode::{self, *},
+};
+use zeroize::Zeroizing;
+
+pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorCode> {
+    let command = Command::decode(route, (), data).map_err(|e| e.code())?;
+    let session = SessionId::decode(command.session_id().as_str()).ok_or(NotFound)?;
+    let intent = match command.operation() {
+        Operation::Start {
+            content,
+            overrides: None,
+        } if content.iter().all(|part| matches!(part, Part::Text { .. })) => Intent::TextStart,
+        _ => Intent::Unsupported,
+    };
+    let mut value = serde_json::to_value(&command).map_err(|_| InvalidArgument)?;
+    let fields = value.as_object_mut().ok_or(InvalidArgument)?;
+    fields.remove("kind");
+    fields.remove("id");
+    value.sort_all_objects();
+    Ok(Submission {
+        session,
+        request: command.request_id().as_str().into(),
+        expected_revision: i64::try_from(command.expected_revision())
+            .map_err(|_| InvalidArgument)?,
+        intent,
+        canonical: Zeroizing::new(serde_json::to_vec(&value).map_err(|_| InvalidArgument)?),
+        device_bound: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_command_keeps_only_sorted_intent_fields() {
+        let body=br#"{"sessionId":"00000000000000000000000000000003","version":1,"kind":"command","type":"turn.start","id":"one","payload":{"content":[{"type":"text","text":"b"},{"text":"a","type":"text"}]},"expectedRevision":1}"#;
+        let input = decode(
+            Route::WebSocket {
+                negotiated_version: 1,
+            },
+            body,
+        )
+        .unwrap();
+        let expected=br#"{"expectedRevision":1,"payload":{"content":[{"text":"b","type":"text"},{"text":"a","type":"text"}]},"sessionId":"00000000000000000000000000000003","type":"turn.start","version":1}"#;
+        assert!(input.canonical.as_slice() == expected);
+    }
+}

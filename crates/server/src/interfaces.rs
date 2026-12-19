@@ -1,11 +1,12 @@
 //! Serve bounded loopback HTTP requests until a shutdown signal arrives.
 
+pub(crate) mod commands;
 mod http;
 pub(crate) mod local;
 
 use crate::application::login::{
-    AuthResult, LoginFlow, authorization::AuthorizationStore, device::DeviceStore,
-    revocation::ManagementStore, sessions::SessionStore,
+    AuthResult, LoginFlow, authorization::AuthorizationStore, commands::CommandStore,
+    device::DeviceStore, revocation::ManagementStore,
 };
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::io::{self, Write};
@@ -46,7 +47,7 @@ impl std::fmt::Debug for ListenerError {
     }
 }
 
-pub(crate) async fn serve<S: DeviceStore + AuthorizationStore + ManagementStore + SessionStore>(
+pub(crate) async fn serve<S: DeviceStore + AuthorizationStore + ManagementStore + CommandStore>(
     listen: std::net::SocketAddr,
     login: Option<&mut LoginFlow<S>>,
     verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,

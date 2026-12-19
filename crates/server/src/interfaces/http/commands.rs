@@ -1,0 +1,57 @@
+//! Decode command intent after device authentication. Return only the public
+//! acknowledgement or receipt projection, never the saved payload or digest.
+
+use super::{Result, projects::error, request::single, response::Reply};
+use crate::application::login::{
+    LoginFlow, PasswordSession,
+    commands::{CommandStore, Receipt},
+};
+use crate::domain::authorization::SessionId;
+use hyper::{Method, Request, Response, StatusCode};
+use serde_json::{Value, json};
+use yiwocode_protocol::{VERSION, command::Route, error::ErrorCode::NotFound};
+
+pub(super) fn ack(receipt: &Receipt) -> Value {
+    json!({"version":VERSION,"kind":"ack","requestId":receipt.request_id,"revision":receipt.revision,
+        "status":"accepted","turnId":receipt.turn_id})
+}
+
+pub(super) async fn handle<S: CommandStore>(
+    flow: &mut LoginFlow<S>,
+    actor: &PasswordSession,
+    req: &Request<()>,
+    path: &str,
+    data: &[u8],
+) -> Result<Reply> {
+    let (id, suffix) = path
+        .strip_prefix("sessions/")
+        .and_then(|s| s.split_once("/commands"))
+        .ok_or(NotFound)?;
+    match *req.method() {
+        Method::POST if suffix.is_empty() => {
+            let route = Route::Http {
+                version: VERSION,
+                session_id: id,
+                idempotency_key: single(req.headers(), "idempotency-key")?,
+            };
+            let command = crate::interfaces::commands::decode(route, data)?;
+            let receipt = flow.submit(actor, &command).await.map_err(error)?;
+            let mut reply = Response::new(ack(&receipt).to_string());
+            *reply.status_mut() = StatusCode::ACCEPTED;
+            Ok(reply)
+        }
+        Method::GET => {
+            let session = SessionId::decode(id).ok_or(NotFound)?;
+            let key = suffix
+                .strip_prefix('/')
+                .filter(|s| !s.contains('/'))
+                .ok_or(NotFound)?;
+            let receipt = flow.lookup(actor, session, key).await.map_err(error)?;
+            Ok(Response::new(
+                json!({"ack":ack(&receipt),"operation":receipt.operation,"state":receipt.state})
+                    .to_string(),
+            ))
+        }
+        _ => Err(NotFound),
+    }
+}

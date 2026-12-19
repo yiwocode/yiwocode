@@ -1,0 +1,85 @@
+//! A retry is an authenticated operation. The transport never determines
+//! whether another device may receive a stored acknowledgement.
+
+use super::{
+    Clock, LoginFlow, PasswordSession,
+    projects::{Error, ProjectResult},
+    sessions::SessionStore,
+};
+use crate::domain::authorization::SessionId;
+use zeroize::Zeroizing;
+
+pub(crate) enum Intent {
+    TextStart,
+    Unsupported,
+}
+
+pub(crate) struct Submission {
+    pub session: SessionId,
+    pub request: String,
+    pub expected_revision: i64,
+    pub intent: Intent,
+    pub canonical: Zeroizing<Vec<u8>>,
+    pub device_bound: bool,
+}
+
+pub(crate) struct Receipt {
+    pub request_id: String,
+    pub operation: String,
+    pub revision: i64,
+    pub turn_id: String,
+    pub state: &'static str,
+}
+
+pub(crate) trait CommandStore: SessionStore {
+    async fn receipt(
+        &mut self,
+        actor: &PasswordSession,
+        session: SessionId,
+        request: &str,
+        submission: Option<&Submission>,
+        clock: &Clock,
+    ) -> ProjectResult<Receipt>;
+}
+
+impl<S: CommandStore> LoginFlow<S> {
+    pub(crate) async fn submit(
+        &mut self,
+        actor: &PasswordSession,
+        input: &Submission,
+    ) -> ProjectResult<Receipt> {
+        self.receipt(actor, input.session, &input.request, Some(input))
+            .await
+    }
+
+    pub(crate) async fn lookup(
+        &mut self,
+        actor: &PasswordSession,
+        session: SessionId,
+        request: &str,
+    ) -> ProjectResult<Receipt> {
+        self.receipt(actor, session, request, None).await
+    }
+
+    async fn receipt(
+        &mut self,
+        actor: &PasswordSession,
+        session: SessionId,
+        request: &str,
+        input: Option<&Submission>,
+    ) -> ProjectResult<Receipt> {
+        self.require_access(actor, actor.binding)?;
+        if request.is_empty()
+            || request.len() > 128
+            || !request
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+            || matches!(request, "." | "..")
+        {
+            return Err(Error::Invalid);
+        }
+        self.store
+            .receipt(actor, session, request, input, &*self.clock)
+            .await
+    }
+}

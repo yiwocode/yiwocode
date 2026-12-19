@@ -41,6 +41,43 @@ class ProjectTests(unittest.TestCase):
         return self.request(self.address, path, status or (200 if scope else 204), headers,
                             dict(scope=scope) if scope else None, method="PUT" if scope else "DELETE")[0]
 
+    def test_receipts(self):
+        (self.parent / "project").mkdir()
+        project = self.register("project", "setup")
+        self.membership(project, "member", "execute", 1, "allow")
+        session = self.request(self.address, "sessions", 201,
+                               {**self.member, "Idempotency-Key": "create"},
+                               dict(workspaceId=project["workspaceId"], profileId="mock"))[0]
+        path = "sessions/" + session["id"] + "/commands"
+        command = dict(version=1, kind="command", sessionId=session["id"], id="request-1",
+                       type="turn.start", expectedRevision=session["revision"],
+                       payload={"content": [{"type": "text", "text": "test-only-content"}]})
+        self.request(self.address, path, 404, self.admin, command)
+        self.request(self.address, path, 400, {**self.member, "Idempotency-Key": "different"}, command)
+        self.request(self.address, path, 409, self.member, {**command, "expectedRevision": 0})
+        ack = self.request(self.address, path, 202, self.member, command)[0]
+        self.assertEqual(ack["requestId"], "request-1")
+        self.assertEqual(ack["status"], "accepted")
+        self.assertEqual(ack["revision"], session["revision"] + 1)
+        self.address = self.restart()
+        second = self.login(self.address, "member")
+        receipt = self.request(self.address, path + "/request-1", 200, second)[0]
+        self.assertEqual(ack, receipt["ack"])
+        self.assertNotIn("test-only-content", str(receipt))
+        self.assertEqual(ack, self.request(self.address, path, 202, second,
+                                          dict(reversed(list(command.items()))))[0])
+        self.request(self.address, path + "/request-1", 404, self.admin)
+        conflict = {**command, "payload": {"content": [{"type": "text", "text": "changed"}]}}
+        self.assertEqual(self.request(self.address, path, 409, second, conflict)[0]["code"],
+                         "IDEMPOTENCY_CONFLICT")
+        self.membership(project, "member", None, 2, "remove")
+        self.request(self.address, path, 404, second, command)
+        self.request(self.address, path + "/request-1", 404, self.member)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT revision FROM sessions").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_sessions(self):
         peer = self.login(self.address, "peer")
         (self.parent / "team").mkdir()
