@@ -78,6 +78,7 @@ pub(crate) async fn serve<S: DeviceStore + AuthorizationStore + ManagementStore 
     // Borrow the one service for the lifetime of this listener. Dropping the
     // set cancels every remaining connection before bootstrap closes SQLite.
     let api = http::Api::new(login, verify);
+    let (shutdown, stopping) = tokio::sync::watch::channel(());
     let mut clients = FuturesUnordered::new();
     loop {
         tokio::select! {
@@ -88,7 +89,7 @@ pub(crate) async fn serve<S: DeviceStore + AuthorizationStore + ManagementStore 
             accepted = listener.accept(), if clients.len() < MAX_CONNECTIONS => {
                 match accepted {
                     Ok((stream, peer)) if peer.ip().is_loopback() => {
-                        clients.push(api.serve(stream, address, peer.ip()));
+                        clients.push(api.serve(stream, address, peer.ip(), stopping.clone()));
                     }
                     Ok(_) => {}
                     Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,
@@ -98,6 +99,7 @@ pub(crate) async fn serve<S: DeviceStore + AuthorizationStore + ManagementStore 
         }
     }
     drop(listener);
+    let _ = shutdown.send(());
     let drain = async { while clients.next().await.is_some() {} };
     let _ = tokio::time::timeout(DRAIN_TIMEOUT, drain).await;
     Ok(())

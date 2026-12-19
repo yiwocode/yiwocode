@@ -8,6 +8,8 @@ mod replay;
 mod request;
 mod response;
 mod sessions;
+mod socket;
+mod tickets;
 
 use self::context::{Contexts, access, hex, random};
 use self::request::{Cookies, Source, Transport};
@@ -50,6 +52,7 @@ fn public(error: Failure) -> ErrorCode {
 struct State<'a, S> {
     flow: &'a mut LoginFlow<S>,
     contexts: Contexts,
+    tickets: tickets::Tickets,
 }
 
 pub(super) struct Api<'a, S, V> {
@@ -68,16 +71,24 @@ where
                 Mutex::new(State {
                     flow,
                     contexts: Contexts::default(),
+                    tickets: tickets::Tickets::default(),
                 })
             }),
             verify,
         }
     }
 
-    pub(super) async fn serve(&self, stream: TcpStream, address: SocketAddr, peer: IpAddr) {
+    pub(super) async fn serve(
+        &self,
+        stream: TcpStream,
+        address: SocketAddr,
+        peer: IpAddr,
+        stopping: tokio::sync::watch::Receiver<()>,
+    ) {
+        let upgrade = std::cell::Cell::new(None);
         let service = service_fn(|request| async {
             let mut reply = self
-                .route(request, address, peer)
+                .route(request, address, peer, &upgrade)
                 .await
                 .unwrap_or_else(response::error);
             reply
@@ -97,11 +108,15 @@ where
             .max_buf_size(16 * 1024)
             .header_read_timeout(None);
         // Includes body reads, waiting for the application, and slow writes.
-        let _ = timeout(
-            CONNECTION_LIMIT,
-            builder.serve_connection(TokioIo::new(stream), service),
-        )
-        .await;
+        let connection = builder
+            .serve_connection(TokioIo::new(stream), service)
+            .with_upgrades();
+        if let Ok(Ok(())) = timeout(CONNECTION_LIMIT, connection).await
+            && let Some(upgrade) = upgrade.take()
+            && let Some(state) = &self.state
+        {
+            socket::run(state, upgrade, stopping).await;
+        }
     }
 
     async fn route(
@@ -109,9 +124,10 @@ where
         request: Request<Incoming>,
         address: SocketAddr,
         peer: IpAddr,
+        upgrade: &std::cell::Cell<Option<socket::Upgrade>>,
     ) -> Result<Reply> {
         let (parts, body) = request.into_parts();
-        let request = Request::from_parts(parts, ());
+        let mut request = Request::from_parts(parts, ());
         let source = Source::check(&request, address)?;
         let (version, path) = request
             .uri()
@@ -132,6 +148,8 @@ where
                             | "auth/csrf"
                             | "auth/login"
                             | "auth/logout"
+                            | "auth/ws-ticket"
+                            | "ws"
                     ) || path.starts_with("projects/")
                         || path.starts_with("sessions/"))))
         {
@@ -152,6 +170,15 @@ where
         }
         let service = self.state.as_ref().ok_or(NotFound)?;
         let transport = source.transport(request.headers())?;
+        if path == "ws" {
+            let (response, origin) = socket::handshake(&request, &source, peer, &transport)?;
+            request::body(body, request.headers(), false).await?;
+            upgrade.set(Some(socket::Upgrade {
+                origin,
+                io: hyper::upgrade::on(&mut request),
+            }));
+            return Ok(response);
+        }
         let json = match (method, path) {
             (&Method::POST, "auth/login" | "projects" | "sessions") => true,
             (&Method::GET, "projects" | "sessions") => false,
@@ -163,7 +190,8 @@ where
             (&Method::GET, path) if path.starts_with("sessions/") => false,
             (&Method::PUT, path) if path.starts_with("projects/") => true,
             (&Method::GET | &Method::DELETE, path) if path.starts_with("projects/") => false,
-            (&Method::GET, "auth/csrf" | "server") | (&Method::POST, "auth/logout") => false,
+            (&Method::GET, "auth/csrf" | "server")
+            | (&Method::POST, "auth/logout" | "auth/ws-ticket") => false,
             _ => return Err(NotFound),
         };
         let data = request::body(body, request.headers(), json).await?;
@@ -181,6 +209,12 @@ where
                 let login: LoginRequest =
                     http::decode(http::VERSION, &data).map_err(|_| InvalidArgument)?;
                 state.login(transport, login, peer, &self.verify).await
+            }
+            "auth/ws-ticket" => {
+                let origin = tickets::Source::new(source.host, peer, &transport)?;
+                let actor = state.authenticate(transport, true).await?;
+                let now = (state.flow.clock)().map_err(public)?;
+                state.tickets.issue(actor, origin, now)
             }
             "auth/logout" => state.logout(transport).await,
             _ => {
