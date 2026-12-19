@@ -19,6 +19,12 @@ Start with the [decision index](https://github.com/yiwocode/yiwocode-docs/blob/m
 
 The [build standard](https://github.com/yiwocode/yiwocode-docs/blob/main/development/storage.md) requires a cross-platform builder for development and CI. Use the ignored `build/` directory at the root of the source checkout for build outputs, caches and any missing or additional tools. Keep the bootstrap code and dependency locks in version control. Do not install build dependencies globally or change persistent environment settings.
 
+## Rust design and review
+
+Use the [Rust engineering standards](https://github.com/yiwocode/yiwocode-docs/blob/main/development/rust/overview.md) to choose the module boundary and dependencies. Wire concrete adapters at the entry point and keep domain rules free of transport and storage types. Follow [Error and Result](https://github.com/yiwocode/yiwocode-docs/blob/main/development/rust/error-handling.md) for typed failures, source preservation and public projections. Describe who owns each transaction, what happens on cancellation and which effects may already have occurred.
+
+Use the [Rust review checklist](https://github.com/yiwocode/yiwocode-docs/blob/main/development/rust/anti-patterns.md) when preparing or reviewing a change. Provide evidence for both the intended outcome and the absence of unauthorized effects on failure. Directory and type examples do not require new crates or unrelated rewrites.
+
 ## Build and check
 
 Use a trusted Git checkout, Python 3.9+ with TLS and LZMA support, and the host linker and SDK (Linux glibc development files and `cc`, Apple Command Line Tools, or MSVC x64 with the Windows SDK). Git, Python and the host SDK are prerequisites. The builder does not install them. On Windows use `python` if that is the Python 3 command. Server process tests use Python's `sqlite3` module with SQLite 3.37+ to read STRICT tables. The server bundles its own SQLite.
