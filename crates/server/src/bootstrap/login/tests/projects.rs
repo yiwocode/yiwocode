@@ -63,7 +63,7 @@ async fn project_audit_failure_rolls_back_registration_and_removal() -> sqlx::Re
             .await?;
     assert_eq!(state, (0, 1, None));
     assert!(
-        matches!(service.flow.project(&actor,Operation::Workspaces(project.id)).await,Ok(Output::Default(id)) if id==project.workspace)
+        matches!(service.flow.project(&actor,Operation::Workspaces(project.id)).await,Ok(Output::Default(id)) if id.id==project.workspace)
     );
     service.db().execute("DROP TRIGGER fail_project").await?;
     assert!(matches!(
@@ -74,6 +74,120 @@ async fn project_audit_failure_rolls_back_registration_and_removal() -> sqlx::Re
         .fetch_one(service.db())
         .await?;
     assert_eq!(count, 2);
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn membership_rollback_and_viewer_limits() -> sqlx::Result<()> {
+    use crate::application::login::projects::{Change, Scope};
+    let root = Root::new("membership");
+    let parent = root.0.with_file_name("allowed");
+    fs::create_dir_all(parent.join("demo")).unwrap();
+    let mut service = root.open().await;
+    service.flow.store.2 = Some(Parent::open(&parent, &root.0).unwrap());
+    service.seed("$argon2id$fixture").await?;
+    service
+        .db()
+        .execute("UPDATE users SET role='Admin'")
+        .await?;
+    service
+        .db()
+        .execute("INSERT INTO users VALUES ('viewer','reader','Viewer','$argon2id$fixture',1)")
+        .await?;
+    service
+        .db()
+        .execute("INSERT INTO password_policy(user_id) VALUES ('viewer')")
+        .await?;
+    let mut actors = Vec::new();
+    for name in [NAME, "reader"] {
+        let login = service
+            .flow
+            .login(name, PEER, CLI, |_| async { Ok(true) })
+            .await
+            .unwrap();
+        let pair = service.issue_credentials(&login, CLI).await.unwrap();
+        actors.push(service.check_access(&pair.access, CLI).await.unwrap());
+    }
+    let owner = &actors[0];
+    let reader = &actors[1];
+    let Output::Registered(project) = service
+        .flow
+        .project(
+            owner,
+            Operation::Register {
+                name: "Demo".into(),
+                root: "demo".into(),
+                key: "register".into(),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected project")
+    };
+    let grant = || {
+        Operation::Membership(Change {
+            id: project.id,
+            target: "viewer".into(),
+            scope: Some(Scope::ExecuteAndGitWrite),
+            key: "grant".into(),
+            revision: 1,
+        })
+    };
+    let revoke = || {
+        Operation::Membership(Change {
+            id: project.id,
+            target: "viewer".into(),
+            scope: None,
+            key: "revoke".into(),
+            revision: 2,
+        })
+    };
+    let fail = "CREATE TEMP TRIGGER fail_membership BEFORE INSERT ON membership_audit
+        BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END";
+    service.db().execute(fail).await?;
+    assert!(matches!(
+        service.flow.project(owner, grant()).await,
+        Err(Error::Login(Failure::Storage(_)))
+    ));
+    let read = || Operation::Workspaces(project.id);
+    assert!(matches!(
+        service.flow.project(reader, read()).await,
+        Err(Error::Missing)
+    ));
+    service.db().execute("DROP TRIGGER fail_membership").await?;
+    assert!(matches!(
+        service.flow.project(owner, grant()).await,
+        Ok(Output::Granted(2))
+    ));
+    service.db().execute(fail).await?;
+    assert!(matches!(
+        service.flow.project(owner, revoke()).await,
+        Err(Error::Login(Failure::Storage(_)))
+    ));
+    assert!(
+        matches!(service.flow.project(reader,read()).await,Ok(Output::Default(ws)) if !ws.execute && !ws.git_write)
+    );
+    assert!(matches!(
+        service
+            .flow
+            .project(
+                reader,
+                Operation::GitWriteCheck(project.id, project.workspace)
+            )
+            .await,
+        Err(Error::Forbidden)
+    ));
+    service.db().execute("DROP TRIGGER fail_membership").await?;
+    assert!(matches!(
+        service.flow.project(owner, revoke()).await,
+        Ok(Output::Revoked)
+    ));
+    assert!(matches!(
+        service.flow.project(reader, read()).await,
+        Err(Error::Missing)
+    ));
     service.close().await.unwrap();
     Ok(())
 }

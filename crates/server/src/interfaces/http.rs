@@ -146,6 +146,7 @@ where
         let json = match (method, path) {
             (&Method::POST, "auth/login" | "projects") => true,
             (&Method::GET, "projects") => false,
+            (&Method::PUT, path) if path.starts_with("projects/") => true,
             (&Method::GET | &Method::DELETE, path) if path.starts_with("projects/") => false,
             (&Method::GET, "auth/csrf" | "server") | (&Method::POST, "auth/logout") => false,
             _ => return Err(NotFound),

@@ -35,6 +35,63 @@ class ProjectTests(unittest.TestCase):
         headers = {**(actor or self.admin), "Idempotency-Key": key}
         return self.request(self.address, "projects", status, headers, dict(root=root, name=name))[0]
 
+    def membership(self, project, user, scope, rev, key, status=None, actor=None):
+        path = f"projects/{project['id']}/members/{user}"
+        headers = {**(actor or self.admin), "If-Match": f'"{rev}"', "Idempotency-Key": key}
+        return self.request(self.address, path, status or (200 if scope else 204), headers,
+                            dict(scope=scope) if scope else None, method="PUT" if scope else "DELETE")[0]
+
+    def test_membership(self):
+        peer = self.login(self.address, "peer")
+        (self.parent / "a/sub").mkdir(parents=True)
+        (self.parent / "ab").mkdir()
+        first = self.register("a", "one")
+        boundary = self.register("ab", "boundary")
+        def path(p):
+            return f"projects/{p['id']}/workspaces"
+
+        def check(p, actor, status=200):
+            route = f"{path(p)}/{p['workspaceId']}/git-write-check"
+            return self.request(self.address, route, status, actor)[0]
+
+        self.membership(first, "member", "gitWrite", 1, "forged", 403, self.member)
+        self.membership(first, "member", "unknown", 1, "invalid", 400)
+        self.membership(first, "first", "view", 1, "owner", 403)
+        self.membership(first, "unknown", "view", 1, "no-user", 404)
+        self.membership(first, "member", "gitWrite", 2, "stale", 409)
+        for _ in range(2):
+            grant = self.membership(first, "member", "gitWrite", 1, "grant")
+            self.assertEqual(grant["aclRevision"], 2)
+        self.membership(first, "peer", "view", 1, "grant", 409)
+        self.assertFalse(check(first, self.member)["writableOverlap"])
+        other = self.register("a/sub", "two")
+        self.membership(other, "peer", "view", 1, "read")
+        check(other, peer, 403)
+        self.request(self.address, path(other), 200, peer)
+        self.membership(other, "peer", "executeAndGitWrite", 2, "control")
+        for project, actor in ((first, self.member), (other, peer)):
+            self.assertEqual(check(project, actor), {"writableOverlap": True})
+            items = self.request(self.address, "projects", 200, actor)[0]["items"]
+            self.assertEqual([p["id"] for p in items], [project["id"]])
+            ws = self.request(self.address, path(project), 200, actor)[0]["items"][0]
+            self.assertTrue(ws["writableOverlap"])
+            self.assertTrue(ws["gitWrite"])
+            self.assertEqual(ws["execute"], project == other)
+        self.assertFalse(check(boundary, self.admin)["writableOverlap"])
+        check({**first, "workspaceId": other["workspaceId"]}, self.member, 404)
+        self.membership(first, "member", None, 1, "old", 409)
+        for _ in range(2):
+            self.membership(first, "member", None, 2, "revoke")
+        self.membership(first, "member", "gitWrite", 1, "grant", 409)
+        self.request(self.address, path(first), 404, self.member)
+        check(first, self.member, 404)
+        self.assertEqual(self.request(self.address, "projects", 200, self.member)[0]["items"], [])
+        self.assertTrue(check(other, peer)["writableOverlap"])
+        self.assertTrue((self.parent / "a/sub").is_dir())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM membership_audit").fetchone()[0], 4)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_registration(self):
         plain = self.parent / "plain"
         plain.mkdir()
@@ -75,7 +132,8 @@ class ProjectTests(unittest.TestCase):
         path = "projects/" + project["id"]
         workspaces = path + "/workspaces"
         ws, _ = self.request(self.address, workspaces, 200, self.admin)
-        self.assertEqual(ws["items"], [{"id": project["workspaceId"], "default": True}])
+        self.assertEqual(ws["items"], [{"id": project["workspaceId"], "default": True,
+                                        "gitWrite": True, "execute": True, "writableOverlap": False}])
         self.request(self.address, workspaces, 404, self.member)
         self.assertEqual(self.request(self.address, "projects", 200, self.member)[0]["items"], [])
         self.assertEqual(len(self.request(self.address, "projects", 200, self.admin)[0]["items"]), 2)

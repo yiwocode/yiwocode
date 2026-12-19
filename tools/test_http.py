@@ -27,7 +27,7 @@ class HttpTests(unittest.TestCase):
                        "request_id, result, reason, created_user_id) "
                        "SELECT lower(hex(randomblob(16))), server_id, 'admin.init', 'server', "
                        "lower(hex(randomblob(16))), 'created', 'first_admin', 'first' FROM server_meta")
-            for name in ("member", "setup", "temporary"):
+            for name in ("member", "peer", "setup", "temporary"):
                 db.execute("INSERT INTO users VALUES (?, ?, 'Member', ?, 1)", (name, name, verifier))
                 db.execute("INSERT INTO password_policy(user_id, enroll_required) VALUES (?, ?)",
                            (name, int(name == "setup")))
