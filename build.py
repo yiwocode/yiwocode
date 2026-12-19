@@ -15,7 +15,7 @@ if sys.version_info < (3, 9):
     sys.exit("Python 3.9 or newer is required to run build.py")
 
 sys.dont_write_bytecode = True
-from tools import bootstrap
+from tools import bootstrap, web
 from tools.bootstrap import BUILD, ROOT
 
 
@@ -49,6 +49,9 @@ def host_state():
     cargo = Path(os.environ.get("CARGO_HOME", home / ".cargo"))
     rustup = Path(os.environ.get("RUSTUP_HOME", home / ".rustup"))
     paths = [home / name for name in (".profile", ".bashrc", ".zshrc", ".gitconfig")]
+    paths.extend(home / name for name in (".npm", ".npmrc", ".pnpm-store",
+                                          ".cache/pnpm", ".local/share/pnpm",
+                                          ".cache/ms-playwright", ".config/pnpm"))
     paths.extend([cargo, cargo / "config.toml", cargo / "registry", rustup,
                   rustup / "settings.toml", home / ".cargo", home / ".rustup"])
     for folder in (cargo / "bin", rustup / "toolchains", home / ".local/bin"):
@@ -89,17 +92,17 @@ def package(triple):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=("build", "check", "package", "ci", "perf"))
+    parser.add_argument("task", choices=("web", "build", "check", "package", "ci", "perf"))
     parser.add_argument("--provision", action="store_true",
-                        help="Use only project-local Rust and check tools")
+                        help="Use only project-local build and check tools")
     args = parser.parse_args()
     triple = bootstrap.host()
     print(f"Building for {triple}", flush=True)
     start = time.monotonic()
-    external = host_state() if args.task == "ci" else None
+    external = host_state() if args.task in ("web", "ci") else None
     env = bootstrap.environment(BUILD)
     previous = disk()
-    if os.name != "nt" and not shutil.which("cc"):
+    if args.task != "web" and os.name != "nt" and not shutil.which("cc"):
         raise ValueError(f"Missing host C linker (cc) for {triple}, no local SDK available")
     before = layout(env)
     report = BUILD / "reports"
@@ -117,6 +120,14 @@ def main():
         with (report / "disk.jsonl").open("a", encoding="utf-8") as stream:
             print(line, file=stream)
         previous, start = sizes, time.monotonic()
+
+    if args.task in ("web", "ci"):
+        web.build(triple, env, args.provision)
+        record("web")
+        if host_state() != external or layout(env) != before:
+            raise ValueError("Web build changed the checkout or host settings")
+        if args.task == "web":
+            return
 
     tools = bootstrap.rust(triple, env, args.provision)
     env["PATH"] = str(tools) + os.pathsep + env["PATH"]
