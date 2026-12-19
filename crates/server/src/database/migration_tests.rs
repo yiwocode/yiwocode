@@ -383,3 +383,110 @@ async fn interrupt_before_version_write_and_retry_from_verified_state() -> sqlx:
     check.close().await?;
     Ok(())
 }
+
+const REFERENCES: Migration = Migration {
+    version: 2,
+    sql: "CREATE TABLE secret_child (
+              parent INTEGER REFERENCES fixture(id), value INTEGER CHECK (value > 0)
+          );
+          INSERT INTO secret_child VALUES (42, 1);",
+};
+
+#[tokio::test(flavor = "current_thread")]
+async fn integrity_guard_accepts_only_healthy_upgraded_copies() -> sqlx::Result<()> {
+    let source = Fixture::new("integrity-source");
+    source.run(&[FIRST]).await.unwrap();
+    let plan = [FIRST, REFERENCES];
+    source.run(&plan).await.unwrap();
+    let next = Migration {
+        version: 3,
+        sql: "DELETE FROM secret_child;",
+    };
+
+    for (name, damage, reason) in [
+        ("healthy", None, None),
+        (
+            "orphan",
+            Some("PRAGMA foreign_keys = OFF; DELETE FROM fixture;"),
+            Some("database: foreign key check failed"),
+        ),
+        (
+            "corrupt",
+            Some("PRAGMA ignore_check_constraints = ON; UPDATE secret_child SET value = 0;"),
+            Some("database: integrity check failed"),
+        ),
+    ] {
+        let copy = Fixture::new(name);
+        let root = copy.0.join("data");
+        {
+            let _lock = data::lock(&root).unwrap();
+            fs::copy(source.file(), copy.file()).unwrap();
+            if let Some(sql) = damage {
+                let mut db = options(&copy.file()).connect().await?;
+                db.execute(sql).await?;
+                db.close().await?;
+            }
+        }
+        let before = fs::read(copy.file()).unwrap();
+        if let Some(reason) = reason {
+            // A pending step must never get a chance to erase the violation.
+            for steps in [plan.as_slice(), &[FIRST, REFERENCES, next]] {
+                let error = copy.run(steps).await.expect_err(name);
+                assert_eq!(error.reason, reason);
+                let _lock = data::lock(&root).unwrap();
+                assert!(fs::read(copy.file()).unwrap() == before);
+                if steps.len() > plan.len() {
+                    // Preflight preserves the input before the service connection opens.
+                    assert!(fs::read(root.join("yiwocode.v2.recovery")).unwrap() == before);
+                    assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+                } else {
+                    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+                }
+            }
+        } else {
+            let lock = data::lock(&root).unwrap();
+            let mut db = open_with(prepare(&root).unwrap(), &plan, recovery::LOCAL)
+                .await
+                .unwrap();
+            assert!(data::lock(&root).is_err());
+            let mut tx = db.begin().await?;
+            tx.execute("INSERT INTO secret_child VALUES (42, 2)")
+                .await?;
+            tx.rollback().await?;
+            db.close().await?;
+            drop(lock);
+            let _lock = data::lock(&root).unwrap();
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn integrity_guard_rolls_back_invalid_upgrade() {
+    let fixture = Fixture::new("integrity-step");
+    fixture.run(&[FIRST, REFERENCES]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    for (sql, reason) in [
+        (
+            "PRAGMA ignore_check_constraints = ON; UPDATE secret_child SET value = 0;",
+            "database: integrity check failed",
+        ),
+        (
+            "PRAGMA defer_foreign_keys = ON; DELETE FROM fixture;",
+            "database: foreign key check failed",
+        ),
+        (
+            "CREATE TABLE secret_broken (id INTEGER REFERENCES fixture(missing));",
+            "database: SQLite operation failed",
+        ),
+        ("PRAGMA application_id = 0;", super::INVALID),
+    ] {
+        let step = Migration { version: 3, sql };
+        let error = fixture.run(&[FIRST, REFERENCES, step]).await.unwrap_err();
+        assert_eq!(error.version, Some(3));
+        assert_eq!(error.reason, reason);
+        let _lock = data::lock(&fixture.0.join("data")).unwrap();
+        assert!(fs::read(fixture.file()).unwrap() == before);
+        assert!(fs::read(fixture.file().with_file_name("yiwocode.v2.recovery")).unwrap() == before);
+    }
+}
