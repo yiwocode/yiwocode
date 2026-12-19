@@ -2,6 +2,7 @@
 
 mod config;
 mod data;
+mod database;
 mod health;
 
 use std::io::{self, Write};
@@ -76,7 +77,13 @@ fn run() -> Result<()> {
         .enable_all()
         .build()
         .map_err(Failure::io("runtime: initialization failed"))?;
-    runtime.block_on(serve(config))?;
+    let path = database::prepare(&config.data_dir)?;
+    runtime.block_on(async {
+        let database = database::open(path).await?;
+        let result = serve(config).await;
+        let closed = database::close(database).await;
+        result.and(closed)
+    })?;
     drop(runtime);
     drop(lock);
     writeln!(io::stdout(), r#"{{"event":"stopped"}}"#)
