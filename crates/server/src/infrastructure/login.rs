@@ -8,6 +8,7 @@ mod membership;
 mod mfa;
 mod projects;
 mod revocation;
+mod sessions;
 mod step_up;
 
 use crate::application::Verifier;

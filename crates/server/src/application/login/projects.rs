@@ -82,11 +82,20 @@ impl Workspace {
         role: Role,
         fixture: Option<crate::domain::profiles::Fixture>,
     ) -> ProjectResult<crate::domain::profiles::Catalog> {
-        if !self.execute {
+        Self::allowed_profiles(self.execute, self.owner, role, fixture)
+    }
+
+    pub(crate) fn allowed_profiles(
+        execute: bool,
+        owner: bool,
+        role: Role,
+        fixture: Option<crate::domain::profiles::Fixture>,
+    ) -> ProjectResult<crate::domain::profiles::Catalog> {
+        if !execute {
             return Err(Error::Forbidden);
         }
         Ok(crate::domain::profiles::Catalog {
-            fixture: fixture.filter(|_| self.owner && role.is_admin()),
+            fixture: fixture.filter(|_| owner && role.is_admin()),
         })
     }
 }

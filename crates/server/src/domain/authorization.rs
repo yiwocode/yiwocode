@@ -17,15 +17,26 @@ pub struct DeviceLoginId(pub [u8; 16]);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ProjectId(u128);
 
-impl ProjectId {
-    pub(crate) fn encode(self) -> String {
-        format!("{:032x}", self.0)
-    }
-    pub(crate) fn decode(text: &str) -> Option<Self> {
-        let id = Self(u128::from_str_radix(text, 16).ok()?);
-        (id.encode() == text).then_some(id)
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WorkspaceId(u128);
+
+macro_rules! canonical_id {
+    ($ty:ty) => {
+        impl $ty {
+            pub(crate) fn encode(self) -> String {
+                format!("{:032x}", self.0)
+            }
+            pub(crate) fn decode(text: &str) -> Option<Self> {
+                let id = Self(u128::from_str_radix(text, 16).ok()?);
+                (id.encode() == text).then_some(id)
+            }
+        }
+    };
 }
+
+canonical_id!(ProjectId);
+canonical_id!(SessionId);
+canonical_id!(WorkspaceId);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SessionId(u128);

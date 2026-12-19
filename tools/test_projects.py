@@ -41,6 +41,63 @@ class ProjectTests(unittest.TestCase):
         return self.request(self.address, path, status or (200 if scope else 204), headers,
                             dict(scope=scope) if scope else None, method="PUT" if scope else "DELETE")[0]
 
+    def test_sessions(self):
+        peer = self.login(self.address, "peer")
+        (self.parent / "team").mkdir()
+        (self.parent / "personal").mkdir()
+        project = self.register("team", "one")
+        private = self.register("personal", "two")
+        self.membership(project, "member", "execute", 1, "grant")
+        self.membership(project, "peer", "execute", 2, "grant2")
+        ws = project["workspaceId"]
+
+        def create(key="create", status=201, **fields):
+            body = {"workspaceId": ws, "profileId": "mock", "title": "Private", **fields}
+            return self.request(self.address, "sessions", status,
+                                {**self.member, "Idempotency-Key": key}, body)[0]
+
+        def listing(actor, query=""):
+            return self.request(self.address, "sessions" + query, 200, actor)[0]
+
+        create(status=404, workspaceId=private["workspaceId"])
+        create(status=404, profileId="rpi-test")
+        create(status=404, model="other")
+        create(status=400, ownerId="peer")
+        create(status=400, title="   ")
+        first = create()
+        self.assertEqual(first["title"], "Private")
+        self.assertEqual(first["model"], "deterministic")
+        self.assertEqual(first, create())
+        self.assertEqual(create(status=409, title="altered")["code"], "IDEMPOTENCY_CONFLICT")
+        second = create("new", title="Other")
+        self.assertNotEqual(first["id"], second["id"])
+        detail = "sessions/" + first["id"]
+        for actor in (peer, self.admin):
+            self.assertEqual(listing(actor)["items"], [])
+            self.request(self.address, detail, 404, actor)
+        page = listing(self.member, "?workspaceId=" + ws + "&limit=1")
+        next_page = listing(self.member, "?cursor=" + page["nextCursor"])
+        self.assertEqual({s["id"] for s in page["items"] + next_page["items"]},
+                         {first["id"], second["id"]})
+        self.assertEqual(listing(self.member, "?workspaceId=" + private["workspaceId"])["items"], [])
+        self.request(self.address, "sessions?limit=0", 400, self.member)
+        self.address = self.restart()
+        self.assertEqual(first, create())
+        self.assertEqual(self.request(self.address, detail, 200, self.member)[0], first)
+        self.request(self.address, detail, 404, peer)
+        self.membership(project, "member", "view", 3, "downgrade")
+        create(status=403)
+        restricted = self.request(self.address, detail, 200, self.member)[0]
+        self.assertNotIn("profileId", restricted)
+        self.assertNotIn("model", restricted)
+        self.membership(project, "member", None, 4, "revoke")
+        self.request(self.address, detail, 404, self.member)
+        self.assertEqual(listing(self.member)["items"], [])
+        create(status=404)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sessions").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_profiles(self):
         (self.parent / "demo").mkdir()
         project = self.register("demo", "register")

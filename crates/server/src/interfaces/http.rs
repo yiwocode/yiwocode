@@ -5,13 +5,14 @@ mod context;
 mod projects;
 mod request;
 mod response;
+mod sessions;
 
 use self::context::{Contexts, access, hex, random};
 use self::request::{Cookies, Source, Transport};
 use self::response::{Reply, cookie};
 use crate::application::login::{
     AuthResult, Failure, LoginFlow, LoginSupport, authorization::AuthorizationStore,
-    device::DeviceStore, projects::ProjectStore, revocation::ManagementStore,
+    device::DeviceStore, revocation::ManagementStore, sessions::SessionStore,
 };
 use crate::{Binding, Client, Next};
 use hyper::body::Incoming;
@@ -56,7 +57,7 @@ pub(super) struct Api<'a, S, V> {
 
 impl<'a, S, V> Api<'a, S, V>
 where
-    S: DeviceStore + AuthorizationStore + ManagementStore + ProjectStore,
+    S: DeviceStore + AuthorizationStore + ManagementStore + SessionStore,
     V: AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
 {
     pub(super) fn new(flow: Option<&'a mut LoginFlow<S>>, verify: V) -> Self {
@@ -123,8 +124,14 @@ where
                 || (self.state.is_some()
                     && (matches!(
                         path,
-                        "projects" | "server" | "auth/csrf" | "auth/login" | "auth/logout"
-                    ) || path.starts_with("projects/"))))
+                        "projects"
+                            | "sessions"
+                            | "server"
+                            | "auth/csrf"
+                            | "auth/login"
+                            | "auth/logout"
+                    ) || path.starts_with("projects/")
+                        || path.starts_with("sessions/"))))
         {
             return Err(VersionUnsupported);
         }
@@ -144,8 +151,9 @@ where
         let service = self.state.as_ref().ok_or(NotFound)?;
         let transport = source.transport(request.headers())?;
         let json = match (method, path) {
-            (&Method::POST, "auth/login" | "projects") => true,
-            (&Method::GET, "projects") => false,
+            (&Method::POST, "auth/login" | "projects" | "sessions") => true,
+            (&Method::GET, "projects" | "sessions") => false,
+            (&Method::GET, path) if path.starts_with("sessions/") => false,
             (&Method::PUT, path) if path.starts_with("projects/") => true,
             (&Method::GET | &Method::DELETE, path) if path.starts_with("projects/") => false,
             (&Method::GET, "auth/csrf" | "server") | (&Method::POST, "auth/logout") => false,
@@ -170,6 +178,15 @@ where
             "auth/logout" => state.logout(transport).await,
             _ => {
                 let session = state.authenticate(transport, method != Method::GET).await?;
+                if path == "sessions" || path.starts_with("sessions/") {
+                    let op = sessions::decode(&request, path, &data)?;
+                    return state
+                        .flow
+                        .sessions(&session, op)
+                        .await
+                        .map(sessions::reply)
+                        .map_err(projects::error);
+                }
                 if path != "server" {
                     let op = projects::decode(&request, path, &data)?;
                     return state
@@ -189,7 +206,7 @@ where
     }
 }
 
-impl<S: DeviceStore + ManagementStore + ProjectStore> State<'_, S> {
+impl<S: DeviceStore + ManagementStore + SessionStore> State<'_, S> {
     async fn authenticate(
         &mut self,
         transport: Transport<'_>,

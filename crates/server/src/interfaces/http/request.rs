@@ -38,7 +38,8 @@ impl<'a> Source<'a> {
         }
         if req.uri().authority().is_some()
             || (req.uri().query().is_some()
-                && !(req.uri().path() == "/api/v1/projects" && req.method() == Method::GET))
+                && !(matches!(req.uri().path(), "/api/v1/projects" | "/api/v1/sessions")
+                    && req.method() == Method::GET))
         {
             return Err(NotFound);
         }

@@ -274,6 +274,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const SESSION_SCHEMA: &str = include_str!("database/012_sessions.sql");
 const MEMBERSHIP_SCHEMA: &str = include_str!("database/011_membership.sql");
 const PROJECT_SCHEMA: &str = include_str!("database/010_projects.sql");
 const ACCOUNT_SCHEMA: &str = include_str!("database/009_accounts.sql");
@@ -310,6 +311,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
             ACCOUNT_SCHEMA,
             PROJECT_SCHEMA,
             MEMBERSHIP_SCHEMA,
+            SESSION_SCHEMA,
         ]
         .into_iter()
         .flat_map(|schema| schema.trim().split("\n\n"))
@@ -321,7 +323,8 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
          IN ('users','bootstrap_audit','password_policy','password_attempts','password_audit',
              'recent_auth','step_up_audit','mfa_factors','mfa_challenges','mfa_recovery','mfa_audit',
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
-             'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors')
+             'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
+             'sessions','session_creation_audit')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -377,6 +380,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 11,
         sql: MEMBERSHIP_SCHEMA,
+    },
+    migrations::Migration {
+        version: 12,
+        sql: SESSION_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
