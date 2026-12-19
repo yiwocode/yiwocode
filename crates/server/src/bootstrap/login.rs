@@ -2,6 +2,9 @@
 
 use crate::application::login::device::{AccessToken, DeviceCredentials, RefreshToken};
 use crate::application::login::mfa::{Enrollment, FactorCode, RecoveryCodes};
+use crate::application::login::revocation::{
+    DeviceInvalidation, DeviceLoginId, DeviceOwner, DeviceSummary,
+};
 use crate::application::login::step_up::RecentAuth;
 use crate::application::login::{Failure, LoginError, LoginFlow, PasswordSession};
 use crate::domain::login::{Action, Binding, Exposure, Purpose};
@@ -121,6 +124,36 @@ impl PasswordService {
     ) -> Result<DeviceCredentials, LoginError> {
         self.flow
             .refresh(token, binding)
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// List up to 64 unrevoked, unexpired logins. Start with None and continue
+    /// after the last ID. Each page independently validates the access session.
+    pub async fn list_devices(
+        &mut self,
+        session: &PasswordSession,
+        binding: Binding,
+        owner: DeviceOwner<'_>,
+        after: Option<DeviceLoginId>,
+    ) -> Result<Vec<DeviceSummary>, LoginError> {
+        self.flow
+            .list_devices(session, binding, owner, after)
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Revoke exactly one listed login, including all rotations. Dispatch the
+    /// returned signal to local consumers. Recheck durable state on lost replies.
+    pub async fn revoke_device(
+        &mut self,
+        session: &PasswordSession,
+        binding: Binding,
+        owner: DeviceOwner<'_>,
+        id: DeviceLoginId,
+    ) -> Result<DeviceInvalidation, LoginError> {
+        self.flow
+            .revoke_device(session, binding, owner, id)
             .await
             .map_err(LoginError::from)
     }

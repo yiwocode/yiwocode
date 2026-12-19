@@ -2,6 +2,7 @@
 
 mod device;
 mod mfa;
+mod revocation;
 mod step_up;
 
 use crate::application::Verifier;
