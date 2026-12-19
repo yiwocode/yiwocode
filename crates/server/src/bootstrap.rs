@@ -4,7 +4,7 @@ pub(crate) mod login;
 mod config;
 
 use crate::application::{self, AdminError};
-use crate::infrastructure::{admin, data, database};
+use crate::infrastructure::{admin, data, database, login::replacement};
 use crate::interfaces;
 use std::error::Error;
 use std::io::{self, Write};
@@ -21,7 +21,7 @@ pub(crate) enum StartupError {
     Database(#[from] database::DatabaseError),
     #[error("{0}")]
     Listener(#[from] interfaces::ListenerError),
-    #[error("usage: yiwo admin init [--config FILE] [--data-dir PATH]")]
+    #[error("usage: yiwo admin <init|recover> [--config FILE] [--data-dir PATH]")]
     Usage,
     #[error("{0}")]
     Admin(#[from] AdminError),
@@ -90,19 +90,27 @@ pub(crate) fn exit(result: StartupResult<()>) -> std::process::ExitCode {
 
 pub(crate) fn run_admin() -> StartupResult<()> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("admin"))
-        || args.next().as_deref() != Some(std::ffi::OsStr::new("init"))
-    {
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("admin")) {
         return Err(StartupError::Usage);
     }
+    let command = match args
+        .next()
+        .and_then(|arg| arg.into_string().ok())
+        .as_deref()
+    {
+        Some("init") => Command::Initialize,
+        Some("recover") => Command::Recover,
+        _ => return Err(StartupError::Usage),
+    };
     let config = config::load(args)?;
     interfaces::local::require_terminal()?;
-    run(config, Command::Initialize)
+    run(config, command)
 }
 
 enum Command {
     Serve,
     Initialize,
+    Recover,
 }
 
 pub(crate) fn run_server() -> StartupResult<()> {
@@ -123,26 +131,36 @@ pub(crate) fn run_server() -> StartupResult<()> {
 }
 
 fn run(config: config::Config, command: Command) -> StartupResult<()> {
+    if matches!(command, Command::Recover) {
+        data::verify_owner(&config.data_dir)?;
+    }
     let lock = data::lock(&config.data_dir)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(StartupError::Runtime)?;
-    let path = database::prepare(&config.data_dir)?;
+    let path = match command {
+        Command::Recover => database::existing(&config.data_dir)?,
+        _ => database::prepare(&config.data_dir)?,
+    };
     runtime.block_on(async {
         let mut database = database::open(path).await?;
         let result = match command {
             Command::Serve => interfaces::serve(config.listen)
                 .await
                 .map_err(StartupError::from),
-            Command::Initialize => {
+            Command::Initialize | Command::Recover => {
                 let mut store = admin::LocalStore {
                     db: &mut database,
                     root: &config.data_dir,
                 };
-                application::initialize(&mut store, interfaces::local::read_password, admin::hash)
-                    .await
-                    .map_err(StartupError::from)
+                let read = interfaces::local::read_password;
+                if matches!(command, Command::Recover) {
+                    application::recovery::recover(&mut store, read, replacement).await
+                } else {
+                    application::initialize(&mut store, read, admin::hash).await
+                }
+                .map_err(StartupError::from)
             }
         };
         let closed = database::close(database).await;
@@ -160,6 +178,9 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
     match command {
         Command::Serve => {
             writeln!(io::stdout(), r#"{{"event":"stopped"}}"#).map_err(StartupError::Shutdown)
+        }
+        Command::Recover => {
+            writeln!(io::stdout(), r#"{{"event":"admin_recovered"}}"#).map_err(StartupError::Output)
         }
         Command::Initialize => writeln!(io::stdout(), r#"{{"event":"admin_initialized"}}"#)
             .map_err(StartupError::Output),

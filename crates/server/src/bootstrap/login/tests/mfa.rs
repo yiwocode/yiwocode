@@ -4,7 +4,7 @@ use crate::{Exposure, FactorCode, Purpose};
 use totp_rs::{Builder, Secret, Totp};
 
 impl Root {
-    async fn public(&self) -> PasswordService {
+    pub(super) async fn public(&self) -> PasswordService {
         let mut service =
             PasswordService::open_with_mfa(&self.0, Exposure::Public, Zeroizing::new([7; 32]))
                 .await
@@ -77,11 +77,11 @@ async fn proof(
         .unwrap()
 }
 
-fn code(totp: &Totp, time: u64) -> Zeroizing<String> {
+pub(super) fn code(totp: &Totp, time: u64) -> Zeroizing<String> {
     Zeroizing::new(totp.generate(time).to_string())
 }
 
-fn import(enrollment: &mut Enrollment) -> Totp {
+pub(super) fn import(enrollment: &mut Enrollment) -> Totp {
     let uri = enrollment.take_uri().unwrap();
     assert!(enrollment.take_uri().is_none());
     assert!(uri.starts_with("otpauth://totp/YiwoCode:"));

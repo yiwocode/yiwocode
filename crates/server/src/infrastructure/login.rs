@@ -98,7 +98,7 @@ pub(crate) async fn replacement(
     .map_err(|e| Failure::Verification(Box::new(e)))?
 }
 
-async fn account(
+pub(super) async fn account(
     db: impl SqliteExecutor<'_>,
     name: Option<&str>,
     id: Option<&str>,

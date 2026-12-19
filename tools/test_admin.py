@@ -39,7 +39,7 @@ class AdminTests(unittest.TestCase):
             self.assertTrue(expected in json.loads(result.stderr)["error"])
             self.assertFalse(self.db.exists())
 
-    def terminal(self, *args):
+    def terminal(self, *args, command="init"):
         def control():
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -47,7 +47,7 @@ class AdminTests(unittest.TestCase):
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        proc = subprocess.Popen([ADMIN, "admin", "init", *args], env=self.env,
+        proc = subprocess.Popen([ADMIN, "admin", command, *args], env=self.env,
                                 stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 preexec_fn=control)
 
@@ -75,7 +75,7 @@ class AdminTests(unittest.TestCase):
         if secret is not None:
             os.write(master, secret + b"\n")
 
-    def finish(self, terminal, success):
+    def finish(self, terminal, success, event="admin_initialized"):
         proc, master, slave = terminal
         out, err = proc.communicate(timeout=15)
         self.assertEqual(proc.returncode, 0 if success else 1)
@@ -85,7 +85,7 @@ class AdminTests(unittest.TestCase):
         self.assertFalse(b"secret" in out + err)
         if success:
             self.assertFalse(bool(err))
-            self.assertTrue(json.loads(out) == {"event": "admin_initialized"})
+            self.assertTrue(json.loads(out) == {"event": event})
         else:
             self.assertFalse(bool(out))
             return json.loads(err)["error"]
@@ -168,6 +168,67 @@ class AdminTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM users").fetchone(), (0,))
         self.assertTrue("private" in self.finish(self.terminal(), False))
+
+    def test_no_remote_or_redirected_recovery(self):
+        for args in (["--server", "https://secret.invalid"], ["--password", "secret"], []):
+            result = subprocess.run([ADMIN, "admin", "recover", *args], input=b"secret\n",
+                                    capture_output=True, env=self.env, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout or b"secret" in result.stderr)
+            self.assertIn("unknown option" if args else "terminal", json.loads(result.stderr)["error"])
+            self.assertFalse(self.db.exists())
+
+    def set_password(self, command, password, success=True):
+        terminal = self.terminal(command=command)
+        self.answer(terminal, b"New admin password:", password)
+        self.answer(terminal, b"Confirm password:", password)
+        event = "admin_recovered" if command == "recover" else "admin_initialized"
+        return self.finish(terminal, success, event)
+
+    @unittest.skipUnless(os.name == "posix", "Requires a controlling Unix terminal")
+    def test_recovery_is_local_and_cannot_restore_revoked_authority(self):
+        self.assertTrue(self.finish(self.terminal(command="recover"), False))
+        self.assertFalse(self.db.exists())
+        original = b"secret-original-fixture"
+        new = b"secret-replaced-fixture"
+        self.set_password("init", original)
+        with closing(sqlite3.connect(self.db)) as db:
+            before = db.execute("SELECT user_id,password_hash FROM users").fetchone()
+        self.assertIn("denied", self.set_password("recover", original, False))
+        terminal = self.terminal(command="recover")
+        self.answer(terminal, b"New admin password:", new)
+        self.assertIn("locked", self.finish(self.terminal(command="recover"), False))
+        self.data.chmod(0o755)
+        self.answer(terminal, b"Confirm password:", new)
+        self.assertIn("ownership", self.finish(terminal, False))
+        self.assertIn("private", self.finish(self.terminal(command="recover"), False))
+        self.data.chmod(0o700)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertTrue(before == db.execute("SELECT user_id,password_hash FROM users").fetchone())
+            db.execute("UPDATE password_policy SET disabled=1")
+            db.commit()
+        self.assertIn("denied", self.finish(self.terminal(command="recover"), False))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT disabled FROM password_policy").fetchone(), (1,))
+            db.execute("UPDATE password_policy SET disabled=0")
+            db.execute("UPDATE users SET role='Member'")
+            db.commit()
+        self.assertIn("denied", self.finish(self.terminal(command="recover"), False))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT role FROM users").fetchone(), ("Member",))
+            db.execute("UPDATE users SET role='Admin'")
+            db.commit()
+        self.set_password("recover", new)
+        with closing(sqlite3.connect(self.db)) as db:
+            user, verifier, version = db.execute(
+                "SELECT user_id,password_hash,credential_version FROM users").fetchone()
+            self.assertTrue(user == before[0] and verifier != before[1] and version == 2)
+            self.assertEqual(db.execute("SELECT outcome FROM recovery_audit ORDER BY rowid").fetchall(),
+                             [("denied",), ("denied",), ("denied",), ("success",)])
+            self.assertEqual(db.execute("SELECT user_id FROM recovery_audit WHERE outcome='success'").fetchone(), (user,))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        for file in self.data.iterdir():
+            self.assertFalse(original in file.read_bytes() or new in file.read_bytes())
 
 
 if __name__ == "__main__":

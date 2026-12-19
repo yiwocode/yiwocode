@@ -16,6 +16,9 @@ const CLI: Binding = Binding {
 };
 const PEER: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const NAME: &str = "test-user";
+// Only two concurrent password checks can run in the process. Independently
+// scheduled fixtures using the real verifier must share that budget.
+static PASSWORD_FIXTURES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 fn secret() -> Zeroizing<String> {
     Zeroizing::new("test-only-private-marker".to_owned())
@@ -68,6 +71,7 @@ impl PasswordService {
 #[tokio::test(flavor = "current_thread")]
 async fn login_handler_checks_password_expiry_binding_and_only_the_required_step()
 -> sqlx::Result<()> {
+    let _permit = PASSWORD_FIXTURES.acquire().await.unwrap();
     let root = Root::new("handler");
     let mut service = root.open().await;
     let verifier = admin::hash(Password::confirmed(secret(), secret()).unwrap()).unwrap();
@@ -408,4 +412,5 @@ mod mfa;
 
 mod audit;
 mod device;
+mod recovery;
 mod revocation;

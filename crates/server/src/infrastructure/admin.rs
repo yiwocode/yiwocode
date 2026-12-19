@@ -1,4 +1,5 @@
-//! Local ownership, credential hashing and atomic first-account persistence.
+//! Local ownership, credential hashing and atomic administrator maintenance.
+mod recovery;
 
 use super::data;
 use crate::application::{AdminError, AdminResult, AdminStore, Verifier};
