@@ -2,13 +2,12 @@
 //! The caller holds the root lock and has closed the immutable probe.
 
 use super::inspect;
-use crate::{Failure, Result};
+use super::{DatabaseError, DatabaseResult};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
 
 const HEADROOM: u64 = 1024 * 1024;
-const COPY_FAILED: &str = "database: cannot establish recovery point";
 
 #[derive(Clone, Copy)]
 pub(super) struct Storage {
@@ -50,7 +49,7 @@ fn verify(source: &Path, point: &Path) -> io::Result<()> {
     }
 }
 
-fn save(source: &Path, point: &Path, storage: Storage) -> io::Result<()> {
+fn save(source: &Path, point: &Path, storage: Storage) -> DatabaseResult<()> {
     let staging = point.with_extension("partial");
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -59,7 +58,7 @@ fn save(source: &Path, point: &Path, storage: Storage) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut output = options.open(&staging)?;
+    let mut output = options.open(&staging).map_err(DatabaseError::Copy)?;
     let result = (|| {
         (storage.copy)(&mut File::open(source)?, &mut output)?;
         output.sync_all()?;
@@ -67,43 +66,45 @@ fn save(source: &Path, point: &Path, storage: Storage) -> io::Result<()> {
         verify(source, &staging)?;
         fs::rename(&staging, point)
     })();
-    if result.is_err() {
-        // Only the file created by this invocation is eligible for cleanup.
-        let _ = fs::remove_file(staging);
+    // Only the file created by this invocation is eligible for cleanup.
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => super::finish(
+            Err(DatabaseError::Copy(error)),
+            fs::remove_file(staging).map_err(DatabaseError::Copy),
+        ),
     }
-    result
 }
 
-fn check_space(root: &Path, storage: Storage, size: u64, needs_copy: bool) -> Result<()> {
+fn check_space(root: &Path, storage: Storage, size: u64, needs_copy: bool) -> DatabaseResult<()> {
     // Allow one full journal plus metadata growth, and the copy if needed.
     // This is an estimate. SQLite must still handle a later write failure.
     let required = size
         .checked_mul(if needs_copy { 2 } else { 1 })
         .and_then(|n| n.checked_add(HEADROOM))
-        .ok_or("database: upgrade space estimate overflow")?;
-    let available =
-        (storage.available)(root).map_err(Failure::io("database: cannot check upgrade space"))?;
+        .ok_or(DatabaseError::SpaceOverflow)?;
+    let available = (storage.available)(root).map_err(DatabaseError::SpaceCheck)?;
     if available < required {
-        return Err("database: insufficient space for upgrade".into());
+        return Err(DatabaseError::InsufficientSpace);
     }
     Ok(())
 }
 
-pub(super) fn protect(source: &Path, version: i32, storage: Storage) -> Result<()> {
-    let root = source.parent().ok_or(COPY_FAILED)?;
+pub(super) fn protect(source: &Path, version: i32, storage: Storage) -> DatabaseResult<()> {
+    let root = source.parent().ok_or(DatabaseError::MissingSource)?;
     let point = source.with_file_name(format!("yiwocode.v{version}.recovery"));
-    let size = inspect(source)?.ok_or(COPY_FAILED)?;
+    let size = inspect(source)?.ok_or(DatabaseError::MissingSource)?;
     let exists = inspect(&point)?.is_some();
     check_space(root, storage, size, !exists)?;
     if exists {
-        verify(source, &point).map_err(Failure::io("database: conflicting recovery point"))?;
+        verify(source, &point).map_err(DatabaseError::Conflict)?;
     } else {
-        save(source, &point, storage).map_err(Failure::io(COPY_FAILED))?;
+        save(source, &point, storage)?;
     }
     #[cfg(unix)]
     File::open(root)
         .and_then(|file| file.sync_all())
-        .map_err(Failure::io(COPY_FAILED))?;
+        .map_err(DatabaseError::Copy)?;
     // Copying or comparing a large file can take long enough for free space to change.
     check_space(root, storage, size, false)
 }

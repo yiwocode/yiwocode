@@ -1,7 +1,6 @@
 //! Versioned startup changes under the exclusive data-directory lock.
 
-use super::INVALID;
-use crate::{Failure, Result};
+use super::{DatabaseError, DatabaseResult};
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Connection, Executor, SqliteConnection};
 
@@ -22,13 +21,13 @@ const CREATE_HISTORY: &str = "CREATE TABLE schema_migrations (
     checksum BLOB NOT NULL CHECK (length(checksum) = 32)
 ) STRICT";
 
-pub(super) fn ordered(plan: &[Migration]) -> Result<Vec<Migration>> {
+pub(super) fn ordered(plan: &[Migration]) -> DatabaseResult<Vec<Migration>> {
     let mut steps = plan.to_vec();
     steps.sort_unstable_by_key(|step| step.version);
     let mut previous = 0;
     for step in &steps {
         if step.version <= previous || step.sql.trim().is_empty() {
-            return Err("database: invalid migration plan".into());
+            return Err(DatabaseError::Plan);
         }
         previous = step.version;
     }
@@ -37,7 +36,10 @@ pub(super) fn ordered(plan: &[Migration]) -> Result<Vec<Migration>> {
 
 // Only an exact prefix of the compiled plan may be extended. Never create or
 // repair the history table during this check, even for a version-zero database.
-pub(super) async fn applied(db: &mut SqliteConnection, steps: &[Migration]) -> Result<usize> {
+pub(super) async fn applied(
+    db: &mut SqliteConnection,
+    steps: &[Migration],
+) -> DatabaseResult<usize> {
     let header: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *db)
         .await?;
@@ -47,15 +49,13 @@ pub(super) async fn applied(db: &mut SqliteConnection, steps: &[Migration]) -> R
     )
     .fetch_optional(&mut *db)
     .await?
-    .ok_or(INVALID)?;
+    .ok_or(DatabaseError::InvalidIdentity)?;
     let latest = steps.last().map_or(0, |step| i64::from(step.version));
     if version.max(header) > latest {
-        return Err(
-            Failure::from("database: unsupported schema version").at_version(version.max(header))
-        );
+        return Err(DatabaseError::UnsupportedVersion.at_version(version.max(header)));
     }
     if version < 0 || version != header {
-        return Err(INVALID.into());
+        return Err(DatabaseError::InvalidIdentity);
     }
     // A trigger on metadata could silently rewrite other data during bookkeeping.
     let trigger: bool = sqlx::query_scalar(
@@ -65,7 +65,7 @@ pub(super) async fn applied(db: &mut SqliteConnection, steps: &[Migration]) -> R
     .fetch_one(&mut *db)
     .await?;
     if trigger {
-        return Err(INVALID.into());
+        return Err(DatabaseError::InvalidIdentity);
     }
     let table: Option<String> = sqlx::query_scalar(
         "SELECT sql FROM sqlite_schema WHERE name = 'schema_migrations' COLLATE NOCASE",
@@ -76,22 +76,22 @@ pub(super) async fn applied(db: &mut SqliteConnection, steps: &[Migration]) -> R
         return Ok(0);
     }
     if version == 0 || table.as_deref() != Some(CREATE_HISTORY) {
-        return Err(INVALID.into());
+        return Err(DatabaseError::InvalidIdentity);
     }
     let last = steps
         .binary_search_by_key(&version, |step| i64::from(step.version))
-        .map_err(|_| Failure::from(INVALID).at_version(version))?;
+        .map_err(|_| DatabaseError::InvalidIdentity.at_version(version))?;
     let history: Vec<(i64, Vec<u8>)> =
         sqlx::query_as("SELECT version, checksum FROM schema_migrations ORDER BY version LIMIT ?")
             .bind(last as i64 + 2)
             .fetch_all(db)
             .await?;
     if history.len() != last + 1 {
-        return Err(INVALID.into());
+        return Err(DatabaseError::InvalidIdentity);
     }
     for ((number, checksum), step) in history.iter().zip(steps) {
         if *number != i64::from(step.version) || *checksum != step.checksum() {
-            return Err(Failure::from("database: migration history mismatch").at_version(*number));
+            return Err(DatabaseError::History.at_version(*number));
         }
     }
     Ok(last + 1)
@@ -103,7 +103,7 @@ pub(super) async fn apply(
     db: &mut SqliteConnection,
     steps: &[Migration],
     index: usize,
-) -> Result<()> {
+) -> DatabaseResult<()> {
     let step = steps[index];
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     if index == 0 {
@@ -129,8 +129,8 @@ pub(super) async fn apply(
     )))
     .await?;
     if super::verify_metadata(&mut tx, steps).await? != index + 1 {
-        return Err(INVALID.into());
+        return Err(DatabaseError::InvalidIdentity);
     }
     super::check_integrity(&mut tx).await?;
-    tx.commit().await.map_err(Failure::from)
+    tx.commit().await.map_err(DatabaseError::from)
 }
