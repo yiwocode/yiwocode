@@ -2,6 +2,8 @@
 
 [English](README.md) · [文档中心](https://github.com/yiwocode/yiwocode-docs/blob/main/README.md) · [贡献指南](CONTRIBUTING.md)
 
+[项目主页仓库](https://github.com/yiwocode/yiwocode-pages)独立维护官网和版本公告，后续通过 Cloudflare Pages 对外发布。
+
 YiwoCode 是可自托管的多 Agent 编程工作台。Agent 在开发机上执行。用户可以从浏览器创建会话，用 CLI 接续操作，在同一条时间线上查看执行结果、处理审批和审查代码变更。
 
 **当前处于设计阶段。** 规格和评审样例存放在独立的文档仓库中，尚无可执行程序或已发布的安装脚本。下文链接中的命令均为计划接口。

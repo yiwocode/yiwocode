@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md) · [Documentation](https://github.com/yiwocode/yiwocode-docs/blob/main/README.md) · [Contributing](CONTRIBUTING.md)
 
+The [homepage repository](https://github.com/yiwocode/yiwocode-pages) will host the source for the project website and release announcements published through Cloudflare Pages.
+
 YiwoCode is a local-first, self-hosted workspace for managing coding agents. Run agents on your development machine, inspect their work from a browser, and continue the same conversation in a terminal.
 
 **Design stage.** The companion documentation repository contains specifications and review examples. There is no executable, published installer or running service yet. Commands in the design documents illustrate the intended interface.

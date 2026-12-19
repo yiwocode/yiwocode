@@ -1,6 +1,6 @@
 # YiwoCode contributor instructions
 
-Use the independent documentation checkout under `docs/` when available. See [Contributing](CONTRIBUTING.md) for setup.
+Manage three independent Git repositories. The root holds the product, `docs/` holds the design and task ledger, and `pages/` holds the public project homepage and release announcements. Check status and remotes separately. Never stage a nested checkout in the parent. See [Contributing](CONTRIBUTING.md) for setup.
 
 Read [the decision index](https://github.com/yiwocode/yiwocode-docs/blob/main/README.md), the relevant ADRs and [the task list](https://github.com/yiwocode/yiwocode-docs/blob/main/development/tasks.md) before editing. Follow [the workflow](https://github.com/yiwocode/yiwocode-docs/blob/main/development/workflow.md). Keep the change small, preserve unrelated work and report any unverified behavior.
 
@@ -18,6 +18,7 @@ Read [the decision index](https://github.com/yiwocode/yiwocode-docs/blob/main/RE
 
 ## Engineering
 
+- Update `yiwocode-pages` for every release. Follow the [release checklist](https://github.com/yiwocode/yiwocode-docs/blob/main/development/release.md) for announcements, public downloads, Cloudflare Pages verification and rollback. Keep the homepage separate from the embedded Web client.
 - Use a cross-platform builder for local development and CI. Keep all generated output, caches and provisioned tools under the source checkout's Git-ignored `build/` directory. Create it on demand. Keep the builder source, manifests, version pins and lockfiles tracked outside it.
 - Reuse compatible installed tools read-only. Provision missing or new build dependencies only under `build/`. Never install or upgrade tools globally at system or user level, or modify persistent PATH or shell settings. Scope environment changes to the build process and its children. Report tools that cannot be provisioned locally.
 - Use the latest stable Rust toolchain, edition and stable component releases. Pin the tested resolution for repeatable builds. Use the file layout in [coding standards](https://github.com/yiwocode/yiwocode-docs/blob/main/development/coding-standards.md). Never add a project-owned `mod.rs`.

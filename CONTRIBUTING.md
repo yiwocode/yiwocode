@@ -1,12 +1,19 @@
 # Contributing to YiwoCode
 
-The project and its documentation have separate Git histories. From a fresh checkout of the project, clone the documentation into the ignored `docs/` directory.
+The product, documentation and project homepage have independent Git histories. From a fresh product checkout, clone the other repositories into the ignored directories below.
 
 ```sh
 git clone https://github.com/yiwocode/yiwocode-docs.git docs
+git clone https://github.com/yiwocode/yiwocode-pages.git pages
 ```
 
-Use `git status` for the project and `git -C docs status` for the documentation. Commit and push changes in each repository separately.
+| Checkout | Scope | Status |
+| --- | --- | --- |
+| `.` | Server, embedded Web client and Rust CLI | `git status` |
+| `docs/` | Product decisions, specifications and delivery plan | `git -C docs status` |
+| `pages/` | Project homepage, installation guidance and release announcements | `git -C pages status` |
+
+Review, commit and push each repository separately. For every product release, update the homepage repository and verify the public announcement and downloads through Cloudflare Pages. Follow the [release checklist](https://github.com/yiwocode/yiwocode-docs/blob/main/development/release.md).
 
 Start with the [decision index](https://github.com/yiwocode/yiwocode-docs/blob/main/README.md) and [task list](https://github.com/yiwocode/yiwocode-docs/blob/main/development/tasks.md). Choose a small, verifiable change. Record the acceptance criteria, test it, and update the affected documentation with the implementation.
 
