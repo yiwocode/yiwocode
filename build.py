@@ -162,6 +162,7 @@ def main():
         execute(env, sys.executable, "-B", "tools/test_subscriptions.py", server)
         execute(env, sys.executable, "-B", "tools/test_mock.py", server)
         execute(env, sys.executable, "-B", "tools/test_admin.py", server.with_name("yiwo" + bootstrap.EXE))
+        execute(env, sys.executable, "-B", "tools/test_connections.py", server.with_name("yiwo" + bootstrap.EXE))
         record("test")
         cargo("tree", "--locked", "-d")
         cargo("tree", "--locked", "-e", "features")
