@@ -30,7 +30,13 @@ python3 -B build.py package
 python3 -B build.py ci --provision
 ```
 
-The last command runs all steps and a no-change rebuild using project-local tools. Omit `--provision` to allow read-only reuse of matching tools. The first run needs HTTPS access to Rust and GitHub. Checks refresh RustSec advisories and the crates.io index. See [tool pins](tools/versions.json) and [setup](https://github.com/yiwocode/yiwocode-docs/blob/main/development/setup.md). Inspect `build/reports/disk.jsonl` for costs. The archive in `build/dist/` tests packaging of the library and license only. No product executable is available yet.
+The last command runs all steps and a no-change rebuild using project-local tools. Omit `--provision` to allow read-only reuse of matching tools. The first run needs HTTPS access to Rust and GitHub. Checks refresh RustSec advisories and the crates.io index. See [tool pins](tools/versions.json) and [setup](https://github.com/yiwocode/yiwocode-docs/blob/main/development/setup.md). Inspect `build/reports/disk.jsonl` for costs. The archive in `build/dist/` tests packaging of the library and license only. The local service executable is under `build/target/<host>/debug/` after `build` and `build/target/<host>/release/` after `package` or `ci`.
+
+To run the local service in an isolated test directory on Linux x86_64, use the following command after building. The ready event reports the loopback port assigned by the OS. Query `GET /api/v1/health` on that address, then press Ctrl+C to release the directory lock. Only use a private directory on a trusted local filesystem.
+
+```sh
+build/target/x86_64-unknown-linux-gnu/debug/yiwocoded --listen 127.0.0.1:0 --data-dir build/tmp/demo
+```
 
 Use short-lived branches off `main`. Follow Conventional Commits, for example `fix(session): preserve pending messages on reconnect`. Use English for all code comments and all project-authored GitHub records, including titles, descriptions, reviews and release notes. Documentation may be written in Chinese.
 
