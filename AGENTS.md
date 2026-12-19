@@ -24,6 +24,8 @@ Read [the decision index](https://github.com/yiwocode/yiwocode-docs/blob/main/RE
 
 ## Engineering
 
+- Verify locally by default. Do not run hosted CI for every task, push, PR, review round or merge. Batch native checks when a milestone, release, explicit request or material platform risk requires evidence unavailable locally. Reuse applicable results, select only missing targets and record what remains unverified. Keep GitHub Actions manual and reserve long performance runs for baseline or regression work. See the [CI policy](https://github.com/yiwocode/yiwocode-docs/blob/main/development/workflow.md).
+
 - Update `yiwocode-pages` for every release. Follow the [release checklist](https://github.com/yiwocode/yiwocode-docs/blob/main/development/release.md) for announcements, public downloads, Cloudflare Pages verification and rollback. Keep the homepage separate from the embedded Web client.
 - Use a cross-platform builder for local development and CI. Keep all generated output, caches and provisioned tools under the source checkout's Git-ignored `build/` directory. Create it on demand. Keep the builder source, manifests, version pins and lockfiles tracked outside it.
 - Reuse compatible installed tools read-only. Provision missing or new build dependencies only under `build/`. Never install or upgrade tools globally at system or user level, or modify persistent PATH or shell settings. Scope environment changes to the build process and its children. Report tools that cannot be provisioned locally.
