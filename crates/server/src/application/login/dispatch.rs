@@ -22,6 +22,7 @@ pub struct MockClaim {
 #[derive(Default)]
 pub struct MockReceiver {
     calls: u64,
+    pub(crate) pending: bool,
 }
 
 impl MockReceiver {
@@ -50,8 +51,12 @@ impl<S: DispatchStore> LoginFlow<S> {
         claim: &MockClaim,
         receiver: &mut MockReceiver,
     ) -> ProjectResult<()> {
+        if receiver.pending {
+            return Err(super::projects::Error::Conflict);
+        }
         self.store.attempt(claim, &*self.clock).await?;
         receiver.calls = receiver.calls.saturating_add(1);
+        receiver.pending = true;
         Ok(())
     }
 }

@@ -1,6 +1,7 @@
 //! Identity use cases. Keep prompts and hashing outside SQL transactions.
 pub(crate) mod login;
 pub(crate) mod recovery;
+pub(crate) mod stream;
 
 use crate::domain::{IdentityError, Password};
 use zeroize::Zeroizing;

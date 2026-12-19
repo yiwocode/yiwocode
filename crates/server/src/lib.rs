@@ -19,9 +19,11 @@ pub use application::login::revocation::{
 pub use application::login::step_up::RecentAuth;
 pub use application::login::writers::{WriterError, WriterLease};
 pub use application::login::{LoginError, PasswordSession};
+pub use application::stream::StreamEvent;
 pub use bootstrap::login::PasswordService;
 pub use domain::authorization::Role;
 pub use domain::login::{Action, Binding, Client, Exposure, Next, Purpose};
+pub use infrastructure::mock::MockTurn;
 
 /// Run the loopback service until shutdown. Report only sanitized startup failures.
 pub fn serve() -> ExitCode {
