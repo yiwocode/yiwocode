@@ -24,6 +24,7 @@ pub use bootstrap::login::PasswordService;
 pub use domain::authorization::Role;
 pub use domain::login::{Action, Binding, Client, Exposure, Next, Purpose};
 pub use infrastructure::mock::MockTurn;
+pub use infrastructure::rpi::{Rpi, RpiError};
 
 /// Run the loopback service until shutdown. Report only sanitized startup failures.
 pub fn serve() -> ExitCode {
