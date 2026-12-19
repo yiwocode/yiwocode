@@ -1,0 +1,260 @@
+{
+  "base": "/api/v1",
+  "samples": [
+    {
+      "path": "/health",
+      "response": {"ready": true}
+    },
+    {
+      "path": "/auth/csrf",
+      "response": {"csrfToken": "sample-csrf"}
+    },
+    {
+      "path": "/auth/login",
+      "request": {"username": "example", "password": "sample-input", "clientKind": "web", "deviceName": "web test"},
+      "response": {"state": "challenge", "challengeId": "challenge_1", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/login",
+      "request": {"username": "example", "password": "sample-input", "clientKind": "web"},
+      "response": {"state": "authenticated", "clientKind": "web", "deviceId": "dev_1", "accessExpiresAt": "2026-12-18T09:05:00Z", "refreshExpiresAt": "2027-01-01T00:00:00Z"}
+    },
+    {
+      "path": "/auth/login",
+      "request": {"username": "example", "password": "sample-input", "clientKind": "cli"},
+      "response": {"state": "authenticated", "clientKind": "cli", "deviceId": "dev_1", "accessExpiresAt": "2026-12-18T09:05:00Z", "refreshExpiresAt": "2027-01-01T00:00:00Z", "accessToken": "sample-access", "refreshToken": "sample-refresh"}
+    },
+    {
+      "path": "/auth/login",
+      "request": {"username": "example", "password": "sample-input", "clientKind": "cli"},
+      "response": {"state": "restricted", "clientKind": "cli", "next": "password", "expiresAt": "2026-12-18T09:05:00Z", "setupToken": "sample-setup"}
+    },
+    {
+      "path": "/auth/login",
+      "request": {"username": "example", "password": "sample-input", "clientKind": "web"},
+      "response": {"state": "restricted", "clientKind": "web", "next": "mfaEnroll", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/mfa",
+      "request": {"challengeId": "challenge_1", "code": "012345"},
+      "response": {"state": "restricted", "clientKind": "web", "next": "mfaEnroll", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/mfa",
+      "request": {"challengeId": "challenge_2", "recoveryCode": "sample-recovery"},
+      "response": {"state": "authenticated", "clientKind": "cli", "deviceId": "dev_1", "accessExpiresAt": "2026-12-18T09:05:00Z", "refreshExpiresAt": "2027-01-01T00:00:00Z", "accessToken": "sample-access", "refreshToken": "sample-refresh"}
+    },
+    {
+      "path": "/auth/reauth",
+      "request": {"action": "password", "password": "sample-input"},
+      "response": {"recentAuth": "sample-proof", "action": "password", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/reauth",
+      "request": {"action": "mfaEnroll", "password": "sample-input", "code": "123456"},
+      "response": {"recentAuth": "sample-proof", "action": "mfaEnroll", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/reauth",
+      "request": {"action": "settings", "password": "sample-input", "recoveryCode": "sample-recovery"},
+      "response": {"recentAuth": "sample-proof", "action": "settings", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/password",
+      "request": {"recentAuth": "sample-proof", "newPassword": "sample-new-password"},
+      "response": {"state": "loginRequired"}
+    },
+    {
+      "path": "/auth/mfa/enroll",
+      "request": {"recentAuth": "sample-proof"},
+      "response": {"challengeId": "enroll_1", "provisioningUri": "otpauth://totp/sample", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/mfa/verify",
+      "request": {"challengeId": "enroll_1", "code": "123456"},
+      "response": {"state": "loginRequired", "recoveryCodes": ["sample-one", "sample-two"]}
+    },
+    {
+      "path": "/auth/refresh",
+      "request": {"clientKind": "web"},
+      "response": {"state": "authenticated", "clientKind": "web", "deviceId": "dev_1", "accessExpiresAt": "2026-12-18T09:05:00Z", "refreshExpiresAt": "2027-01-01T00:00:00Z"}
+    },
+    {
+      "path": "/auth/refresh",
+      "request": {"clientKind": "cli"},
+      "response": {"state": "authenticated", "clientKind": "cli", "deviceId": "dev_1", "accessExpiresAt": "2026-12-18T09:05:00Z", "refreshExpiresAt": "2027-01-01T00:00:00Z", "accessToken": "sample-access", "refreshToken": "sample-refresh"}
+    },
+    {
+      "path": "/auth/ws-ticket",
+      "response": {"ticket": "sample-ticket", "expiresAt": "2026-12-18T09:05:00Z"}
+    }
+  ],
+  "invalid": [
+    {
+      "path": "/auth/login",
+      "request": {"username": "example", "password": "sample-input", "clientKind": "web", "extra": true}
+    },
+    {
+      "path": "/auth/login",
+      "request": {"username": "example", "password": "sample-input", "clientKind": "web", "deviceName": null}
+    },
+    {
+      "path": "/auth/login",
+      "response": {"state": "authenticated", "clientKind": "web", "deviceId": "dev_1", "accessExpiresAt": "2026-12-18T09:05:00Z", "refreshExpiresAt": "2027-01-01T00:00:00Z", "accessToken": "sample-access"}
+    },
+    {
+      "path": "/auth/login",
+      "response": {"weblogin": {"state": "authenticated", "clientKind": "web", "deviceId": "dev_1", "accessExpiresAt": "2026-12-18T09:05:00Z", "refreshExpiresAt": "2027-01-01T00:00:00Z"}}
+    },
+    {
+      "path": "/auth/login",
+      "response": {"state": "restricted", "clientKind": "cli", "next": "password", "expiresAt": "2026-12-18T09:05:00Z", "setupToken": "sample-setup", "accessToken": "sample-access"}
+    },
+    {
+      "path": "/auth/login",
+      "response": {"state": "restricted", "clientKind": "web", "next": "settings", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/login",
+      "response": {"state": "challenge", "challengeId": "challenge_1", "expiresAt": "2026-02-31T09:05:00Z"}
+    },
+    {
+      "path": "/auth/login",
+      "response": {"state": "challenge", "challengeId": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/mfa",
+      "response": {"state": "challenge", "challengeId": "challenge_1", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/mfa",
+      "request": {"challengeId": "c", "code": "1", "recoveryCode": "2"}
+    },
+    {
+      "path": "/auth/refresh",
+      "response": {"state": "restricted", "clientKind": "cli", "next": "password", "expiresAt": "2026-12-18T09:05:00Z", "setupToken": "sample-setup"}
+    },
+    {
+      "path": "/auth/refresh",
+      "request": {"clientKind": "web", "refreshToken": "sample-refresh"}
+    },
+    {
+      "path": "/auth/reauth",
+      "request": {"action": "password", "password": "sample-input", "code": "1", "recoveryCode": "2"}
+    },
+    {
+      "path": "/auth/mfa/verify",
+      "response": {"state": "loginRequired", "recoveryCodes": ["same", "same"]}
+    },
+    {
+      "path": "/auth/password",
+      "response": {"state": "loginRequired", "accessToken": "sample-access"}
+    },
+    {
+      "path": "/auth/login",
+      "response": {"state": 0, "challengeId": "challenge_1", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/login",
+      "response": {"state": "restricted", "clientKind": 0, "next": "mfaEnroll", "expiresAt": "2026-12-18T09:05:00Z"}
+    },
+    {
+      "path": "/auth/login",
+      "response": {"state": "challenge", "challengeId": "challenge_1", "expiresAt": "2026-12-18T09:05:00Z", "version": 2}
+    },
+    {
+      "path": "/auth/login",
+      "response": {"state": "challenge", "challengeId": "challenge_1", "expiresAt": "2026-01-01X09:05:00Z"}
+    },
+    {
+      "path": "/health",
+      "response": {"ready": true, "version": 1}
+    }
+  ],
+  "errors": [
+    {
+      "status": 400,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "INVALID_ARGUMENT", "message": "Invalid request.", "retryable": false}
+    },
+    {
+      "status": 422,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "UNSUPPORTED_CAPABILITY", "message": "Unsupported capability.", "retryable": false}
+    },
+    {
+      "status": 401,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "AUTH_REQUIRED", "message": "Authentication required.", "retryable": false}
+    },
+    {
+      "status": 401,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "DEVICE_REVOKED", "message": "Device access revoked.", "retryable": false}
+    },
+    {
+      "status": 403,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "FORBIDDEN", "message": "Access denied.", "retryable": false}
+    },
+    {
+      "status": 404,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "NOT_FOUND", "message": "Resource not found.", "retryable": false}
+    },
+    {
+      "status": 409,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "CONFLICT", "message": "Resource changed.", "retryable": false}
+    },
+    {
+      "status": 409,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "SESSION_BUSY", "message": "Session busy.", "retryable": false}
+    },
+    {
+      "status": 409,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "BINDING_CHANGED", "message": "Session binding changed.", "retryable": false}
+    },
+    {
+      "status": 409,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "IDEMPOTENCY_CONFLICT", "message": "Request ID already used.", "retryable": false}
+    },
+    {
+      "status": 410,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "CURSOR_EXPIRED", "message": "Request a new snapshot.", "retryable": false}
+    },
+    {
+      "status": 410,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "PREVIEW_EXPIRED", "message": "Request a new preview.", "retryable": false}
+    },
+    {
+      "status": 410,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "RECEIPT_EXPIRED", "message": "Receipt expired. Check the operation result.", "retryable": false}
+    },
+    {
+      "status": 413,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "PAYLOAD_TOO_LARGE", "message": "Request too large.", "retryable": false}
+    },
+    {
+      "status": 426,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "VERSION_UNSUPPORTED", "message": "Unsupported protocol version.", "retryable": false}
+    },
+    {
+      "status": 429,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "RATE_LIMITED", "message": "Rate limit reached.", "retryable": true, "retryAfterMs": 250}
+    },
+    {
+      "status": 429,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "CAPACITY_EXCEEDED", "message": "Service capacity reached.", "retryable": true, "retryAfterMs": 250}
+    },
+    {
+      "status": 502,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "PROVIDER_FAILURE", "message": "Provider request failed.", "retryable": false}
+    },
+    {
+      "status": 502,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "PROVIDER_AUTH_REQUIRED", "message": "Provider authentication required.", "retryable": false}
+    },
+    {
+      "status": 503,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "STORAGE_UNAVAILABLE", "message": "Storage unavailable.", "retryable": false}
+    },
+    {
+      "status": 504,
+      "body": {"version": 1, "kind": "error", "requestId": "req_2", "code": "OUTCOME_UNKNOWN", "message": "Operation outcome unknown. Verify before retrying.", "retryable": false}
+    }
+  ]
+}
