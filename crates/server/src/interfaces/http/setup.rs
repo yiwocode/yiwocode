@@ -1,0 +1,168 @@
+//! Restricted CLI operations. The original login and device stay server-side.
+//! Submitted handles are untrusted. The store checks their digest or ID,
+//! purpose, version, owner, login and expiry atomically before any effect.
+
+use super::{
+    AuthResult, CommandStore, DeviceStore, ManagementStore, Reply, Result, SetupStore, State,
+    Transport,
+    context::{bytes, hex},
+    public,
+    response::timestamp,
+};
+use crate::application::login::{
+    mfa::{Enrollment, FactorCode},
+    step_up::RecentAuth,
+};
+use crate::{Client, Next, PasswordSession, Purpose};
+use hyper::Response;
+use serde_json::json;
+use std::net::IpAddr;
+use yiwocode_protocol::{
+    error::ErrorCode::*,
+    http::{self, ChallengeAnswer, ReauthAction, ReauthRequest},
+};
+use zeroize::Zeroizing;
+
+fn proof(session: &PasswordSession, raw: &str) -> Result<RecentAuth> {
+    let (until, secret) = raw.split_once('.').ok_or(AuthRequired)?;
+    Ok(RecentAuth {
+        scope: session.scope(),
+        expires: until.parse().map_err(|_| AuthRequired)?,
+        secret: Zeroizing::new(bytes(secret)?),
+    })
+}
+
+fn decode<T: serde::de::DeserializeOwned>(data: &[u8]) -> Result<T> {
+    http::decode(http::VERSION, data).map_err(|_| InvalidArgument)
+}
+
+impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> {
+    pub(super) async fn setup(
+        &mut self,
+        transport: Transport<'_>,
+        path: &str,
+        data: &[u8],
+        peer: IpAddr,
+        verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
+    ) -> Result<Reply> {
+        let Transport::Cli(token) = transport else {
+            return Err(Forbidden);
+        };
+        let now = (self.flow.clock)().map_err(public)?;
+        if path == "auth/mfa" {
+            if token.is_some() {
+                return Err(Forbidden);
+            }
+            let (id, factor) = match decode(data)? {
+                ChallengeAnswer::Totp { challenge_id, code } => {
+                    (challenge_id, FactorCode::Totp(code.into_inner()))
+                }
+                ChallengeAnswer::Recovery {
+                    challenge_id,
+                    recovery_code,
+                } => (
+                    challenge_id,
+                    FactorCode::Recovery(recovery_code.into_inner()),
+                ),
+            };
+            let login = self.contexts.setup(id.as_str(), Client::Cli, now)?;
+            let session = self
+                .flow
+                .verify_login(login, login.binding, peer, factor)
+                .await
+                .map_err(public)?;
+            self.contexts.end_setup(id.as_str(), Client::Cli, now)?;
+            return self.finish_login(session).await;
+        }
+        let token = token.ok_or(AuthRequired)?;
+        let session = self.contexts.setup(token, Client::Cli, now)?;
+        let binding = session.binding;
+        let payload = match path {
+            "auth/reauth" => {
+                let (action, password, factor) = match decode(data)? {
+                    ReauthRequest::Password { action, password } => (action, password, None),
+                    ReauthRequest::Totp {
+                        action,
+                        password,
+                        code,
+                    } => (action, password, Some(FactorCode::Totp(code.into_inner()))),
+                    ReauthRequest::Recovery {
+                        action,
+                        password,
+                        recovery_code,
+                    } => (
+                        action,
+                        password,
+                        Some(FactorCode::Recovery(recovery_code.into_inner())),
+                    ),
+                };
+                if password.as_str().len() > 512 {
+                    return Err(AuthRequired);
+                }
+                let purpose = match action {
+                    ReauthAction::Password => Purpose::Password,
+                    ReauthAction::MfaEnroll => Purpose::MfaEnroll,
+                    ReauthAction::Settings => return Err(Forbidden),
+                };
+                let fresh = self
+                    .flow
+                    .reauthenticate(session, binding, peer, purpose, factor, |encoded| {
+                        verify(encoded, password.into_inner())
+                    })
+                    .await
+                    .map_err(public)?;
+                json!({"action":action, "recentAuth":format!("{}.{}",fresh.expires,hex(fresh.secret.as_slice())),
+                       "expiresAt":timestamp(fresh.expires_at())?})
+            }
+            "auth/password" => {
+                let input: http::PasswordRequest = decode(data)?;
+                let fresh = proof(session, input.recent_auth.as_str())?;
+                self.flow
+                    .change_password(
+                        session,
+                        binding,
+                        &fresh,
+                        input.new_password.into_inner(),
+                        S::replacement,
+                    )
+                    .await
+                    .map_err(public)?;
+                self.contexts.end_setup(token, Client::Cli, now)?;
+                json!({"state":"loginRequired"})
+            }
+            "auth/mfa/enroll" => {
+                let input: http::EnrollRequest = decode(data)?;
+                let fresh = proof(session, input.recent_auth.as_str())?;
+                let mut challenge = self
+                    .flow
+                    .enroll(session, binding, &fresh)
+                    .await
+                    .map_err(public)?;
+                json!({"challengeId":hex(&challenge.id),"expiresAt":timestamp(challenge.expires_at())?,
+                    "provisioningUri":challenge.take_uri().ok_or(StorageUnavailable)?.as_str()})
+            }
+            "auth/mfa/verify" => {
+                let input: http::VerifyRequest = decode(data)?;
+                if session.next() != Next::EnrollMfa {
+                    return Err(AuthRequired);
+                }
+                let challenge = Enrollment {
+                    scope: session.scope(),
+                    id: bytes::<16>(input.challenge_id.as_str())?.to_vec(),
+                    uri: Zeroizing::default(),
+                    expires: session.expires_at(),
+                };
+                let codes = self
+                    .flow
+                    .confirm(session, binding, peer, &challenge, input.code.as_str())
+                    .await
+                    .map_err(public)?
+                    .into_codes();
+                self.contexts.end_setup(token, Client::Cli, now)?;
+                json!({"state":"loginRequired","recoveryCodes":codes.iter().map(|s|s.as_str()).collect::<Vec<_>>()})
+            }
+            _ => return Err(NotFound),
+        };
+        Ok(Response::new(payload.to_string()))
+    }
+}

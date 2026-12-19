@@ -2,9 +2,9 @@
 
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("connection")) {
-        yiwocode_client::connection(args)
-    } else {
-        yiwocode_server::maintain()
+    match args.next().and_then(|s| s.into_string().ok()).as_deref() {
+        Some("connection") => yiwocode_client::connection(args),
+        Some("login") => yiwocode_client::login(args),
+        _ => yiwocode_server::maintain(),
     }
 }

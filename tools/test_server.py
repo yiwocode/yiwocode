@@ -66,6 +66,29 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, errors)
         self.assertEqual(json.loads(output), {"event": "stopped"})
 
+    def test_factor_key_storage_boundaries(self):
+        key = self.root / "outside"
+        key.write_bytes(os.urandom(31))
+        key.chmod(0o600)
+        self.reject("--mfa-key-file", key, reason="mfa")
+        key.write_bytes(os.urandom(32))
+        projects = self.root / "projects"
+        projects.mkdir(mode=0o700)
+        candidate = projects / "private"
+        candidate.write_bytes(os.urandom(32))
+        candidate.chmod(0o600)
+        self.reject("--mfa-key-file", candidate, "--project-root", projects, reason="mfa")
+        inside = self.data / "key"
+        inside.write_bytes(os.urandom(32))
+        inside.chmod(0o600)
+        self.reject("--mfa-key-file", inside, reason="mfa")
+        if os.name == "posix":
+            alias = self.root / "alias"
+            alias.symlink_to(key)
+            self.reject("--mfa-key-file", alias, reason="mfa")
+            key.chmod(0o644)
+            self.reject("--mfa-key-file", key, reason="mfa")
+
     def test_invalid_config_has_no_side_effects(self):
         for address in ("0.0.0.0:8080", "[::]:8080", "192.0.2.1:1234", "secret:8888"):
             self.reject("--listen", address, reason="listen")

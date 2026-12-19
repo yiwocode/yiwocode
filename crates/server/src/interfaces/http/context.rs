@@ -27,7 +27,7 @@ pub(super) fn hex(value: &[u8]) -> String {
     result
 }
 
-fn bytes<const N: usize>(value: &str) -> Result<[u8; N]> {
+pub(super) fn bytes<const N: usize>(value: &str) -> Result<[u8; N]> {
     if value.len() != N * 2
         || !value
             .bytes()
@@ -102,24 +102,29 @@ impl Contexts {
         self.csrf.remove(&scope(host, cookie));
     }
 
-    pub fn restrict(&mut self, session: PasswordSession, now: i64) -> Result<String> {
+    pub fn check_capacity(&mut self, now: i64) -> Result<()> {
         self.setup.retain(|_, item| item.expires_at() > now);
         if self.setup.len() >= MAX_CONTEXTS {
             return Err(CapacityExceeded);
         }
+        Ok(())
+    }
+
+    pub fn restrict(&mut self, session: PasswordSession, now: i64) -> Result<String> {
+        self.check_capacity(now)?;
         let token = hex(&random::<32>()?);
         self.setup
             .insert(Sha256::digest(token.as_bytes()).into(), session);
         Ok(token)
     }
 
-    pub fn setup(&self, token: &str, client: Client, now: i64) -> Result<()> {
+    pub fn setup(&self, token: &str, client: Client, now: i64) -> Result<&PasswordSession> {
         let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         let session = self.setup.get(&key).ok_or(AuthRequired)?;
         if session.binding.client != client || session.expires_at() <= now {
             return Err(AuthRequired);
         }
-        Ok(())
+        Ok(session)
     }
 
     pub fn end_setup(&mut self, token: &str, client: Client, now: i64) -> Result<()> {

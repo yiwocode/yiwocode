@@ -375,3 +375,20 @@ async fn current_account(
     }
     Ok(current)
 }
+
+impl crate::application::login::SetupStore for Store {
+    fn factor_support(&self) -> bool {
+        self.1.is_some()
+    }
+    async fn matches_server(&mut self, expected: &str) -> AuthResult<bool> {
+        Ok(
+            sqlx::query_scalar("SELECT server_id=? FROM server_meta WHERE singleton=1")
+                .bind(expected)
+                .fetch_one(&mut self.0)
+                .await?,
+        )
+    }
+    async fn replacement(encoded: Zeroizing<String>, password: Password) -> AuthResult<Verifier> {
+        replacement(encoded, password).await
+    }
+}

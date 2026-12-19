@@ -33,6 +33,8 @@ pub(crate) enum StartupError {
     Runtime(#[source] io::Error),
     #[error("project_root: cannot open a separate trusted directory")]
     ProjectRoot(#[source] io::Error),
+    #[error("mfa: private factor key unavailable")]
+    FactorKey(#[source] io::Error),
     #[error("dispatch: cannot reconcile persisted work")]
     Dispatch(#[source] crate::application::login::projects::Error),
     #[error("cannot report shutdown")]
@@ -122,7 +124,7 @@ pub(crate) fn run_server() -> StartupResult<()> {
     if args.len() == 1 {
         let message = match args.peek().and_then(|arg| arg.to_str()) {
             Some("--help") => Some(
-                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|paused]",
+                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|paused] [--mfa-key-file PATH]",
             ),
             Some("--version") => Some(crate::VERSION),
             _ => None,
@@ -149,6 +151,22 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
     } else {
         None
     };
+    let protection = if matches!(command, Command::Serve) {
+        config
+            .mfa_key_file
+            .as_deref()
+            .map(|path| {
+                data::factor_key(path, &config.data_dir, config.project_root.as_deref())
+                    .map(|key| crate::infrastructure::login::Protection {
+                        key,
+                        exposure: crate::Exposure::Local,
+                    })
+                    .map_err(StartupError::FactorKey)
+            })
+            .transpose()?
+    } else {
+        None
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -163,6 +181,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
             Command::Serve => match admin::initialized(&mut database).await {
                 Ok(initialized) => {
                     let mut flow = login::flow(database);
+                    flow.store.1 = protection;
                     flow.store.2 = roots;
                     flow.store.3 = config.fixture;
                     let result = match flow.recover_mock().await {

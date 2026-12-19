@@ -54,7 +54,12 @@ impl std::fmt::Debug for ListenerError {
 }
 
 pub(crate) async fn serve<
-    S: DeviceStore + AuthorizationStore + ManagementStore + CommandStore + PlaybackStore,
+    S: DeviceStore
+        + AuthorizationStore
+        + ManagementStore
+        + CommandStore
+        + PlaybackStore
+        + crate::application::login::SetupStore,
 >(
     listen: std::net::SocketAddr,
     auto_mock: bool,

@@ -115,6 +115,10 @@ impl Session<'_> {
             .or_default()
     }
 
+    pub(crate) fn keep_in_memory(&mut self, token: Zeroizing<String>) {
+        self.0.state.token = Some(token);
+    }
+
     /// Only offer the credential to a protected store under its scoped key.
     /// On failure retain it solely in this session and report the failure.
     pub fn remember<E>(
@@ -123,7 +127,7 @@ impl Session<'_> {
         save: impl FnOnce(&str, &str) -> Result<(), E>,
     ) -> Result<(), E> {
         let result = save(&self.0.identity(), &token);
-        self.0.state.token = Some(token);
+        self.keep_in_memory(token);
         result
     }
 

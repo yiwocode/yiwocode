@@ -8,6 +8,7 @@ mod replay;
 mod request;
 mod response;
 mod sessions;
+mod setup;
 mod socket;
 mod tickets;
 
@@ -15,7 +16,7 @@ use self::context::{Contexts, access, hex, random};
 use self::request::{Cookies, Source, Transport};
 use self::response::{Reply, cookie};
 use crate::application::login::{
-    AuthResult, Failure, LoginFlow, LoginSupport, authorization::AuthorizationStore,
+    AuthResult, Failure, LoginFlow, LoginSupport, SetupStore, authorization::AuthorizationStore,
     commands::CommandStore, device::DeviceStore, revocation::ManagementStore,
 };
 use crate::{Binding, Client, Next};
@@ -63,7 +64,7 @@ pub(super) struct Api<'a, S, V> {
 
 impl<'a, S, V> Api<'a, S, V>
 where
-    S: DeviceStore + AuthorizationStore + ManagementStore + CommandStore,
+    S: DeviceStore + AuthorizationStore + ManagementStore + CommandStore + SetupStore,
     V: AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
 {
     pub(super) fn new(flow: Option<&'a mut LoginFlow<S>>, verify: V) -> Self {
@@ -178,6 +179,12 @@ where
                             | "server"
                             | "auth/csrf"
                             | "auth/login"
+                            | "auth/target"
+                            | "auth/reauth"
+                            | "auth/password"
+                            | "auth/mfa/enroll"
+                            | "auth/mfa/verify"
+                            | "auth/mfa"
                             | "auth/logout"
                             | "auth/ws-ticket"
                             | "ws"
@@ -211,7 +218,11 @@ where
             return Ok(response);
         }
         let json = match (method, path) {
-            (&Method::POST, "auth/login" | "projects" | "sessions") => true,
+            (
+                &Method::POST,
+                "auth/login" | "auth/reauth" | "auth/password" | "auth/mfa/enroll"
+                | "auth/mfa/verify" | "auth/mfa" | "projects" | "sessions",
+            ) => true,
             (&Method::GET, "projects" | "sessions") => false,
             (&Method::POST, path)
                 if path.starts_with("sessions/") && path.ends_with("/commands") =>
@@ -221,7 +232,7 @@ where
             (&Method::GET, path) if path.starts_with("sessions/") => false,
             (&Method::PUT, path) if path.starts_with("projects/") => true,
             (&Method::GET | &Method::DELETE, path) if path.starts_with("projects/") => false,
-            (&Method::GET, "auth/csrf" | "server")
+            (&Method::GET, "auth/target" | "auth/csrf" | "server")
             | (&Method::POST, "auth/logout" | "auth/ws-ticket") => false,
             _ => return Err(NotFound),
         };
@@ -229,7 +240,31 @@ where
         // One SQLite connection. The outer deadline bounds waits and hashing,
         // and no service lock survives the return to Hyper for socket I/O.
         let mut state = service.lock().await;
+        let expected = request::single(request.headers(), "x-yiwo-server")?;
+        if let Some(id) = expected
+            && (!matches!(transport, Transport::Cli(_))
+                || !state.flow.store.matches_server(id).await.map_err(public)?)
+        {
+            return Err(Forbidden);
+        }
         match path {
+            "auth/target" => {
+                if expected.is_none() || !matches!(transport, Transport::Cli(None)) {
+                    return Err(Forbidden);
+                }
+                let mut reply = Reply::default();
+                *reply.status_mut() = StatusCode::NO_CONTENT;
+                Ok(reply)
+            }
+            "auth/mfa" | "auth/reauth" | "auth/password" | "auth/mfa/enroll"
+            | "auth/mfa/verify" => {
+                if expected.is_none() || !state.flow.store.factor_support() {
+                    return Err(Forbidden);
+                }
+                state
+                    .setup(transport, path, &data, peer, &self.verify)
+                    .await
+            }
             "auth/csrf" => {
                 let Transport::Web(jar) = transport else {
                     return Err(Forbidden);
@@ -239,7 +274,14 @@ where
             "auth/login" => {
                 let login: LoginRequest =
                     http::decode(http::VERSION, &data).map_err(|_| InvalidArgument)?;
-                state.login(transport, login, peer, &self.verify).await
+                let support = if expected.is_some() && state.flow.store.factor_support() {
+                    LoginSupport::Complete
+                } else {
+                    LoginSupport::PasswordOnly
+                };
+                state
+                    .login(transport, login, peer, support, &self.verify)
+                    .await
             }
             "auth/ws-ticket" => {
                 let origin = tickets::Source::new(source.host, peer, &transport)?;
@@ -281,7 +323,7 @@ where
     }
 }
 
-impl<S: DeviceStore + ManagementStore + CommandStore> State<'_, S> {
+impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> {
     async fn authenticate(
         &mut self,
         transport: Transport<'_>,
@@ -337,6 +379,7 @@ impl<S: DeviceStore + ManagementStore + CommandStore> State<'_, S> {
         transport: Transport<'_>,
         login: LoginRequest,
         peer: IpAddr,
+        support: LoginSupport,
         verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
     ) -> Result<Reply> {
         let client = match (&transport, login.client_kind) {
@@ -349,6 +392,12 @@ impl<S: DeviceStore + ManagementStore + CommandStore> State<'_, S> {
             }
             _ => return Err(Forbidden),
         };
+        // The same listener lock covers the check and insertion. Avoid
+        // consuming a temporary password when no restricted slot is available.
+        if matches!(support, LoginSupport::Complete) {
+            self.contexts
+                .check_capacity((self.flow.clock)().map_err(public)?)?;
+        }
         let binding = Binding {
             client,
             device: random()?,
@@ -360,11 +409,17 @@ impl<S: DeviceStore + ManagementStore + CommandStore> State<'_, S> {
                 login.password.into_inner(),
                 peer,
                 binding,
-                LoginSupport::PasswordOnly,
+                support,
                 verify,
             )
             .await
             .map_err(public)?;
+        self.finish_login(session).await
+    }
+
+    async fn finish_login(&mut self, session: crate::PasswordSession) -> Result<Reply> {
+        let binding = session.binding;
+        let client = binding.client;
         let mut reply = match session.next() {
             Next::Authenticated => {
                 let pair = self
@@ -381,7 +436,13 @@ impl<S: DeviceStore + ManagementStore + CommandStore> State<'_, S> {
                     .restrict(session, (self.flow.clock)().map_err(public)?)?;
                 response::restricted(client, step, expires, token)?
             }
-            Next::VerifyMfa => return Err(AuthRequired),
+            Next::VerifyMfa => {
+                let expires = response::timestamp(session.expires_at())?;
+                let token = self
+                    .contexts
+                    .restrict(session, (self.flow.clock)().map_err(public)?)?;
+                Response::new(serde_json::json!({"state":"challenge","challengeId":token,"expiresAt":expires}).to_string())
+            }
         };
         if client == Client::Web {
             cookie(&mut reply, "yiwo_pre", "")?;
