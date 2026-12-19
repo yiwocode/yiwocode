@@ -18,6 +18,9 @@ use std::{ffi::OsString, io::Write, process::ExitCode};
 /// Redacted CLI diagnostics. Do not print underlying data-dependent causes.
 #[derive(thiserror::Error)]
 pub enum Error {
+    /// Failed to allocate a command identity before dispatch.
+    #[error("command ID unavailable")]
+    Random(#[from] getrandom::Error),
     /// A failed operation followed by a failed terminal restoration.
     #[error("{0}. terminal restore failed")]
     TerminalCleanup(#[source] Box<Error>, Box<Error>),

@@ -1,4 +1,5 @@
 //! Keyboard-only workbench. The active view exists only after verification.
+mod navigation;
 mod screen;
 
 use crate::{Connections, Error, Target, directory::Directory, prompt::Prompts, wire::Wire};
@@ -13,6 +14,9 @@ enum Panel {
     Services,
     Confirm,
     Home,
+    Menu(navigation::Menu),
+    Create(navigation::Choice),
+    Room(navigation::Room),
     Draft(String),
     Attachment(String),
 }
@@ -117,6 +121,9 @@ impl Desk {
                 }
                 .into();
             }
+            Panel::Menu(_) | Panel::Create(_) | Panel::Room(_) => {
+                confirm = self.navigation(&mut frame)
+            }
             Panel::Home => {
                 let target = self.target()?;
                 frame.title = format!("{}   /   Online", target.name());
@@ -126,7 +133,9 @@ impl Desk {
                 frame
                     .rows
                     .push(format!("Selected  {}", view.attachments.join(", ")));
-                frame.keys = " d draft   a attachment   s switch   q disconnect ".into();
+                frame.keys =
+                    " p projects   l sessions   d draft   a attachment   s switch   q disconnect "
+                        .into();
             }
             Panel::Draft(text) | Panel::Attachment(text) => {
                 frame.title = if matches!(self.panel, Panel::Draft(_)) {
@@ -217,6 +226,16 @@ impl Desk {
                 (Panel::Confirm, Key::Esc) | (Panel::Home, Key::Char('s')) => {
                     self.panel = Panel::Services;
                     self.notice.clear();
+                }
+                (Panel::Menu(_) | Panel::Create(_) | Panel::Room(_), _)
+                | (Panel::Home, Key::Char('p' | 'l')) => {
+                    if let Err(error) = self.navigate(key, confirm, prompts).await {
+                        if matches!(&error,Error::Io(e) if e.kind()==io::ErrorKind::Interrupted) {
+                            return Err(error);
+                        }
+                        self.panel = Panel::Services;
+                        self.notice = format!("Check sessions before retrying. {error}");
+                    }
                 }
                 (Panel::Home, Key::Char('d')) => {
                     self.panel = Panel::Draft(self.view()?.draft.clone())

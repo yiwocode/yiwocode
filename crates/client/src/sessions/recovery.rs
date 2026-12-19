@@ -83,7 +83,7 @@ impl Wire {
         self.request(&path, None, Some(token), 200).await
     }
 
-    pub(super) async fn attach(
+    pub(crate) async fn attach(
         &self,
         token: &str,
         session: &str,

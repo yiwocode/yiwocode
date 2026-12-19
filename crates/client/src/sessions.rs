@@ -68,7 +68,7 @@ struct Page {
 }
 
 impl Wire {
-    async fn sessions(
+    pub(crate) async fn sessions(
         &self,
         token: &str,
         prompts: &mut crate::prompt::Prompts,

@@ -92,6 +92,83 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(self.client.wait(timeout=6), 0)
         self.assertEqual(self.original, termios.tcgetattr(self.slave))
 
+    def project(self, *options):
+        import socket
+        import test_projects
+
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        parent = self.root / "projects"
+        (parent / "demo").mkdir(parents=True)
+        self.address, self.db = self.instance("--project-root", parent, "--listen",
+                                              f"127.0.0.1:{port}", *options)
+        self.register("dev", self.address, self.db)
+        self.admin = test_projects.ProjectTests.login(self, self.address, "admin")
+        return test_projects.ProjectTests.register(self, "demo", "demo", name="Example")
+
+    def sessions(self):
+        return self.request(self.address, "sessions", 200, self.admin)[0]["items"]
+
+    def profiles(self):
+        self.assertIn(b"Example", self.expect("Enter project", b"p"))
+        self.expect("Enter workspace", b"\r")
+        self.assertIn(b"deterministic", self.expect("Enter profile", b"\r"))
+
+    def create(self):
+        self.expect("y create private", b"\r")
+        screen = self.expect("Esc home   q disconnect", b"y")
+        session, = self.sessions()
+        self.assertIn(session["id"].encode(), screen)
+        self.assertIn(b"mock", screen)
+        return session["id"]
+
+    def test_navigate_and_reopen(self):
+        self.project("--rpi-fixture", "missing-model")
+        self.start()
+        self.choose()
+        self.profiles()
+        self.expect("Enter profile", b"j")
+        self.assertIn(b"configureModelOnHost", self.expect("Enter profile", b"\r"))
+        self.assertEqual(self.sessions(), [])
+        self.expect("Enter profile", b"k")
+        session = self.create()
+        self.stop()
+        self.assertEqual(self.address, self.restart())
+        self.start()
+        self.choose()
+        self.assertIn(session.encode(), self.expect("Enter reopen", b"l"))
+        self.assertIn(session.encode(), self.expect("Esc home   q disconnect", b"\r"))
+        self.assertEqual([s["id"] for s in self.sessions()], [session])
+        self.stop()
+
+    def test_revoke_before_confirmation(self):
+        import test_projects
+
+        project = self.project()
+        self.register("member", self.address, self.db, "member")
+        test_projects.ProjectTests.membership(self, project, "member", "execute", 1, "grant")
+        self.start()
+        self.choose(b"j")
+        self.profiles()
+        self.expect("y create private", b"\r")
+        test_projects.ProjectTests.membership(self, project, "member", None, 2, "revoke")
+        self.assertIn(b"Check sessions", self.expect("Enter choose", b"y"))
+        test_projects.ProjectTests.membership(self, project, "member", "execute", 3, "restore")
+        self.choose(cached=True)
+        self.assertIn(b"No sessions", self.expect("Enter reopen", b"l"))
+        self.stop()
+
+    def test_empty_service(self):
+        self.register("empty", *self.instance())
+        self.start()
+        self.choose()
+        self.assertIn(b"Ask an administrator", self.expect("Enter project", b"p"))
+        self.expect("Enter project", b"\r")
+        self.expect("s switch", b"\x1b")
+        self.assertIn(b"No sessions", self.expect("Enter reopen", b"l"))
+        self.stop()
+
     def test_switch_and_replace(self):
         address, db = self.instance()
         first = self.server_process
