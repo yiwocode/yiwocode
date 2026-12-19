@@ -1,0 +1,226 @@
+//! A connection is immutable. Renaming or retargeting requires removal.
+//! Only the directory is serializable. No session state survives process exit.
+
+use crate::Error;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use zeroize::Zeroizing;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+/// Immutable operator-supplied loopback endpoint and account pin.
+pub struct Target {
+    name: String,
+    address: SocketAddr,
+    server_id: String,
+    account: String,
+    #[serde(skip)]
+    state: SessionState,
+}
+
+#[derive(Default)]
+struct SessionState {
+    token: Option<Zeroizing<String>>,
+    views: BTreeMap<(String, String), View>,
+}
+
+#[derive(Default)]
+/// Transient per-project, per-session state. Never automatically forward it.
+pub struct View {
+    /// Unsent text.
+    pub draft: String,
+    /// Local selections pending confirmation.
+    pub attachments: Vec<String>,
+    /// Last applied epoch and continuous sequence.
+    pub cursor: Option<(String, u64)>,
+}
+
+impl Target {
+    /// Check local syntax only. Obtain the expected server ID from a trusted operator.
+    pub fn new(name: &str, url: &str, server: &str, user: &str) -> Result<Self, Error> {
+        let target = Self {
+            name: name.into(),
+            address: url
+                .strip_prefix("http://")
+                .and_then(|s| s.parse().ok())
+                .ok_or(Error::Usage)?,
+            server_id: server.into(),
+            account: user.to_ascii_lowercase(),
+            state: SessionState::default(),
+        };
+        target.valid().then_some(target).ok_or(Error::Usage)
+    }
+
+    fn valid(&self) -> bool {
+        fn label(value: &str) -> bool {
+            (1..=256).contains(&value.len())
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        }
+        label(&self.name)
+            && !self.name.starts_with('-')
+            && label(&self.account)
+            && self.account == self.account.to_ascii_lowercase()
+            && self.server_id.len() == 32
+            && self
+                .server_id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && self.address.ip().is_loopback()
+            && self.address.port() != 0
+            && !matches!(self.address, SocketAddr::V6(v) if v.scope_id() != 0)
+    }
+
+    /// Local connection alias.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// Numeric loopback socket. Use only on a trusted host.
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+    /// Normalized ASCII login.
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+    /// Expected service identity.
+    pub fn server_id(&self) -> &str {
+        &self.server_id
+    }
+    /// Full local confirmation string and credential store key.
+    pub fn identity(&self) -> String {
+        format!("{}/{}@{}", self.server_id, self.account, self.address)
+    }
+}
+
+/// Exclusive access to the selected target until the borrow ends.
+pub struct Session<'a>(&'a mut Target);
+
+impl Session<'_> {
+    /// Discard credentials and views without changing the confirmed target.
+    /// External credential deletion and remote revocation remain the caller's responsibility.
+    pub fn clear(&mut self) {
+        self.0.state = SessionState::default();
+    }
+
+    /// Access this project's session after authorization. The caller must
+    /// revalidate any cached cursor before applying new events.
+    pub fn view(&mut self, project: &str, session: &str) -> &mut View {
+        self.0
+            .state
+            .views
+            .entry((project.into(), session.into()))
+            .or_default()
+    }
+
+    /// Only offer the credential to a protected store under its scoped key.
+    /// On failure retain it solely in this session and report the failure.
+    pub fn remember<E>(
+        &mut self,
+        token: Zeroizing<String>,
+        save: impl FnOnce(&str, &str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let result = save(&self.0.identity(), &token);
+        self.0.state.token = Some(token);
+        result
+    }
+
+    /// Borrow the current secret. Never print it or reuse it with another target.
+    pub fn token(&self) -> Option<&str> {
+        self.0.state.token.as_deref().map(String::as_str)
+    }
+}
+
+#[derive(Default, Serialize)]
+/// One device directory. Only connection metadata can be serialized.
+pub struct Connections {
+    selected: Option<String>,
+    connections: Vec<Target>,
+}
+
+impl Connections {
+    /// List registered targets in insertion order.
+    pub fn targets(&self) -> &[Target] {
+        &self.connections
+    }
+    /// Read the current target, if any.
+    pub fn selected(&self) -> Option<&Target> {
+        self.connections
+            .iter()
+            .find(|c| Some(&c.name) == self.selected.as_ref())
+    }
+
+    /// Register without selecting. Reject invalid, duplicate or excess entries.
+    pub fn add(&mut self, target: Target) -> Result<(), Error> {
+        if !target.valid()
+            || self.connections.len() >= 64
+            || self.connections.iter().any(|c| {
+                c.name == target.name
+                    || (c.server_id == target.server_id && c.account == target.account)
+            })
+        {
+            return Err(Error::Conflict);
+        }
+        self.connections.push(target);
+        Ok(())
+    }
+
+    fn confirmed(&self, name: &str, identity: &str) -> Result<usize, Error> {
+        self.connections
+            .iter()
+            .position(|c| c.name == name && c.identity() == identity)
+            .ok_or(Error::Conflict)
+    }
+
+    /// Change selection only on exact local confirmation. No remote verification.
+    pub fn select(&mut self, name: &str, identity: &str) -> Result<(), Error> {
+        self.confirmed(name, identity)?;
+        self.selected = Some(name.into());
+        Ok(())
+    }
+
+    /// On exact confirmation drop one local record and its volatile state. No remote logout.
+    pub fn remove(&mut self, name: &str, identity: &str) -> Result<(), Error> {
+        let index = self.confirmed(name, identity)?;
+        self.connections.remove(index);
+        if self.selected.as_deref() == Some(name) {
+            self.selected = None;
+        }
+        Ok(())
+    }
+
+    /// Call with the identity observed on the authenticated transport.
+    /// Reject a mismatch before lending exclusive access to the selected cache.
+    pub fn session(&mut self, server: &str, account: &str) -> Result<Session<'_>, Error> {
+        self.connections
+            .iter_mut()
+            .find(|c| {
+                Some(&c.name) == self.selected.as_ref()
+                    && c.server_id == server
+                    && c.account == account
+            })
+            .map(Session)
+            .ok_or(Error::Conflict)
+    }
+
+    pub(crate) fn parse(data: &[u8]) -> Result<Self, Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Stored {
+            selected: Option<String>,
+            connections: Vec<Target>,
+        }
+        let stored: Stored = serde_json::from_slice(data)?;
+        let mut checked = Self::default();
+        for target in stored.connections {
+            checked.add(target).map_err(|_| Error::Invalid)?;
+        }
+        checked.selected = stored.selected;
+        if checked.selected.is_some() && checked.selected().is_none() {
+            return Err(Error::Invalid);
+        }
+        Ok(checked)
+    }
+}

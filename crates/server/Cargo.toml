@@ -14,6 +14,7 @@ name = "yiwocoded"
 path = "src/main.rs"
 
 [dependencies]
+yiwocode-client.workspace = true
 futures-util = { workspace = true, features = ["sink"] }
 yiwocode-protocol.workspace = true
 serde.workspace = true
