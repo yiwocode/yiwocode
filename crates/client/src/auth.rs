@@ -274,3 +274,40 @@ impl Wire {
         Ok(())
     }
 }
+
+/// Never hold the device directory lock across input, network or output.
+pub(crate) fn once<T>(
+    name: Option<&str>,
+    operation: impl AsyncFnOnce(&Wire, &str, &mut Prompts) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let mut book = Directory::open()?.read()?;
+    let target = book.selected().ok_or(Error::Conflict)?;
+    if name.is_some_and(|n| n != target.name()) {
+        return Err(Error::Conflict);
+    }
+    let wire = Wire::new(target);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut prompts = Prompts::open()?;
+            wire.login(&mut book, &mut prompts).await?;
+            let result = async {
+                prompts.check().await?;
+                let session = book.session(&wire.server, &wire.user)?;
+                operation(&wire, session.token().ok_or(Error::Denied)?, &mut prompts).await
+            }
+            .await;
+            let cleanup = wire.logout(&mut book).await;
+            let value = match (result, cleanup) {
+                (Ok(value), Ok(())) => value,
+                (Err(primary), Ok(())) => return Err(primary),
+                (Ok(_), Err(logout)) => return Err(Error::Logout(Box::new(logout))),
+                (Err(primary), Err(logout)) => {
+                    return Err(Error::Cleanup(Box::new(primary), Box::new(logout)));
+                }
+            };
+            prompts.check().await?;
+            Ok(value)
+        })
+}

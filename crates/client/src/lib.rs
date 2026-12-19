@@ -4,6 +4,7 @@ mod auth;
 mod connections;
 mod directory;
 mod prompt;
+mod sessions;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -14,6 +15,26 @@ use std::{ffi::OsString, io::Write, process::ExitCode};
 /// Redacted CLI diagnostics. Do not print underlying data-dependent causes.
 #[derive(thiserror::Error)]
 pub enum Error {
+    /// Confirmed v1 cursor expiry, permitting a fresh authorized snapshot.
+    #[error("cursor expired")]
+    CursorExpired,
+    /// Stop recovery if a non-success response could not be read completely.
+    #[error("incomplete service error")]
+    IncompleteError(#[source] Box<Error>),
+    /// A failed logout after a failed operation. Retain both causes privately.
+    #[error("{0}. Device logout failed, check device access")]
+    Cleanup(#[source] Box<Error>, Box<Error>),
+    /// Logout failed after the requested operation may have succeeded.
+    #[error("device logout failed, check device access and operation status")]
+    Logout(#[source] Box<Error>),
+    /// Invalid session operation.
+    #[error(
+        "usage: yiwo session <list|create --workspace ID --profile ID --key KEY|attach ID> [--server SELECTED] [--json]"
+    )]
+    SessionUsage,
+    /// A fresh authorized recovery view is required.
+    #[error("session recovery failed")]
+    Recovery(#[from] yiwocode_protocol::events::ReplayError),
     /// Authentication or identity verification failed.
     #[error("authentication or target verification failed")]
     Denied,
@@ -75,14 +96,24 @@ pub fn login(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(auth::run(args))
 }
 
+/// Execute one command using fresh authentication and a disposable device
+/// login. Emit only verified results and attempt logout on every exit.
+pub fn session(args: impl Iterator<Item = OsString>) -> ExitCode {
+    report(sessions::run(args))
+}
+
 fn report(result: Result<(), Error>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "{error}");
-            ExitCode::from(match error {
-                Error::Usage | Error::LoginUsage => 2,
-                Error::Denied | Error::RateLimited => 3,
+            let primary = match &error {
+                Error::Cleanup(primary, _) => primary.as_ref(),
+                other => other,
+            };
+            ExitCode::from(match primary {
+                Error::Usage | Error::LoginUsage | Error::SessionUsage => 2,
+                Error::Denied | Error::RateLimited | Error::Status(404) => 3,
                 Error::Conflict => 4,
                 _ => 5,
             })
