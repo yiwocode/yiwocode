@@ -181,3 +181,40 @@ dialog button {
     padding: 12px 16px;
   }
 }
+.catalog {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 295px), 1fr));
+  gap: 32px;
+  border-block: 1px solid var(--line);
+  padding-bottom: 20px;
+}
+.catalog > div {
+  min-width: 0;
+}
+.catalog button,
+select {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.catalog button:not(.primary) {
+  text-align: left;
+}
+.catalog button[aria-pressed="true"] {
+  border-color: var(--action);
+  color: var(--action);
+}
+.catalog small {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+}
+select {
+  font: inherit;
+  color: inherit;
+  background: var(--base);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 12px;
+}

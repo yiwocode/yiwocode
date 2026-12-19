@@ -10,11 +10,16 @@ from tools import bootstrap as boot, web
 
 sys.path.insert(0, str(boot.ROOT / "tools"))
 import test_http
+import test_projects
 import test_server
 
 
 class BrowserTests(unittest.TestCase):
     instance = test_http.HttpTests.instance
+    request = test_http.HttpTests.request
+    login = test_projects.ProjectTests.login
+    register = test_projects.ProjectTests.register
+    membership = test_projects.ProjectTests.membership
     run_mock = True
 
     def test_browser(self):
@@ -28,8 +33,19 @@ class BrowserTests(unittest.TestCase):
                 key.chmod(0o600)
                 address, _ = self.instance("--mfa-key-file", str(key))
                 origins.append(f"http://{host}:{address[1]}")
+            projects = Path(tmp) / "projects"
+            (projects / "studio").mkdir(parents=True)
+            self.address, _ = self.instance("--project-root", projects, "--rpi-fixture", "missing-model")
+            self.admin = self.login(self.address, "admin")
+            project = self.register("studio", "studio", name="Studio")
+            self.membership(project, "member", "execute", 1, "grant")
+            self.membership(project, "peer", "execute", 2, "peer")
+            (projects / "library").mkdir()
+            library = self.register("library", "library", name="Library")
+            self.membership(library, "peer", "view", 1, "view")
             with web.workspace(triple, base, True) as (work, env, run):
-                env.update(YIWO_A=origins[0], YIWO_B=origins[1])
+                env.update(YIWO_A=origins[0], YIWO_B=origins[1],
+                           YIWO_C=f"http://127.0.0.1:{self.address[1]}")
                 web.browser_tests(triple, work, env, run, "integration")
 
 

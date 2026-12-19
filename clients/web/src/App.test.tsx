@@ -18,3 +18,30 @@ test("unrecognized states fail closed", () => {
   for (const state of ["restricted", "authenticated", "challenge", "other"])
     expect(() => login({ state, csrfToken: "a".repeat(64) })).toThrow();
 });
+
+import { parseSnapshot } from "./sessions";
+test("a session view requires matching scope and an exact cursor", () => {
+  const data = {
+    serverId: "server",
+    sessionId: "sid",
+    epoch: "initial",
+    binding: { profileId: "mock" },
+    throughSeq: 0,
+    revision: 1,
+    recentItems: [],
+    openItems: [],
+  };
+  expect(parseSnapshot(data, "server", "sid").through).toBe(0);
+  for (const delta of [
+    { throughSeq: 0.5 },
+    { throughSeq: -1 },
+    { throughSeq: Number.MAX_SAFE_INTEGER + 1 },
+    { serverId: "other" },
+    { sessionId: "other" },
+    { binding: null },
+    { recentItems: [{ kind: "message", text: 3 }] },
+  ])
+    expect(() =>
+      parseSnapshot({ ...data, ...delta }, "server", "sid"),
+    ).toThrow();
+});
