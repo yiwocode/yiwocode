@@ -144,6 +144,10 @@ impl Purpose {
 pub(crate) const FAMILY_LIFETIME: i64 = 30 * 24 * 60 * 60;
 
 impl Policy {
+    pub(crate) fn can_manage_devices(&self, actor: &str, owner: &str) -> bool {
+        self.admin || actor == owner
+    }
+
     pub(crate) fn permits_device(&self, now: i64, exposure: Exposure) -> bool {
         self.decide(now) == Ok(Next::Authenticated)
             && (exposure != Exposure::Public || !self.admin || self.has_factor)

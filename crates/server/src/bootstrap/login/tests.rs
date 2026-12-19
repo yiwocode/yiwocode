@@ -407,3 +407,4 @@ mod step_up;
 mod mfa;
 
 mod device;
+mod revocation;
