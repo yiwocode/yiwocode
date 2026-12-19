@@ -1,0 +1,243 @@
+//! Only commands with an original grant can enter the dispatcher. Normal
+//! access-token rotation does not revoke a live background device family.
+
+use super::{Store, account, membership, step_up::one, writers};
+use crate::application::login::{
+    Clock, Failure,
+    dispatch::{DispatchStore, MockClaim},
+    projects::{Error, ProjectResult},
+};
+use crate::domain::{
+    authorization::{ProjectId, SessionId},
+    login::Exposure,
+    profiles::Profile,
+};
+use sqlx::{Connection, Row, Sqlite, SqliteConnection, Transaction};
+
+pub(super) fn projection(
+    row: &sqlx::sqlite::SqliteRow,
+) -> ProjectResult<Option<crate::application::login::dispatch::Attempt>> {
+    let Some(id) = row.try_get::<Option<String>, _>("attempt_id")? else {
+        return Ok(None);
+    };
+    let state: String = row.try_get("dispatch_state")?;
+    if !matches!(
+        state.as_str(),
+        "attempting" | "dispatched" | "unknown" | "closed" | "completed" | "failed"
+    ) {
+        return Err(Failure::InvalidState.into());
+    }
+    Ok(Some(crate::application::login::dispatch::Attempt {
+        id,
+        state,
+        turn: row.try_get("turn_id")?,
+        binding: row.try_get("binding_id")?,
+        operation: row.try_get("operation")?,
+    }))
+}
+
+struct Job {
+    command: String,
+    session: SessionId,
+    login: Vec<u8>,
+}
+
+async fn authorized(
+    db: &mut SqliteConnection,
+    job: &Job,
+    now: i64,
+    exposure: Exposure,
+) -> ProjectResult<bool> {
+    let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
+        b.profile_id,b.profile_revision,b.model
+        FROM commands c JOIN dispatch_grants g USING(command_id)
+        JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
+        JOIN workspaces w ON w.workspace_id=s.workspace_id
+        JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
+        JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
+        AND f.device_id=c.device_id AND f.client=c.client
+        WHERE c.command_id=? AND c.session_id=? AND c.login_id=? AND c.operation='turn.start'
+        AND c.server_id=(SELECT server_id FROM server_meta WHERE singleton=1)
+        AND f.revoked_at IS NULL AND f.created_at<=? AND f.expires_at>? AND c.recorded_at<=?
+        AND b.profile_id='mock' AND b.namespace='mock-local' AND b.native_id=c.session_id
+        AND NOT EXISTS(SELECT 1 FROM membership_audit a WHERE a.project_id=w.project_id
+          AND a.target_id=c.user_id AND a.acl_revision>g.acl_revision
+          AND (a.action='project.revoke' OR a.scope IN ('view','gitWrite')))")
+        .bind(&job.command).bind(job.session.encode()).bind(&job.login).bind(now).bind(now).bind(now)
+        .fetch_optional(&mut *db).await? else {return Ok(false)};
+    let user: &str = row.try_get("user_id")?;
+    let Some(identity) = account(&mut *db, None, Some(user)).await? else {
+        return Ok(false);
+    };
+    let role = identity.policy.role;
+    if identity.version != row.try_get::<i64, _>("credential_version")?
+        || role.is_admin() != row.try_get::<bool, _>("admin")?
+        || identity.policy.has_factor != row.try_get::<bool, _>("has_factor")?
+        || !identity.policy.permits_device(now, exposure)
+        || row.try_get::<i64, _>("profile_revision")? != Profile::REVISION
+    {
+        return Ok(false);
+    }
+    let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
+    let workspace = match membership::workspace(db, user, role, project).await {
+        Ok(workspace) => workspace,
+        Err(Error::Missing | Error::Forbidden) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    Ok(workspace.execute
+        && workspace.id == row.try_get::<&str, _>("workspace_id")?
+        && workspace
+            .catalog(role, None)?
+            .find(row.try_get("profile_id")?, row.try_get("model")?)
+            .is_some_and(|p| p.ready().is_ok()))
+}
+
+enum Step {
+    Claim,
+    Attempt,
+    Cancel,
+}
+
+async fn transition(
+    tx: &mut Transaction<'_, Sqlite>,
+    job: &Job,
+    step: Step,
+    now: i64,
+) -> ProjectResult<()> {
+    let (stage, kind) = match step {
+        Step::Claim => ("claimed", "dispatch.claimed"),
+        Step::Attempt => ("attempting", "dispatch.attempting"),
+        Step::Cancel => ("cancelled", "turn.interrupted"),
+    };
+    one(sqlx::query("UPDATE outbox SET state=? WHERE command_id=?")
+        .bind(stage)
+        .bind(&job.command)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected())?;
+    let cancelled = matches!(step, Step::Cancel);
+    if cancelled {
+        one(sqlx::query(
+            "UPDATE turns SET state='interrupted' WHERE command_id=? AND state='accepted'",
+        )
+        .bind(&job.command)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected())?;
+    }
+    let (seq, revision): (i64, i64) = sqlx::query_as(
+        "UPDATE sessions SET last_seq=last_seq+1,revision=revision+?
+        WHERE session_id=? RETURNING last_seq,revision",
+    )
+    .bind(i64::from(cancelled))
+    .bind(job.session.encode())
+    .fetch_one(&mut **tx)
+    .await?;
+    one(sqlx::query("INSERT INTO events(session_id,seq,command_id,turn_id,recorded_at,kind,revision,payload)
+            SELECT session_id,?,command_id,turn_id,?,?,?,json_object('revision',?) FROM commands WHERE command_id=?")
+        .bind(seq).bind(now).bind(kind).bind(revision).bind(revision).bind(&job.command).execute(&mut **tx).await?.rows_affected())?;
+    sqlx::query("INSERT INTO dispatch_audit(command_id,seq,state,recorded_at) VALUES(?,?,?,?)")
+        .bind(&job.command)
+        .bind(seq)
+        .bind(stage)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn commit(tx: Transaction<'_, Sqlite>) -> ProjectResult<()> {
+    tx.commit()
+        .await
+        .map_err(|e| Failure::Commit(Box::new(e)))?;
+    Ok(())
+}
+
+impl DispatchStore for Store {
+    async fn claim_mock(&mut self, session: SessionId, clock: &Clock) -> ProjectResult<MockClaim> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let (command, login) = sqlx::query_as(
+            "SELECT c.command_id,c.login_id FROM commands c JOIN turns t USING(command_id)
+            JOIN outbox o USING(command_id) JOIN dispatch_grants g USING(command_id)
+            WHERE c.session_id=? AND t.session_id=c.session_id AND t.turn_id=c.turn_id
+            AND t.state='accepted' AND o.state='queued' AND c.operation='turn.start'
+            AND NOT EXISTS(SELECT 1 FROM dispatch_attempts a WHERE a.command_id=c.command_id)",
+        )
+        .bind(session.encode())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::Conflict)?;
+        let job = Job {
+            command,
+            session,
+            login,
+        };
+        let now = clock()?;
+        if !authorized(&mut tx, &job, now, exposure).await? {
+            transition(&mut tx, &job, Step::Cancel, now).await?;
+            commit(tx).await?;
+            return Err(Error::Forbidden);
+        }
+        let writer = writers::reserve(&mut tx, session, job.login.clone()).await?;
+        sqlx::query(
+            "INSERT INTO dispatch_claims(command_id,generation,holder,claimed_at) VALUES(?,?,?,?)",
+        )
+        .bind(&job.command)
+        .bind(writer.generation)
+        .bind(writer.holder.as_slice())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        transition(&mut tx, &job, Step::Claim, now).await?;
+        commit(tx).await?;
+        Ok(MockClaim {
+            writer,
+            command: job.command,
+        })
+    }
+
+    async fn attempt(&mut self, claim: &MockClaim, clock: &Clock) -> ProjectResult<()> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let lease = &claim.writer;
+        let job = Job {
+            command: claim.command.clone(),
+            session: lease.session,
+            login: lease.login.clone(),
+        };
+        let matches:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM dispatch_claims d
+            JOIN commands c USING(command_id) JOIN turns t USING(command_id) JOIN outbox o USING(command_id)
+            JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
+            JOIN native_leases n ON n.binding_id=b.binding_id AND n.namespace=b.namespace AND n.native_id=b.native_id
+            AND n.generation=d.generation AND n.holder=d.holder
+            WHERE d.command_id=? AND d.generation=? AND d.holder=? AND c.session_id=? AND c.login_id=?
+            AND t.state='accepted' AND t.session_id=c.session_id AND t.turn_id=c.turn_id AND o.state='claimed'
+            AND NOT EXISTS(SELECT 1 FROM dispatch_attempts a WHERE a.command_id=d.command_id))")
+            .bind(&job.command).bind(lease.generation).bind(lease.holder.as_slice()).bind(job.session.encode()).bind(&job.login)
+            .fetch_one(&mut *tx).await?;
+        if !matches {
+            return Err(Error::Conflict);
+        }
+        let now = clock()?;
+        if !authorized(&mut tx, &job, now, exposure).await? {
+            transition(&mut tx, &job, Step::Cancel, now).await?;
+            one(sqlx::query("UPDATE native_leases SET binding_id=NULL,holder=NULL WHERE generation=? AND holder=?
+                 AND binding_id=(SELECT binding_id FROM commands WHERE command_id=?)")
+                .bind(lease.generation).bind(lease.holder.as_slice()).bind(&job.command).execute(&mut *tx).await?.rows_affected())?;
+            commit(tx).await?;
+            return Err(Error::Forbidden);
+        }
+        sqlx::query(
+            "INSERT INTO dispatch_attempts(command_id,generation,attempt_id,attempted_at)
+            VALUES(?,?,lower(hex(randomblob(16))),?)",
+        )
+        .bind(&job.command)
+        .bind(lease.generation)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        transition(&mut tx, &job, Step::Attempt, now).await?;
+        commit(tx).await
+    }
+}

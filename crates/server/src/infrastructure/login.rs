@@ -5,6 +5,7 @@ mod audit;
 mod authorization;
 mod commands;
 mod device;
+mod dispatch;
 mod membership;
 mod mfa;
 mod projections;

@@ -24,6 +24,7 @@ pub(crate) struct Submission {
 }
 
 pub(crate) struct Receipt {
+    pub attempt: Option<super::dispatch::Attempt>,
     pub request_id: String,
     pub operation: String,
     pub revision: i64,

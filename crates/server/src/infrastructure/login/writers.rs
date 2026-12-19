@@ -60,27 +60,7 @@ impl WriterStore for Store {
         let exposure = self.exposure();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         authorize(&mut tx, actor, id, clock, exposure, self.3).await?;
-        let row = sqlx::query(
-            "INSERT INTO native_leases(namespace,native_id,binding_id,generation,holder)
-             SELECT namespace,native_id,binding_id,1,randomblob(16) FROM bindings WHERE session_id=?
-             ON CONFLICT(namespace,native_id) DO UPDATE SET binding_id=excluded.binding_id,
-                generation=native_leases.generation+1,holder=excluded.holder
-             WHERE native_leases.holder IS NULL AND native_leases.generation<9223372036854775807
-             RETURNING generation,holder",
-        )
-        .bind(id.encode())
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Error::Conflict)?;
-        let lease = WriterLease {
-            session: id,
-            login: actor.login_id.clone(),
-            generation: row.try_get("generation")?,
-            holder: row
-                .try_get::<&[u8], _>("holder")?
-                .try_into()
-                .map_err(|_| Failure::InvalidState)?,
-        };
+        let lease = reserve(&mut tx, id, actor.login_id.clone()).await?;
         tx.commit()
             .await
             .map_err(|e| Failure::Commit(Box::new(e)))?;
@@ -139,4 +119,33 @@ impl WriterStore for Store {
             .map_err(|e| Failure::Commit(Box::new(e)))?;
         Ok(())
     }
+}
+
+pub(super) async fn reserve(
+    db: &mut SqliteConnection,
+    id: SessionId,
+    login: Vec<u8>,
+) -> ProjectResult<WriterLease> {
+    let row = sqlx::query(
+        "INSERT INTO native_leases(namespace,native_id,binding_id,generation,holder)
+             SELECT namespace,native_id,binding_id,1,randomblob(16) FROM bindings WHERE session_id=?
+             ON CONFLICT(namespace,native_id) DO UPDATE SET binding_id=excluded.binding_id,
+                generation=native_leases.generation+1,holder=excluded.holder
+             WHERE native_leases.holder IS NULL AND native_leases.generation<9223372036854775807
+             RETURNING generation,holder",
+    )
+    .bind(id.encode())
+    .fetch_optional(db)
+    .await?
+    .ok_or(Error::Conflict)?;
+    let lease = WriterLease {
+        session: id,
+        login,
+        generation: row.try_get("generation")?,
+        holder: row
+            .try_get::<&[u8], _>("holder")?
+            .try_into()
+            .map_err(|_| Failure::InvalidState)?,
+    };
+    Ok(lease)
 }

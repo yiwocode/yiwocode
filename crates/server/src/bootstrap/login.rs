@@ -44,6 +44,26 @@ pub(super) fn flow(db: sqlx::SqliteConnection) -> LoginFlow<Store> {
 }
 
 impl PasswordService {
+    /// Local Mock coordinator only. A claim cannot start an external provider.
+    pub async fn claim_mock(
+        &mut self,
+        session: crate::authorization::SessionId,
+    ) -> Result<crate::MockClaim, crate::WriterError> {
+        self.flow.claim_mock(session).await.map_err(Into::into)
+    }
+
+    /// Start at most one synchronous in-memory Mock invocation for this claim.
+    pub async fn deliver_mock(
+        &mut self,
+        claim: &crate::MockClaim,
+        receiver: &mut crate::MockReceiver,
+    ) -> Result<(), crate::WriterError> {
+        self.flow
+            .deliver_mock(claim, receiver)
+            .await
+            .map_err(Into::into)
+    }
+
     /// Reserve the current private session binding for a server-side writer.
     /// This does not grant permission to launch or resume an external process.
     pub async fn claim_writer(

@@ -149,10 +149,12 @@ fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> 
 
 async fn snapshot(db: &mut SqliteConnection, session: &Session) -> ProjectResult<Data> {
     let row = sqlx::query(
-        "SELECT b.binding_id,b.profile_id,b.profile_revision,t.turn_id,t.state,c.client,c.user_id
+        "SELECT b.binding_id,b.profile_id,b.profile_revision,t.turn_id,t.state,c.client,c.user_id,c.operation,a.attempt_id,o.state AS dispatch_state
          FROM bindings b LEFT JOIN turns t ON t.session_id=b.session_id
          AND t.state NOT IN ('completed','interrupted','failed','closed')
          LEFT JOIN commands c ON c.command_id=t.command_id AND c.binding_id=b.binding_id
+         LEFT JOIN dispatch_attempts a ON a.command_id=c.command_id
+         LEFT JOIN outbox o ON o.command_id=c.command_id
          WHERE b.session_id=?",
     )
     .bind(session.id.encode())
@@ -160,6 +162,7 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session) -> ProjectResult
     .await?;
     let active = if let Some(turn) = row.try_get::<Option<String>, _>("turn_id")? {
         Some(Box::new(Active {
+            attempt: super::dispatch::projection(&row)?,
             turn,
             state: row.try_get("state")?,
             origin: origin(session, &row)?,
