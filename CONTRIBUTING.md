@@ -17,7 +17,20 @@ Review, commit and push each repository separately. For every product release, u
 
 Start with the [decision index](https://github.com/yiwocode/yiwocode-docs/blob/main/README.md) and [task list](https://github.com/yiwocode/yiwocode-docs/blob/main/development/tasks.md). Choose a small, verifiable change. Record the acceptance criteria, test it, and update the affected documentation with the implementation.
 
-The [build standard](https://github.com/yiwocode/yiwocode-docs/blob/main/development/storage.md) requires a cross-platform builder for development and CI. Use the ignored `build/` directory at the root of the source checkout for build outputs, caches and any missing or additional tools. Keep the bootstrap code and dependency locks in version control. Do not install build dependencies globally or change persistent environment settings. The builder is planned for the workspace initialization milestone.
+The [build standard](https://github.com/yiwocode/yiwocode-docs/blob/main/development/storage.md) requires a cross-platform builder for development and CI. Use the ignored `build/` directory at the root of the source checkout for build outputs, caches and any missing or additional tools. Keep the bootstrap code and dependency locks in version control. Do not install build dependencies globally or change persistent environment settings.
+
+## Build and check
+
+Use a trusted Git checkout, Python 3.9+ with TLS and LZMA support, and the host linker and SDK (Linux glibc development files and `cc`, Apple Command Line Tools, or MSVC x64 with the Windows SDK). Git, Python and the host SDK are prerequisites. The builder does not install them. On Windows use `python` if that is the Python 3 command.
+
+```sh
+python3 -B build.py build
+python3 -B build.py check
+python3 -B build.py package
+python3 -B build.py ci --provision
+```
+
+The last command runs all steps and a no-change rebuild using project-local tools. Omit `--provision` to allow read-only reuse of matching tools. The first run needs HTTPS access to Rust and GitHub. Checks refresh RustSec advisories and the crates.io index. See [tool pins](tools/versions.json) and [setup](https://github.com/yiwocode/yiwocode-docs/blob/main/development/setup.md). Inspect `build/reports/disk.jsonl` for costs. The archive in `build/dist/` tests packaging of the library and license only. No product executable is available yet.
 
 Use short-lived branches off `main`. Follow Conventional Commits, for example `fix(session): preserve pending messages on reconnect`. Use English for all code comments and all project-authored GitHub records, including titles, descriptions, reviews and release notes. Documentation may be written in Chinese.
 

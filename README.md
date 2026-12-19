@@ -6,7 +6,7 @@ The [homepage repository](https://github.com/yiwocode/yiwocode-pages) will host 
 
 YiwoCode is a local-first, self-hosted workspace for managing coding agents. Run agents on your development machine, inspect their work from a browser, and continue the same conversation in a terminal.
 
-**Design stage.** The companion documentation repository contains specifications and review examples. There is no executable, published installer or running service yet. Commands in the design documents illustrate the intended interface.
+**Workspace initialization.** Run `python3 -B build.py ci` from a product checkout to build and check the server library. See [Contributing](CONTRIBUTING.md) for host requirements. There is no executable, published installer or running service yet. Commands in the design documents illustrate the intended interface.
 
 ## First release
 
