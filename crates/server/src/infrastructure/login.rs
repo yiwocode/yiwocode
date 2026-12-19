@@ -10,6 +10,7 @@ mod projects;
 mod revocation;
 mod sessions;
 mod step_up;
+mod writers;
 
 use crate::application::Verifier;
 use crate::application::login::{

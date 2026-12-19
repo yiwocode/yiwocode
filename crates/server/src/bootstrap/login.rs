@@ -44,6 +44,42 @@ pub(super) fn flow(db: sqlx::SqliteConnection) -> LoginFlow<Store> {
 }
 
 impl PasswordService {
+    /// Reserve the current private session binding for a server-side writer.
+    /// This does not grant permission to launch or resume an external process.
+    pub async fn claim_writer(
+        &mut self,
+        actor: &PasswordSession,
+        session: crate::authorization::SessionId,
+    ) -> Result<crate::WriterLease, crate::WriterError> {
+        self.flow.claim(actor, session).await.map_err(Into::into)
+    }
+
+    /// Persist a strictly increasing native checkpoint after rechecking access.
+    pub async fn advance_writer(
+        &mut self,
+        actor: &PasswordSession,
+        lease: &crate::WriterLease,
+        position: i64,
+    ) -> Result<(), crate::WriterError> {
+        self.flow
+            .advance(actor, lease, position)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Call only after the worker has stopped. Cleanup needs the original handle.
+    pub async fn release_writer(
+        &mut self,
+        lease: &crate::WriterLease,
+    ) -> Result<(), crate::WriterError> {
+        use crate::application::login::writers::WriterStore;
+        self.flow
+            .store
+            .release_writer(lease)
+            .await
+            .map_err(Into::into)
+    }
+
     /// Validate the root, migrate if needed and acquire exclusive use until close.
     /// Local deployment only. Enrolled accounts still require their factor.
     /// Use open_with_mfa to supply the key for enrollment or verification.
