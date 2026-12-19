@@ -44,6 +44,7 @@ class BrowserTests(unittest.TestCase):
             library = self.register("library", "library", name="Library")
             self.membership(library, "peer", "view", 1, "view")
             with web.workspace(triple, base, True) as (work, env, run):
+                env["YIWO_EVENTS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/events-v1.json")
                 env.update(YIWO_A=origins[0], YIWO_B=origins[1],
                            YIWO_C=f"http://127.0.0.1:{self.address[1]}")
                 web.browser_tests(triple, work, env, run, "integration")

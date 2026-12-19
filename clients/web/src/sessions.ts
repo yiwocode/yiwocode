@@ -96,22 +96,61 @@ export async function create(
   check(result.workspaceId === workspaceId && result.profileId === profileId);
   return result.id;
 }
-function message(data: Data) {
-  check(typeof data.text === "string");
-  return { itemId: text(data.itemId), role: text(data.role), text: data.text };
+function token(value: unknown) {
+  const string = text(value);
+  check(/^[A-Za-z0-9._~-]+$/.test(string));
+  return string;
+}
+export function source(value: unknown) {
+  const data = record(value);
+  const actor = record(data.actor);
+  const who = token(actor.actorId) + "/" + token(actor.clientKind);
+  if (data.execution === undefined) return who;
+  const exec = record(data.execution);
+  return [
+    who,
+    token(exec.profileId) + "@" + sequence(exec.profileRevision),
+    token(exec.provider),
+    token(exec.bindingId),
+  ].join(" · ");
+}
+function message(data: Data, open: boolean) {
+  check(data.kind === "message" && typeof data.text === "string");
+  return {
+    itemId: text(data.itemId),
+    turnId: text(data.turnId),
+    role: text(data.role),
+    text: data.text,
+    source: source(data.attribution),
+    open,
+  };
 }
 export function parseSnapshot(data: Data, server: string, sid: string) {
   check(data.serverId === server && data.sessionId === sid);
   const binding = record(data.binding);
+  const active = data.activeTurn === null ? null : record(data.activeTurn);
+  const messages = [
+    ...rows(data.recentItems).map((x) => message(x, false)),
+    ...rows(data.openItems).map((x) => message(x, true)),
+  ];
+  check(new Set(messages.map((m) => m.itemId)).size === messages.length);
+  check(messages.every((m) => !m.open || m.turnId === active?.turnId));
   return {
     sid,
     epoch: text(data.epoch),
     profile: text(binding.profileId),
+    bindingId: text(binding.bindingId),
+    profileRevision: sequence(binding.profileRevision),
     through: sequence(data.throughSeq),
     revision: sequence(data.revision),
-    messages: [...rows(data.recentItems), ...rows(data.openItems)]
-      .filter((item) => item.kind === "message")
-      .map(message),
+    messages,
+    active: active
+      ? {
+          turnId: text(active.turnId),
+          state: text(active.state),
+          source: source(active.attribution),
+        }
+      : null,
   };
 }
 export async function snapshot(user: Identity, sid: string) {

@@ -1,3 +1,4 @@
+import { Room } from "./Room";
 import { useEffect, useRef, useState } from "react";
 import type { Copy } from "./Access";
 import { id, type Identity, Failure, IdentityChanged, current } from "./api";
@@ -109,8 +110,9 @@ export function Desk({ user, t, busy, expired }: Props) {
   const [pending, setPending] = useState(true);
   const [failed, setFailed] = useState(false);
   const generation = useRef(0);
+  const [drafts] = useState(() => new Map<string, string>());
   const panel = useRef<HTMLDivElement>(null);
-  async function show(load: () => Promise<View>) {
+  async function show(load: () => Promise<View>, target?: string) {
     const ticket = ++generation.current;
     setPending(true);
     setFailed(false);
@@ -121,6 +123,7 @@ export function Desk({ user, t, busy, expired }: Props) {
       remember(user, "room" in next ? next.room.sid : undefined);
     } catch (error) {
       if (ticket !== generation.current) return;
+      setView(undefined);
       const lost =
         error instanceof IdentityChanged ||
         (error instanceof Failure &&
@@ -129,11 +132,17 @@ export function Desk({ user, t, busy, expired }: Props) {
               !(await current(user).catch(() => null)))));
       if (ticket !== generation.current) return;
       remember(user);
+      if (lost) drafts.clear();
+      else if (
+        target &&
+        error instanceof Failure &&
+        [403, 404].includes(error.status)
+      )
+        drafts.delete(target);
       if (lost) {
         expired();
         return;
       }
-      setView(undefined);
       setFailed(true);
     } finally {
       if (ticket === generation.current) setPending(false);
@@ -141,7 +150,7 @@ export function Desk({ user, t, busy, expired }: Props) {
   }
   const home = () => show(async () => ({ catalog: await library(user) }));
   const open = (sid: string) =>
-    show(async () => ({ room: await snapshot(user, sid) }));
+    show(async () => ({ room: await snapshot(user, sid) }), sid);
   useEffect(() => {
     const sid = previous(user);
     if (sid) void open(sid);
@@ -181,22 +190,16 @@ export function Desk({ user, t, busy, expired }: Props) {
                 <button onClick={home}>
                   {t("Back to projects", "返回项目")}
                 </button>
-                <h3>
-                  {t("Private session", "私有会话")} · {view.room.profile}
-                </h3>
                 <code data-testid="session-id">{view.room.sid}</code>
-                <p>
-                  {t("Through event", "已同步事件")} {view.room.through}
-                </p>
-                {!view.room.messages.length && (
-                  <p>{t("No messages yet", "暂无消息")}</p>
-                )}
-                {view.room.messages.map((message) => (
-                  <div key={message.itemId}>
-                    <strong>{message.role}</strong>
-                    <pre>{message.text}</pre>
-                  </div>
-                ))}
+                <Room
+                  drafts={drafts}
+                  user={user}
+                  room={view.room}
+                  t={t}
+                  denied={(error) =>
+                    void show(() => Promise.reject(error), view.room.sid)
+                  }
+                />
               </article>
             ) : (
               <div className="catalog">
