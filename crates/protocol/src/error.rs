@@ -1,12 +1,9 @@
 //! Public errors carry a trusted correlation ID and fixed, localizable semantics.
 //! Raw provider, storage and parser diagnostics are never message inputs.
 
-use crate::http::{self, DecodeError};
-use crate::value::{present, string_enum};
-use crate::{Id, Text};
+use crate::value::{MAX_SAFE_INTEGER, present, string_enum};
+use crate::{DecodeError, Id, Text, http};
 use serde::{Deserialize, Serialize, Serializer};
-
-const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 /// Stable wire codes for public recovery decisions. Do not branch on message text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

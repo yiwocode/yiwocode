@@ -1,9 +1,11 @@
 //! Validated JSON primitives. Never derive diagnostics for credential-bearing data.
 
-use crate::http::DecodeError;
+use crate::DecodeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use zeroize::Zeroizing;
+
+pub(crate) const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 /// Non-empty text with an optional schema length bound in Unicode characters.
 /// Take particular care with encoded buffers and any copies made by the caller.
