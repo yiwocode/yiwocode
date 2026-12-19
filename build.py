@@ -165,6 +165,7 @@ def main():
         execute(env, sys.executable, "-B", "tools/test_cli_auth.py", server)
         execute(env, sys.executable, "-B", "tools/test_session_client.py", server)
         execute(env, sys.executable, "-B", "tools/test_scripts.py", server)
+        execute(env, sys.executable, "-B", "tools/test_terminal.py", server)
         execute(env, sys.executable, "-B", "tools/test_connections.py", server.with_name("yiwo" + bootstrap.EXE))
         record("test")
         cargo("tree", "--locked", "-d")

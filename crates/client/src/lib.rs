@@ -8,6 +8,7 @@ mod script;
 mod sessions;
 #[cfg(test)]
 mod tests;
+mod tui;
 mod turns;
 mod wire;
 
@@ -17,6 +18,15 @@ use std::{ffi::OsString, io::Write, process::ExitCode};
 /// Redacted CLI diagnostics. Do not print underlying data-dependent causes.
 #[derive(thiserror::Error)]
 pub enum Error {
+    /// A failed operation followed by a failed terminal restoration.
+    #[error("{0}. terminal restore failed")]
+    TerminalCleanup(#[source] Box<Error>, Box<Error>),
+    /// Terminal output or mode restoration failed.
+    #[error("terminal restore failed")]
+    Restore(#[source] std::io::Error),
+    /// Interactive shell requires a terminal on both streams.
+    #[error("usage: yiwo on a terminal, or yiwo connection|login|session|script")]
+    TerminalUsage,
     /// Confirmed v1 cursor expiry, permitting a fresh authorized snapshot.
     #[error("cursor expired")]
     CursorExpired,
@@ -124,11 +134,15 @@ fn report(result: Result<(), Error>) -> ExitCode {
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "{error}");
             let primary = match &error {
-                Error::Cleanup(primary, _) => primary.as_ref(),
+                Error::Cleanup(primary, _) | Error::TerminalCleanup(primary, _) => primary.as_ref(),
                 other => other,
             };
             ExitCode::from(match primary {
-                Error::Usage | Error::LoginUsage | Error::SessionUsage | Error::ScriptUsage => 2,
+                Error::TerminalUsage
+                | Error::Usage
+                | Error::LoginUsage
+                | Error::SessionUsage
+                | Error::ScriptUsage => 2,
                 Error::Denied | Error::RateLimited | Error::Status(404) => 3,
                 Error::Conflict => 4,
                 _ => 5,
@@ -178,4 +192,9 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// Open the interactive terminal workbench on a trusted local terminal.
+pub fn terminal() -> ExitCode {
+    report(tui::run())
 }

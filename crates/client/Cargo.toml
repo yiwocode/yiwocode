@@ -10,6 +10,8 @@ publish = false
 workspace = true
 
 [dependencies]
+crossterm.workspace = true
+unicode-width.workspace = true
 yiwocode-protocol.workspace = true
 hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
