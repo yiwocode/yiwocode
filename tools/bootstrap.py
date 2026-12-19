@@ -10,6 +10,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -121,6 +122,18 @@ def matches(path, version, env=None):
     return result.split()[:2] == version.split()
 
 
+def install_tool(stage, target):
+    # Windows can briefly keep a validated executable open after the version probe.
+    for delay in (0.1, 0.2, 0.4, 0.8, 1.6):
+        try:
+            return stage.rename(target)
+        except OSError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 33) or target.exists():
+                raise
+            time.sleep(delay)
+    return stage.rename(target)
+
+
 def provision(name, urls, valid, binary=None):
     target = BUILD / "tools" / name
     if target.exists():
@@ -136,7 +149,7 @@ def provision(name, urls, valid, binary=None):
             archive.unlink()
         if not valid(stage):
             raise ValueError(f"Incomplete or incompatible tools: {name}")
-        stage.rename(target)
+        install_tool(stage, target)
     return target
 
 

@@ -8,7 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools import bootstrap as boot
 
@@ -107,3 +107,35 @@ class BootstrapTests(unittest.TestCase):
                    CARGO_BUILD_BUILD_DIR=str(sample / "target"))
         subprocess.run(["cargo", "build", "--offline"], cwd=sample, env=env, check=True)
         self.assertTrue((sample / "target" / boot.host() / "debug/libprobe.rlib").is_file())
+
+    def test_windows_tool_rename_retries_without_revalidating(self):
+        (self.base / "tools").mkdir()
+        (self.base / "tmp").mkdir()
+        busy = PermissionError("busy")
+        busy.winerror = 5
+        rename = type(self.base).rename
+        attempts = []
+
+        def move(stage, target):
+            attempts.append(stage)
+            if len(attempts) == 1:
+                raise busy
+            return rename(stage, target)
+
+        with patch.object(boot, "BUILD", self.base), patch.object(type(self.base), "rename", move):
+            valid = Mock(return_value=True)
+            with patch("time.sleep"):
+                result = boot.provision("sample", [], valid)
+                valid.assert_called_once()
+        self.assertTrue(result.is_dir())
+        self.assertEqual(attempts, [attempts[0]] * 2)
+
+    def test_tool_rename_stops_on_permanent_or_unrelated_errors(self):
+        for code, expected in ((32, 6), (17, 1)):
+            error = OSError("rename failed")
+            error.winerror = code
+            with patch.object(type(self.base), "rename", side_effect=error) as rename:
+                with patch("time.sleep"), self.assertRaises(OSError) as failure:
+                    boot.install_tool(self.base, self.base / "unused")
+                self.assertIs(failure.exception, error)
+                self.assertEqual(rename.call_count, expected)
