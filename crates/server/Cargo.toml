@@ -8,3 +8,16 @@ publish = false
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "yiwocoded"
+path = "src/main.rs"
+
+[dependencies]
+hyper.workspace = true
+hyper-util.workspace = true
+tokio.workspace = true
+toml.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true

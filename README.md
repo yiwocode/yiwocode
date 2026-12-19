@@ -6,7 +6,7 @@ The [homepage repository](https://github.com/yiwocode/yiwocode-pages) will host 
 
 YiwoCode is a local-first, self-hosted workspace for managing coding agents. Run agents on your development machine, inspect their work from a browser, and continue the same conversation in a terminal.
 
-**Workspace initialization.** Run `python3 -B build.py ci` from a product checkout to build and check the server library. See [Contributing](CONTRIBUTING.md) for host requirements. There is no executable, published installer or running service yet. Commands in the design documents illustrate the intended interface.
+**Local development preview.** Run `python3 -B build.py build` and start `build/target/<host>/debug/yiwocoded` (on Windows, `yiwocoded.exe`). The builder prints the host triple. Only `GET http://127.0.0.1:8443/api/v1/health` is available by default. Press Ctrl+C to stop. See [host requirements](CONTRIBUTING.md) and [configuration](https://github.com/yiwocode/yiwocode-docs/blob/main/operations/configuration.md). Business APIs, clients and installers are planned.
 
 ## First release
 
