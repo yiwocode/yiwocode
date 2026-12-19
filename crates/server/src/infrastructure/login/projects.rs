@@ -188,6 +188,16 @@ impl ProjectStore for Store {
                 };
                 Output::Listed(page, next)
             }
+            Operation::Profiles(id, selection) => {
+                let access = membership::workspace(&mut tx, &actor.user, role, id).await?;
+                let catalog = access.catalog(role, self.3)?;
+                match selection {
+                    Some((id, model)) => {
+                        Output::Profile(catalog.find(&id, &model).ok_or(Error::Missing)?)
+                    }
+                    None => Output::Profiles(catalog),
+                }
+            }
             Operation::Workspaces(id) => {
                 Output::Default(membership::workspace(&mut tx, &actor.user, role, id).await?)
             }

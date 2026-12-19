@@ -510,6 +510,7 @@ async fn mfa_recovery_rolls_back_and_concurrent_devices_consume_once() -> sqlx::
             key: Zeroizing::new([7; 32]),
         }),
         None,
+        None,
     );
     let store = &mut service.flow.store;
     let first = store

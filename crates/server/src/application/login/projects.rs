@@ -22,6 +22,7 @@ pub(crate) enum Operation {
     Workspaces(ProjectId),
     GitWriteCheck(ProjectId, String),
     Membership(Change),
+    Profiles(ProjectId, Option<(String, String)>),
 }
 
 pub(crate) struct Change {
@@ -72,6 +73,22 @@ pub(crate) struct Workspace {
     pub overlap: bool,
     pub execute: bool,
     pub git_write: bool,
+    pub owner: bool,
+}
+
+impl Workspace {
+    pub(crate) fn catalog(
+        &self,
+        role: Role,
+        fixture: Option<crate::domain::profiles::Fixture>,
+    ) -> ProjectResult<crate::domain::profiles::Catalog> {
+        if !self.execute {
+            return Err(Error::Forbidden);
+        }
+        Ok(crate::domain::profiles::Catalog {
+            fixture: fixture.filter(|_| self.owner && role.is_admin()),
+        })
+    }
 }
 
 pub(crate) struct Project {
@@ -90,6 +107,8 @@ pub(crate) enum Output {
     WriteCheck(bool),
     Granted(i64),
     Revoked,
+    Profiles(crate::domain::profiles::Catalog),
+    Profile(crate::domain::profiles::Profile),
 }
 
 #[derive(thiserror::Error)]

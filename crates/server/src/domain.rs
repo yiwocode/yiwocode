@@ -2,6 +2,7 @@
 pub(crate) mod accounts;
 pub(crate) mod authorization;
 pub(crate) mod login;
+pub(crate) mod profiles;
 
 use zeroize::Zeroizing;
 

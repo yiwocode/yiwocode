@@ -36,6 +36,7 @@ pub(crate) struct Store(
     pub(crate) SqliteConnection,
     pub(crate) Option<Protection>,
     pub(crate) Option<std::sync::Arc<super::roots::Parent>>,
+    pub(crate) Option<crate::domain::profiles::Fixture>,
 );
 
 impl Store {

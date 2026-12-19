@@ -271,7 +271,7 @@ async fn revocation_concurrent_refresh_cannot_escape_the_revoked_login() -> sqlx
         &sqlx::sqlite::SqliteConnectOptions::new().filename(root.0.join("yiwocode.sqlite3")),
     )
     .await?;
-    let mut rival = Store(db, None, None);
+    let mut rival = Store(db, None, None, None);
     let (revocation, rotation) = tokio::join!(
         service.revoke_device(&actor, CLI, own, id),
         rival.rotate(&b.refresh, WEB, &|| Ok(1000))
