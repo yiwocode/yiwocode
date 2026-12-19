@@ -1,5 +1,9 @@
 //! Bootstrap one SQLite identity under the service's exclusive directory lock.
 
+#[cfg(test)]
+mod migration_tests;
+mod migrations;
+
 use crate::{Failure, Result, data};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteSynchronous};
 use sqlx::{ConnectOptions, Connection, Executor, SqliteConnection};
@@ -16,8 +20,10 @@ const CREATE_META: &str = "CREATE TABLE server_meta (
     schema_version INTEGER NOT NULL CHECK (schema_version >= 0)
 ) STRICT";
 
-fn database_error(error: sqlx::Error) -> Failure {
-    Failure::io("database: SQLite operation failed")(io::Error::other(error))
+impl From<sqlx::Error> for Failure {
+    fn from(error: sqlx::Error) -> Self {
+        Failure::io("database: SQLite operation failed")(io::Error::other(error))
+    }
 }
 
 fn inspect(path: &Path) -> Result<Option<u64>> {
@@ -101,10 +107,7 @@ async fn validate(db: &mut SqliteConnection) -> sqlx::Result<bool> {
     let id: i64 = sqlx::query_scalar("PRAGMA application_id")
         .fetch_one(&mut *db)
         .await?;
-    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-        .fetch_one(&mut *db)
-        .await?;
-    if id != 0x5949_574f || version != 0 {
+    if id != 0x5949_574f {
         return Ok(false);
     }
     // Check the bootstrap format before evaluating any columns of an unknown object.
@@ -119,7 +122,7 @@ async fn validate(db: &mut SqliteConnection) -> sqlx::Result<bool> {
         return Ok(false);
     }
     let rows: Vec<bool> = sqlx::query_scalar(
-        "SELECT singleton = 1 AND schema_version = 0 AND typeof(server_id) = 'text'
+        "SELECT singleton = 1 AND typeof(server_id) = 'text'
             AND length(CAST(server_id AS BLOB)) = 32 AND length(server_id) = 32
             AND server_id NOT GLOB '*[^0-9a-f]*' FROM server_meta LIMIT 2",
     )
@@ -129,31 +132,46 @@ async fn validate(db: &mut SqliteConnection) -> sqlx::Result<bool> {
 }
 
 pub(crate) async fn open(path: DatabasePath) -> Result<SqliteConnection> {
+    // Business features will supply reviewed migrations here.
+    open_with(path, &[]).await
+}
+
+async fn open_with(path: DatabasePath, plan: &[migrations::Migration]) -> Result<SqliteConnection> {
+    let steps = migrations::ordered(plan)?;
     let options = options(&path.file);
-    if !path.fresh {
+    let applied = if path.fresh {
+        0
+    } else {
         // Even a normal read-only WAL connection may create or change sidecars.
         let mut probe = options
             .clone()
             .read_only(true)
             .immutable(true)
             .connect()
-            .await
-            .map_err(database_error)?;
-        let valid = validate(&mut probe).await.map_err(database_error);
-        close(probe).await?;
-        if !valid? {
-            return Err(INVALID.into());
+            .await?;
+        let result = async {
+            if !validate(&mut probe).await? {
+                return Err(INVALID.into());
+            }
+            migrations::applied(&mut probe, &steps).await
         }
-    }
-    let mut db = options.connect().await.map_err(database_error)?;
+        .await;
+        close(probe).await?;
+        result?
+    };
+    let mut db = options.connect().await?;
     let result = async {
         if path.fresh {
-            initialize(&mut db).await.map_err(database_error)?;
+            initialize(&mut db).await?;
+        }
+        for (index, step) in steps.iter().enumerate().skip(applied) {
+            migrations::apply(&mut db, &steps, index)
+                .await
+                .map_err(|error| error.at_version(i64::from(step.version)))?;
         }
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode = WAL")
             .fetch_one(&mut db)
-            .await
-            .map_err(database_error)?;
+            .await?;
         if mode != "wal" {
             return Err("database: WAL unavailable".into());
         }
@@ -168,7 +186,7 @@ pub(crate) async fn open(path: DatabasePath) -> Result<SqliteConnection> {
 }
 
 pub(crate) async fn close(db: SqliteConnection) -> Result<()> {
-    db.close().await.map_err(database_error)
+    db.close().await.map_err(Failure::from)
 }
 
 #[cfg(test)]

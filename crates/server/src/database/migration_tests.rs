@@ -1,0 +1,184 @@
+//! Exercise the same locked, file-backed startup path as the service.
+
+use super::migrations::Migration;
+use super::{NAME, close, open_with, options, prepare};
+use crate::{Result, data};
+use sqlx::{ConnectOptions, Connection, Executor, SqliteConnection};
+use std::fs;
+use std::path::PathBuf;
+
+const FIRST: Migration = Migration {
+    version: 1,
+    sql: "CREATE TABLE fixture (id INTEGER PRIMARY KEY);
+          INSERT INTO fixture VALUES (42);",
+};
+const SECOND: Migration = Migration {
+    version: 2,
+    sql: "ALTER TABLE fixture ADD COLUMN label TEXT NOT NULL DEFAULT 'kept';",
+};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../build/tmp")
+            .join(format!("migrations-{name}-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("data").join(NAME)
+    }
+
+    async fn run(&self, plan: &[Migration]) -> Result<()> {
+        let root = self.0.join("data");
+        let _lock = data::lock(&root)?;
+        let db = open_with(prepare(&root)?, plan).await?;
+        close(db).await
+    }
+
+    async fn inspect(&self) -> sqlx::Result<SqliteConnection> {
+        options(&self.file())
+            .read_only(true)
+            .immutable(true)
+            .connect()
+            .await
+    }
+
+    async fn reject_unchanged(&self, plan: &[Migration]) {
+        let bytes = fs::read(self.file()).unwrap();
+        assert!(self.run(plan).await.is_err());
+        assert!(fs::read(self.file()).unwrap() == bytes);
+        assert_eq!(fs::read_dir(self.0.join("data")).unwrap().count(), 2);
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn orders_and_applies_once_across_restarts() -> sqlx::Result<()> {
+    let fixture = Fixture::new("ordered");
+    fixture.run(&[]).await.unwrap();
+    let mut initial = fixture.inspect().await?;
+    let original: String = sqlx::query_scalar("SELECT server_id FROM server_meta")
+        .fetch_one(&mut initial)
+        .await?;
+    initial.close().await?;
+    for plan in [[SECOND, FIRST], [FIRST, SECOND]] {
+        fixture.run(&plan).await.unwrap();
+        let mut db = fixture.inspect().await?;
+        let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, label FROM fixture")
+            .fetch_all(&mut db)
+            .await?;
+        assert_eq!(rows, [(42, "kept".into())]);
+        let meta: (String, i64) =
+            sqlx::query_as("SELECT server_id, schema_version FROM server_meta")
+                .fetch_one(&mut db)
+                .await?;
+        assert_eq!(meta, (original.clone(), 2));
+        let header: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut db)
+            .await?;
+        assert_eq!(header, 2);
+        let history: Vec<(i32, Vec<u8>)> =
+            sqlx::query_as("SELECT version, checksum FROM schema_migrations ORDER BY version")
+                .fetch_all(&mut db)
+                .await?;
+        assert_eq!(
+            history,
+            [
+                (1, FIRST.checksum().to_vec()),
+                (2, SECOND.checksum().to_vec())
+            ]
+        );
+        db.close().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rejects_inconsistent_copies_before_writing() -> sqlx::Result<()> {
+    let source = Fixture::new("source");
+    source.run(&[FIRST]).await.unwrap();
+    let copy = Fixture::new("copy");
+    copy.run(&[]).await.unwrap();
+    for tamper in [
+        "UPDATE schema_migrations SET checksum = zeroblob(32)",
+        "UPDATE server_meta SET schema_version = 3; PRAGMA user_version = 3",
+        "PRAGMA user_version = 2",
+        "DELETE FROM schema_migrations",
+        "DROP TABLE schema_migrations",
+        "INSERT INTO schema_migrations VALUES (3, zeroblob(32))",
+        "CREATE TRIGGER corrupt AFTER UPDATE ON server_meta BEGIN DELETE FROM fixture; END",
+    ] {
+        fs::copy(source.file(), copy.file()).unwrap();
+        let mut db = options(&copy.file()).connect().await?;
+        db.execute(tamper).await?;
+        db.close().await?;
+        copy.reject_unchanged(&[FIRST, SECOND]).await;
+    }
+    source
+        .reject_unchanged(&[
+            Migration {
+                sql: "SELECT 1",
+                ..FIRST
+            },
+            SECOND,
+        ])
+        .await;
+    source.reject_unchanged(&[]).await;
+    source.run(&[FIRST, SECOND]).await.unwrap();
+    fs::copy(source.file(), copy.file()).unwrap();
+    copy.reject_unchanged(&[FIRST]).await;
+    let mut db = options(&copy.file()).connect().await?;
+    db.execute("UPDATE schema_migrations SET checksum = zeroblob(32) WHERE version = 2")
+        .await?;
+    db.close().await?;
+    copy.reject_unchanged(&[FIRST, SECOND]).await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn invalid_plan_and_failed_step_do_not_advance_history() -> sqlx::Result<()> {
+    let fixture = Fixture::new("rollback");
+    fixture.run(&[]).await.unwrap();
+    fixture.reject_unchanged(&[FIRST, FIRST]).await;
+    fixture
+        .reject_unchanged(&[Migration {
+            version: 0,
+            ..FIRST
+        }])
+        .await;
+    let broken = Migration {
+        version: 2,
+        sql: "INSERT INTO fixture VALUES (43); INSERT INTO fixture VALUES (42);",
+    };
+    let error = fixture.run(&[FIRST, broken]).await.unwrap_err();
+    assert_eq!(error.version, Some(2));
+    let copy = Fixture::new("restore");
+    copy.run(&[]).await.unwrap();
+    fs::copy(fixture.file(), copy.file()).unwrap();
+    let mut db = copy.inspect().await?;
+    let state: (i64, i64, i64) = sqlx::query_as(
+        "SELECT schema_version, (SELECT count(*) FROM schema_migrations),
+         (SELECT count(*) FROM fixture) FROM server_meta",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(state, (1, 1, 1));
+    db.close().await?;
+    // Fail verification after all the second step's writes, before commit.
+    let corrupt = Migration {
+        version: 2,
+        sql: "DELETE FROM fixture; UPDATE schema_migrations SET checksum = zeroblob(32);",
+    };
+    copy.reject_unchanged(&[FIRST, corrupt]).await;
+    copy.run(&[FIRST, SECOND]).await.unwrap();
+    Ok(())
+}

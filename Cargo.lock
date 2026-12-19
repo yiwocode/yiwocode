@@ -1163,6 +1163,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rustix",
+ "sha2",
  "sqlx",
  "tokio",
  "toml",

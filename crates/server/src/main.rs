@@ -16,16 +16,24 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 type Result<T> = std::result::Result<T, Failure>;
 
+#[cfg_attr(test, derive(Debug))]
 struct Failure {
     reason: &'static str,
     source: Option<io::Error>,
+    version: Option<i64>,
 }
 
 impl Failure {
+    fn at_version(mut self, version: i64) -> Self {
+        self.version = Some(version);
+        self
+    }
+
     fn io(reason: &'static str) -> impl FnOnce(io::Error) -> Self {
         move |source| Self {
             reason,
             source: Some(source),
+            version: None,
         }
     }
 }
@@ -35,6 +43,7 @@ impl From<&'static str> for Failure {
         Self {
             reason,
             source: None,
+            version: None,
         }
     }
 }
@@ -47,9 +56,12 @@ fn main() -> ExitCode {
             let kind = error
                 .source
                 .map_or(io::ErrorKind::InvalidInput, |e| e.kind());
+            let version = error
+                .version
+                .map_or_else(String::new, |v| format!(r#","version":{v}"#));
             let _ = writeln!(
                 io::stderr(),
-                r#"{{"error":"{}","kind":"{kind:?}"}}"#,
+                r#"{{"error":"{}","kind":"{kind:?}"{version}}}"#,
                 error.reason
             );
             ExitCode::FAILURE
