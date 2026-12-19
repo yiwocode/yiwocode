@@ -1,9 +1,9 @@
 //! Shared HTTP and WebSocket command boundary. The authenticated context stays
 //! separate from every field supplied by the client.
 
-mod json;
 mod operation;
 
+use crate::json;
 use crate::value::MAX_SAFE_INTEGER;
 use crate::{DecodeError, Id, VERSION, error::ErrorCode};
 pub use operation::{Operation, Part};
@@ -41,7 +41,7 @@ struct Incoming {
     expected_revision: u64,
     #[serde(rename = "type")]
     name: String,
-    payload: json::Checked,
+    payload: json::Checked<true>,
 }
 
 #[derive(Serialize, PartialEq)]
