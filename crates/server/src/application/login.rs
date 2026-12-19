@@ -1,5 +1,6 @@
 //! Password checks and in-process authorization. Never accept a client-claimed login state.
 
+pub(crate) mod device;
 pub(crate) mod mfa;
 pub(crate) mod step_up;
 
@@ -92,7 +93,7 @@ pub(crate) trait LoginStore {
         binding: Binding,
         clock: &Clock,
     ) -> AuthResult<(Next, i64)>;
-    async fn current(&mut self, id: &str) -> AuthResult<Option<Account>>;
+    async fn current(&mut self, session: &PasswordSession, clock: &Clock) -> AuthResult<bool>;
 }
 
 /// Opaque, non-serializable result bound to one service instance and candidate device.
@@ -101,6 +102,7 @@ pub struct PasswordSession {
     issuer: Arc<()>,
     pub(crate) binding: Binding,
     pub(crate) login_id: Vec<u8>,
+    pub(crate) generation: Option<[u8; 32]>,
     pub(crate) user: String,
     pub(crate) version: i64,
     name: String,
@@ -110,7 +112,27 @@ pub struct PasswordSession {
     next: Next,
 }
 
+// A durable login ID can survive reopening the service or rotating tokens.
+// Temporary proofs and enrollment challenges must not cross either boundary.
+pub(crate) struct SessionScope {
+    issuer: Arc<()>,
+    generation: Option<[u8; 32]>,
+}
+
+impl SessionScope {
+    pub(crate) fn matches(&self, session: &PasswordSession) -> bool {
+        Arc::ptr_eq(&self.issuer, &session.issuer) && self.generation == session.generation
+    }
+}
+
 impl PasswordSession {
+    pub(crate) fn scope(&self) -> SessionScope {
+        SessionScope {
+            issuer: Arc::clone(&self.issuer),
+            generation: self.generation,
+        }
+    }
+
     pub(crate) fn accepts(&self, account: &Account, now: i64) -> bool {
         (self.issued..self.expires).contains(&now)
             && self.user == account.id
@@ -179,6 +201,7 @@ impl<S: LoginStore> LoginFlow<S> {
             user: account.id,
             name: account.name,
             login_id: attempt.id,
+            generation: None,
             version: account.version,
             policy: account.policy,
             issued,
@@ -199,9 +222,7 @@ impl<S: LoginStore> LoginFlow<S> {
         {
             return Err(Failure::Denied(Denial::Invalid));
         }
-        let current = self.store.current(&session.user).await?;
-        let now = (self.clock)()?;
-        if !current.is_some_and(|a| session.accepts(&a, now)) {
+        if !self.store.current(session, &*self.clock).await? {
             return Err(Failure::Denied(Denial::Changed));
         }
         Ok(())

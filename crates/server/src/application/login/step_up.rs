@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 
 /// Opaque proof for a single action on the issuing login. Keep it out of logs.
 pub struct RecentAuth {
+    pub(crate) scope: super::SessionScope,
     pub(crate) secret: Zeroizing<[u8; 32]>,
     pub(crate) expires: i64,
 }

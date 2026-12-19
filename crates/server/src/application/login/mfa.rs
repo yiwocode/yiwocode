@@ -14,6 +14,7 @@ pub enum FactorCode {
 
 /// Pending enrollment bound to one session. Never log the provisioning URI.
 pub struct Enrollment {
+    pub(crate) scope: super::SessionScope,
     pub(crate) id: Vec<u8>,
     pub(crate) uri: Zeroizing<String>,
     pub(crate) expires: i64,

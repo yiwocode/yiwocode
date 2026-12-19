@@ -1,6 +1,6 @@
 //! Proof issuance and password replacement under the SQLite writer lock.
 
-use super::{Store, WINDOW, account, mfa, release};
+use super::{Store, WINDOW, current_account, mfa, release};
 use crate::application::Verifier;
 use crate::application::login::mfa::FactorCode;
 use crate::application::login::step_up::{RecentAuth, StepUpStore};
@@ -99,7 +99,7 @@ pub(super) async fn authorized(
     now: i64,
     purpose: Purpose,
 ) -> AuthResult<Option<Account>> {
-    if !session.next().permits(purpose.action()) {
+    if !proof.scope.matches(session) || !session.next().permits(purpose.action()) {
         return Ok(None);
     }
     let valid: bool = sqlx::query_scalar(
@@ -126,9 +126,7 @@ pub(super) async fn authorized(
     if !valid {
         return Ok(None);
     }
-    Ok(account(db, None, Some(&session.user))
-        .await?
-        .filter(|a| session.accepts(a, now)))
+    current_account(db, session, now).await
 }
 
 async fn update(
@@ -181,14 +179,15 @@ impl StepUpStore for Store {
         getrandom::fill(secret.as_mut()).map_err(|e| Failure::Random(Box::new(e)))?;
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let now = clock()?;
-        let current = account(&mut *tx, None, Some(&session.user)).await?;
+        let current = current_account(&mut tx, session, now).await?;
         let allowed = verified
             && session.next().permits(purpose.action())
             && (attempt.at..attempt.at.saturating_add(WINDOW)).contains(&now)
             && current == attempt.account
-            && current.is_some_and(|a| session.accepts(&a, now))
+            && current.is_some()
             && mfa::verify_active(&mut tx, self.1.as_ref(), session, factor, now).await?;
         let proof = RecentAuth {
+            scope: session.scope(),
             secret,
             expires: purpose.deadline(now, session.expires_at()),
         };
