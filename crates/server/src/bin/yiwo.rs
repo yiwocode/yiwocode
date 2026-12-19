@@ -4,6 +4,7 @@ fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
     match args.next().and_then(|s| s.into_string().ok()).as_deref() {
         Some("connection") => yiwocode_client::connection(args),
+        Some("session") => yiwocode_client::session(args),
         Some("login") => yiwocode_client::login(args),
         _ => yiwocode_server::maintain(),
     }

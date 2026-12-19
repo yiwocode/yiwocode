@@ -35,6 +35,17 @@ impl Wire {
         token: Option<&str>,
         status: u16,
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        self.exchange(path, post, token, status, None).await
+    }
+
+    pub async fn exchange(
+        &self,
+        path: &str,
+        post: Option<String>,
+        token: Option<&str>,
+        status: u16,
+        key: Option<&str>,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
         let write = post.is_some();
         let mut request = Request::builder()
             .method(if write { "POST" } else { "GET" })
@@ -42,6 +53,9 @@ impl Wire {
             .header("host", self.address.to_string())
             .header("connection", "close")
             .header("x-yiwo-server", &self.server);
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
+        }
         if write {
             request = request.header("content-type", "application/json");
         }
@@ -54,7 +68,8 @@ impl Wire {
         let request = request
             .body(post.unwrap_or_default())
             .map_err(|_| Error::Protocol)?;
-        timeout(Duration::from_secs(7), async {
+        let mut reading_error = false;
+        let result = timeout(Duration::from_secs(7), async {
             let io = TokioIo::new(TcpStream::connect(self.address).await?);
             let (mut client, connection) = http1::Builder::new()
                 .max_buf_size(32 * 1024)
@@ -64,7 +79,8 @@ impl Wire {
             let read = async {
                 let response = client.send_request(request).await?;
                 let actual = response.status().as_u16();
-                if actual != status {
+                reading_error = actual != status;
+                if reading_error && actual != 410 {
                     return Err(match actual {
                         401 | 403 => Error::Denied,
                         409 => Error::Conflict,
@@ -72,16 +88,31 @@ impl Wire {
                         _ => Error::Status(actual),
                     });
                 }
+                let limit = if reading_error {
+                    16 * 1024
+                } else {
+                    4 * 1024 * 1024
+                };
                 let mut body = response.into_body();
                 let mut buffer = Zeroizing::new(Vec::new());
                 while let Some(frame) =
                     std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
                 {
                     let bytes = frame?.into_data().map_err(|_| Error::Protocol)?;
-                    if buffer.len() + bytes.len() > 4 * 1024 * 1024 {
+                    if buffer.len() + bytes.len() > limit {
                         return Err(Error::Protocol);
                     }
                     buffer.extend_from_slice(&bytes);
+                }
+                if reading_error {
+                    use yiwocode_protocol::error::{ErrorCode, ErrorEnvelope};
+                    // One outstanding request per socket. GET uses the server's
+                    // trace ID and never carries a caller-supplied command ID.
+                    let envelope = ErrorEnvelope::decode(yiwocode_protocol::VERSION, &buffer)?;
+                    if envelope.code() == ErrorCode::CursorExpired {
+                        return Err(Error::CursorExpired);
+                    }
+                    return Err(Error::Status(actual));
                 }
                 Ok(buffer)
             };
@@ -90,6 +121,13 @@ impl Wire {
             Ok(bytes)
         })
         .await
-        .map_err(Error::Timeout)?
+        .map_err(Error::Timeout)
+        .and_then(|v| v);
+        match result {
+            Err(e @ (Error::Transport(_) | Error::Timeout(_) | Error::Io(_))) if reading_error => {
+                Err(Error::IncompleteError(Box::new(e)))
+            }
+            other => other,
+        }
     }
 }
