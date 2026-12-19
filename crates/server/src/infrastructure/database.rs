@@ -263,12 +263,13 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const STEP_UP_SCHEMA: &str = include_str!("database/003_step_up.sql");
 const LOGIN_SCHEMA: &str = include_str!("database/002_login.sql");
 
 // The migration history authenticates neither live DDL nor extra triggers.
 // Check all identity objects before either direct handler can accept input.
 async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> {
-    let mut expected: Vec<&str> = [super::admin::SCHEMA, LOGIN_SCHEMA]
+    let mut expected: Vec<&str> = [super::admin::SCHEMA, LOGIN_SCHEMA, STEP_UP_SCHEMA]
         .into_iter()
         .flat_map(|script| script.split(';'))
         .map(str::trim)
@@ -277,7 +278,8 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
     expected.sort_unstable();
     let actual: Vec<String> = sqlx::query_scalar(
         "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND tbl_name COLLATE NOCASE
-         IN ('users','bootstrap_audit','password_policy','password_attempts','password_audit')
+         IN ('users','bootstrap_audit','password_policy','password_attempts','password_audit',
+             'recent_auth','step_up_audit')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -298,6 +300,10 @@ pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection>
         migrations::Migration {
             version: 2,
             sql: LOGIN_SCHEMA,
+        },
+        migrations::Migration {
+            version: 3,
+            sql: STEP_UP_SCHEMA,
         },
     ];
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;

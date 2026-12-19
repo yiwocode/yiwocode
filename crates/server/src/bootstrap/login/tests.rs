@@ -258,7 +258,7 @@ async fn login_reserves_both_budgets_before_verification_and_recovers_at_deadlin
         service
             .flow
             .store
-            .reserve(&name, PEER, CLI, &|| Ok(1060))
+            .reserve(&name, PEER, CLI, None, &|| Ok(1060))
             .await
             .unwrap();
     }
@@ -290,7 +290,10 @@ async fn login_commit_rechecks_expiry_version_and_one_use_and_rolls_back_failed_
         .execute("UPDATE password_policy SET temporary_until=1001")
         .await?;
     let store = &mut service.flow.store;
-    let expired = store.reserve(NAME, PEER, CLI, &|| Ok(1000)).await.unwrap();
+    let expired = store
+        .reserve(NAME, PEER, CLI, None, &|| Ok(1000))
+        .await
+        .unwrap();
     assert!(matches!(
         store.finish(&expired, true, CLI, &|| Ok(1001)).await,
         Err(Failure::Denied(Denial::Expired))
@@ -299,7 +302,10 @@ async fn login_commit_rechecks_expiry_version_and_one_use_and_rolls_back_failed_
         .0
         .execute("UPDATE password_policy SET temporary_until=1100")
         .await?;
-    let stale = store.reserve(NAME, PEER, CLI, &|| Ok(1002)).await.unwrap();
+    let stale = store
+        .reserve(NAME, PEER, CLI, None, &|| Ok(1002))
+        .await
+        .unwrap();
     store
         .0
         .execute("UPDATE users SET credential_version=2")
@@ -308,8 +314,14 @@ async fn login_commit_rechecks_expiry_version_and_one_use_and_rolls_back_failed_
         store.finish(&stale, true, CLI, &|| Ok(1003)).await,
         Err(Failure::Denied(Denial::Changed))
     ));
-    let first = store.reserve(NAME, PEER, CLI, &|| Ok(1004)).await.unwrap();
-    let rival = store.reserve(NAME, PEER, CLI, &|| Ok(1004)).await.unwrap();
+    let first = store
+        .reserve(NAME, PEER, CLI, None, &|| Ok(1004))
+        .await
+        .unwrap();
+    let rival = store
+        .reserve(NAME, PEER, CLI, None, &|| Ok(1004))
+        .await
+        .unwrap();
     store
         .0
         .execute(
@@ -389,3 +401,5 @@ async fn login_scope_rejects_foreign_instances_and_disabled_or_damaged_accounts(
     service.close().await.unwrap();
     Ok(())
 }
+
+mod step_up;

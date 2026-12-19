@@ -96,3 +96,23 @@ impl Policy {
         Ok(Next::Authenticated)
     }
 }
+
+/// The only action a recent authentication can authorize.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Password,
+    MfaEnroll,
+}
+
+impl Purpose {
+    pub(crate) fn deadline(self, now: i64, login_deadline: i64) -> i64 {
+        now.saturating_add(300).min(login_deadline)
+    }
+
+    pub(crate) fn action(self) -> Action {
+        match self {
+            Self::Password => Action::ReauthenticatePassword,
+            Self::MfaEnroll => Action::ReauthenticateEnrollment,
+        }
+    }
+}
