@@ -73,7 +73,7 @@ class TerminalTests(unittest.TestCase):
                 self.fail("missing screen marker " + label)
             if select.select([self.master], [], [], 0.05)[0]:
                 self.pending += os.read(self.master, 65536)
-                self.assertFalse(b"fixture-password" in self.pending)
+                self.assertFalse(b"fixture-password" in self.pending or b"\x1b]2;unsafe-title" in self.pending)
         before, _, self.pending = self.pending.partition(marker)
         return before
 
@@ -157,6 +157,95 @@ class TerminalTests(unittest.TestCase):
         test_projects.ProjectTests.membership(self, project, "member", "execute", 3, "restore")
         self.choose(cached=True)
         self.assertIn(b"No sessions", self.expect("Enter reopen", b"l"))
+        self.stop()
+
+    def test_live_and_reconnect(self):
+        import re
+
+        self.run_mock = True
+        self.project()
+        self.start()
+        self.choose()
+        self.profiles()
+        sid = self.create()
+        path = f"sessions/{sid}/snapshot"
+
+        def snapshot():
+            return self.request(self.address, path, 200, self.admin)[0]
+
+        self.expect("Ctrl-S send", b"e")
+        injection = b"\x1b]2;unsafe-title\x07"
+        content = "第一行\n第二行".encode() + injection
+        self.expect("第二行", b"\x1b[200~" + content + b"\x1b[201~")
+        self.assertEqual(snapshot()["throughSeq"], 0)
+        self.expect("turn.completed", b"\x13")
+        self.expect("Esc home   q disconnect")
+        first = snapshot()
+        self.assertEqual(first["recentItems"][0]["text"].encode(), content)
+        self.assertEqual(first["recentItems"][1]["text"], "Mock reply.")
+        self.expect("Ctrl-S send", b"e")
+        self.expect("second", b"second\x13")
+        # The first turn is still in the bounded history. Wait for a new child.
+        for _ in range(50):
+            frame = self.expect("Esc home   q disconnect")
+            if frame.count(b"agent.spawned") == 2:
+                break
+        else:
+            self.fail("second child did not appear")
+        self.expect("turn.interrupted", b"i")
+        self.expect("Esc home   q disconnect")
+        before = snapshot()
+        self.assertIsNone(before["activeTurn"])
+        recovered = self.expect("Esc home   q disconnect", b"r")
+        actor = first["recentItems"][0]["attribution"]["actor"]["actorId"]
+        for value in (sid.encode(), actor.encode() + b"/cli", b"mock@1", b"tool.delta ok", b"turn.interrupted",
+                      "第一行".encode(), "第二行".encode()):
+            self.assertIn(value, recovered)
+        self.assertEqual(recovered.count(b"agent.spawned"), 2)
+        self.assertEqual(len(before["recentItems"]), 4)
+        for item in before["recentItems"]:
+            self.assertEqual(recovered.count(item["itemId"].encode()), 1)
+        self.assertEqual(recovered.count(b"Mock reply."), 2)
+        numbers = [int(x) for x in re.findall(rb"#(\d+) ", recovered)]
+        self.assertTrue(numbers)
+        self.assertEqual(sorted(set(numbers)), numbers)
+        self.assertEqual(numbers[-1], before["throughSeq"])
+        self.assertEqual(snapshot(), before)
+        self.expect("Ctrl-S send", b"e")
+        self.expect("unsent", b"unsent")
+        self.expect("Esc home   q disconnect", b"\x1b")
+        self.expect("s switch", b"\x1b")
+        self.expect("Enter reopen", b"l")
+        self.expect("Esc home   q disconnect", b"\r")
+        self.assertIn(b"unsent", self.expect("Ctrl-S send", b"e"))
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE device_families SET revoked_at=strftime('%s','now')")
+        denial = self.expect("Enter choose")
+        self.assertFalse(b"unsent" in denial or sid.encode() in denial)
+        self.stop()
+
+    def test_multiline_tail_after_reconnect(self):
+        self.run_mock = True
+        self.project()
+        self.start()
+        self.choose()
+        self.profiles()
+        sid = self.create()
+        self.expect("Ctrl-S send", b"e")
+        text = "\n".join(f"行-{n:03d}" for n in range(1, 71))
+        self.expect("行-070", b"\x1b[200~" + text.encode() + b"\x1b[201~")
+        self.expect("turn.completed", b"\x13")
+        self.expect("Esc home   q disconnect")
+        snapshot = self.request(self.address, f"sessions/{sid}/snapshot", 200, self.admin)[0]
+        user, reply = snapshot["recentItems"]
+        self.assertEqual(user["text"], text)
+        screen = self.expect("Esc home   q disconnect", b"r")
+        labels = (user["attribution"]["actor"]["actorId"], "mock@1", user["itemId"],
+                  "行-069", "行-070", reply["itemId"], "Mock reply.")
+        offsets = [screen.find(label.encode()) for label in labels]
+        self.assertTrue(all(i >= 0 for i in offsets), offsets)
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertNotIn("行-001".encode(), screen)
         self.stop()
 
     def test_empty_service(self):
