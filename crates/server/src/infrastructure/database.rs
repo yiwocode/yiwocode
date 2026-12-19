@@ -5,7 +5,7 @@ mod migration_tests;
 mod migrations;
 mod recovery;
 
-use crate::{Failure, Result, data};
+use super::data;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteSynchronous};
 use sqlx::{ConnectOptions, Connection, Executor, SqliteConnection};
 use std::fs::{self, OpenOptions};
@@ -14,27 +14,128 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const NAME: &str = "yiwocode.sqlite3";
-const INVALID: &str = "database: invalid identity or unsupported format";
 const CREATE_META: &str = "CREATE TABLE server_meta (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     server_id TEXT NOT NULL CHECK (length(server_id) = 32 AND server_id NOT GLOB '*[^0-9a-f]*'),
     schema_version INTEGER NOT NULL CHECK (schema_version >= 0)
 ) STRICT";
 
-impl From<sqlx::Error> for Failure {
-    fn from(error: sqlx::Error) -> Self {
-        Failure::io("database: SQLite operation failed")(io::Error::other(error))
+type DatabaseResult<T> = Result<T, DatabaseError>;
+
+#[derive(thiserror::Error)]
+pub(crate) enum DatabaseError {
+    #[error("database: cannot inspect file")]
+    Inspect(#[source] std::io::Error),
+    #[error("database: invalid root")]
+    Root(#[source] std::io::Error),
+    #[error("database: cannot create file")]
+    Create(#[source] std::io::Error),
+    #[error("database: cannot check upgrade space")]
+    SpaceCheck(#[source] std::io::Error),
+    #[error("database: conflicting recovery point")]
+    Conflict(#[source] std::io::Error),
+    #[error("database: cannot establish recovery point")]
+    Copy(#[source] std::io::Error),
+    #[error("database: expected a writable regular file")]
+    NotFile,
+    #[cfg(unix)]
+    #[error("database: expected a private file owned by the service user")]
+    Ownership,
+    #[error("database: expected a UTF-8 path")]
+    PathEncoding,
+    #[error("database: unexpected journal or sidecar")]
+    Sidecar,
+    #[error("database: integrity check failed")]
+    Integrity,
+    #[error("database: foreign key check failed")]
+    ForeignKey,
+    #[error("database: WAL unavailable")]
+    Wal,
+    #[error("database: invalid migration plan")]
+    Plan,
+    #[error("database: unsupported schema version")]
+    UnsupportedVersion,
+    #[error("database: migration history mismatch")]
+    History,
+    #[error("database: upgrade space estimate overflow")]
+    SpaceOverflow,
+    #[error("database: insufficient space for upgrade")]
+    InsufficientSpace,
+    #[error("database: invalid identity or unsupported format")]
+    InvalidIdentity,
+    #[error("database: cannot establish recovery point")]
+    MissingSource,
+    #[error("database: recovery worker failed")]
+    Worker(#[source] tokio::task::JoinError),
+    #[error("database: SQLite operation failed")]
+    Sqlite(#[from] sqlx::Error),
+    #[error("{source}")]
+    Cleanup {
+        #[source]
+        source: Box<Self>,
+        _secondary: Box<Self>,
+    },
+    #[error("{source}")]
+    Migration {
+        version: i64,
+        #[source]
+        source: Box<Self>,
+    },
+}
+
+impl std::fmt::Debug for DatabaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
     }
 }
 
-fn inspect(path: &Path) -> Result<Option<u64>> {
+impl DatabaseError {
+    fn at_version(self, version: i64) -> Self {
+        Self::Migration {
+            version,
+            source: Box::new(self),
+        }
+    }
+
+    pub(crate) fn version(&self) -> Option<i64> {
+        match self {
+            Self::Cleanup { source, .. } => source.version(),
+            Self::Migration { version, .. } => Some(*version),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn cleanup_failed(&self) -> bool {
+        match self {
+            Self::Migration { source, .. } => source.cleanup_failed(),
+            Self::Cleanup { .. } => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn kind(&self) -> io::ErrorKind {
+        match self {
+            Self::Cleanup { source, .. } | Self::Migration { source, .. } => source.kind(),
+            Self::Sqlite(_) => io::ErrorKind::Other,
+            Self::Inspect(e)
+            | Self::Root(e)
+            | Self::Create(e)
+            | Self::SpaceCheck(e)
+            | Self::Conflict(e)
+            | Self::Copy(e) => e.kind(),
+            _ => io::ErrorKind::InvalidInput,
+        }
+    }
+}
+
+fn inspect(path: &Path) -> DatabaseResult<Option<u64>> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Failure::io("database: cannot inspect file")(error)),
+        Err(error) => return Err(DatabaseError::Inspect(error)),
     };
     if !meta.is_file() || data::redirected(&meta) || meta.permissions().readonly() {
-        return Err("database: expected a writable regular file".into());
+        return Err(DatabaseError::NotFile);
     }
     #[cfg(unix)]
     {
@@ -43,7 +144,7 @@ fn inspect(path: &Path) -> Result<Option<u64>> {
             || meta.mode() & 0o077 != 0
             || meta.nlink() != 1
         {
-            return Err("database: expected a private file owned by the service user".into());
+            return Err(DatabaseError::Ownership);
         }
     }
     Ok(Some(meta.len()))
@@ -54,12 +155,12 @@ pub(crate) struct DatabasePath {
     fresh: bool,
 }
 
-pub(crate) fn prepare(root: &Path) -> Result<DatabasePath> {
+pub(crate) fn prepare(root: &Path) -> DatabaseResult<DatabasePath> {
     // Absolute paths cannot be interpreted as user-supplied SQLite file: URIs.
-    let root = std::path::absolute(root).map_err(Failure::io("database: invalid root"))?;
+    let root = std::path::absolute(root).map_err(DatabaseError::Root)?;
     let file = root.join(NAME);
     if file.to_str().is_none() {
-        return Err("database: expected a UTF-8 path".into());
+        return Err(DatabaseError::PathEncoding);
     }
     let fresh = inspect(&file)?.is_none();
     // The bootstrap commits before switching to WAL. There are no runtime writes
@@ -68,7 +169,7 @@ pub(crate) fn prepare(root: &Path) -> Result<DatabasePath> {
         if let Some(len) = inspect(&root.join(format!("{NAME}{suffix}")))?
             && (fresh || suffix == "-journal" || (suffix == "-wal" && len != 0))
         {
-            return Err("database: unexpected journal or sidecar".into());
+            return Err(DatabaseError::Sidecar);
         }
     }
     if fresh {
@@ -79,9 +180,7 @@ pub(crate) fn prepare(root: &Path) -> Result<DatabasePath> {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        options
-            .open(&file)
-            .map_err(Failure::io("database: cannot create file"))?;
+        options.open(&file).map_err(DatabaseError::Create)?;
     }
     Ok(DatabasePath { file, fresh })
 }
@@ -95,7 +194,7 @@ fn options(path: &Path) -> SqliteConnectOptions {
         .busy_timeout(Duration::from_secs(1))
 }
 
-async fn initialize(db: &mut SqliteConnection) -> Result<()> {
+async fn initialize(db: &mut SqliteConnection) -> DatabaseResult<()> {
     let mut tx = db.begin().await?;
     tx.execute("PRAGMA application_id = 0x5949574f").await?;
     tx.execute(CREATE_META).await?;
@@ -103,7 +202,7 @@ async fn initialize(db: &mut SqliteConnection) -> Result<()> {
         .await?;
     verify_metadata(&mut tx, &[]).await?;
     check_integrity(&mut tx).await?;
-    tx.commit().await.map_err(Failure::from)
+    tx.commit().await.map_err(DatabaseError::from)
 }
 
 async fn validate(db: &mut SqliteConnection) -> sqlx::Result<bool> {
@@ -137,34 +236,34 @@ async fn validate(db: &mut SqliteConnection) -> sqlx::Result<bool> {
 async fn verify_metadata(
     db: &mut SqliteConnection,
     steps: &[migrations::Migration],
-) -> Result<usize> {
+) -> DatabaseResult<usize> {
     if !validate(db).await? {
-        return Err(INVALID.into());
+        return Err(DatabaseError::InvalidIdentity);
     }
     migrations::applied(db, steps).await
 }
 
 // SQLite omits CHECK expressions when parsing a read-only database. Use the
 // service connection before any migration SQL and before each commit.
-async fn check_integrity(db: &mut SqliteConnection) -> Result<()> {
+async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     // Limit the error count, not the coverage. A quick check skips index consistency.
     let status: String = sqlx::query_scalar("PRAGMA main.integrity_check(1)")
         .fetch_one(&mut *db)
         .await?;
     if status != "ok" {
-        return Err("database: integrity check failed".into());
+        return Err(DatabaseError::Integrity);
     }
     if sqlx::query("PRAGMA main.foreign_key_check")
         .fetch_optional(db)
         .await?
         .is_some()
     {
-        return Err("database: foreign key check failed".into());
+        return Err(DatabaseError::ForeignKey);
     }
     Ok(())
 }
 
-pub(crate) async fn open(path: DatabasePath) -> Result<SqliteConnection> {
+pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
     // Business features will supply reviewed migrations here.
     open_with(path, &[], recovery::LOCAL).await
 }
@@ -173,7 +272,7 @@ async fn open_with(
     path: DatabasePath,
     plan: &[migrations::Migration],
     storage: recovery::Storage,
-) -> Result<SqliteConnection> {
+) -> DatabaseResult<SqliteConnection> {
     let steps = migrations::ordered(plan)?;
     let options = options(&path.file);
     let applied = if path.fresh {
@@ -187,8 +286,7 @@ async fn open_with(
             .connect()
             .await?;
         let result = verify_metadata(&mut probe, &steps).await;
-        close(probe).await?;
-        result?
+        finish(result, close(probe).await)?
     };
     if !path.fresh
         && let Some(next) = steps.get(applied)
@@ -196,7 +294,7 @@ async fn open_with(
         let version = applied.checked_sub(1).map_or(0, |i| steps[i].version);
         tokio::task::spawn_blocking(move || recovery::protect(&path.file, version, storage))
             .await
-            .map_err(|_| "database: recovery worker failed")?
+            .map_err(DatabaseError::Worker)?
             .map_err(|error| error.at_version(i64::from(next.version)))?;
     }
     let mut db = options.connect().await?;
@@ -219,25 +317,62 @@ async fn open_with(
             .fetch_one(&mut db)
             .await?;
         if mode != "wal" {
-            return Err("database: WAL unavailable".into());
+            return Err(DatabaseError::Wal);
         }
         Ok(())
     }
     .await;
     if let Err(error) = result {
-        close(db).await?;
-        return Err(error);
+        return finish(Err(error), close(db).await);
     }
     Ok(db)
 }
 
-pub(crate) async fn close(db: SqliteConnection) -> Result<()> {
-    db.close().await.map_err(Failure::from)
+// A close failure must never mask the primary error or expose the driver text.
+fn finish<T>(primary: DatabaseResult<T>, closed: DatabaseResult<()>) -> DatabaseResult<T> {
+    match (primary, closed) {
+        (Err(error), Err(secondary)) => Err(DatabaseError::Cleanup {
+            source: Box::new(error),
+            _secondary: Box::new(secondary),
+        }),
+        (result, Ok(())) => result,
+        (Ok(_), Err(error)) => Err(error),
+    }
+}
+
+pub(crate) async fn close(db: SqliteConnection) -> DatabaseResult<()> {
+    db.close().await.map_err(DatabaseError::from)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_preserves_primary_error_when_cleanup_fails() {
+        let cases = [
+            (
+                DatabaseError::Integrity,
+                r#"{"error":"database: integrity check failed","kind":"InvalidInput","cleanup_failed":true}"#,
+            ),
+            (
+                DatabaseError::Copy(io::ErrorKind::StorageFull.into()),
+                r#"{"error":"database: cannot establish recovery point","kind":"StorageFull","version":3,"cleanup_failed":true}"#,
+            ),
+        ];
+        for (primary, expected) in cases {
+            let copy = matches!(primary, DatabaseError::Copy(_));
+            let secondary = DatabaseError::Copy(io::Error::other("private-marker"));
+            let result: DatabaseResult<()> = finish(Err(primary), Err(secondary));
+            let error = result.unwrap_err();
+            let error = if copy { error.at_version(3) } else { error };
+            let mut output = Vec::new();
+            crate::bootstrap::StartupError::from(error)
+                .report(&mut output)
+                .unwrap();
+            assert_eq!(String::from_utf8(output).unwrap(), format!("{expected}\n"));
+        }
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn aborted_bootstrap_leaves_neither_marker_nor_table() -> sqlx::Result<()> {

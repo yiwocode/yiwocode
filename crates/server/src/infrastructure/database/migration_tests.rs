@@ -1,9 +1,10 @@
 //! Exercise the same locked, file-backed startup path as the service.
 
 use super::migrations::Migration;
+use super::{DatabaseError, DatabaseResult, data};
 use super::{NAME, close, open_with, options, prepare, recovery};
-use crate::{Result, data};
 use sqlx::{ConnectOptions, Connection, Executor, SqliteConnection};
+use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 
@@ -32,13 +33,13 @@ impl Fixture {
         self.0.join("data").join(NAME)
     }
 
-    async fn run(&self, plan: &[Migration]) -> Result<()> {
+    async fn run(&self, plan: &[Migration]) -> DatabaseResult<()> {
         self.run_with(plan, recovery::LOCAL).await
     }
 
-    async fn run_with(&self, plan: &[Migration], storage: recovery::Storage) -> Result<()> {
+    async fn run_with(&self, plan: &[Migration], storage: recovery::Storage) -> DatabaseResult<()> {
         let root = self.0.join("data");
-        let _lock = data::lock(&root)?;
+        let _lock = data::lock(&root).unwrap();
         let db = open_with(prepare(&root)?, plan, storage).await?;
         close(db).await
     }
@@ -164,7 +165,7 @@ async fn invalid_plan_and_failed_step_do_not_advance_history() -> sqlx::Result<(
         sql: "INSERT INTO fixture VALUES (43); INSERT INTO fixture VALUES (42);",
     };
     let error = fixture.run(&[FIRST, broken]).await.unwrap_err();
-    assert_eq!(error.version, Some(2));
+    assert_eq!(error.version(), Some(2));
     let copy = Fixture::new("restore");
     copy.run(&[]).await.unwrap();
     fs::copy(fixture.file(), copy.file()).unwrap();
@@ -213,7 +214,9 @@ async fn upgrade_preserves_a_private_versioned_copy() -> sqlx::Result<()> {
         .run_with(&[FIRST, SECOND], falling_space)
         .await
         .unwrap_err();
-    assert!(error.reason.contains("insufficient space"));
+    assert!(
+        matches!(error, DatabaseError::Migration { source, .. } if matches!(*source, DatabaseError::InsufficientSpace))
+    );
     assert!(fs::read(fixture.file()).unwrap() == before);
     assert!(fs::read(&point).unwrap() == before);
     fixture.run(&[FIRST, SECOND]).await.unwrap();
@@ -284,8 +287,8 @@ async fn unsafe_upgrade_never_reaches_the_writer() {
             .run_with(&[FIRST, SECOND], storage)
             .await
             .unwrap_err();
-        assert!(error.reason.contains(reason));
-        assert_eq!(error.version, Some(2));
+        assert!(error.to_string().contains(reason));
+        assert_eq!(error.version(), Some(2));
         assert!(fs::read(fixture.file()).unwrap() == before);
         assert_eq!(fs::read_dir(fixture.0.join("data")).unwrap().count(), 2);
     }
@@ -329,10 +332,14 @@ async fn interrupt_before_version_write_and_retry_from_verified_state() -> sqlx:
               BEGIN SELECT RAISE(ROLLBACK, 'fixture interruption'); END;",
     };
     let error = fixture.run(&[FIRST, interrupted]).await.unwrap_err();
-    assert_eq!(error.version, Some(2));
+    assert_eq!(error.version(), Some(2));
     assert!(
         error
-            .source
+            .source()
+            .unwrap()
+            .source()
+            .unwrap()
+            .downcast_ref::<sqlx::Error>()
             .unwrap()
             .to_string()
             .contains("fixture interruption")
@@ -432,7 +439,7 @@ async fn integrity_guard_accepts_only_healthy_upgraded_copies() -> sqlx::Result<
             // A pending step must never get a chance to erase the violation.
             for steps in [plan.as_slice(), &[FIRST, REFERENCES, next]] {
                 let error = copy.run(steps).await.expect_err(name);
-                assert_eq!(error.reason, reason);
+                assert_eq!(error.to_string(), reason);
                 let _lock = data::lock(&root).unwrap();
                 assert!(fs::read(copy.file()).unwrap() == before);
                 if steps.len() > plan.len() {
@@ -479,12 +486,15 @@ async fn integrity_guard_rolls_back_invalid_upgrade() {
             "CREATE TABLE secret_broken (id INTEGER REFERENCES fixture(missing));",
             "database: SQLite operation failed",
         ),
-        ("PRAGMA application_id = 0;", super::INVALID),
+        (
+            "PRAGMA application_id = 0;",
+            "database: invalid identity or unsupported format",
+        ),
     ] {
         let step = Migration { version: 3, sql };
         let error = fixture.run(&[FIRST, REFERENCES, step]).await.unwrap_err();
-        assert_eq!(error.version, Some(3));
-        assert_eq!(error.reason, reason);
+        assert_eq!(error.version(), Some(3));
+        assert_eq!(error.to_string(), reason);
         let _lock = data::lock(&fixture.0.join("data")).unwrap();
         assert!(fs::read(fixture.file()).unwrap() == before);
         assert!(fs::read(fixture.file().with_file_name("yiwocode.v2.recovery")).unwrap() == before);

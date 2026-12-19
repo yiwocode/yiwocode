@@ -1,0 +1,220 @@
+//! Resolve startup settings before creating the data directory or binding a socket.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+type ConfigResult<T> = Result<T, ConfigError>;
+
+#[derive(thiserror::Error)]
+pub(crate) enum ConfigError {
+    #[error("config: cannot open file")]
+    Open(#[source] std::io::Error),
+    #[error("config: cannot inspect file")]
+    Inspect(#[source] std::io::Error),
+    #[error("config: cannot read UTF-8 text")]
+    Read(#[source] std::io::Error),
+    #[error("config: expected a regular file")]
+    NotFile,
+    #[error("config: exceeds 64 KiB")]
+    TooLarge,
+    #[error("config: unknown section")]
+    UnknownSection,
+    #[error("config: expected a table")]
+    ExpectedTable,
+    #[error("config.logging: expected level info and format json")]
+    Logging,
+    #[error("config.server: unknown field")]
+    UnknownField,
+    #[error("config.server: expected a string")]
+    ExpectedString,
+    #[error("environment: unknown YIWO_ variable")]
+    UnknownVariable,
+    #[error("environment: invalid text")]
+    InvalidText,
+    #[error("config: missing path")]
+    MissingConfig,
+    #[error("mode: missing value")]
+    MissingMode,
+    #[error("listen: missing address")]
+    MissingListen,
+    #[error("data_dir: missing path")]
+    MissingDirectory,
+    #[error("argument: unknown option")]
+    UnknownOption,
+    #[error("argument: duplicate option")]
+    DuplicateOption,
+    #[error("config: invalid path or missing home")]
+    ConfigPath,
+    #[error("mode: only local is supported")]
+    UnsupportedMode,
+    #[error("listen: loopback required")]
+    NonLoopback,
+    #[error("data_dir: invalid path or missing home")]
+    DataPath,
+    #[error("config: invalid TOML")]
+    Toml(#[source] Box<toml::de::Error>),
+    #[error("listen: expected numeric IP and port")]
+    Address(#[source] std::net::AddrParseError),
+}
+
+impl std::fmt::Debug for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+pub(super) struct Config {
+    pub listen: SocketAddr,
+    pub data_dir: PathBuf,
+}
+
+const LIMIT: u64 = 64 * 1024;
+type Settings = BTreeMap<&'static str, String>;
+
+fn file_settings(path: &Path) -> ConfigResult<Settings> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        // A FIFO can otherwise block open before we can check its type.
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
+    }
+    let file = options.open(path).map_err(ConfigError::Open)?;
+    if !file.metadata().map_err(ConfigError::Inspect)?.is_file() {
+        return Err(ConfigError::NotFile);
+    }
+    let mut text = String::new();
+    file.take(LIMIT + 1)
+        .read_to_string(&mut text)
+        .map_err(ConfigError::Read)?;
+    if text.len() as u64 > LIMIT {
+        return Err(ConfigError::TooLarge);
+    }
+    // TOML errors may include entire lines, including secrets.
+    let tables = text
+        .parse::<toml::Table>()
+        .map_err(|e| ConfigError::Toml(Box::new(e)))?;
+    let mut result = Settings::new();
+    for (section, value) in tables {
+        if !matches!(section.as_str(), "server" | "logging") {
+            return Err(ConfigError::UnknownSection);
+        }
+        let fields = value.as_table().ok_or(ConfigError::ExpectedTable)?;
+        for (key, value) in fields {
+            let field = match (section.as_str(), key.as_str()) {
+                ("server", "mode") => "mode",
+                ("server", "listen") => "listen",
+                ("server", "data_dir") => "data_dir",
+                ("logging", "level") if value.as_str() == Some("info") => continue,
+                ("logging", "format") if value.as_str() == Some("json") => continue,
+                ("logging", _) => {
+                    return Err(ConfigError::Logging);
+                }
+                _ => return Err(ConfigError::UnknownField),
+            };
+            let text = value.as_str().ok_or(ConfigError::ExpectedString)?;
+            result.insert(field, text.to_owned());
+        }
+    }
+    Ok(result)
+}
+
+fn expand(value: &str, invalid: ConfigError) -> ConfigResult<PathBuf> {
+    if value.trim().is_empty() || value.contains('\0') {
+        return Err(invalid);
+    }
+    let path = Path::new(value);
+    if let Ok(suffix) = path.strip_prefix("~") {
+        let home = env::home_dir().filter(|p| p.is_absolute()).ok_or(invalid)?;
+        return Ok(home.join(suffix));
+    }
+    Ok(path.to_owned())
+}
+
+pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Config> {
+    let mut overrides = Settings::new();
+    for (key, value) in env::vars_os() {
+        let Some(name) = key.to_str().and_then(|key| key.strip_prefix("YIWO_")) else {
+            continue;
+        };
+        let field = match name {
+            "CONFIG" => "config",
+            "MODE" => "mode",
+            "LISTEN" => "listen",
+            "DATA_DIR" => "data_dir",
+            _ => return Err(ConfigError::UnknownVariable),
+        };
+        overrides.insert(
+            field,
+            value.into_string().map_err(|_| ConfigError::InvalidText)?,
+        );
+    }
+    let mut flags = Settings::new();
+    while let Some(arg) = args.next() {
+        let (field, missing) = match arg.to_str() {
+            Some("--config") => ("config", ConfigError::MissingConfig),
+            Some("--mode") => ("mode", ConfigError::MissingMode),
+            Some("--listen") => ("listen", ConfigError::MissingListen),
+            Some("--data-dir") => ("data_dir", ConfigError::MissingDirectory),
+            _ => return Err(ConfigError::UnknownOption),
+        };
+        let value = args
+            .next()
+            .and_then(|v| v.into_string().ok())
+            .filter(|v| !v.starts_with("--"))
+            .ok_or(missing)?;
+        if flags.insert(field, value).is_some() {
+            return Err(ConfigError::DuplicateOption);
+        }
+    }
+    overrides.extend(flags);
+    let mut settings = match overrides.remove("config") {
+        Some(path) => file_settings(&expand(&path, ConfigError::ConfigPath)?)?,
+        None => Settings::new(),
+    };
+    settings.extend(overrides);
+    if settings.get("mode").is_some_and(|mode| mode != "local") {
+        return Err(ConfigError::UnsupportedMode);
+    }
+    let listen = settings
+        .get("listen")
+        .map_or("127.0.0.1:8443", String::as_str)
+        .parse::<SocketAddr>()
+        .map_err(ConfigError::Address)?;
+    if !listen.ip().is_loopback() {
+        return Err(ConfigError::NonLoopback);
+    }
+    let data_dir = expand(
+        settings
+            .get("data_dir")
+            .map_or("~/.yiwocode", String::as_str),
+        ConfigError::DataPath,
+    )?;
+    Ok(Config { listen, data_dir })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+
+    #[test]
+    fn startup_invalid_toml_has_a_private_source() {
+        let source = "private-marker = [".parse::<toml::Table>().unwrap_err();
+        let error = ConfigError::Toml(Box::new(source));
+        assert!(
+            error
+                .source()
+                .unwrap()
+                .to_string()
+                .contains("private-marker")
+        );
+        assert_eq!(format!("{error:?}"), "config: invalid TOML");
+    }
+}

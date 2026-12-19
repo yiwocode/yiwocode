@@ -1176,6 +1176,7 @@ dependencies = [
  "rustix",
  "sha2",
  "sqlx",
+ "thiserror",
  "tokio",
  "toml",
 ]

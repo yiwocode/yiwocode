@@ -38,7 +38,7 @@ fn status<B>(request: &Request<B>, address: SocketAddr) -> StatusCode {
     StatusCode::OK
 }
 
-pub(crate) async fn serve(stream: TcpStream, address: SocketAddr) {
+pub(super) async fn serve(stream: TcpStream, address: SocketAddr) {
     let service = service_fn(move |request| async move {
         let code = status(&request, address);
         let mut response = Response::new(String::new());
