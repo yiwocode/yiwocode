@@ -1,0 +1,123 @@
+//! Produce only authorized recovery fields. A redacted event still advances
+//! the contiguous cursor. A missing profile never receives a usable selector.
+
+use super::Result;
+use crate::application::login::replay::{
+    Data, EPOCH, Event, Execution, Item, Origin, Page, Recovery,
+};
+use serde_json::{Value, json};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use yiwocode_protocol::error::ErrorCode::{InvalidArgument, StorageUnavailable};
+
+pub(super) fn decode(query: Option<&str>) -> Result<Page> {
+    let (mut epoch, mut after, mut limit) = (None, None, None);
+    for pair in query.ok_or(InvalidArgument)?.split('&') {
+        let (key, value) = pair.split_once('=').ok_or(InvalidArgument)?;
+        let number = || {
+            value
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| value.parse::<i64>().ok())
+                .flatten()
+                .ok_or(InvalidArgument)
+        };
+        match key {
+            "epoch" if epoch.is_none() && (1..=128).contains(&value.len()) => {
+                epoch = Some(value.into())
+            }
+            "afterSeq" if after.is_none() => after = Some(number()?),
+            "limit" if limit.is_none() => {
+                limit = Some(u8::try_from(number()?).map_err(|_| InvalidArgument)?)
+            }
+            _ => return Err(InvalidArgument),
+        }
+    }
+    let limit = limit.unwrap_or(100);
+    let after = after.ok_or(InvalidArgument)?;
+    if after > 9007199254740991 || !(1..=100).contains(&limit) {
+        return Err(InvalidArgument);
+    }
+    Ok(Page {
+        epoch: epoch.ok_or(InvalidArgument)?,
+        after,
+        limit,
+    })
+}
+
+fn binding(exec: &Execution) -> Value {
+    json!({"bindingId":exec.binding,"profileId":exec.profile,"profileRevision":exec.revision})
+}
+
+fn attribution(origin: &Origin) -> Value {
+    let mut result = json!({"actor":{"actorId":origin.actor,"clientKind":origin.client}});
+    if let Some(exec) = &origin.execution {
+        let mut info = binding(exec);
+        info["provider"] = json!(exec.provider);
+        result["execution"] = info;
+    }
+    result
+}
+
+fn item(i: &Item) -> Value {
+    json!({"turnId":i.turn,"itemId":i.id,"role":i.role,"kind":"message","text":i.text,"attribution":attribution(&i.origin)})
+}
+
+fn event(id: &str, e: &Event) -> Result<Value> {
+    let timestamp = OffsetDateTime::from_unix_timestamp(e.timestamp)
+        .map_err(|_| StorageUnavailable)?
+        .format(&Rfc3339)
+        .map_err(|_| StorageUnavailable)?;
+    let mut result = json!({"version":1,"kind":"event","sessionId":id,"seq":e.seq,
+        "timestamp":timestamp,"type":"event.redacted","payload":{}});
+    if let Some(body) = &e.body {
+        result["type"] = json!(body.kind);
+        result["turnId"] = json!(body.turn);
+        result["requestId"] = json!(body.request);
+        result["attribution"] = attribution(&body.origin);
+        if let Some(id) = &body.item {
+            result["itemId"] = json!(id);
+            if let Some(text) = &body.text {
+                result["payload"]["text"] = json!(text);
+            }
+            if let Some(role) = &body.role {
+                result["payload"]["role"] = json!(role);
+            }
+        } else {
+            result["payload"]["revision"] = json!(body.revision);
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn view(recovery: Recovery) -> Result<Value> {
+    let id = recovery.session.encode();
+    let mut result =
+        json!({"serverId":recovery.server,"sessionId":id,"epoch":EPOCH,"throughSeq":recovery.high});
+    match recovery.data {
+        Data::Events { after, items } => {
+            result["highSeq"] = json!(recovery.high);
+            result["throughSeq"] = json!(items.last().map_or(after, |e| e.seq));
+            result["items"] =
+                Value::Array(items.iter().map(|e| event(&id, e)).collect::<Result<_>>()?);
+        }
+        Data::Snapshot {
+            revision,
+            binding: execution,
+            active,
+            open,
+            recent,
+        } => {
+            result["revision"] = json!(revision);
+            result["state"] = json!("active");
+            result["binding"] = binding(&execution);
+            result["activeTurn"]=active.map(|t|json!({"turnId":t.turn,"state":t.state,"attribution":attribution(&t.origin)})).unwrap_or(Value::Null);
+            result["openItems"] = Value::Array(open.iter().map(item).collect());
+            result["recentItems"] = Value::Array(recent.iter().map(item).collect());
+            for field in ["approvals", "inputs", "queue", "dispatches"] {
+                result[field] = json!([]);
+            }
+            result["handoff"] = Value::Null;
+        }
+    }
+    Ok(result)
+}

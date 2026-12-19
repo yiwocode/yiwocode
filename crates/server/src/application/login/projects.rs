@@ -136,6 +136,8 @@ pub(crate) enum Error {
     Unsupported,
     #[error("session already active")]
     Busy,
+    #[error("cursor expired")]
+    Cursor,
     #[error("project conflict")]
     Conflict,
     #[error("key already used")]

@@ -28,7 +28,11 @@ impl SessionStore for Store {
         clock: &Clock,
     ) -> ProjectResult<Output> {
         let exposure = self.exposure();
-        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = if matches!(op, Operation::Recovery(..)) {
+            self.0.begin().await?
+        } else {
+            self.0.begin_with("BEGIN IMMEDIATE").await?
+        };
         let now = clock()?;
         let (server, role) = current_authority(&mut tx, actor, now, exposure).await?;
         let access = Access {
@@ -39,6 +43,16 @@ impl SessionStore for Store {
         let result = match op {
             Operation::Create(input) => {
                 Output::Created(access.create(&mut tx, &server, now, input).await?)
+            }
+            Operation::Recovery(id, page) => {
+                let session = access
+                    .read(&mut tx, Some(id), None, None, 1)
+                    .await?
+                    .pop()
+                    .ok_or(Error::Missing)?;
+                Output::Recovery(Box::new(
+                    super::replay::read(&mut tx, server, session, page).await?,
+                ))
             }
             Operation::Detail(id) => {
                 let mut page = access.read(&mut tx, Some(id), None, None, 1).await?;

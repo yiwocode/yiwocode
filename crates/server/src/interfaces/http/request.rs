@@ -38,7 +38,13 @@ impl<'a> Source<'a> {
         }
         if req.uri().authority().is_some()
             || (req.uri().query().is_some()
-                && !(matches!(req.uri().path(), "/api/v1/projects" | "/api/v1/sessions")
+                && !((matches!(req.uri().path(), "/api/v1/projects" | "/api/v1/sessions")
+                    || req
+                        .uri()
+                        .path()
+                        .strip_prefix("/api/v1/sessions/")
+                        .and_then(|path| path.strip_suffix("/events"))
+                        .is_some_and(|id| !id.is_empty() && !id.contains('/')))
                     && req.method() == Method::GET))
         {
             return Err(NotFound);

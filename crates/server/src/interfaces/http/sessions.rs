@@ -75,6 +75,21 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
                 limit: limit.unwrap_or(50),
             })
         }
+        (&Method::GET, path) if path.ends_with("/snapshot") || path.ends_with("/events") => {
+            let (id, kind) = path
+                .strip_prefix("sessions/")
+                .and_then(|s| s.split_once('/'))
+                .ok_or(NotFound)?;
+            let page = match kind {
+                "snapshot" => None,
+                "events" => Some(super::replay::decode(request.uri().query())?),
+                _ => return Err(NotFound),
+            };
+            Ok(Operation::Recovery(
+                SessionId::decode(id).ok_or(NotFound)?,
+                page,
+            ))
+        }
         (&Method::GET, path) => Ok(Operation::Detail(
             path.strip_prefix("sessions/")
                 .and_then(SessionId::decode)
@@ -94,8 +109,9 @@ fn view(item: Session) -> Value {
     value
 }
 
-pub(super) fn reply(output: Output) -> Reply {
+pub(super) fn reply(output: Output) -> Result<Reply> {
     let (status, data) = match output {
+        Output::Recovery(recovery) => (StatusCode::OK, super::replay::view(*recovery)?),
         Output::Created(item) => (StatusCode::CREATED, view(item)),
         Output::Detail(item) => (StatusCode::OK, view(item)),
         Output::Listed(page, next) => (
@@ -105,5 +121,5 @@ pub(super) fn reply(output: Output) -> Reply {
     };
     let mut reply = Response::new(data.to_string());
     *reply.status_mut() = status;
-    reply
+    Ok(reply)
 }

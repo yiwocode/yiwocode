@@ -4,6 +4,7 @@
 mod commands;
 mod context;
 mod projects;
+mod replay;
 mod request;
 mod response;
 mod sessions;
@@ -193,8 +194,8 @@ where
                         .flow
                         .sessions(&session, op)
                         .await
-                        .map(sessions::reply)
-                        .map_err(projects::error);
+                        .map_err(projects::error)
+                        .and_then(sessions::reply);
                 }
                 if path != "server" {
                     let op = projects::decode(&request, path, &data)?;

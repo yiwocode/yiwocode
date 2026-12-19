@@ -212,6 +212,7 @@ pub(super) fn error(error: Error) -> ErrorCode {
         Error::Missing => NotFound,
         Error::Unsupported => UnsupportedCapability,
         Error::Busy => SessionBusy,
+        Error::Cursor => CursorExpired,
         Error::Conflict => Conflict,
         Error::Key => IdempotencyConflict,
     }

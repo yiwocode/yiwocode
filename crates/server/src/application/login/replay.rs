@@ -1,0 +1,76 @@
+//! Recovery data is scoped to a single authorized read and its commit point.
+
+use crate::domain::authorization::SessionId;
+
+pub(crate) const EPOCH: &str = "initial";
+
+pub(crate) struct Page {
+    pub epoch: String,
+    pub after: i64,
+    pub limit: u8,
+}
+
+pub(crate) struct Origin {
+    pub actor: String,
+    pub client: String,
+    pub execution: Option<Execution>,
+}
+
+pub(crate) struct Execution {
+    pub binding: String,
+    pub provider: &'static str,
+    pub profile: String,
+    pub revision: i64,
+}
+
+pub(crate) struct Event {
+    pub seq: i64,
+    pub timestamp: i64,
+    pub body: Option<EventBody>,
+}
+
+pub(crate) struct EventBody {
+    pub kind: String,
+    pub request: String,
+    pub turn: String,
+    pub revision: i64,
+    pub origin: Origin,
+    pub item: Option<String>,
+    pub text: Option<String>,
+    pub role: Option<String>,
+}
+
+pub(crate) struct Item {
+    pub turn: String,
+    pub id: String,
+    pub role: String,
+    pub text: String,
+    pub origin: Origin,
+}
+
+pub(crate) struct Active {
+    pub turn: String,
+    pub state: String,
+    pub origin: Origin,
+}
+
+pub(crate) enum Data {
+    Snapshot {
+        revision: i64,
+        binding: Execution,
+        active: Option<Box<Active>>,
+        open: Vec<Item>,
+        recent: Vec<Item>,
+    },
+    Events {
+        after: i64,
+        items: Vec<Event>,
+    },
+}
+
+pub(crate) struct Recovery {
+    pub session: SessionId,
+    pub server: String,
+    pub high: i64,
+    pub data: Data,
+}
