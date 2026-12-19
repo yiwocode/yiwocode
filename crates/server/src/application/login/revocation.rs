@@ -1,8 +1,7 @@
 //! Device management requires a current access session, including for administrators.
 
 use super::{AuthResult, Clock, Failure, LoginFlow, LoginStore, PasswordSession};
-use crate::domain::login::{Binding, Denial, Next};
-use std::sync::Arc;
+use crate::domain::login::{Binding, Denial};
 
 /// Select an account by its stable server ID, never by a display name.
 #[derive(Clone, Copy)]
@@ -70,14 +69,8 @@ impl<S: ManagementStore> LoginFlow<S> {
             DeviceOwner::Own => &actor.user,
             DeviceOwner::Account(id) => id,
         };
-        if !Arc::ptr_eq(&self.issuer, &actor.issuer)
-            || actor.binding != binding
-            || actor.next() != Next::Authenticated
-            || actor.generation.is_none()
-            || id.is_empty()
-            || id.len() > 256
-            || id.chars().any(char::is_control)
-        {
+        self.require_access(actor, binding)?;
+        if id.is_empty() || id.len() > 256 || id.chars().any(char::is_control) {
             return Err(Failure::Denied(Denial::Invalid));
         }
         Ok(id)

@@ -200,8 +200,8 @@ class ServerTests(unittest.TestCase):
     def test_reject_unknown_or_incomplete_identity(self):
         self.stop(self.start()[0])
         original = self.database.read_bytes()
-        for statement in ("PRAGMA application_id=0", "PRAGMA user_version=7",
-                          "UPDATE server_meta SET schema_version=7", "DELETE FROM server_meta",
+        for statement in ("PRAGMA application_id=0", "PRAGMA user_version=8",
+                          "UPDATE server_meta SET schema_version=8", "DELETE FROM server_meta",
                           "DROP TABLE server_meta",
                           "DROP TABLE password_policy",
                           "DROP TABLE recent_auth", "DROP TABLE step_up_audit",
@@ -210,6 +210,7 @@ class ServerTests(unittest.TestCase):
                           "DROP TABLE device_families", "DROP TABLE device_tokens",
                           "DROP TABLE device_audit", "DROP TABLE device_management_audit",
                           "DROP INDEX family_listing",
+                          "DROP TABLE audit_queries", "DROP TRIGGER password_audit_no_update",
                           "CREATE TRIGGER secret AFTER INSERT ON password_audit "
                           "BEGIN UPDATE password_policy SET consumed_at=NULL; END",
                           "DROP TABLE schema_migrations", "DELETE FROM schema_migrations"):
@@ -220,8 +221,8 @@ class ServerTests(unittest.TestCase):
                     db.commit()
                 before = self.database.read_bytes()
                 diagnostic = self.reject(reason="database")
-                if statement in ("PRAGMA user_version=7", "UPDATE server_meta SET schema_version=7"):
-                    self.assertEqual(diagnostic["version"], 7)
+                if statement in ("PRAGMA user_version=8", "UPDATE server_meta SET schema_version=8"):
+                    self.assertEqual(diagnostic["version"], 8)
                 self.assertEqual(self.database.read_bytes(), before)
         self.database.write_bytes(original)
         wal = Path(str(self.database) + "-wal")

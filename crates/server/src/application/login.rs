@@ -1,5 +1,6 @@
 //! Password checks and in-process authorization. Never accept a client-claimed login state.
 
+pub(crate) mod audit;
 pub(crate) mod device;
 pub(crate) mod mfa;
 pub(crate) mod revocation;
@@ -209,6 +210,17 @@ impl<S: LoginStore> LoginFlow<S> {
             expires,
             next,
         })
+    }
+
+    fn require_access(&self, actor: &PasswordSession, binding: Binding) -> AuthResult<()> {
+        if !Arc::ptr_eq(&self.issuer, &actor.issuer)
+            || actor.binding != binding
+            || actor.next() != Next::Authenticated
+            || actor.generation.is_none()
+        {
+            return Err(Failure::Denied(Denial::Invalid));
+        }
+        Ok(())
     }
 
     pub(crate) async fn check(

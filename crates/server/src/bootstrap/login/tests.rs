@@ -406,5 +406,6 @@ mod step_up;
 
 mod mfa;
 
+mod audit;
 mod device;
 mod revocation;

@@ -1,5 +1,6 @@
 //! Bounded password verification and the SQLite password-stage adapter.
 
+mod audit;
 mod device;
 mod mfa;
 mod revocation;
