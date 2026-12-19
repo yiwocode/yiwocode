@@ -1,6 +1,7 @@
 //! Serve the loopback health endpoint until a shutdown signal arrives.
 
 mod health;
+pub(crate) mod local;
 
 use std::io::{self, Write};
 use std::time::Duration;

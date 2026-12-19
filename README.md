@@ -6,7 +6,7 @@ The [homepage repository](https://github.com/yiwocode/yiwocode-pages) will host 
 
 YiwoCode is a local-first, self-hosted workspace for managing coding agents. Run agents on your development machine, inspect their work from a browser, and continue the same conversation in a terminal.
 
-**Local development preview.** Run `python3 -B build.py build` and start `build/target/<host>/debug/yiwocoded` (on Windows, `yiwocoded.exe`). The builder prints the host triple. Only `GET http://127.0.0.1:8443/api/v1/health` is available by default. Press Ctrl+C to stop. See [host requirements](CONTRIBUTING.md) and [configuration](https://github.com/yiwocode/yiwocode-docs/blob/main/operations/configuration.md). Business APIs, clients and installers are planned.
+**Local development preview.** Run `python3 -B build.py build` and start `build/target/<host>/debug/yiwocoded` (on Windows, `yiwocoded.exe`). The builder prints the host triple. Only `GET http://127.0.0.1:8443/api/v1/health` is available by default. Press Ctrl+C to stop. See [host requirements](CONTRIBUTING.md) and [configuration](https://github.com/yiwocode/yiwocode-docs/blob/main/operations/configuration.md). With the service stopped, the data directory owner can run the sibling `yiwo admin init` command in a terminal to set the first administrator password. Use the same `--data-dir` for both commands. See [local setup and upgrade precautions](https://github.com/yiwocode/yiwocode-docs/blob/main/security/authentication.md). Login, other business APIs, remote clients and installers are planned.
 
 ## First release
 

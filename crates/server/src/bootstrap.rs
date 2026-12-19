@@ -2,7 +2,8 @@
 
 mod config;
 
-use crate::infrastructure::{data, database};
+use crate::application::{self, AdminError};
+use crate::infrastructure::{admin, data, database};
 use crate::interfaces;
 use std::error::Error;
 use std::io::{self, Write};
@@ -18,10 +19,13 @@ pub(crate) enum StartupError {
     #[error("{0}")]
     Database(#[from] database::DatabaseError),
     #[error("{0}")]
-    Listener(
-        #[source] interfaces::ListenerError,
-        Option<Box<database::DatabaseError>>,
-    ),
+    Listener(#[from] interfaces::ListenerError),
+    #[error("usage: yiwo admin init [--config FILE] [--data-dir PATH]")]
+    Usage,
+    #[error("{0}")]
+    Admin(#[from] AdminError),
+    #[error("{0}")]
+    Cleanup(#[source] Box<Self>, Box<database::DatabaseError>),
     #[error("cannot write output")]
     Output(#[source] io::Error),
     #[error("runtime: initialization failed")]
@@ -57,7 +61,7 @@ impl StartupError {
         };
         let version = version.map_or_else(String::new, |v| format!(r#","version":{v}"#));
         let cleanup = match self {
-            Self::Listener(_, Some(_)) => true,
+            Self::Cleanup(..) => true,
             Self::Database(error) => error.cleanup_failed(),
             _ => false,
         };
@@ -73,21 +77,51 @@ impl StartupError {
     }
 }
 
-pub(crate) fn run() -> StartupResult<()> {
+pub(crate) fn exit(result: StartupResult<()>) -> std::process::ExitCode {
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = error.report(io::stderr());
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+pub(crate) fn run_admin() -> StartupResult<()> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("admin"))
+        || args.next().as_deref() != Some(std::ffi::OsStr::new("init"))
+    {
+        return Err(StartupError::Usage);
+    }
+    let config = config::load(args)?;
+    interfaces::local::require_terminal()?;
+    run(config, Command::Initialize)
+}
+
+enum Command {
+    Serve,
+    Initialize,
+}
+
+pub(crate) fn run_server() -> StartupResult<()> {
     let mut args = std::env::args_os().skip(1).peekable();
     if args.len() == 1 {
         let message = match args.peek().and_then(|arg| arg.to_str()) {
             Some("--help") => Some(
                 "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH]",
             ),
-            Some("--version") => Some(yiwocode_server::VERSION),
+            Some("--version") => Some(crate::VERSION),
             _ => None,
         };
         if let Some(message) = message {
             return writeln!(io::stdout(), "{message}").map_err(StartupError::Output);
         }
     }
-    let config = config::load(&mut args)?;
+    run(config::load(args)?, Command::Serve)
+}
+
+fn run(config: config::Config, command: Command) -> StartupResult<()> {
     let lock = data::lock(&config.data_dir)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -95,17 +129,40 @@ pub(crate) fn run() -> StartupResult<()> {
         .map_err(StartupError::Runtime)?;
     let path = database::prepare(&config.data_dir)?;
     runtime.block_on(async {
-        let database = database::open(path).await?;
-        let result = interfaces::serve(config.listen).await;
+        let mut database = database::open(path).await?;
+        let result = match command {
+            Command::Serve => interfaces::serve(config.listen)
+                .await
+                .map_err(StartupError::from),
+            Command::Initialize => {
+                let mut store = admin::LocalStore {
+                    db: &mut database,
+                    root: &config.data_dir,
+                };
+                application::initialize(&mut store, interfaces::local::read_password, admin::hash)
+                    .await
+                    .map_err(StartupError::from)
+            }
+        };
         let closed = database::close(database).await;
-        match result {
-            Err(error) => Err(StartupError::Listener(error, closed.err().map(Box::new))),
-            Ok(()) => closed.map_err(StartupError::from),
+        match (result, closed) {
+            (Err(primary), Err(secondary)) => Err(StartupError::Cleanup(
+                Box::new(primary),
+                Box::new(secondary),
+            )),
+            (result, Ok(())) => result,
+            (Ok(()), Err(error)) => Err(StartupError::Database(error)),
         }
     })?;
     drop(runtime);
     drop(lock);
-    writeln!(io::stdout(), r#"{{"event":"stopped"}}"#).map_err(StartupError::Shutdown)
+    match command {
+        Command::Serve => {
+            writeln!(io::stdout(), r#"{{"event":"stopped"}}"#).map_err(StartupError::Shutdown)
+        }
+        Command::Initialize => writeln!(io::stdout(), r#"{{"event":"admin_initialized"}}"#)
+            .map_err(StartupError::Output),
+    }
 }
 
 #[cfg(test)]

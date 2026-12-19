@@ -153,9 +153,10 @@ def main():
         record("lint")
         cargo("test", "--locked", "--workspace", "--target", triple)
         if args.task == "check":
-            cargo("build", "--locked", "--bin", "yiwocoded", "--target", triple)
+            cargo("build", "--locked", "--bins", "--target", triple)
         server = BUILD / "target" / triple / "debug" / ("yiwocoded" + bootstrap.EXE)
         execute(env, sys.executable, "-B", "tools/test_server.py", server)
+        execute(env, sys.executable, "-B", "tools/test_admin.py", server.with_name("yiwo" + bootstrap.EXE))
         record("test")
         cargo("tree", "--locked", "-d")
         cargo("tree", "--locked", "-e", "features")
