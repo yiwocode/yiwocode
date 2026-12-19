@@ -1,5 +1,6 @@
 //! Protocol types shared by the server and Rust clients.
 
+pub mod capabilities;
 pub mod command;
 pub mod error;
 pub mod events;

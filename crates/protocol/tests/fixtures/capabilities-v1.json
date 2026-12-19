@@ -1,0 +1,52 @@
+{
+  "server": {"capabilities": {
+    "stream": {"state": "available", "mode": "native"},
+    "steer": {"state": "available"},
+    "queue": {"state": "available", "mode": "platform"},
+    "resume": {"state": "available"},
+    "approval": {"state": "available"},
+    "followUp": {"state": "available"},
+    "display": {"state": "available", "kinds": ["metric"]},
+    "future": {"state": "available"}
+  }},
+  "adapter": {"capabilities": {
+    "stream": {"state": "available"},
+    "steer": {"state": "available"},
+    "queue": {"state": "available"},
+    "resume": {"state": "unknown"},
+    "approval": {"state": "available"},
+    "followUp": {"state": "available"},
+    "display": {"state": "available"},
+    "future": {"state": "available"}
+  }},
+  "model": {"capabilities": {
+    "stream": {"state": "available"},
+    "steer": {"state": "available"},
+    "queue": {"state": "available"},
+    "resume": {"state": "available"},
+    "approval": {"state": "available"},
+    "followUp": {"state": "unavailable", "reason": "unsupported"},
+    "display": {"state": "available"},
+    "future": {"state": "available"}
+  }},
+  "policy": {"capabilities": {
+    "stream": {"state": "available"},
+    "steer": {"state": "available"},
+    "queue": {"state": "available"},
+    "resume": {"state": "available"},
+    "approval": {"state": "unavailable", "reason": "notAuthorized"},
+    "followUp": {"state": "available"},
+    "display": {"state": "available"},
+    "future": {"state": "available"}
+  }},
+  "client": {"capabilities": {
+    "stream": {"state": "available"},
+    "steer": {"state": "available"},
+    "queue": {"state": "available"},
+    "resume": {"state": "available"},
+    "approval": {"state": "available"},
+    "followUp": {"state": "available"},
+    "future": {"state": "available"}
+  }},
+  "available": ["stream", "steer", "queue"]
+}
