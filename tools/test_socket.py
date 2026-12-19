@@ -53,7 +53,7 @@ class Socket:
         opcode, size = head
         if size == 126:
             size, = struct.unpack(">H", self.stream.read(2))
-        if size == 127:
+        elif size == 127:
             size, = struct.unpack(">Q", self.stream.read(8))
         if size > 1024 * 1024:
             raise AssertionError("Oversized response")

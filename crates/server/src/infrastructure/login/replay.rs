@@ -55,7 +55,18 @@ pub(crate) async fn read(
     } else {
         snapshot(db, &session).await?
     };
+    // A quick revoke followed by a regrant must not revive an old socket.
+    let revoked_at = sqlx::query_scalar(
+        "SELECT coalesce(max(a.acl_revision),0) FROM sessions s
+         JOIN workspaces w ON w.workspace_id=s.workspace_id
+         JOIN membership_audit a ON a.project_id=w.project_id AND a.target_id=s.owner_id
+         WHERE s.session_id=? AND a.action='project.revoke'",
+    )
+    .bind(session.id.encode())
+    .fetch_one(&mut **db)
+    .await?;
     Ok(Recovery {
+        revoked_at,
         server,
         session: session.id,
         high,

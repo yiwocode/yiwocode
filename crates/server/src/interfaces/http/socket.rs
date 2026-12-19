@@ -1,13 +1,18 @@
 //! The HTTP listener owns each upgraded connection through shutdown. No
 //! detached reader, writer or unbounded application queue is created.
 
+mod subscriptions;
+
 use super::{
     CONNECTION_LIMIT, MAX_BODY, Reply, Result, Source, State, Transport,
     context::{hex, random},
     request::single,
     tickets,
 };
-use crate::{PasswordSession, application::login::authorization::AuthorizationStore};
+use crate::{
+    PasswordSession,
+    application::login::{authorization::AuthorizationStore, sessions::SessionStore},
+};
 use data_encoding::BASE64;
 use futures_util::{SinkExt, StreamExt};
 use hyper::{
@@ -159,10 +164,11 @@ async fn authenticate<S: AuthorizationStore>(
     Ok(actor)
 }
 
-pub(super) async fn run<S: AuthorizationStore>(
+pub(super) async fn run<S: SessionStore>(
     state: &Mutex<State<'_, S>>,
     upgrade: Upgrade,
     mut stopping: watch::Receiver<()>,
+    changes: watch::Receiver<()>,
 ) {
     let Ok(Ok(io)) = timeout(CONNECTION_LIMIT, upgrade.io).await else {
         return;
@@ -184,7 +190,7 @@ pub(super) async fn run<S: AuthorizationStore>(
             _ => return,
         }
     };
-    match connected(state, &mut ws, &actor, stopping).await {
+    match connected(state, &mut ws, &actor, stopping, changes).await {
         Ok(()) | Err(End::Login(_) | End::Rejected | End::Closed) => {
             let _ = timeout(CONNECTION_LIMIT, ws.close(None)).await;
         }
@@ -192,19 +198,20 @@ pub(super) async fn run<S: AuthorizationStore>(
     }
 }
 
-async fn connected<S: AuthorizationStore>(
+async fn connected<S: SessionStore>(
     state: &Mutex<State<'_, S>>,
     ws: &mut Socket,
     actor: &PasswordSession,
     mut stopping: watch::Receiver<()>,
+    mut changes: watch::Receiver<()>,
 ) -> SocketResult<()> {
+    let mut subscriptions = subscriptions::Subscriptions::default();
     let mut sweep = tokio::time::interval(Duration::from_secs(1));
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut next = Instant::now() + HEARTBEAT;
     let mut pending = None;
     loop {
         let frame = tokio::select! {
-            biased;
             _ = stopping.changed() => {
                 // Keep revocation ordered with the final notice. The listener
                 // bounds the entire drain, including lock acquisition.
@@ -213,7 +220,15 @@ async fn connected<S: AuthorizationStore>(
                 ws.send(Message::text(r#"{"type":"server.draining"}"#)).await?;
                 return Ok(());
             }
-            _ = sweep.tick() => None,
+            _ = sweep.tick() => { subscriptions.wake(); None },
+            _ = changes.changed() => { subscriptions.wake(); continue; }
+            _ = tokio::task::yield_now(), if subscriptions.ready() => {
+                timeout(CONNECTION_LIMIT, async {
+                    let mut guard = state.lock().await;
+                    subscriptions.deliver(guard.flow, actor, ws).await
+                }).await??;
+                continue;
+            }
             item = ws.next() => Some(item.ok_or(End::Closed)??),
         };
         timeout(CONNECTION_LIMIT, async {
@@ -221,6 +236,17 @@ async fn connected<S: AuthorizationStore>(
         })
         .await??;
         let outgoing = match frame {
+            Some(Message::Text(input)) => {
+                timeout(CONNECTION_LIMIT, async {
+                    let mut guard = state.lock().await;
+                    guard.flow.server_id(actor).await?;
+                    subscriptions
+                        .control(guard.flow, actor, ws, input.as_bytes())
+                        .await
+                })
+                .await??;
+                continue;
+            }
             Some(Message::Ping(_)) => {
                 timeout(CONNECTION_LIMIT, ws.flush()).await??;
                 continue;

@@ -58,6 +58,7 @@ struct State<'a, S> {
 pub(super) struct Api<'a, S, V> {
     state: Option<Mutex<State<'a, S>>>,
     verify: V,
+    changes: tokio::sync::watch::Sender<()>,
 }
 
 impl<'a, S, V> Api<'a, S, V>
@@ -75,6 +76,7 @@ where
                 })
             }),
             verify,
+            changes: tokio::sync::watch::channel(()).0,
         }
     }
 
@@ -86,11 +88,15 @@ where
         stopping: tokio::sync::watch::Receiver<()>,
     ) {
         let upgrade = std::cell::Cell::new(None);
-        let service = service_fn(|request| async {
+        let service = service_fn(|request: Request<Incoming>| async {
+            let write = request.method() != Method::GET;
             let mut reply = self
                 .route(request, address, peer, &upgrade)
                 .await
                 .unwrap_or_else(response::error);
+            if write && reply.status().is_success() {
+                self.changes.send_replace(());
+            }
             reply
                 .headers_mut()
                 .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -115,7 +121,7 @@ where
             && let Some(upgrade) = upgrade.take()
             && let Some(state) = &self.state
         {
-            socket::run(state, upgrade, stopping).await;
+            socket::run(state, upgrade, stopping, self.changes.subscribe()).await;
         }
     }
 
