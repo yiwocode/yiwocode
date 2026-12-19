@@ -1,0 +1,283 @@
+//! Session recovery projections. Only Replay validates an entire snapshot against
+//! the subscribed stream. Historical attribution is descriptive, never authority.
+
+use super::{ReplayError, check, origin};
+use crate::{Id, Text, Timestamp};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::HashSet;
+
+/// Authorized member and channel at the time of the operation.
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Actor {
+    /// Session-local member reference.
+    pub actor_id: Id,
+    /// Original web or CLI channel.
+    pub client_kind: Text,
+}
+
+/// Historical execution configuration.
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Execution {
+    /// Original binding.
+    pub binding_id: Id,
+    /// Provider used then.
+    pub provider: Id,
+    /// Historical profile.
+    pub profile_id: Id,
+    /// Immutable profile version.
+    pub profile_revision: u64,
+}
+
+/// Independently visible historical groups. Never fill gaps from the current binding.
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Attribution {
+    /// Authorized initiator, when available.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub actor: Option<Actor>,
+    /// Authorized execution details, when available.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub execution: Option<Execution>,
+}
+
+/// Binding at the snapshot position.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Binding {
+    /// Current binding.
+    pub binding_id: Id,
+    /// Current profile.
+    pub profile_id: Id,
+    /// Current profile version.
+    pub profile_revision: u64,
+}
+
+/// Active turn at the snapshot position.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    /// Active turn reference.
+    pub turn_id: Id,
+    /// Nonterminal lifecycle state.
+    pub state: Text,
+    /// Authorized historical origin.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub attribution: Option<Attribution>,
+}
+
+/// One authorized timeline item.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    /// Owning turn.
+    pub turn_id: Id,
+    /// Timeline identifier.
+    pub item_id: Id,
+    /// Item category.
+    pub kind: Text,
+    /// Authorship role, separate from the initiator.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub role: Option<Text>,
+    /// Accumulated user or agent content. Keep out of diagnostics.
+    pub text: String,
+    /// Authorized historical origin.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub attribution: Option<Attribution>,
+}
+
+/// Pending approval projected for this viewer.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Approval {
+    /// Pending approval.
+    pub approval_id: Id,
+    /// Target turn.
+    pub turn_id: Id,
+    /// Current view only. Recheck rights before accepting any decision.
+    pub can_respond: bool,
+    /// Choices visible only to an eligible responder.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub options: Option<Vec<Text>>,
+}
+
+/// Pending ordinary input.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Input {
+    /// Prompt identifier.
+    pub input_id: Id,
+    /// Associated turn.
+    pub turn_id: Id,
+    /// Prompt for display.
+    pub prompt: Text,
+}
+
+/// Queued work visible to the viewer.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueEntry {
+    /// Entry reference.
+    pub entry_id: Id,
+    /// Target binding.
+    pub binding_id: Id,
+    /// Recorded revision.
+    pub revision: u64,
+    /// Current queue state.
+    pub state: Text,
+}
+
+/// Projected dispatch attempt.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dispatch {
+    /// Attempt reference.
+    pub attempt_id: Id,
+    /// Target binding.
+    pub binding_id: Id,
+    /// Submitted operation.
+    pub operation: Text,
+    /// Observed delivery state.
+    pub state: Text,
+    /// Associated turn.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub turn_id: Option<Id>,
+    /// Associated queue entry.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub entry_id: Option<Id>,
+}
+
+/// Pending handoff without preview credentials.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Handoff {
+    /// Target profile.
+    pub target_profile_id: Id,
+    /// Selected transfer mode.
+    pub mode: Text,
+    /// Current handoff state.
+    pub state: Text,
+    /// Expiry when available.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub expires_at: Option<Timestamp>,
+}
+
+/// Validated recovery state exposed through a read-only Replay view.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    /// Server identity.
+    pub server_id: Id,
+    /// Restore generation.
+    pub epoch: Id,
+    /// Target session.
+    pub session_id: Id,
+    /// Last contiguous applied sequence.
+    pub through_seq: u64,
+    /// Control revision independent of sequence.
+    pub revision: u64,
+    /// Session lifecycle state.
+    pub state: Text,
+    /// Current binding, independent of historical items.
+    pub binding: Binding,
+    /// Current turn when present.
+    pub active_turn: Option<Turn>,
+    /// Incomplete items.
+    pub open_items: Vec<Item>,
+    /// Bounded recent history.
+    pub recent_items: Vec<Item>,
+    /// Visible pending approvals.
+    pub approvals: Vec<Approval>,
+    /// Visible input prompts.
+    pub inputs: Vec<Input>,
+    /// Visible queue.
+    pub queue: Vec<QueueEntry>,
+    /// Dispatch projections at snapshot time.
+    pub dispatches: Vec<Dispatch>,
+    /// Pending handoff when present.
+    pub handoff: Option<Handoff>,
+}
+
+impl Snapshot {
+    pub(super) fn parse(value: Value) -> Result<Self, ReplayError> {
+        // Require explicit nulls for absent objects. Serde otherwise treats
+        // missing Option fields as absent and can accept positional arrays.
+        check(value.is_object() && value["binding"].is_object())?;
+        for name in ["activeTurn", "handoff"] {
+            check(
+                value
+                    .get(name)
+                    .is_some_and(|v| v.is_null() || v.is_object()),
+            )?;
+        }
+        if !value["activeTurn"].is_null() {
+            origin(&value["activeTurn"])?;
+            check(matches!(
+                value["activeTurn"]["state"].as_str(),
+                Some(
+                    "accepted"
+                        | "running"
+                        | "waiting_approval"
+                        | "waiting_input"
+                        | "cancelling"
+                        | "unknown"
+                )
+            ))?;
+        }
+        for name in [
+            "openItems",
+            "recentItems",
+            "approvals",
+            "inputs",
+            "queue",
+            "dispatches",
+        ] {
+            for row in value[name].as_array().ok_or(ReplayError::Invalid)? {
+                check(row.is_object())?;
+                match name {
+                    "openItems" | "recentItems" => origin(row)?,
+                    "queue" => check(matches!(
+                        row["state"].as_str(),
+                        Some("queued" | "claimed" | "blocked" | "attempting" | "unknown")
+                    ))?,
+                    "dispatches" => check(matches!(
+                        row["state"].as_str(),
+                        Some(
+                            "attempting"
+                                | "dispatched"
+                                | "unknown"
+                                | "closed"
+                                | "completed"
+                                | "failed"
+                        )
+                    ))?,
+                    _ => (),
+                }
+            }
+        }
+        let snapshot: Self = serde_json::from_value(value).map_err(|_| ReplayError::Invalid)?;
+        check(matches!(snapshot.state.as_str(), "active" | "archived"))?;
+        if let Some(handoff) = &snapshot.handoff {
+            check(
+                matches!(
+                    handoff.state.as_str(),
+                    "previewed" | "confirmed" | "unknown"
+                ) && matches!(handoff.mode.as_str(), "Empty" | "Summary" | "Full"),
+            )?;
+        }
+        let mut ids = HashSet::new();
+        for item in snapshot.open_items.iter().chain(&snapshot.recent_items) {
+            check(ids.insert(item.item_id.as_str()))?;
+        }
+        for approval in &snapshot.approvals {
+            check(approval.can_respond == approval.options.is_some())?;
+            if let Some(options) = &approval.options {
+                let mut unique = HashSet::new();
+                check(!options.is_empty() && options.iter().all(|v| unique.insert(v.as_str())))?;
+            }
+        }
+        Ok(snapshot)
+    }
+}

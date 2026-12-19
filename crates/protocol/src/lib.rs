@@ -2,7 +2,9 @@
 
 pub mod command;
 pub mod error;
+pub mod events;
 pub mod http;
+mod json;
 mod value;
 
 pub use value::{Id, Text, Timestamp};

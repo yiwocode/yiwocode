@@ -1,0 +1,243 @@
+{
+  "snapshot": {
+    "serverId": "srv_1",
+    "epoch": "e_1",
+    "sessionId": "ses_1",
+    "throughSeq": 44,
+    "revision": 5,
+    "state": "active",
+    "binding": {
+      "bindingId": "b_1",
+      "profileId": "p_1",
+      "profileRevision": 2
+    },
+    "activeTurn": {
+      "turnId": "turn_1",
+      "attribution": {
+        "actor": {
+          "actorId": "member_a",
+          "clientKind": "web"
+        },
+        "execution": {
+          "bindingId": "b_1",
+          "provider": "rpi",
+          "profileId": "p_1",
+          "profileRevision": 2
+        }
+      },
+      "state": "running"
+    },
+    "openItems": [
+      {
+        "itemId": "item_1",
+        "turnId": "turn_1",
+        "attribution": {
+          "actor": {
+            "actorId": "member_a",
+            "clientKind": "web"
+          },
+          "execution": {
+            "bindingId": "b_1",
+            "provider": "rpi",
+            "profileId": "p_1",
+            "profileRevision": 2
+          }
+        },
+        "kind": "message",
+        "role": "assistant",
+        "text": ""
+      }
+    ],
+    "recentItems": [],
+    "approvals": [],
+    "inputs": [],
+    "queue": [],
+    "dispatches": [
+      {
+        "attemptId": "attempt_1",
+        "operation": "turn.start",
+        "bindingId": "b_1",
+        "state": "dispatched",
+        "turnId": "turn_1"
+      }
+    ],
+    "handoff": null
+  },
+  "page": {
+    "serverId": "srv_1",
+    "epoch": "e_1",
+    "sessionId": "ses_1",
+    "throughSeq": 47,
+    "highSeq": 47,
+    "items": [
+      {
+        "version": 1,
+        "kind": "event",
+        "attribution": {
+          "actor": {
+            "actorId": "member_a",
+            "clientKind": "web"
+          },
+          "execution": {
+            "bindingId": "b_1",
+            "provider": "rpi",
+            "profileId": "p_1",
+            "profileRevision": 2
+          }
+        },
+        "sessionId": "ses_1",
+        "seq": 45,
+        "timestamp": "2026-12-18T09:00:03Z",
+        "type": "message.delta",
+        "requestId": "req_1",
+        "turnId": "turn_1",
+        "itemId": "item_1",
+        "payload": {
+          "text": "Review complete."
+        }
+      },
+      {
+        "version": 1,
+        "kind": "event",
+        "attribution": {
+          "actor": {
+            "actorId": "member_a",
+            "clientKind": "web"
+          },
+          "execution": {
+            "bindingId": "b_1",
+            "provider": "rpi",
+            "profileId": "p_1",
+            "profileRevision": 2
+          }
+        },
+        "sessionId": "ses_1",
+        "seq": 46,
+        "timestamp": "2026-12-18T09:00:04Z",
+        "type": "message.completed",
+        "requestId": "req_1",
+        "turnId": "turn_1",
+        "itemId": "item_1",
+        "payload": {}
+      },
+      {
+        "version": 1,
+        "kind": "event",
+        "attribution": {
+          "actor": {
+            "actorId": "member_a",
+            "clientKind": "web"
+          },
+          "execution": {
+            "bindingId": "b_1",
+            "provider": "rpi",
+            "profileId": "p_1",
+            "profileRevision": 2
+          }
+        },
+        "sessionId": "ses_1",
+        "seq": 47,
+        "timestamp": "2026-12-18T09:00:05Z",
+        "type": "turn.completed",
+        "requestId": "req_1",
+        "turnId": "turn_1",
+        "payload": {
+          "revision": 6
+        }
+      }
+    ]
+  },
+  "history": {
+    "serverId": "srv_1",
+    "epoch": "e_1",
+    "sessionId": "ses_1",
+    "throughSeq": 56,
+    "revision": 12,
+    "state": "active",
+    "binding": {
+      "bindingId": "b_2",
+      "profileId": "p_2",
+      "profileRevision": 3
+    },
+    "activeTurn": null,
+    "openItems": [],
+    "recentItems": [
+      {
+        "itemId": "item_1",
+        "turnId": "turn_1",
+        "kind": "message",
+        "role": "assistant",
+        "text": "Review complete.",
+        "attribution": {
+          "actor": {
+            "actorId": "member_a",
+            "clientKind": "web"
+          },
+          "execution": {
+            "bindingId": "b_1",
+            "provider": "rpi",
+            "profileId": "p_1",
+            "profileRevision": 2
+          }
+        }
+      },
+      {
+        "turnId": "turn_2",
+        "itemId": "item_2",
+        "kind": "message",
+        "role": "user",
+        "text": "Check the result.",
+        "attribution": {
+          "actor": {
+            "actorId": "member_b",
+            "clientKind": "cli"
+          },
+          "execution": {
+            "bindingId": "b_2",
+            "provider": "pi",
+            "profileId": "p_2",
+            "profileRevision": 3
+          }
+        }
+      }
+    ],
+    "approvals": [],
+    "inputs": [],
+    "queue": [],
+    "dispatches": [],
+    "handoff": null
+  },
+  "limitedItem": {
+    "itemId": "item_1",
+    "turnId": "turn_1",
+    "kind": "message",
+    "role": "assistant",
+    "text": "Review complete.",
+    "attribution": {
+      "actor": {
+        "actorId": "member_a",
+        "clientKind": "web"
+      }
+    }
+  },
+  "limitedEvent": {
+    "version": 1,
+    "kind": "event",
+    "sessionId": "ses_1",
+    "seq": 44,
+    "timestamp": "2026-12-18T09:00:02Z",
+    "type": "message.started",
+    "requestId": "req_1",
+    "turnId": "turn_1",
+    "itemId": "item_1",
+    "payload": {
+      "role": "assistant"
+    },
+    "attribution": {
+      "actor": {
+        "actorId": "member_a",
+        "clientKind": "web"
+      }
+    }
+  }
+}
