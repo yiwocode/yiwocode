@@ -69,6 +69,8 @@ pub struct Rpi {
     native: Option<String>,
     negotiated: bool,
     count: Option<usize>,
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    lab_history: bool,
     phase: Phase,
     sequence: u64,
     request: String,
@@ -98,6 +100,8 @@ impl Rpi {
             native: None,
             negotiated: false,
             count: None,
+            #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+            lab_history: false,
             phase: Phase::Fresh,
             sequence: 0,
             request: String::new(),
@@ -124,6 +128,17 @@ impl Rpi {
     }
     pub fn history_count(&self) -> Option<usize> {
         self.count
+    }
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    pub(crate) fn matches_lab_history(&self, turns: usize) -> bool {
+        self.lab_history && self.count == Some(if turns == 0 { 0 } else { 1 + turns * 2 })
+    }
+    pub(crate) fn can_interrupt(&self) -> bool {
+        !self.abort_requested
+            && matches!(
+                self.phase,
+                Phase::Agent | Phase::Turn | Phase::Message | Phase::Streaming
+            )
     }
     pub fn ready(&self) -> bool {
         self.phase == Phase::Ready && self.line.is_empty()
@@ -185,12 +200,7 @@ impl Rpi {
     }
 
     pub fn interrupt(&mut self) -> Result<Zeroizing<Vec<u8>>> {
-        if self.abort_requested
-            || !matches!(
-                self.phase,
-                Phase::Agent | Phase::Turn | Phase::Message | Phase::Streaming
-            )
-        {
+        if !self.can_interrupt() {
             return Err(RpiError::State);
         }
         let bytes = self.encode("abort", None)?;
@@ -270,7 +280,19 @@ impl Rpi {
                 self.phase = Phase::Ready;
             }
             (Phase::History, Some("get_messages")) => {
-                self.count = Some(data["messages"].as_array().ok_or(RpiError::Protocol)?.len());
+                let messages = data["messages"].as_array().ok_or(RpiError::Protocol)?;
+                self.count = Some(messages.len());
+                #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+                {
+                    self.lab_history = messages.iter().enumerate().all(|(i, m)| {
+                        m["role"]
+                            == match i {
+                                0 => "system",
+                                n if n % 2 == 1 => "user",
+                                _ => "assistant",
+                            }
+                    });
+                }
                 self.phase = Phase::Ready;
             }
             (Phase::Prompt, Some("prompt")) if data["disposition"] == "started" => {

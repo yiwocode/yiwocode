@@ -13,7 +13,9 @@ pub(crate) struct Attempt {
     pub turn: String,
 }
 
-pub struct MockClaim {
+pub type MockClaim = DispatchClaim;
+
+pub struct DispatchClaim {
     pub(crate) writer: WriterLease,
     pub(crate) command: String,
 }
@@ -33,8 +35,12 @@ impl MockReceiver {
 
 pub(crate) trait DispatchStore: LoginStore {
     async fn recover_mock(&mut self, clock: &Clock) -> ProjectResult<()>;
-    async fn claim_mock(&mut self, session: SessionId, clock: &Clock) -> ProjectResult<MockClaim>;
-    async fn attempt(&mut self, claim: &MockClaim, clock: &Clock) -> ProjectResult<()>;
+    async fn claim_turn(
+        &mut self,
+        session: SessionId,
+        clock: &Clock,
+    ) -> ProjectResult<DispatchClaim>;
+    async fn attempt(&mut self, claim: &DispatchClaim, clock: &Clock) -> ProjectResult<()>;
 }
 
 impl<S: DispatchStore> LoginFlow<S> {
@@ -44,7 +50,7 @@ impl<S: DispatchStore> LoginFlow<S> {
     }
 
     pub(crate) async fn claim_mock(&mut self, session: SessionId) -> ProjectResult<MockClaim> {
-        self.store.claim_mock(session, &*self.clock).await
+        self.store.claim_turn(session, &*self.clock).await
     }
     pub(crate) async fn deliver_mock(
         &mut self,

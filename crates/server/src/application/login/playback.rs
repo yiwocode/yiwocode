@@ -14,6 +14,12 @@ pub(crate) trait Output: Iterator<Item = StreamEvent> {
 pub(crate) type Open = fn(&mut MockReceiver) -> Option<Box<dyn Output>>;
 
 pub(crate) trait PlaybackStore: DispatchStore {
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    type Probe;
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    async fn connect_probe(&mut self) -> ProjectResult<Option<Self::Probe>>;
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    async fn poll_probe(&mut self, peer: &mut Self::Probe, clock: &Clock) -> ProjectResult<bool>;
     async fn pending(&mut self) -> ProjectResult<Option<SessionId>>;
     async fn advance(
         &mut self,

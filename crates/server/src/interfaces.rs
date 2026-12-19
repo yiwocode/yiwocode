@@ -43,7 +43,7 @@ pub(crate) enum ListenerError {
     Ready(#[source] io::Error),
     #[error("listen: accept failed")]
     Accept(#[source] io::Error),
-    #[error("mock: stopped, verify durable dispatch state")]
+    #[error("worker: stopped, verify durable dispatch state")]
     Playback(#[source] crate::application::login::projects::Error),
 }
 
@@ -83,6 +83,24 @@ pub(crate) async fn serve<
             ctrl_break().map_err(ListenerError::CtrlBreak)?,
         )
     };
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    let mut login = login;
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    let probe = if let Some(flow) = login.as_deref_mut() {
+        let probe = flow
+            .store
+            .connect_probe()
+            .await
+            .map_err(ListenerError::Playback)?;
+        if probe.is_some() && !auto_mock {
+            return Err(ListenerError::Playback(
+                crate::application::login::projects::Error::Invalid,
+            ));
+        }
+        probe
+    } else {
+        None
+    };
     let listener = TcpListener::bind(listen)
         .await
         .map_err(ListenerError::Bind)?;
@@ -98,7 +116,11 @@ pub(crate) async fn serve<
     // Drop the actual worker, including any held service guard, before
     // authenticated sockets acquire the same lock for shutdown.
     {
-        let worker = api.playback(open);
+        let worker = api.playback(
+            open,
+            #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+            probe,
+        );
         tokio::pin!(worker);
         loop {
             tokio::select! {

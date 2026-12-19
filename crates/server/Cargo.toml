@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+rpi-acceptance = []
+
 [lints]
 workspace = true
 

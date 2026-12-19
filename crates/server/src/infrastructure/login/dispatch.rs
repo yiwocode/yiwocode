@@ -2,12 +2,14 @@
 //! access-token rotation does not revoke a live background device family.
 
 mod playback;
+#[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+pub(super) mod probe;
 mod restart;
 
 use super::{Store, account, membership, step_up::one, writers};
 use crate::application::login::{
     Clock, Failure,
-    dispatch::{DispatchStore, MockClaim},
+    dispatch::{DispatchClaim, DispatchStore},
     projects::{Error, ProjectResult},
 };
 use crate::domain::{
@@ -50,6 +52,7 @@ async fn authorized(
     job: &Job,
     now: i64,
     exposure: Exposure,
+    fixture: Option<crate::domain::profiles::Fixture>,
 ) -> ProjectResult<bool> {
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
         b.profile_id,b.profile_revision,b.model
@@ -62,7 +65,9 @@ async fn authorized(
         WHERE c.command_id=? AND c.session_id=? AND c.login_id=? AND c.operation='turn.start'
         AND c.server_id=(SELECT server_id FROM server_meta WHERE singleton=1)
         AND f.revoked_at IS NULL AND f.created_at<=? AND f.expires_at>? AND c.recorded_at<=?
-        AND b.profile_id='mock' AND b.namespace='mock-local' AND b.native_id=c.session_id
+        AND ((b.profile_id='mock' AND b.namespace='mock-local') OR
+            (b.profile_id='rpi-probe' AND b.namespace='rpi-isolated'))
+        AND b.native_id=c.session_id
         AND NOT EXISTS(SELECT 1 FROM membership_audit a WHERE a.project_id=w.project_id
           AND a.target_id=c.user_id AND a.acl_revision>g.acl_revision
           AND (a.action='project.revoke' OR a.scope IN ('view','gitWrite')))")
@@ -90,7 +95,7 @@ async fn authorized(
     Ok(workspace.execute
         && workspace.id == row.try_get::<&str, _>("workspace_id")?
         && workspace
-            .catalog(role, None)?
+            .catalog(role, fixture)?
             .find(row.try_get("profile_id")?, row.try_get("model")?)
             .is_some_and(|p| p.ready().is_ok()))
 }
@@ -169,7 +174,11 @@ impl DispatchStore for Store {
         restart::recover(&mut self.0, clock).await
     }
 
-    async fn claim_mock(&mut self, session: SessionId, clock: &Clock) -> ProjectResult<MockClaim> {
+    async fn claim_turn(
+        &mut self,
+        session: SessionId,
+        clock: &Clock,
+    ) -> ProjectResult<DispatchClaim> {
         let exposure = self.exposure();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let (command, login) = sqlx::query_as(
@@ -189,7 +198,7 @@ impl DispatchStore for Store {
             login,
         };
         let now = clock()?;
-        if !authorized(&mut tx, &job, now, exposure).await? {
+        if !authorized(&mut tx, &job, now, exposure, self.3).await? {
             transition(&mut tx, &job, Step::Cancel, now).await?;
             commit(tx).await?;
             return Err(Error::Forbidden);
@@ -206,13 +215,13 @@ impl DispatchStore for Store {
         .await?;
         transition(&mut tx, &job, Step::Claim, now).await?;
         commit(tx).await?;
-        Ok(MockClaim {
+        Ok(DispatchClaim {
             writer,
             command: job.command,
         })
     }
 
-    async fn attempt(&mut self, claim: &MockClaim, clock: &Clock) -> ProjectResult<()> {
+    async fn attempt(&mut self, claim: &DispatchClaim, clock: &Clock) -> ProjectResult<()> {
         let exposure = self.exposure();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let lease = &claim.writer;
@@ -235,7 +244,7 @@ impl DispatchStore for Store {
             return Err(Error::Conflict);
         }
         let now = clock()?;
-        if !authorized(&mut tx, &job, now, exposure).await? {
+        if !authorized(&mut tx, &job, now, exposure, self.3).await? {
             transition(&mut tx, &job, Step::Cancel, now).await?;
             one(sqlx::query("UPDATE native_leases SET binding_id=NULL,holder=NULL WHERE generation=? AND holder=?
                  AND binding_id=(SELECT binding_id FROM commands WHERE command_id=?)")

@@ -581,3 +581,32 @@ async fn projects_upgrade_preserves_v9_and_prevents_downgrade() -> sqlx::Result<
     assert!(after == fs::read(fixture.file()).unwrap());
     Ok(())
 }
+
+#[tokio::test]
+async fn probe_upgrade_replaces_only_the_binding_initializer() -> sqlx::Result<()> {
+    let fixture = Fixture::new("probe");
+    let previous = &super::PLAN[..18];
+    fixture.run(previous).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    let data = fixture.0.join("data");
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = super::open(prepare(&data).unwrap()).await.unwrap();
+        let ddl: String = sqlx::query_scalar(
+            "SELECT sql FROM sqlite_schema WHERE name='session_initial_binding'",
+        )
+        .fetch_one(&mut db)
+        .await?;
+        assert!(
+            ddl.contains("rpi-isolated")
+                && ddl.contains("rpi-offline")
+                && ddl.contains("mock-local")
+        );
+        close(db).await.unwrap();
+    }
+    assert!(before == fs::read(data.join("yiwocode.v18.recovery")).unwrap());
+    let after = fs::read(fixture.file()).unwrap();
+    assert!(fixture.run(previous).await.is_err());
+    assert!(after == fs::read(fixture.file()).unwrap());
+    Ok(())
+}
