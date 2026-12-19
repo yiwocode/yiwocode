@@ -31,7 +31,9 @@ class ServerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, b"")
         self.assertNotIn(b"secret", result.stderr)
-        self.assertIn(reason, json.loads(result.stderr)["error"])
+        diagnostic = json.loads(result.stderr)
+        self.assertIn(reason, diagnostic["error"])
+        return diagnostic
 
     def start(self, *args):
         proc = subprocess.Popen([SERVER, *args], env=self.env, stdout=subprocess.PIPE,
@@ -145,19 +147,39 @@ class ServerTests(unittest.TestCase):
         self.database.unlink()
         self.stop(self.start()[0])
 
+    def test_reject_null_schema_version(self):
+        self.stop(self.start()[0])
+        with closing(sqlite3.connect(self.database)) as db:
+            identity, = db.execute("SELECT server_id FROM server_meta").fetchone()
+        # In the bootstrap row, the final serial type precedes the ID payload.
+        # Both integer zero (8) and NULL (0) occupy zero payload bytes.
+        damaged = bytearray(self.database.read_bytes())
+        offset = damaged.index(identity.encode("ascii")) - 1
+        self.assertEqual(damaged[offset], 8)
+        damaged[offset] = 0
+        self.database.write_bytes(damaged)
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT typeof(schema_version) FROM server_meta").fetchone(),
+                             ("null",))
+        self.reject(reason="database")
+        self.assertEqual(self.database.read_bytes(), damaged)
+
     def test_reject_unknown_or_incomplete_identity(self):
         self.stop(self.start()[0])
         original = self.database.read_bytes()
         for statement in ("PRAGMA application_id=0", "PRAGMA user_version=1",
                           "UPDATE server_meta SET schema_version=1", "DELETE FROM server_meta",
-                          "DROP TABLE server_meta"):
+                          "DROP TABLE server_meta",
+                          "CREATE TABLE schema_migrations(version INTEGER, checksum BLOB)"):
             with self.subTest(statement=statement):
                 self.database.write_bytes(original)
                 with closing(sqlite3.connect(self.database)) as db:
                     db.execute(statement)
                     db.commit()
                 before = self.database.read_bytes()
-                self.reject(reason="database")
+                diagnostic = self.reject(reason="database")
+                if statement in ("PRAGMA user_version=1", "UPDATE server_meta SET schema_version=1"):
+                    self.assertEqual(diagnostic["version"], 1)
                 self.assertEqual(self.database.read_bytes(), before)
         self.database.write_bytes(original)
         wal = Path(str(self.database) + "-wal")
