@@ -175,7 +175,7 @@ def main():
         revision = execute(env, "git", "rev-parse", "HEAD", capture=True).decode().strip()
         subprocess.run([sys.executable, "-I", "-B", "tools/performance.py", monitor, mode,
                         triple, bootstrap.PINS["rust"], revision + ("-dirty" if before else "")],
-                       env=env, cwd=ROOT, timeout=3900 if mode == "baseline" else 90, check=True)
+                       env=env, cwd=ROOT, check=True)
         record(mode)
     if external is not None and host_state() != external:
         raise ValueError("Host tools or configuration changed during the build")

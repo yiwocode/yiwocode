@@ -29,7 +29,7 @@ def validate(line):
 
 
 @contextmanager
-def server(binary, data):
+def server(binary, data, timeout=30):
     env = {k: v for k, v in os.environ.items() if k.upper() in
            {"SYSTEMROOT", "WINDIR", "TMPDIR", "TMP", "TEMP", "HOME", "USERPROFILE"}}
     args = [binary, "--listen", LISTEN, "--data-dir", data]
@@ -46,7 +46,22 @@ def server(binary, data):
             finally:
                 timer.cancel()
                 timer.join()
-            yield child, ready_ms
+            # Keep the collector alive to reap the child and remove its data on timeout.
+            expired = threading.Event()
+
+            def expire():
+                expired.set()
+                child.kill()
+
+            watchdog = threading.Timer(timeout, expire)
+            watchdog.start()
+            try:
+                yield child, ready_ms
+            finally:
+                watchdog.cancel()
+                watchdog.join()
+            if expired.is_set():
+                raise TimeoutError("Server measurement timed out")
             child.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGTERM)
             output, errors = child.communicate(timeout=10)
             if child.returncode or errors or json.loads(output) != {"event": "stopped"}:
@@ -168,7 +183,7 @@ def run(psutil, binary, warmup, seconds):
         with server(binary, data) as (_, fresh):
             pass
         initial = footprint(data)
-        with server(binary, data) as (child, existing):
+        with server(binary, data, timeout=warmup + seconds + 30) as (child, existing):
             process = psutil.Process(child.pid)
             time.sleep(warmup)
             rows = sample(process, seconds)

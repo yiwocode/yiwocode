@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -47,3 +48,20 @@ class PerformanceTests(unittest.TestCase):
                 with perf.server(Path("unused"), Path(tmp)):
                     self.fail("Accepted invalid readiness")
             self.assertIsNotNone(child.poll())
+
+    def test_measurement_timeout_reaps_ready_child(self):
+        ready = json.dumps(dict(event="ready", listen="127.0.0.1:9182"))
+        with tempfile.TemporaryDirectory(dir=os.environ["TMP"]) as tmp:
+            code = f"import time; print({ready!r}, flush=True); time.sleep(30)"
+            with subprocess.Popen([sys.executable, "-B", "-c", code],
+                                  stdout=subprocess.PIPE) as child:
+                try:
+                    with patch.object(subprocess, "Popen", return_value=child):
+                        with self.assertRaises(TimeoutError):
+                            with perf.server(Path("unused"), Path(tmp), timeout=0.1):
+                                time.sleep(0.5)
+                    self.assertIsNotNone(child.returncode)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        self.assertFalse(Path(tmp).exists())
