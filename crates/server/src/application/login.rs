@@ -5,6 +5,7 @@ pub(crate) mod audit;
 pub(crate) mod authorization;
 pub(crate) mod commands;
 pub(crate) mod device;
+pub(crate) mod dispatch;
 pub(crate) mod mfa;
 pub(crate) mod projects;
 pub(crate) mod replay;

@@ -26,7 +26,10 @@ impl CommandStore for Store {
         let id = session.encode();
         let prior = sqlx::query(
             "SELECT operation,device_bound,device_id,login_id,digest,revision,turn_id,
-             coalesce(o.state,'blocked') AS state FROM commands c LEFT JOIN outbox o USING(command_id)
+             binding_id,a.attempt_id,o.state AS dispatch_state,
+             CASE WHEN g.command_id IS NULL THEN 'blocked' ELSE o.state END AS state
+             FROM commands c LEFT JOIN outbox o USING(command_id)
+             LEFT JOIN dispatch_grants g USING(command_id) LEFT JOIN dispatch_attempts a USING(command_id)
             WHERE server_id=? AND user_id=? AND session_id=? AND request_id=?",
         )
         .bind(&server)
@@ -55,6 +58,7 @@ impl CommandStore for Store {
                 operation: operation.into(),
                 revision: row.try_get("revision")?,
                 turn_id: row.try_get("turn_id")?,
+                attempt: super::dispatch::projection(&row)?,
                 state: row.try_get("state")?,
             }
         } else {
@@ -115,6 +119,7 @@ impl CommandStore for Store {
                 operation: "turn.start".into(),
                 revision,
                 turn_id: turn,
+                attempt: None,
                 state: "queued".into(),
             }
         };

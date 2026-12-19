@@ -11,6 +11,7 @@ use std::process::ExitCode;
 pub use application::login::accounts::{AccountChange, AccountUpdate, TemporaryPassword};
 pub use application::login::audit::{AuditCursor, AuditDecision, AuditRecord, AuditResource};
 pub use application::login::device::{AccessToken, DeviceCredentials, RefreshToken};
+pub use application::login::dispatch::{MockClaim, MockReceiver};
 pub use application::login::mfa::{Enrollment, FactorCode, RecoveryCodes};
 pub use application::login::revocation::{
     DeviceInvalidation, DeviceLoginId, DeviceOwner, DeviceSummary,

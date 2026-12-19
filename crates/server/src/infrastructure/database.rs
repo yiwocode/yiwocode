@@ -274,6 +274,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const DISPATCH_SCHEMA: &str = include_str!("database/017_dispatch.sql");
 const TIMELINE_SCHEMA: &str = include_str!("database/016_timeline.sql");
 const PROJECTION_SCHEMA: &str = include_str!("database/015_projections.sql");
 const COMMAND_SCHEMA: &str = include_str!("database/014_commands.sql");
@@ -320,6 +321,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
             COMMAND_SCHEMA,
             PROJECTION_SCHEMA,
             TIMELINE_SCHEMA,
+            DISPATCH_SCHEMA,
         ]
         .into_iter()
         .flat_map(|schema| schema.trim().split("\n\n"))
@@ -333,7 +335,8 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
              'recent_auth','step_up_audit','mfa_factors','mfa_challenges','mfa_recovery','mfa_audit',
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
-             'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items')
+             'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items',
+             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -409,6 +412,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 16,
         sql: TIMELINE_SCHEMA,
+    },
+    migrations::Migration {
+        version: 17,
+        sql: DISPATCH_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

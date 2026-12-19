@@ -110,10 +110,18 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
             result["revision"] = json!(revision);
             result["state"] = json!("active");
             result["binding"] = binding(&execution);
+            result["dispatches"] = Value::Array(
+                active
+                    .as_ref()
+                    .and_then(|t| t.attempt.as_ref())
+                    .map(super::commands::attempt)
+                    .into_iter()
+                    .collect(),
+            );
             result["activeTurn"]=active.map(|t|json!({"turnId":t.turn,"state":t.state,"attribution":attribution(&t.origin)})).unwrap_or(Value::Null);
             result["openItems"] = Value::Array(open.iter().map(item).collect());
             result["recentItems"] = Value::Array(recent.iter().map(item).collect());
-            for field in ["approvals", "inputs", "queue", "dispatches"] {
+            for field in ["approvals", "inputs", "queue"] {
                 result[field] = json!([]);
             }
             result["handoff"] = Value::Null;

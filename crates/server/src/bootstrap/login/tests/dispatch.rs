@@ -1,0 +1,211 @@
+//! Compete for one main turn on two SQLite connections. No real provider.
+
+use super::*;
+use crate::{
+    application::login::{commands::CommandStore, projects::Error},
+    authorization::SessionId,
+};
+use sqlx::Connection;
+use yiwocode_protocol::command::Route;
+
+async fn actor(service: &mut PasswordService, device: u8) -> PasswordSession {
+    let binding = Binding {
+        device: [device; 16],
+        ..CLI
+    };
+    let login = service
+        .flow
+        .login(NAME, PEER, binding, |_| async { Ok(true) })
+        .await
+        .unwrap();
+    let pair = service.issue_credentials(&login, binding).await.unwrap();
+    service.check_access(&pair.access, binding).await.unwrap()
+}
+
+fn input(key: &str) -> crate::application::login::commands::Submission {
+    let value = serde_json::json!({"kind":"command","version":1,"id":key,"sessionId":SessionId::from(3).encode(),"expectedRevision":1,
+        "type":"turn.start","payload":{"content":[{"type":"text","text":"synthetic"}]}});
+    crate::interfaces::commands::decode(
+        Route::WebSocket {
+            negotiated_version: 1,
+        },
+        value.to_string().as_bytes(),
+    )
+    .unwrap()
+}
+
+async fn seed(service: &mut PasswordService) -> sqlx::Result<()> {
+    service.seed("$argon2id$fixture").await?;
+    projects::seed_session(service.db()).await?;
+    service
+        .db()
+        .execute(
+            "INSERT INTO users VALUES('other','other','Admin','$argon2id$fixture',1);
+        UPDATE projects SET owner_id='other';
+        INSERT INTO project_members VALUES(printf('%032x',1),'fixture-id','execute')",
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dispatch_race_and_revoke() -> sqlx::Result<()> {
+    let root = Root::new("dispatch-race");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let first = actor(&mut service, 1).await;
+    let second = actor(&mut service, 2).await;
+    let db = SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(root.0.join("yiwocode.sqlite3")),
+    )
+    .await?;
+    let mut rival = Store(db, None, None, None);
+    let (one, two) = (input("one"), input("two"));
+    let id = SessionId::from(3);
+    let (a, b) = tokio::join!(
+        service.flow.submit(&first, &one),
+        rival.receipt(&second, id, "two", Some(&two), &|| Ok(1000))
+    );
+    rival.0.close().await?;
+    assert!(matches!(
+        (a, b),
+        (Ok(_), Err(Error::Busy)) | (Err(Error::Busy), Ok(_))
+    ));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM turns WHERE state='accepted'")
+        .fetch_one(service.db())
+        .await?;
+    assert_eq!(count, 1);
+    let claim = service.claim_mock(id).await.unwrap();
+    assert!(service.claim_mock(id).await.is_err());
+    service.db().execute("DELETE FROM project_members").await?;
+    let mut receiver = crate::MockReceiver::default();
+    assert!(service.deliver_mock(&claim, &mut receiver).await.is_err());
+    assert_eq!(receiver.calls(), 0);
+    let result:(String,String,i64,i64)=sqlx::query_as("SELECT o.state,t.state,(SELECT count(*) FROM dispatch_attempts),
+        (SELECT count(*) FROM native_leases WHERE holder IS NOT NULL) FROM outbox o JOIN turns t USING(command_id)").fetch_one(service.db()).await?;
+    assert_eq!(result, ("cancelled".into(), "interrupted".into(), 0, 0));
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dispatch_stale_worker_and_atomic_attempt() -> sqlx::Result<()> {
+    let root = Root::new("dispatch-stale");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let login = actor(&mut service, 1).await;
+    service.flow.submit(&login, &input("start")).await.unwrap();
+    let claim = service.claim_mock(SessionId::from(3)).await.unwrap();
+    let mut receiver = crate::MockReceiver::default();
+    service.db().execute("CREATE TEMP TRIGGER fault AFTER INSERT ON dispatch_attempts BEGIN SELECT RAISE(ABORT,'fixture'); END").await?;
+    assert!(service.deliver_mock(&claim, &mut receiver).await.is_err());
+    assert_eq!(receiver.calls(), 0);
+    service
+        .db()
+        .execute("DROP TRIGGER fault; UPDATE native_leases SET generation=generation+1")
+        .await?;
+    assert!(service.deliver_mock(&claim, &mut receiver).await.is_err());
+    assert_eq!(receiver.calls(), 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dispatch_attempts")
+            .fetch_one(service.db())
+            .await?,
+        0
+    );
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dispatch_once_after_access_expiry() -> sqlx::Result<()> {
+    let root = Root::new("dispatch-once");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let login = actor(&mut service, 1).await;
+    service.flow.submit(&login, &input("start")).await.unwrap();
+    service.at(1901);
+    let claim = service.claim_mock(SessionId::from(3)).await.unwrap();
+    let mut receiver = crate::MockReceiver::default();
+    service.deliver_mock(&claim, &mut receiver).await.unwrap();
+    assert!(service.deliver_mock(&claim, &mut receiver).await.is_err());
+    assert_eq!(receiver.calls(), 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dispatch_attempts")
+            .fetch_one(service.db())
+            .await?,
+        1
+    );
+    let next = actor(&mut service, 2).await;
+    let id = SessionId::from(3);
+    let receipt = service.flow.lookup(&next, id, "start").await.unwrap();
+    let attempt = receipt.attempt.unwrap();
+    assert_eq!(attempt.state, "attempting");
+    use crate::application::login::{
+        replay::Data,
+        sessions::{Operation, Output},
+    };
+    let Output::Recovery(view) = service
+        .flow
+        .sessions(&next, Operation::Recovery(id, None))
+        .await
+        .unwrap()
+    else {
+        panic!("missing recovery")
+    };
+    assert!(
+        matches!(view.data,Data::Snapshot{active:Some(t),..} if t.attempt.as_ref().is_some_and(|a|a.id==attempt.id))
+    );
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dispatch_revoked_family_before_claim() -> sqlx::Result<()> {
+    let root = Root::new("dispatch-logout");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let login = actor(&mut service, 1).await;
+    service.flow.submit(&login, &input("start")).await.unwrap();
+    let _invalidation = service.flow.logout(&login).await.unwrap();
+    assert!(service.claim_mock(SessionId::from(3)).await.is_err());
+    let result: (String, i64) =
+        sqlx::query_as("SELECT state,(SELECT count(*) FROM dispatch_claims) FROM outbox")
+            .fetch_one(service.db())
+            .await?;
+    assert_eq!(result, ("cancelled".into(), 0));
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dispatch_cannot_reuse_a_restored_grant() -> sqlx::Result<()> {
+    let root = Root::new("dispatch-regrant");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let login = actor(&mut service, 1).await;
+    service.flow.submit(&login, &input("start")).await.unwrap();
+    let claim = service.claim_mock(SessionId::from(3)).await.unwrap();
+    service
+        .db()
+        .execute(
+            "INSERT INTO membership_audit SELECT printf('%032x',1),2,'other','fixture-id',
+        randomblob(16),1000,server_id,randomblob(16),'owner_change',randomblob(16),randomblob(32),
+        'project.revoke',NULL,'success' FROM server_meta;
+        INSERT INTO membership_audit SELECT printf('%032x',1),3,'other','fixture-id',
+        randomblob(16),1000,server_id,randomblob(16),'owner_change',randomblob(16),randomblob(32),
+        'project.grant','execute','success' FROM server_meta;",
+        )
+        .await?;
+    let mut receiver = crate::MockReceiver::default();
+    assert!(service.deliver_mock(&claim, &mut receiver).await.is_err());
+    assert_eq!(receiver.calls(), 0);
+    let receipt = service
+        .flow
+        .lookup(&login, SessionId::from(3), "start")
+        .await
+        .unwrap();
+    assert_eq!(receipt.state, "cancelled");
+    assert!(receipt.attempt.is_none());
+    service.close().await.unwrap();
+    Ok(())
+}

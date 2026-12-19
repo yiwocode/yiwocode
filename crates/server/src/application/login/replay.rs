@@ -49,6 +49,7 @@ pub(crate) struct Item {
 }
 
 pub(crate) struct Active {
+    pub attempt: Option<super::dispatch::Attempt>,
     pub turn: String,
     pub state: String,
     pub origin: Origin,

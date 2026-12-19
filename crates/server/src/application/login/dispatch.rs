@@ -1,0 +1,51 @@
+//! The coordinator retains exclusive access to the service from final
+//! authorization through the first synchronous Mock effect. Never return a
+//! reusable delivery permit or enqueue a later, unchecked invocation.
+
+use super::{Clock, LoginFlow, LoginStore, projects::ProjectResult, writers::WriterLease};
+use crate::domain::authorization::SessionId;
+
+pub(crate) struct Attempt {
+    pub id: String,
+    pub binding: String,
+    pub operation: String,
+    pub state: String,
+    pub turn: String,
+}
+
+pub struct MockClaim {
+    pub(crate) writer: WriterLease,
+    pub(crate) command: String,
+}
+
+/// Local deterministic receiver. It cannot launch a process or access files.
+#[derive(Default)]
+pub struct MockReceiver {
+    calls: u64,
+}
+
+impl MockReceiver {
+    pub fn calls(&self) -> u64 {
+        self.calls
+    }
+}
+
+pub(crate) trait DispatchStore: LoginStore {
+    async fn claim_mock(&mut self, session: SessionId, clock: &Clock) -> ProjectResult<MockClaim>;
+    async fn attempt(&mut self, claim: &MockClaim, clock: &Clock) -> ProjectResult<()>;
+}
+
+impl<S: DispatchStore> LoginFlow<S> {
+    pub(crate) async fn claim_mock(&mut self, session: SessionId) -> ProjectResult<MockClaim> {
+        self.store.claim_mock(session, &*self.clock).await
+    }
+    pub(crate) async fn deliver_mock(
+        &mut self,
+        claim: &MockClaim,
+        receiver: &mut MockReceiver,
+    ) -> ProjectResult<()> {
+        self.store.attempt(claim, &*self.clock).await?;
+        receiver.calls = receiver.calls.saturating_add(1);
+        Ok(())
+    }
+}

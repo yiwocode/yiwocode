@@ -11,6 +11,10 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{Value, json};
 use yiwocode_protocol::{VERSION, command::Route, error::ErrorCode::NotFound};
 
+pub(super) fn attempt(a: &crate::application::login::dispatch::Attempt) -> Value {
+    json!({"attemptId":a.id,"operation":a.operation,"bindingId":a.binding,"state":a.state,"turnId":a.turn})
+}
+
 pub(super) fn ack(receipt: &Receipt) -> Value {
     json!({"version":VERSION,"kind":"ack","requestId":receipt.request_id,"revision":receipt.revision,
         "status":"accepted","turnId":receipt.turn_id})
@@ -43,10 +47,12 @@ pub(super) async fn handle<S: CommandStore>(
                 .filter(|s| !s.contains('/'))
                 .ok_or(NotFound)?;
             let receipt = flow.lookup(actor, session, key).await.map_err(error)?;
-            Ok(Response::new(
-                json!({"ack":ack(&receipt),"operation":receipt.operation,"state":receipt.state})
-                    .to_string(),
-            ))
+            let mut value =
+                json!({"ack":ack(&receipt),"operation":receipt.operation,"state":receipt.state});
+            if let Some(dispatch) = receipt.attempt.as_ref() {
+                value["attempt"] = attempt(dispatch);
+            }
+            Ok(Response::new(value.to_string()))
         }
         _ => Err(NotFound),
     }
