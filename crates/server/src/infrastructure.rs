@@ -5,3 +5,6 @@ pub(crate) mod admin;
 pub(crate) mod data;
 pub(crate) mod database;
 pub(crate) mod roots;
+
+#[cfg(target_os = "linux")]
+pub(crate) mod worker;

@@ -54,3 +54,9 @@ pub mod authorization {
         SessionAction, SessionGrant, SessionId, SessionScope,
     };
 }
+
+/// Host-only primitives for a dedicated, single-launch Linux worker.
+#[cfg(target_os = "linux")]
+pub mod worker {
+    pub use crate::infrastructure::worker::{OwnedTree, Stop, WorkerError};
+}
