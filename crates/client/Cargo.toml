@@ -10,6 +10,10 @@ publish = false
 workspace = true
 
 [dependencies]
+yiwocode-protocol.workspace = true
+hyper = { workspace = true, features = ["client"] }
+hyper-util.workspace = true
+tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -20,3 +24,4 @@ rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-permissions.workspace = true
+winsafe.workspace = true

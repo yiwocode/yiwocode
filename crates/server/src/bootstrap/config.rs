@@ -48,6 +48,8 @@ pub(crate) enum ConfigError {
     ProjectRoot,
     #[error("rpi_fixture: expected a supported offline scenario")]
     Fixture,
+    #[error("mfa_key_file: missing path")]
+    KeyPath,
     #[error("mock_runtime: expected auto or paused")]
     MockRuntime,
     #[error("argument: unknown option")]
@@ -77,6 +79,7 @@ impl std::fmt::Debug for ConfigError {
 pub(super) struct Config {
     pub listen: SocketAddr,
     pub data_dir: PathBuf,
+    pub mfa_key_file: Option<PathBuf>,
     pub auto_mock: bool,
     pub fixture: Option<crate::domain::profiles::Fixture>,
     pub project_root: Option<PathBuf>,
@@ -156,6 +159,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             continue;
         };
         let field = match name {
+            "CLIENT_DIR" => continue,
             "CONFIG" => "config",
             "MODE" => "mode",
             "LISTEN" => "listen",
@@ -176,6 +180,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             Some("--config") => ("config", ConfigError::MissingConfig),
             Some("--mode") => ("mode", ConfigError::MissingMode),
             Some("--listen") => ("listen", ConfigError::MissingListen),
+            Some("--mfa-key-file") => ("mfa_key_file", ConfigError::KeyPath),
             Some("--mock-runtime") => ("mock_runtime", ConfigError::MockRuntime),
             Some("--rpi-fixture") => ("rpi_fixture", ConfigError::Fixture),
             Some("--project-root") => ("project_root", ConfigError::ProjectRoot),
@@ -228,6 +233,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         _ => return Err(ConfigError::MockRuntime),
     };
     Ok(Config {
+        mfa_key_file: settings.get("mfa_key_file").map(PathBuf::from),
         auto_mock,
         fixture,
         listen,

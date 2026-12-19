@@ -1,0 +1,218 @@
+"""Protected login against a disposable keyed loopback server."""
+
+from contextlib import closing
+import base64
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+import test_http
+import test_server
+
+
+class LoginTests(unittest.TestCase):
+    instance = test_http.HttpTests.instance
+    request = test_http.HttpTests.request
+
+    def setUp(self):
+        root = tempfile.TemporaryDirectory(dir=os.environ["TMP"])
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name)
+        key = self.root / "key"
+        key.write_bytes(os.urandom(32))
+        key.chmod(0o600)
+        self.address, self.db = self.instance("--mfa-key-file", str(key))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.server = db.execute("SELECT server_id FROM server_meta").fetchone()[0]
+        self.headers = {"X-Yiwo-Server": self.server}
+        self.login = dict(username="temporary", clientKind="cli", password="fixture-password")
+
+    def test_refuse_mismatched_target_and_arguments(self):
+        env = dict(os.environ, YIWO_CLIENT_DIR=str(self.root / "client"))
+        host = "{}:{}".format(*self.address)
+        server = "f" * 32
+        for args in (["add", "home", "http://" + host, server, "admin"],
+                     ["use", "home", "--confirm", server + "/admin@" + host]):
+            subprocess.run([CLI, "connection", *args], env=env, capture_output=True, check=True, timeout=5)
+        for args, status in ((["--json"], 3), (["--password", "secret-marker"], 2),
+                             (["--server", "other"], 4)):
+            result = subprocess.run([CLI, "login", *args], input=b"", env=env, timeout=8, capture_output=True)
+            self.assertEqual(result.returncode, status)
+            self.assertFalse(result.stdout or b"secret-marker" in result.stderr)
+
+    def test_reused_enrollment_proof(self):
+        login = dict(self.login, username="setup")
+        def post(path, data, status=200, bearer=None):
+            headers = dict(self.headers)
+            if bearer:
+                headers["Authorization"] = "Bearer " + bearer
+            return self.request(self.address, "auth/" + path, status, headers, data)[0]
+
+        first, second = [post("login", login)["setupToken"] for _ in range(2)]
+        response = post("reauth", dict(action="mfaEnroll", password=login["password"]), bearer=first)
+        data = dict(recentAuth=response["recentAuth"])
+        post("mfa/enroll", data, 401, second)
+        post("mfa/enroll", data, 200, first)
+        post("mfa/enroll", data, 401, first)
+        post("logout", b"", 204, first)
+        post("reauth", dict(action="mfaEnroll", password=login["password"]), 401, first)
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix pseudo-terminal")
+    def test_protected_login(self):
+        self.terminal_login(False)
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix pseudo-terminal")
+    def test_signal_at_logout(self):
+        self.terminal_login(True)
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix pseudo-terminal")
+    def test_signal_during_request(self):
+        self.terminal_login("during-request")
+
+    def terminal_login(self, cancel):
+        import fcntl
+        import pty
+        import select
+        import termios
+
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE password_policy SET enroll_required=1 WHERE user_id='temporary'")
+        env = dict(os.environ, YIWO_CLIENT_DIR=str(self.root / "client"))
+        host = "{}:{}".format(*self.address)
+        account = "admin" if cancel else "temporary"
+        identity = self.server + "/" + account + "@" + host
+        for args in (["add", "home", "http://" + host, self.server, account],
+                     ["use", "home", "--confirm", identity]):
+            subprocess.run([CLI, "connection", *args], env=env, capture_output=True, timeout=3, check=True)
+
+        def control():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        original = termios.tcgetattr(slave)
+        proc = subprocess.Popen([CLI, "login", "--server", "home", "--json"], env=env,
+                                stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=control)
+
+        def finish():
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=3)
+
+        self.addCleanup(finish)
+        def read(prompt):
+            deadline = time.monotonic() + 9
+            result = b""
+            while prompt not in result:
+                if proc.poll() is not None or time.monotonic() > deadline:
+                    self.fail("login ended or timed out before the expected prompt")
+                if select.select([master], [], [], 0.05)[0]:
+                    result += os.read(master, 4096)
+                self.assertLess(len(result), 8192)
+            self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+            return result
+
+        def send(prompt, answer):
+            read(prompt)
+            os.write(master, answer + b"\n")
+
+        old = b"fixture-password"
+        new = b"new fixture password"
+        if cancel == "during-request":
+            read(b"Password: ")
+            with closing(sqlite3.connect(self.db)) as db:
+                db.execute("BEGIN IMMEDIATE")
+                os.write(master, old + b"\n")
+                deadline = time.monotonic() + 2
+                while termios.tcgetattr(slave) != original:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                time.sleep(0.1)
+                proc.send_signal(signal.SIGTERM)
+                time.sleep(0.15)
+                db.rollback()
+        else:
+            send(b"Password: ", old)
+        if cancel:
+            if cancel is True:
+                read(b"Type logout: ")
+                proc.send_signal(signal.SIGTERM)
+            out, err = proc.communicate(timeout=6)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertFalse(old in out + err)
+            if cancel == "during-request":
+                self.assertFalse(out)
+            self.assertEqual(termios.tcgetattr(slave), original)
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM device_families WHERE revoked_at IS NULL").fetchone()[0], 0)
+            return
+        send(b"Current password: ", old)
+        send(b"New password: ", new)
+        send(b"Confirm password: ", new)
+        send(b"Password: ", new)
+        send(b"Current password: ", new)
+        uri = read(b"Enrollment code: ")
+        match = re.search(rb"secret=([A-Z2-7]+)&", uri)
+        self.assertTrue(bool(match))
+        seed = match.group(1)
+        if time.time() % 30 > 27:
+            time.sleep(3)
+        digest = hmac.digest(base64.b32decode(seed), (int(time.time()) // 30).to_bytes(8, "big"), "sha1")
+        offset = digest[-1] & 15
+        code = b"%06d" % ((int.from_bytes(digest[offset:offset+4], "big") & 0x7fffffff) % 1000000)
+        os.write(master, code + b"\n")
+        codes = re.findall(rb"\b[A-Z2-7]{32}\b", read(b"Password: "))
+        self.assertEqual(len(codes), 8)
+        os.write(master, new + b"\n")
+        send(b"Factor or recovery code: ", codes[0])
+        send(b"Type logout: ", b"logout")
+        out, err = proc.communicate(timeout=6)
+        self.assertEqual(proc.returncode, 0)
+        self.assertFalse(err)
+        self.assertEqual(termios.tcgetattr(slave), original)
+        metadata = (self.root / "client" / "connections.json").read_bytes()
+        for secret in [old, new, seed, *codes, b"accessToken", b"recentAuth", b"setupToken", b"refreshToken"]:
+            self.assertFalse(secret in out + err + metadata + repr(proc.args).encode())
+        self.assertEqual([json.loads(line)["state"] for line in out.splitlines()],
+                         ["authenticated", "loggedOut"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM device_families WHERE revoked_at IS NULL").fetchone()[0], 0)
+
+    def test_bound_proofs(self):
+        def call(path, status, body=None, token=None):
+            headers = dict(self.headers)
+            if token:
+                headers["Authorization"] = "Bearer " + token
+            return self.request(self.address, path, status, headers, body)[0]
+
+        self.request(self.address, "auth/login", 403, {"X-Yiwo-Server": "0" * 32}, self.login)
+        call("auth/target", 204)
+        setup = call("auth/login", 200, self.login)["setupToken"]
+        call("auth/login", 401, self.login)
+        call("server", 401, token=setup)
+        proof = call("auth/reauth", 200, dict(action="password", password=self.login["password"]), setup)
+        body = dict(recentAuth=proof["recentAuth"], newPassword="new fixture password")
+        call("auth/mfa/enroll", 401, dict(recentAuth=proof["recentAuth"]), setup)
+        call("auth/password", 200, body, setup)
+        call("auth/password", 401, body, setup)
+        token = call("auth/login", 200, dict(self.login, password=body["newPassword"]))["accessToken"]
+        call("server", 200, token=token)
+        call("auth/logout", 204, b"", token)
+        call("server", 401, token=token)
+
+
+if __name__ == "__main__":
+    test_server.SERVER = Path(sys.argv.pop(1))
+    CLI = test_server.SERVER.with_name("yiwo" + test_server.SERVER.suffix)
+    unittest.main()

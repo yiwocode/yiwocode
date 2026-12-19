@@ -1,9 +1,12 @@
 //! Rust client shared by command-line and terminal front ends.
 
+mod auth;
 mod connections;
 mod directory;
+mod prompt;
 #[cfg(test)]
 mod tests;
+mod wire;
 
 pub use connections::{Connections, Session, Target, View};
 use std::{ffi::OsString, io::Write, process::ExitCode};
@@ -11,6 +14,31 @@ use std::{ffi::OsString, io::Write, process::ExitCode};
 /// Redacted CLI diagnostics. Do not print underlying data-dependent causes.
 #[derive(thiserror::Error)]
 pub enum Error {
+    /// Authentication or identity verification failed.
+    #[error("authentication or target verification failed")]
+    Denied,
+    /// Unexpected response status.
+    #[error("service returned HTTP {0}")]
+    Status(u16),
+    /// Reject invalid or oversized responses.
+    #[error("invalid service response")]
+    Protocol,
+    /// Typed protocol validation error.
+    #[error("invalid service response")]
+    Decode(#[from] yiwocode_protocol::DecodeError),
+    /// Do not retry a timed-out write.
+    #[error("request timed out, check state before retrying")]
+    Timeout(#[source] tokio::time::error::Elapsed),
+    /// A failed exchange may have committed.
+    #[error("connection lost, check state before retrying")]
+    Transport(#[from] hyper::Error),
+    /// Refuse automatic login retries.
+    #[error("login temporarily rate limited")]
+    RateLimited,
+    /// Authentication requires a confirmed connection.
+    #[error("usage: yiwo login [--server SELECTED] [--json]")]
+    LoginUsage,
+    /// Invalid connection management command.
     #[error(
         "usage: yiwo connection <list|add NAME URL SERVER_ID ACCOUNT|use NAME --confirm IDENTITY|remove NAME --confirm IDENTITY> [--json]"
     )]
@@ -38,12 +66,23 @@ impl std::fmt::Debug for Error {
 /// Execute a local connection command. Persist changes before reporting
 /// success so output failure may require rereading the directory.
 pub fn connection(args: impl Iterator<Item = OsString>) -> ExitCode {
-    match run(args) {
+    report(run(args))
+}
+
+/// Authenticate on the selected trusted loopback connection. Secrets are
+/// supplied through the controlling terminal and live only in this process.
+pub fn login(args: impl Iterator<Item = OsString>) -> ExitCode {
+    report(auth::run(args))
+}
+
+fn report(result: Result<(), Error>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "{error}");
             ExitCode::from(match error {
-                Error::Usage => 2,
+                Error::Usage | Error::LoginUsage => 2,
+                Error::Denied | Error::RateLimited => 3,
                 Error::Conflict => 4,
                 _ => 5,
             })

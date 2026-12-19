@@ -128,6 +128,59 @@ pub(crate) fn verify_owner(path: &Path) -> DirectoryResult<()> {
     Ok(())
 }
 
+/// Read an operator-provisioned factor key outside data and managed projects.
+/// The host must keep all ancestors and (on Windows) inherited ACLs trusted.
+pub(crate) fn factor_key(
+    path: &Path,
+    root: &Path,
+    projects: Option<&Path>,
+) -> std::io::Result<zeroize::Zeroizing<[u8; 32]>> {
+    use std::io::{Error, ErrorKind, Read};
+    let invalid = || Error::from(ErrorKind::PermissionDenied);
+    let parent = path.parent().ok_or_else(invalid)?;
+    if !path.is_absolute() || verify_owner(parent).is_err() {
+        return Err(invalid());
+    }
+    let real = path.canonicalize()?;
+    if real.starts_with(root.canonicalize()?)
+        || projects
+            .map(Path::canonicalize)
+            .transpose()?
+            .is_some_and(|p| real.starts_with(p))
+    {
+        return Err(invalid());
+    }
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || redirected(&meta) {
+        return Err(invalid());
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    let mut file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != 32 || redirected(&meta) {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !private_owner(meta.mode(), meta.uid(), rustix::process::geteuid().as_raw())
+            || meta.nlink() != 1
+        {
+            return Err(invalid());
+        }
+    }
+    let mut key = zeroize::Zeroizing::new([0; 32]);
+    file.read_exact(key.as_mut())?;
+    Ok(key)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

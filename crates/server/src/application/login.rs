@@ -163,6 +163,16 @@ impl PasswordSession {
     }
 }
 
+/// Host capabilities for completing restricted authentication over HTTP.
+pub(crate) trait SetupStore: mfa::FactorStore + step_up::StepUpStore {
+    fn factor_support(&self) -> bool;
+    async fn matches_server(&mut self, expected: &str) -> AuthResult<bool>;
+    async fn replacement(
+        encoded: Zeroizing<String>,
+        password: crate::domain::Password,
+    ) -> AuthResult<super::Verifier>;
+}
+
 pub(crate) struct LoginFlow<S> {
     pub(crate) store: S,
     pub(crate) clock: Box<Clock>,
