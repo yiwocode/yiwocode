@@ -69,17 +69,20 @@ impl<S: CommandStore> LoginFlow<S> {
         input: Option<&Submission>,
     ) -> ProjectResult<Receipt> {
         self.require_access(actor, actor.binding)?;
-        if request.is_empty()
-            || request.len() > 128
-            || !request
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
-            || matches!(request, "." | "..")
-        {
+        if !valid_request_id(request) {
             return Err(Error::Invalid);
         }
         self.store
             .receipt(actor, session, request, input, &*self.clock)
             .await
     }
+}
+
+pub(crate) fn valid_request_id(request: &str) -> bool {
+    !request.is_empty()
+        && request.len() <= 128
+        && request
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+        && !matches!(request, "." | "..")
 }

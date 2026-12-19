@@ -121,7 +121,7 @@ where
             && let Some(upgrade) = upgrade.take()
             && let Some(state) = &self.state
         {
-            socket::run(state, upgrade, stopping, self.changes.subscribe()).await;
+            socket::run(state, upgrade, stopping, &self.changes).await;
         }
     }
 
