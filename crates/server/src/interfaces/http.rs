@@ -2,6 +2,7 @@
 //! authenticate every protected request against the live device record.
 
 mod context;
+mod projects;
 mod request;
 mod response;
 
@@ -10,7 +11,7 @@ use self::request::{Cookies, Source, Transport};
 use self::response::{Reply, cookie};
 use crate::application::login::{
     AuthResult, Failure, LoginFlow, LoginSupport, authorization::AuthorizationStore,
-    device::DeviceStore, revocation::ManagementStore,
+    device::DeviceStore, projects::ProjectStore, revocation::ManagementStore,
 };
 use crate::{Binding, Client, Next};
 use hyper::body::Incoming;
@@ -55,7 +56,7 @@ pub(super) struct Api<'a, S, V> {
 
 impl<'a, S, V> Api<'a, S, V>
 where
-    S: DeviceStore + AuthorizationStore + ManagementStore,
+    S: DeviceStore + AuthorizationStore + ManagementStore + ProjectStore,
     V: AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
 {
     pub(super) fn new(flow: Option<&'a mut LoginFlow<S>>, verify: V) -> Self {
@@ -120,7 +121,10 @@ where
             && version.bytes().all(|b| b.is_ascii_digit())
             && (path == "health"
                 || (self.state.is_some()
-                    && matches!(path, "server" | "auth/csrf" | "auth/login" | "auth/logout")))
+                    && (matches!(
+                        path,
+                        "projects" | "server" | "auth/csrf" | "auth/login" | "auth/logout"
+                    ) || path.starts_with("projects/"))))
         {
             return Err(VersionUnsupported);
         }
@@ -140,7 +144,9 @@ where
         let service = self.state.as_ref().ok_or(NotFound)?;
         let transport = source.transport(request.headers())?;
         let json = match (method, path) {
-            (&Method::POST, "auth/login") => true,
+            (&Method::POST, "auth/login" | "projects") => true,
+            (&Method::GET, "projects") => false,
+            (&Method::GET | &Method::DELETE, path) if path.starts_with("projects/") => false,
             (&Method::GET, "auth/csrf" | "server") | (&Method::POST, "auth/logout") => false,
             _ => return Err(NotFound),
         };
@@ -161,29 +167,50 @@ where
                 state.login(transport, login, peer, &self.verify).await
             }
             "auth/logout" => state.logout(transport).await,
-            "server" => {
-                let (client, raw) = match transport {
-                    Transport::Cli(token) => (Client::Cli, token),
-                    Transport::Web(jar) => (Client::Web, jar.access),
-                };
-                let (binding, token) = access(raw.ok_or(AuthRequired)?, client)?;
-                let session = state
-                    .flow
-                    .check_access(&token, binding)
-                    .await
-                    .map_err(public)?;
+            _ => {
+                let session = state.authenticate(transport, method != Method::GET).await?;
+                if path != "server" {
+                    let op = projects::decode(&request, path, &data)?;
+                    return state
+                        .flow
+                        .project(&session, op)
+                        .await
+                        .map(projects::reply)
+                        .map_err(projects::error);
+                }
                 let server = state.flow.server_id(&session).await.map_err(public)?;
                 Ok(Response::new(serde_json::json!({
                     "serverId":server,"epoch":"initial","versions":[http::VERSION],"features":[],
                     "limits":{"maxBodyBytes":MAX_BODY,"maxEventPage":100,"idempotencyWindowMs":86400000}
                 }).to_string()))
             }
-            _ => Err(NotFound),
         }
     }
 }
 
-impl<S: DeviceStore + ManagementStore> State<'_, S> {
+impl<S: DeviceStore + ManagementStore + ProjectStore> State<'_, S> {
+    async fn authenticate(
+        &mut self,
+        transport: Transport<'_>,
+        write: bool,
+    ) -> Result<crate::PasswordSession> {
+        let (client, raw) = match transport {
+            Transport::Cli(token) => (Client::Cli, token.ok_or(AuthRequired)?),
+            Transport::Web(jar) => {
+                let raw = jar.access.ok_or(AuthRequired)?;
+                if write {
+                    self.contexts.check(&jar, raw)?;
+                }
+                (Client::Web, raw)
+            }
+        };
+        let (binding, token) = access(raw, client)?;
+        self.flow
+            .check_access(&token, binding)
+            .await
+            .map_err(public)
+    }
+
     async fn csrf(&mut self, jar: Cookies<'_>) -> Result<Reply> {
         let pre;
         let context = if let Some(raw) = jar.access {

@@ -31,6 +31,8 @@ pub(crate) enum StartupError {
     Output(#[source] io::Error),
     #[error("runtime: initialization failed")]
     Runtime(#[source] io::Error),
+    #[error("project_root: cannot open a separate trusted directory")]
+    ProjectRoot(#[source] io::Error),
     #[error("cannot report shutdown")]
     Shutdown(#[source] io::Error),
 }
@@ -118,7 +120,7 @@ pub(crate) fn run_server() -> StartupResult<()> {
     if args.len() == 1 {
         let message = match args.peek().and_then(|arg| arg.to_str()) {
             Some("--help") => Some(
-                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH]",
+                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH]",
             ),
             Some("--version") => Some(crate::VERSION),
             _ => None,
@@ -135,6 +137,16 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
         data::verify_owner(&config.data_dir)?;
     }
     let lock = data::lock(&config.data_dir)?;
+    let roots = if matches!(command, Command::Serve) {
+        config
+            .project_root
+            .as_deref()
+            .map(|path| crate::infrastructure::roots::Parent::open(path, &config.data_dir))
+            .transpose()
+            .map_err(StartupError::ProjectRoot)?
+    } else {
+        None
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -149,6 +161,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
             Command::Serve => match admin::initialized(&mut database).await {
                 Ok(initialized) => {
                     let mut flow = login::flow(database);
+                    flow.store.2 = roots;
                     let result = interfaces::serve(
                         config.listen,
                         initialized.then_some(&mut flow),

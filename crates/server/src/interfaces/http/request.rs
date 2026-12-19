@@ -36,7 +36,10 @@ impl<'a> Source<'a> {
         if origin.is_some_and(|v| v != format!("http://{host}")) {
             return Err(Forbidden);
         }
-        if req.uri().authority().is_some() || req.uri().query().is_some() {
+        if req.uri().authority().is_some()
+            || (req.uri().query().is_some()
+                && !(req.uri().path() == "/api/v1/projects" && req.method() == Method::GET))
+        {
             return Err(NotFound);
         }
         let site = single(headers, "sec-fetch-site")?;

@@ -5,6 +5,7 @@ mod audit;
 mod authorization;
 mod device;
 mod mfa;
+mod projects;
 mod revocation;
 mod step_up;
 
@@ -30,7 +31,11 @@ pub(crate) struct Protection {
     pub(crate) key: Zeroizing<[u8; 32]>,
 }
 
-pub(crate) struct Store(pub(crate) SqliteConnection, pub(crate) Option<Protection>);
+pub(crate) struct Store(
+    pub(crate) SqliteConnection,
+    pub(crate) Option<Protection>,
+    pub(crate) Option<std::sync::Arc<super::roots::Parent>>,
+);
 
 impl Store {
     fn exposure(&self) -> Exposure {

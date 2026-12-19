@@ -13,9 +13,19 @@ pub enum Role {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DeviceLoginId(pub [u8; 16]);
 
-// Opaque fixture keys within one server. No wire or storage encoding is implied.
+/// Server-local identifier. Reject noncanonical aliases at the boundary.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ProjectId(u128);
+
+impl ProjectId {
+    pub(crate) fn encode(self) -> String {
+        format!("{:032x}", self.0)
+    }
+    pub(crate) fn decode(text: &str) -> Option<Self> {
+        let id = Self(u128::from_str_radix(text, 16).ok()?);
+        (id.encode() == text).then_some(id)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct SessionId(u128);

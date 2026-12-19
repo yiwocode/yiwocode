@@ -558,3 +558,26 @@ async fn admin_upgrade_audit_failure_rollback_and_retry() -> sqlx::Result<()> {
     close(db).await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn projects_upgrade_preserves_v9_and_prevents_downgrade() -> sqlx::Result<()> {
+    let fixture = Fixture::new("projects");
+    let v9 = &super::PLAN[..9];
+    fixture.run(v9).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    let data = fixture.0.join("data");
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = super::open(prepare(&data).unwrap()).await.unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM projects")
+            .fetch_one(&mut db)
+            .await?;
+        assert_eq!(count, 0);
+        close(db).await.unwrap();
+    }
+    assert!(before == fs::read(data.join("yiwocode.v9.recovery")).unwrap());
+    let after = fs::read(fixture.file()).unwrap();
+    assert!(fixture.run(v9).await.is_err());
+    assert!(after == fs::read(fixture.file()).unwrap());
+    Ok(())
+}
