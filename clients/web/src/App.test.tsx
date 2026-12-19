@@ -1,7 +1,20 @@
-import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
-import { App } from "./App";
-
-test("renders a named main view", () => {
-  expect(renderToStaticMarkup(<App />)).toContain("<h1>YiwoCode</h1>");
+import { destination, login } from "./api";
+test("service changes require a separate, bare loopback host", () => {
+  for (const value of [
+    "https://example.com:81",
+    "http://localhost:81",
+    "http://user@127.0.0.1:80",
+    "http://127.0.0.1:81?x=y",
+    "http://127.0.0.1:90000",
+    "javascript:void(0)",
+  ])
+    expect(destination(value, "localhost")).toBeNull();
+  expect(destination("http://127.0.0.1:9000", "localhost")).toBe(
+    "http://127.0.0.1:9000",
+  );
+});
+test("unrecognized states fail closed", () => {
+  for (const state of ["restricted", "authenticated", "challenge", "other"])
+    expect(() => login({ state, csrfToken: "a".repeat(64) })).toThrow();
 });

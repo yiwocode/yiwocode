@@ -1,0 +1,237 @@
+import { test, expect, type Page } from "@playwright/test";
+const a = process.env.YIWO_A!,
+  b = process.env.YIWO_B!;
+async function signIn(page: Page, name: string, password = "fixture-password") {
+  await page.getByLabel("Username").fill(name);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+}
+test("two hosts keep independent logins and local work", async ({
+  page,
+  context,
+}) => {
+  await page.goto(a);
+  await signIn(page, "member");
+  await page.getByLabel("Draft", { exact: true }).fill("private draft");
+  await page.getByLabel("Local selection").fill("private selection");
+  await page.getByRole("button", { name: "Switch service" }).click();
+  const address = page.getByLabel("Trusted loopback origin");
+  await address.fill(a);
+  await page.getByText("Review address").click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await address.fill(b);
+  await page.getByText("Review address").click();
+  await page.getByText("Confirm switch").click();
+  await page.waitForURL(b + "/");
+  await signIn(page, "member");
+  await expect(page.getByLabel("Draft", { exact: true })).toHaveValue("");
+  await expect(page.getByLabel("Local selection")).toHaveValue("");
+  const cookies = (await context.cookies()).filter(
+    (c) => c.name === "yiwo_session",
+  );
+  expect(cookies.length).toBe(2);
+  expect(
+    cookies.every((c) => c.httpOnly && c.sameSite === "Strict"),
+  ).toBeTruthy();
+  expect(cookies[0]?.value !== cookies[1]?.value).toBeTruthy();
+  await page.getByText("Sign out").click();
+  await expect(page.getByLabel("Username")).toBeVisible();
+  await page.goto(a);
+  await expect(page.getByText("Sign out")).toBeVisible();
+  await expect(page.getByLabel("Draft", { exact: true })).toHaveValue("");
+  await page.getByText("Sign out").click();
+  await expect(page.getByLabel("Username")).toBeVisible();
+});
+
+import { createHmac } from "node:crypto";
+
+// Compute a single code from the disposable enrollment in this test.
+function totp(seed: string) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const bits = [...seed]
+    .map((c) => alphabet.indexOf(c).toString(2).padStart(5, "0"))
+    .join("");
+  const key = Buffer.from(
+    (bits.match(/.{8}/g) ?? []).map((b) => parseInt(b, 2)),
+  );
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+  const mac = createHmac("sha1", key).update(counter).digest();
+  const value = mac.readUInt32BE(mac.readUInt8(19) & 15) & 0x7fffffff;
+  return String(value % 1000000).padStart(6, "0");
+}
+
+for (const [label, url] of [
+  ["first", a],
+  ["second", b],
+] as const) {
+  test("restricted password and MFA on " + label, async ({ page }) => {
+    const requests: string[] = [];
+    page.on("request", (r) => requests.push(r.url()));
+    await page.goto(url);
+    await signIn(page, "temporary");
+    await expect(page.getByText("Change password")).toBeVisible();
+    expect(
+      await page.evaluate(async () => (await fetch("/api/v1/projects")).status),
+    ).toBe(401);
+    await page.getByLabel("Current password").fill("fixture-password");
+    await page.getByLabel("New password").fill("new fixture password");
+    await page.getByText("Continue").click();
+    await signIn(page, "temporary", "new fixture password");
+    await page.getByText("Sign out").click();
+    await signIn(page, "setup");
+    await page.getByLabel("Current password").fill("fixture-password");
+    await page.getByText("Continue").click();
+    const seed = await page.getByTestId("secret").innerText();
+    if (Date.now() % 30000 > 27000)
+      await new Promise((resolve) => setTimeout(resolve, 3100));
+    await page.getByLabel("Authenticator code").fill(totp(seed));
+    await page.getByText("Continue").click();
+    const codes = (await page.locator("pre").innerText()).split("\n");
+    expect(codes.length).toBe(8);
+    await page.getByText("I have saved the codes").click();
+    await signIn(page, "setup");
+    await expect(
+      page.getByLabel("Authenticator or recovery code"),
+    ).toBeVisible();
+    expect(
+      await page.evaluate(async () => {
+        const { csrfToken } = await (
+          await fetch("/api/v1/auth/browser")
+        ).json();
+        const denied = await fetch("/api/v1/auth/mfa", {
+          method: "POST",
+          headers: {
+            "X-CSRF-Token": csrfToken,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ challengeId: "mismatch", code: "000000" }),
+        });
+        return denied.status;
+      }),
+    ).toBe(403);
+    await page.getByLabel("Authenticator or recovery code").fill(codes[0]!);
+    await page.getByText("Continue").click();
+    await expect(page.getByText("Sign out")).toBeVisible();
+    expect(
+      await page.evaluate(
+        async () =>
+          (
+            await fetch("/api/v1/auth/logout", {
+              method: "POST",
+              headers: { "X-CSRF-Token": "wrong" },
+            })
+          ).status,
+      ),
+    ).toBe(403);
+    expect(
+      await page.evaluate(
+        async () =>
+          (
+            await fetch("/api/v1/server", {
+              headers: { "X-Yiwo-Device": "stale" },
+            })
+          ).status,
+      ),
+    ).toBe(403);
+    await page.reload();
+    await page.getByText("Sign out").click();
+    await expect(page.getByLabel("Username")).toBeVisible();
+    expect(
+      requests.every(
+        (path) =>
+          new URL(path).origin === url &&
+          !path.includes("?") &&
+          !path.includes("#"),
+      ),
+    ).toBeTruthy();
+    expect(
+      await page.evaluate(
+        () =>
+          document.cookie === "" &&
+          !localStorage.length &&
+          !sessionStorage.length,
+      ),
+    ).toBeTruthy();
+  });
+}
+
+test("failed logout retains same-device drafts and never retries a write", async ({
+  page,
+}) => {
+  let count = 0;
+  await page.route("**/api/v1/auth/logout", async (route) => {
+    count++;
+    if (count === 1) return route.fulfill({ status: 403 });
+    await route.continue();
+  });
+  await page.goto(a);
+  await signIn(page, "peer");
+  const draft = page.getByLabel("Draft", { exact: true });
+  await draft.fill("keep");
+  await page.getByLabel("Local selection").fill("local");
+  await page.getByText("Sign out").click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText("Sign out")).toBeEnabled();
+  await expect(draft).toHaveValue("keep");
+  await expect(page.getByLabel("Local selection")).toHaveValue("local");
+  expect(count).toBe(1);
+  await page.getByText("Sign out").click();
+  await expect(page.getByLabel("Username")).toBeVisible();
+});
+
+for (const changed of [false, true]) {
+  test(
+    changed
+      ? "changed device drops drafts without logout"
+      : "refresh stale CSRF before logout",
+    async ({ page }) => {
+      await page.addInitScript((change) => {
+        const send = window.fetch;
+        let step = 0;
+        window.fetch = async (...args) => {
+          const reply = await send(...args);
+          if (!reply.ok || !reply.url.endsWith("/auth/browser")) return reply;
+          const data = await reply.clone().json();
+          if (data.state === "authenticated" && ++step === (change ? 2 : 1)) {
+            if (change) data.deviceId = "f".repeat(32);
+            else data.csrfToken = "0".repeat(64);
+            return Response.json(data);
+          }
+          return reply;
+        };
+      }, changed);
+      let count = 0;
+      page.on("request", (r) => {
+        if (r.url().endsWith("/auth/logout")) count++;
+      });
+      await page.goto(b);
+      await signIn(page, "peer");
+      const draft = page.getByLabel("Draft", { exact: true });
+      await draft.fill("private");
+      await page.getByText("Sign out").click();
+      if (changed) {
+        await expect(page.getByRole("alert")).toBeVisible();
+        await expect(draft).toHaveValue("");
+        expect(count).toBe(0);
+        await page.getByText("Sign out").click();
+      }
+      await expect(page.getByLabel("Username")).toBeVisible();
+      expect(count).toBe(1);
+    },
+  );
+}
+test("Chinese dark mode and focus after Escape", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto(a);
+  await page.getByText("中文").click();
+  const open = page.getByRole("button", { name: "切换服务" });
+  await open.click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await expect(page.locator("html")).toHaveCSS(
+    "background-color",
+    "rgb(16, 25, 28)",
+  );
+});

@@ -1,0 +1,210 @@
+import { useState, type FormEvent } from "react";
+import { record, request, text, type Login } from "./api";
+
+export type Copy = (en: string, zh: string) => string;
+
+function factor(raw: string) {
+  return /^\d{6}$/.test(raw) ? { code: raw } : { recoveryCode: raw };
+}
+
+type AccessProps = {
+  session: Login;
+  t: Copy;
+  run: (op: () => Promise<boolean>) => void;
+  busy: boolean;
+};
+export function Access({ session, t, run, busy }: AccessProps) {
+  const [enrollment, setEnrollment] = useState<{
+    challengeId: string;
+    secret: string;
+  }>();
+  const [codes, setCodes] = useState<string[]>([]);
+  const guest = session.state === "guest";
+  const challenge = session.state === "challenge";
+  const password =
+    session.state === "restricted" && session.next === "password";
+  const title = guest
+    ? t("Sign in", "登录")
+    : challenge
+      ? t("Verify your sign-in", "验证登录")
+      : password
+        ? t("Change password", "修改密码")
+        : codes.length
+          ? t("Save your recovery codes", "保存恢复码")
+          : t("Set up two-factor authentication", "设置双因素验证");
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const get = (key: string) => text(fields.get(key));
+    form.reset();
+    run(async () => {
+      if (guest) {
+        const result = await request("auth/login", session, {
+          username: get("username"),
+          password: get("password"),
+          clientKind: "web",
+        });
+        if (
+          !["authenticated", "restricted", "challenge"].includes(
+            text(result.state),
+          )
+        )
+          throw new Error("Unexpected login response");
+      } else if (session.state === "challenge") {
+        await request("auth/mfa", session, {
+          challengeId: session.challengeId,
+          ...factor(get("code")),
+        });
+      } else if (session.state === "restricted") {
+        if (codes.length) return true;
+        if (enrollment) {
+          const data = await request("auth/mfa/verify", session, {
+            challengeId: enrollment.challengeId,
+            code: get("code"),
+          });
+          if (
+            data.state !== "loginRequired" ||
+            !Array.isArray(data.recoveryCodes) ||
+            !data.recoveryCodes.length
+          )
+            throw new Error("Invalid recovery response");
+          setCodes(data.recoveryCodes.map(text));
+          setEnrollment(undefined);
+          return false;
+        }
+        const code = fields.get("code");
+        const proof = record(
+          await request("auth/reauth", session, {
+            action: session.next,
+            password: get("password"),
+            ...(code ? factor(text(code)) : {}),
+          }),
+        );
+        const recentAuth = text(proof.recentAuth);
+        if (password) {
+          await request("auth/password", session, {
+            recentAuth,
+            newPassword: get("newPassword"),
+          });
+        } else {
+          const data = await request("auth/mfa/enroll", session, {
+            recentAuth,
+          });
+          const uri = new URL(text(data.provisioningUri));
+          if (uri.protocol !== "otpauth:")
+            throw new Error("Invalid enrollment");
+          setEnrollment({
+            secret: text(uri.searchParams.get("secret")),
+            challengeId: text(data.challengeId),
+          });
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+  return (
+    <section className="access">
+      <div className="eyebrow">{t("Local service", "本机服务")}</div>
+      <h2>{title}</h2>
+      <p className="origin">{location.host}</p>
+      <form onSubmit={submit} key={title + Boolean(enrollment)}>
+        <fieldset disabled={busy}>
+          {codes.length ? (
+            <>
+              <p>
+                {t(
+                  "Store these codes privately. Each works once.",
+                  "请单独妥善保存，每个恢复码仅可使用一次。",
+                )}
+              </p>
+              <pre>{codes.join("\n")}</pre>
+            </>
+          ) : enrollment ? (
+            <>
+              <p>
+                {t(
+                  "Enter this key in your authenticator.",
+                  "将此密钥输入身份验证器。",
+                )}
+              </p>
+              <code data-testid="secret">{enrollment.secret}</code>
+            </>
+          ) : (
+            <>
+              {guest && (
+                <label>
+                  {t("Username", "用户名")}
+                  <input name="username" autoComplete="username" required />
+                </label>
+              )}
+              {!challenge && (
+                <label>
+                  {guest
+                    ? t("Password", "密码")
+                    : t("Current password", "当前密码")}
+                  <input
+                    type="password"
+                    name="password"
+                    autoComplete="current-password"
+                    required
+                  />
+                </label>
+              )}
+              {password && (
+                <label>
+                  {t("New password", "新密码")}
+                  <input
+                    type="password"
+                    name="newPassword"
+                    autoComplete="new-password"
+                    required
+                  />
+                </label>
+              )}
+            </>
+          )}
+          {!guest && !codes.length && (
+            <label>
+              {enrollment
+                ? t("Authenticator code", "动态验证码")
+                : challenge
+                  ? t("Authenticator or recovery code", "动态验证码或恢复码")
+                  : t(
+                      "Second factor, if enabled",
+                      "如已启用，请输入二次验证凭据",
+                    )}
+              <input
+                name="code"
+                type="password"
+                required={challenge || !!enrollment}
+                autoComplete="one-time-code"
+              />
+            </label>
+          )}
+          <button className="primary">
+            {guest
+              ? t("Sign in", "登录")
+              : codes.length
+                ? t("I have saved the codes", "已保存恢复码")
+                : t("Continue", "继续")}
+          </button>
+          {!guest && !codes.length && (
+            <button
+              type="button"
+              onClick={() =>
+                run(async () => {
+                  await request("auth/logout", session, null);
+                  return true;
+                })
+              }
+            >
+              {t("Cancel sign-in", "取消登录")}
+            </button>
+          )}
+        </fieldset>
+      </form>
+    </section>
+  );
+}

@@ -137,6 +137,10 @@ impl SessionScope {
 }
 
 impl PasswordSession {
+    pub(crate) fn account_name(&self) -> &str {
+        &self.name
+    }
+
     /// Confirm the account of a verified device before scripted use.
     pub(crate) fn matches_name(&self, expected: &str) -> bool {
         self.name == expected

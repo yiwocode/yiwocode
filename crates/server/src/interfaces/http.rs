@@ -1,6 +1,7 @@
 //! Loopback HTTP v1. Parse bounded input before acquiring the service, then
 //! authenticate every protected request against the live device record.
 
+mod assets;
 mod commands;
 mod context;
 mod projects;
@@ -126,7 +127,7 @@ where
             reply
                 .headers_mut()
                 .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            if !reply.body().is_empty() {
+            if !reply.body().is_empty() && !reply.headers().contains_key(CONTENT_TYPE) {
                 reply
                     .headers_mut()
                     .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -161,6 +162,12 @@ where
         let (parts, body) = request.into_parts();
         let mut request = Request::from_parts(parts, ());
         let source = Source::check(&request, address)?;
+        if self.state.is_some()
+            && request.method() == Method::GET
+            && let Some(reply) = assets::get(request.uri().path())
+        {
+            return Ok(reply);
+        }
         let (version, path) = request
             .uri()
             .path()
@@ -177,6 +184,7 @@ where
                         "projects"
                             | "sessions"
                             | "server"
+                            | "auth/browser"
                             | "auth/csrf"
                             | "auth/login"
                             | "auth/target"
@@ -232,7 +240,7 @@ where
             (&Method::GET, path) if path.starts_with("sessions/") => false,
             (&Method::PUT, path) if path.starts_with("projects/") => true,
             (&Method::GET | &Method::DELETE, path) if path.starts_with("projects/") => false,
-            (&Method::GET, "auth/target" | "auth/csrf" | "server")
+            (&Method::GET, "auth/target" | "auth/browser" | "auth/csrf" | "server")
             | (&Method::POST, "auth/logout" | "auth/ws-ticket") => false,
             _ => return Err(NotFound),
         };
@@ -272,23 +280,37 @@ where
             }
             "auth/mfa" | "auth/reauth" | "auth/password" | "auth/mfa/enroll"
             | "auth/mfa/verify" => {
-                if expected.is_none() || !state.flow.store.factor_support() {
+                if (matches!(transport, Transport::Cli(_)) && expected.is_none())
+                    || !state.flow.store.factor_support()
+                {
                     return Err(Forbidden);
                 }
                 state
                     .setup(transport, path, &data, peer, &self.verify)
                     .await
             }
-            "auth/csrf" => {
+            "auth/browser" | "auth/csrf" => {
                 let Transport::Web(jar) = transport else {
                     return Err(Forbidden);
                 };
-                state.csrf(jar).await
+                let browser = path == "auth/browser";
+                match state.csrf(jar, browser).await {
+                    Err(AuthRequired) if browser => {
+                        // Expired or revoked credentials cannot be used for logout.
+                        // Only this same-origin bootstrap clears stale cookies.
+                        let mut reply = response::logout(Client::Web)?;
+                        *reply.status_mut() = StatusCode::UNAUTHORIZED;
+                        Ok(reply)
+                    }
+                    result => result,
+                }
             }
             "auth/login" => {
                 let login: LoginRequest =
                     http::decode(http::VERSION, &data).map_err(|_| InvalidArgument)?;
-                let support = if expected.is_some() && state.flow.store.factor_support() {
+                let support = if (expected.is_some() || matches!(transport, Transport::Web(_)))
+                    && state.flow.store.factor_support()
+                {
                     LoginSupport::Complete
                 } else {
                     LoginSupport::PasswordOnly
@@ -306,6 +328,12 @@ where
             "auth/logout" => state.logout(transport).await,
             _ => {
                 let session = state.authenticate(transport, method != Method::GET).await?;
+                if let Some(device) = request::single(request.headers(), "x-yiwo-device")?
+                    && (session.binding.client != Client::Web
+                        || device != hex(&session.binding.device))
+                {
+                    return Err(Forbidden);
+                }
                 if path.starts_with("sessions/") && path.contains("/commands") {
                     return commands::handle(state.flow, &session, &request, path, &data).await;
                 }
@@ -360,18 +388,41 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
             .map_err(public)
     }
 
-    async fn csrf(&mut self, jar: Cookies<'_>) -> Result<Reply> {
+    async fn csrf(&mut self, jar: Cookies<'_>, browser: bool) -> Result<Reply> {
+        let mut info = if browser {
+            serde_json::json!({"state":"guest"})
+        } else {
+            serde_json::json!({})
+        };
         let pre;
         let context = if let Some(raw) = jar.access {
             let (binding, token) = access(raw, Client::Web)?;
-            self.flow
+            let actor = self
+                .flow
                 .check_access(&token, binding)
                 .await
                 .map_err(public)?;
+            if browser {
+                let server = self.flow.server_id(&actor).await.map_err(public)?;
+                info = serde_json::json!({"state":"authenticated","serverId":server,"username":actor.account_name(),"deviceId":hex(&binding.device)});
+            }
             raw
         } else if let Some(raw) = jar.setup {
-            self.contexts
-                .setup(raw, Client::Web, (self.flow.clock)().map_err(public)?)?;
+            let restricted =
+                self.contexts
+                    .setup(raw, Client::Web, (self.flow.clock)().map_err(public)?)?;
+            if browser {
+                info = match restricted.next() {
+                    Next::VerifyMfa => {
+                        serde_json::json!({"state":"challenge","challengeId":setup::challenge_id(raw)})
+                    }
+                    Next::ChangePassword => {
+                        serde_json::json!({"state":"restricted","next":"password"})
+                    }
+                    Next::EnrollMfa => serde_json::json!({"state":"restricted","next":"mfaEnroll"}),
+                    Next::Authenticated => return Err(AuthRequired),
+                };
+            }
             raw
         } else if jar.refresh.is_some() {
             return Err(AuthRequired);
@@ -381,7 +432,8 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
             &pre
         };
         let token = self.contexts.issue(jar.host, context)?;
-        let mut reply = Response::new(serde_json::json!({"csrfToken":token}).to_string());
+        info["csrfToken"] = serde_json::json!(token);
+        let mut reply = Response::new(info.to_string());
         if jar.access.is_none() && jar.setup.is_none() {
             cookie(&mut reply, "yiwo_pre", context)?;
         }
@@ -455,7 +507,16 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
                 let token = self
                     .contexts
                     .restrict(session, (self.flow.clock)().map_err(public)?)?;
-                Response::new(serde_json::json!({"state":"challenge","challengeId":token,"expiresAt":expires}).to_string())
+                let challenge = if client == Client::Web {
+                    setup::challenge_id(&token)
+                } else {
+                    token.clone()
+                };
+                let mut response=Response::new(serde_json::json!({"state":"challenge","challengeId":challenge,"expiresAt":expires}).to_string());
+                if client == Client::Web {
+                    cookie(&mut response, "yiwo_setup", &token)?;
+                }
+                response
             }
         };
         if client == Client::Web {

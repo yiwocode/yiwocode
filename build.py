@@ -99,7 +99,7 @@ def main():
     triple = bootstrap.host()
     print(f"Building for {triple}", flush=True)
     start = time.monotonic()
-    external = host_state() if args.task in ("web", "ci") else None
+    external = host_state()
     env = bootstrap.environment(BUILD)
     previous = disk()
     if args.task != "web" and os.name != "nt" and not shutil.which("cc"):
@@ -121,14 +121,13 @@ def main():
             print(line, file=stream)
         previous, start = sizes, time.monotonic()
 
-    if args.task in ("web", "ci"):
-        web.build(triple, env, args.provision)
-        record("web")
-        if host_state() != external or layout(env) != before:
-            raise ValueError("Web build changed the checkout or host settings")
-        if args.task == "web":
-            return
-
+    web.build(triple, env, args.provision, checks=args.task in ("web", "check", "ci"))
+    record("web")
+    if host_state() != external or layout(env) != before:
+        raise ValueError("Web build changed the checkout or host settings")
+    if args.task == "web":
+        return
+    env["YIWOCODE_EMBED_WEB"] = "1"
     tools = bootstrap.rust(triple, env, args.provision)
     env["PATH"] = str(tools) + os.pathsep + env["PATH"]
     env["RUSTC"] = str(tools / ("rustc" + bootstrap.EXE))
@@ -168,6 +167,7 @@ def main():
         server = BUILD / "target" / triple / "debug" / ("yiwocoded" + bootstrap.EXE)
         execute(env, sys.executable, "-B", "tools/test_server.py", server)
         execute(env, sys.executable, "-B", "tools/test_http.py", server)
+        execute(env, sys.executable, "-B", "-m", "tools.test_browser", server)
         execute(env, sys.executable, "-B", "tools/test_projects.py", server)
         execute(env, sys.executable, "-B", "tools/test_socket.py", server)
         execute(env, sys.executable, "-B", "tools/test_subscriptions.py", server)
@@ -199,7 +199,7 @@ def main():
                         triple, bootstrap.PINS["rust"], revision + ("-dirty" if before else "")],
                        env=env, cwd=ROOT, check=True)
         record(mode)
-    if external is not None and host_state() != external:
+    if host_state() != external:
         raise ValueError("Host tools or configuration changed during the build")
     if layout(env) != before:
         raise ValueError("Source checkout changed during the build")

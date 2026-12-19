@@ -1,4 +1,4 @@
-//! Restricted CLI operations. The original login and device stay server-side.
+//! Restricted CLI and same-origin browser operations. The original login and device stay server-side.
 //! Submitted handles are untrusted. The store checks their digest or ID,
 //! purpose, version, owner, login and expiry atomically before any effect.
 
@@ -7,7 +7,7 @@ use super::{
     Transport,
     context::{bytes, hex},
     public,
-    response::timestamp,
+    response::{cookie, timestamp},
 };
 use crate::application::login::{
     mfa::{Enrollment, FactorCode},
@@ -22,6 +22,11 @@ use yiwocode_protocol::{
     http::{self, ChallengeAnswer, ReauthAction, ReauthRequest},
 };
 use zeroize::Zeroizing;
+
+pub(super) fn challenge_id(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(token.as_bytes()))
+}
 
 fn proof(session: &PasswordSession, raw: &str) -> Result<RecentAuth> {
     let (until, secret) = raw.split_once('.').ok_or(AuthRequired)?;
@@ -45,14 +50,16 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
         peer: IpAddr,
         verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
     ) -> Result<Reply> {
-        let Transport::Cli(token) = transport else {
-            return Err(Forbidden);
+        let (client, token) = match transport {
+            Transport::Cli(token) => (Client::Cli, token),
+            Transport::Web(jar) => {
+                let raw = jar.setup.ok_or(AuthRequired)?;
+                self.contexts.check(&jar, raw)?;
+                (Client::Web, Some(raw))
+            }
         };
         let now = (self.flow.clock)().map_err(public)?;
         if path == "auth/mfa" {
-            if token.is_some() {
-                return Err(Forbidden);
-            }
             let (id, factor) = match decode(data)? {
                 ChallengeAnswer::Totp { challenge_id, code } => {
                     (challenge_id, FactorCode::Totp(code.into_inner()))
@@ -65,17 +72,33 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
                     FactorCode::Recovery(recovery_code.into_inner()),
                 ),
             };
-            let login = self.contexts.setup(id.as_str(), Client::Cli, now)?;
+            let handle = match (client, token) {
+                (Client::Cli, None) => id.as_str(),
+                (Client::Web, Some(raw)) if challenge_id(raw) == id.as_str() => raw,
+                _ => return Err(Forbidden),
+            };
+            let login = self.contexts.setup(handle, client, now)?;
+            if login.next() != Next::VerifyMfa {
+                return Err(AuthRequired);
+            }
             let session = self
                 .flow
                 .verify_login(login, login.binding, peer, factor)
                 .await
                 .map_err(public)?;
-            self.contexts.end_setup(id.as_str(), Client::Cli, now)?;
-            return self.finish_login(session).await;
+            self.contexts.end_setup(handle, client, now)?;
+            let authenticated = session.next() == Next::Authenticated;
+            let mut reply = self.finish_login(session).await?;
+            if client == Client::Web && authenticated {
+                cookie(&mut reply, "yiwo_setup", "")?;
+            }
+            return Ok(reply);
         }
         let token = token.ok_or(AuthRequired)?;
-        let session = self.contexts.setup(token, Client::Cli, now)?;
+        let session = self.contexts.setup(token, client, now)?;
+        if session.next() == Next::VerifyMfa {
+            return Err(AuthRequired);
+        }
         let binding = session.binding;
         let payload = match path {
             "auth/reauth" => {
@@ -127,7 +150,7 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
                     )
                     .await
                     .map_err(public)?;
-                self.contexts.end_setup(token, Client::Cli, now)?;
+                self.contexts.end_setup(token, client, now)?;
                 json!({"state":"loginRequired"})
             }
             "auth/mfa/enroll" => {
@@ -158,11 +181,15 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
                     .await
                     .map_err(public)?
                     .into_codes();
-                self.contexts.end_setup(token, Client::Cli, now)?;
+                self.contexts.end_setup(token, client, now)?;
                 json!({"state":"loginRequired","recoveryCodes":codes.iter().map(|s|s.as_str()).collect::<Vec<_>>()})
             }
             _ => return Err(NotFound),
         };
-        Ok(Response::new(payload.to_string()))
+        let mut reply = Response::new(payload.to_string());
+        if client == Client::Web && matches!(path, "auth/password" | "auth/mfa/verify") {
+            cookie(&mut reply, "yiwo_setup", "")?;
+        }
+        Ok(reply)
     }
 }

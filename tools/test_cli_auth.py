@@ -189,6 +189,39 @@ class LoginTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM device_families WHERE revoked_at IS NULL").fetchone()[0], 0)
 
+    def test_browser_restricted_proof(self):
+        origin = {"Origin": "http://%s:%s" % self.address}
+
+        def step():
+            view, jar = self.request(self.address, "auth/browser", 200, origin)
+            self.assertEqual(view["state"], "guest")
+            pre = dict(origin, Cookie="yiwo_pre=" + jar["yiwo_pre"])
+            pre["X-CSRF-Token"] = view["csrfToken"]
+            data, jar = self.request(self.address, "auth/login", 200, pre,
+                                     dict(self.login, username="setup", clientKind="web"))
+            self.assertEqual(set(jar), {"yiwo_setup"})
+            self.assertNotIn("setupToken", data)
+            limited = dict(origin, Cookie="yiwo_setup=" + jar["yiwo_setup"])
+            self.request(self.address, "projects", 401, limited)
+            view, _ = self.request(self.address, "auth/browser", 200, limited)
+            self.assertEqual(view["next"], "mfaEnroll")
+            limited["X-CSRF-Token"] = view["csrfToken"]
+            return limited
+
+        a, b = step(), step()
+        proof = dict(action="mfaEnroll", password=self.login["password"])
+        for extra in ({"Origin": "null"}, {"X-CSRF-Token": b["X-CSRF-Token"]},
+                      {"X-Yiwo-Server": self.server}):
+            self.request(self.address, "auth/reauth", 403, {**a, **extra}, proof)
+        grant = self.request(self.address, "auth/reauth", 200, a, proof)[0]
+        enroll = dict(recentAuth=grant["recentAuth"])
+        self.request(self.address, "auth/mfa/enroll", 401, b, enroll)
+        self.request(self.address, "auth/mfa/enroll", 200, a, enroll)
+        self.request(self.address, "auth/mfa/enroll", 401, a, enroll)
+        self.request(self.address, "auth/logout", 204, a, b"")
+        self.request(self.address, "auth/reauth", 403, a, proof)
+        self.request(self.address, "auth/logout", 204, b, b"")
+
     def test_bound_proofs(self):
         def call(path, status, body=None, token=None):
             headers = dict(self.headers)

@@ -1,5 +1,6 @@
 """Build a locked browser client in an ephemeral copy under build/web."""
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -81,7 +82,8 @@ def browser(triple, cache, scratch):
     return executable
 
 
-def build(triple, base, force):
+@contextmanager
+def workspace(triple, base, force):
     for path in (SOURCE, *SOURCE.rglob("*")):
         boot.reject_links(path)
         if path.name in ("node_modules", "dist", ".npmrc", ".pnpmfile.cjs"):
@@ -108,15 +110,31 @@ def build(triple, base, force):
             subprocess.run([node, work / "node_modules" / script, *args],
                            cwd=work, env=env, timeout=300, check=True)
 
-        run("prettier/bin/prettier.cjs", "--check", "src", "e2e", "*.json", "*.js", "*.ts", "index.html")
-        run("typescript-compiler/bin/tsc", "--project", "tsconfig.json")
-        run("eslint/bin/eslint.js", "src", "e2e", "playwright.config.ts", "--max-warnings=0")
-        run("vitest/vitest.mjs", "run", "src")
+        yield work, env, run
+
+
+def browser_tests(triple, work, env, run, suite):
+    env["YIWO_CHROMIUM"] = str(browser(triple, boot.BUILD / "cache", work / ".tmp"))
+    env["YIWO_CHROMIUM_VERSION"] = PINS["chromium"]
+    run("@playwright/test/cli.js", "test", suite, "--workers=1", "--reporter=line")
+
+
+def build(triple, base, force, checks=True):
+    with workspace(triple, base, force) as (work, env, run):
+        if checks:
+            run("prettier/bin/prettier.cjs", "--check", "src", "e2e", "integration",
+                "*.json", "*.js", "*.ts", "index.html")
+            run("typescript-compiler/bin/tsc", "--project", "tsconfig.json")
+            run("eslint/bin/eslint.js", "src", "e2e", "integration", "playwright.config.ts",
+                "vite.config.ts", "--max-warnings=0")
+            run("vitest/vitest.mjs", "run", "src")
         run("vite/bin/vite.js", "build")
-        env["YIWO_CHROMIUM"] = str(browser(triple, boot.BUILD / "cache", scratch))
-        env["YIWO_CHROMIUM_VERSION"] = PINS["chromium"]
-        run("@playwright/test/cli.js", "test", "e2e", "--workers=1", "--reporter=line")
-        dist = output / "dist"
+        files = {p.relative_to(work / "dist").as_posix() for p in (work / "dist").rglob("*")}
+        if files != {"index.html", "app.js", "app.css"}:
+            raise ValueError("Unexpected Web distribution")
+        if checks:
+            browser_tests(triple, work, env, run, "e2e")
+        dist = boot.BUILD / "web/dist"
         if dist.exists():
             shutil.rmtree(dist)
         (work / "dist").rename(dist)
