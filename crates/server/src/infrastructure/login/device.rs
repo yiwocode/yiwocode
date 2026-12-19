@@ -215,7 +215,7 @@ impl Family {
         Ok(account(db, None, Some(&self.user)).await?.filter(|a| {
             self.version == a.version
                 && self.has_factor == a.policy.has_factor
-                && self.admin == a.policy.admin
+                && self.admin == a.policy.role.is_admin()
                 && a.policy.permits_device(now, exposure)
         }))
     }
@@ -257,7 +257,7 @@ impl DeviceStore for Store {
         .bind(login.binding.device.as_slice())
         .bind(client(login.binding))
         .bind(user.policy.has_factor)
-        .bind(user.policy.admin)
+        .bind(user.policy.role.is_admin())
         .bind(now)
         .bind(until)
         .execute(&mut *tx)

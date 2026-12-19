@@ -1,4 +1,5 @@
 //! Password and second-factor decisions. Resource authorization remains a separate gate.
+use super::authorization::Role;
 
 /// Origin of the candidate login, established by the server interface.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,7 +74,7 @@ pub(crate) struct Policy {
     pub(crate) temporary_until: Option<i64>,
     pub(crate) consumed_at: Option<i64>,
     pub(crate) disabled: bool,
-    pub(crate) admin: bool,
+    pub(crate) role: Role,
     pub(crate) has_factor: bool,
     pub(crate) enroll_required: bool,
 }
@@ -94,7 +95,7 @@ impl Policy {
         if self.has_factor {
             return Ok(Next::VerifyMfa);
         }
-        if next == Next::Authenticated && self.admin && exposure == Exposure::Public {
+        if next == Next::Authenticated && self.role.is_admin() && exposure == Exposure::Public {
             return Ok(Next::EnrollMfa);
         }
         Ok(next)
@@ -145,19 +146,19 @@ pub(crate) const FAMILY_LIFETIME: i64 = 30 * 24 * 60 * 60;
 
 impl Policy {
     pub(crate) fn can_recover_admin(&self) -> bool {
-        self.admin && !self.disabled
+        self.role.is_admin() && !self.disabled
     }
 
     pub(crate) fn can_read_audit(&self) -> bool {
-        self.admin
+        self.role.is_admin()
     }
 
     pub(crate) fn can_manage_devices(&self, actor: &str, owner: &str) -> bool {
-        self.admin || actor == owner
+        self.role.is_admin() || actor == owner
     }
 
     pub(crate) fn permits_device(&self, now: i64, exposure: Exposure) -> bool {
         self.decide(now) == Ok(Next::Authenticated)
-            && (exposure != Exposure::Public || !self.admin || self.has_factor)
+            && (exposure != Exposure::Public || !self.role.is_admin() || self.has_factor)
     }
 }

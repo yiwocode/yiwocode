@@ -411,6 +411,7 @@ mod step_up;
 mod mfa;
 
 mod audit;
+mod authorization;
 mod device;
 mod recovery;
 mod revocation;

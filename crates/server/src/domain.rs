@@ -1,4 +1,5 @@
 //! Identity rules and administrator password policy.
+pub(crate) mod authorization;
 pub(crate) mod login;
 
 use zeroize::Zeroizing;

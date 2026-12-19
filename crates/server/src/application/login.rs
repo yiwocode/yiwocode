@@ -1,6 +1,7 @@
 //! Password checks and in-process authorization. Never accept a client-claimed login state.
 
 pub(crate) mod audit;
+pub(crate) mod authorization;
 pub(crate) mod device;
 pub(crate) mod mfa;
 pub(crate) mod revocation;

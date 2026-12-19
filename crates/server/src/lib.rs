@@ -42,3 +42,11 @@ mod tests {
         assert!(!VERSION.is_empty());
     }
 }
+
+/// Server-side resource policy inputs. Never accept grant facts from a client.
+pub mod authorization {
+    pub use crate::domain::authorization::{
+        Capabilities, Grants, ProfileGrant, ProfileId, ProjectGrant, ProjectId, Request,
+        SessionAction, SessionGrant, SessionId, SessionScope,
+    };
+}
