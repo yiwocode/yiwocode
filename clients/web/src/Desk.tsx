@@ -1,0 +1,275 @@
+import { useEffect, useRef, useState } from "react";
+import type { Copy } from "./Access";
+import { id, type Identity, Failure, IdentityChanged, current } from "./api";
+import {
+  library,
+  choices,
+  create,
+  snapshot,
+  type Library,
+  type Choices,
+  type Snapshot,
+} from "./sessions";
+
+type Props = { expired: () => void; user: Identity; t: Copy; busy: boolean };
+type View =
+  | { catalog: Library; project?: string; options?: Choices }
+  | { room: Snapshot };
+
+function slot(user: Identity) {
+  return "yiwo.session." + user.serverId + "." + user.deviceId;
+}
+export function remember(user: Identity, sid?: string) {
+  try {
+    if (sid) sessionStorage.setItem(slot(user), sid);
+    else sessionStorage.removeItem(slot(user));
+  } catch {
+    /* Storage is optional. */
+  }
+}
+function previous(user: Identity) {
+  try {
+    if (
+      performance.getEntriesByType("navigation")[0]?.toJSON().type === "reload"
+    ) {
+      return id(sessionStorage.getItem(slot(user)));
+    }
+  } catch {
+    /* Discard missing or invalid hints. */
+  }
+}
+
+function NewSession({
+  options,
+  t,
+  submit,
+}: {
+  options: Choices;
+  t: Copy;
+  submit: (space: string, profile: string) => void;
+}) {
+  const [space, setSpace] = useState("");
+  const [profile, setProfile] = useState("");
+  if (!options.spaces.some((s) => s.execute))
+    return <p>{t("Read-only project", "项目仅可读取")}</p>;
+  return (
+    <>
+      <label>
+        {t("Workspace", "工作区")}
+        <select value={space} onChange={(e) => setSpace(e.target.value)}>
+          <option value="">{t("Choose a workspace", "选择工作区")}</option>
+          {options.spaces.map((w) => (
+            <option value={w.id} key={w.id} disabled={!w.execute}>
+              {w.id}
+              {!w.execute && t(" · read only", " · 只读")}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        {t("Profile and model", "配置与模型")}
+        <select value={profile} onChange={(e) => setProfile(e.target.value)}>
+          <option value="">{t("Choose a profile", "选择配置")}</option>
+          {options.profiles.map((p) => (
+            <option key={p.id} value={p.id} disabled={!p.model}>
+              {p.id} · {p.model ?? t("Unavailable", "不可用")}
+            </option>
+          ))}
+        </select>
+      </label>
+      {options.profiles
+        .filter((p) => p.remedy)
+        .map((p) => (
+          <p key={p.id}>
+            {p.id} · {p.remedy} —{" "}
+            {t("Contact your host administrator.", "请联系主机管理员。")}
+          </p>
+        ))}
+      {!options.profiles.length && (
+        <p>
+          {t(
+            "No permitted profiles. Contact your administrator.",
+            "没有可用配置，请联系管理员。",
+          )}
+        </p>
+      )}
+      <button
+        className="primary"
+        disabled={!space || !profile}
+        onClick={() => submit(space, profile)}
+      >
+        {t("Create private session", "创建私有会话")}
+      </button>
+    </>
+  );
+}
+
+export function Desk({ user, t, busy, expired }: Props) {
+  const [view, setView] = useState<View>();
+  const [pending, setPending] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const generation = useRef(0);
+  const panel = useRef<HTMLDivElement>(null);
+  async function show(load: () => Promise<View>) {
+    const ticket = ++generation.current;
+    setPending(true);
+    setFailed(false);
+    try {
+      const next = await load();
+      if (ticket !== generation.current) return;
+      setView(next);
+      remember(user, "room" in next ? next.room.sid : undefined);
+    } catch (error) {
+      if (ticket !== generation.current) return;
+      const lost =
+        error instanceof IdentityChanged ||
+        (error instanceof Failure &&
+          (error.status === 401 ||
+            (error.status === 403 &&
+              !(await current(user).catch(() => null)))));
+      if (ticket !== generation.current) return;
+      remember(user);
+      if (lost) {
+        expired();
+        return;
+      }
+      setView(undefined);
+      setFailed(true);
+    } finally {
+      if (ticket === generation.current) setPending(false);
+    }
+  }
+  const home = () => show(async () => ({ catalog: await library(user) }));
+  const open = (sid: string) =>
+    show(async () => ({ room: await snapshot(user, sid) }));
+  useEffect(() => {
+    const sid = previous(user);
+    if (sid) void open(sid);
+    else void home();
+    return () => {
+      generation.current++;
+    };
+  }, [user.deviceId]);
+  useEffect(() => {
+    if (!pending) panel.current?.focus();
+  }, [pending]);
+  const refresh = (
+    <button onClick={home}>{t("Refresh projects", "刷新项目")}</button>
+  );
+  return (
+    <section className="desk">
+      <div className="eyebrow">{location.host}</div>
+      <h2>{user.username}</h2>
+      <p className="origin">{user.serverId}</p>
+      <fieldset disabled={busy || pending}>
+        <div tabIndex={-1} ref={panel}>
+          {failed && (
+            <>
+              <p role="alert">
+                {t(
+                  "Unable to confirm access or result. Refresh before trying again.",
+                  "无法确认权限或结果。请刷新后再试。",
+                )}
+              </p>
+              {refresh}
+            </>
+          )}
+          {pending && <p role="status">{t("Loading…", "正在加载…")}</p>}
+          {view &&
+            ("room" in view ? (
+              <article>
+                <button onClick={home}>
+                  {t("Back to projects", "返回项目")}
+                </button>
+                <h3>
+                  {t("Private session", "私有会话")} · {view.room.profile}
+                </h3>
+                <code data-testid="session-id">{view.room.sid}</code>
+                <p>
+                  {t("Through event", "已同步事件")} {view.room.through}
+                </p>
+                {!view.room.messages.length && (
+                  <p>{t("No messages yet", "暂无消息")}</p>
+                )}
+                {view.room.messages.map((message) => (
+                  <div key={message.itemId}>
+                    <strong>{message.role}</strong>
+                    <pre>{message.text}</pre>
+                  </div>
+                ))}
+              </article>
+            ) : (
+              <div className="catalog">
+                <div>
+                  <h3>{t("Projects", "项目")}</h3>
+                  {!view.catalog.projects.length && (
+                    <p>
+                      {t(
+                        "Ask an administrator to register a project or grant you access.",
+                        "请联系管理员登记项目或授予访问权限。",
+                      )}
+                    </p>
+                  )}
+                  {view.catalog.projects.map((project) => (
+                    <button
+                      key={project.id}
+                      aria-pressed={view.project === project.id}
+                      onClick={() =>
+                        show(async () => ({
+                          catalog: view.catalog,
+                          project: project.id,
+                          options: await choices(user, project.id),
+                        }))
+                      }
+                    >
+                      {project.name} · {project.id.slice(0, 10)}
+                    </button>
+                  ))}
+                  {view.options && (
+                    <NewSession
+                      key={view.project}
+                      t={t}
+                      options={view.options}
+                      submit={(space, profile) =>
+                        show(async () => ({
+                          room: await snapshot(
+                            user,
+                            await create(user, space, profile),
+                          ),
+                        }))
+                      }
+                    />
+                  )}
+                </div>
+                <div>
+                  <h3>{t("Private sessions", "私有会话")}</h3>
+                  {!view.catalog.sessions.length && (
+                    <p>{t("No private sessions", "暂无私有会话")}</p>
+                  )}
+                  {view.catalog.sessions.map((item) => (
+                    <button key={item.id} onClick={() => open(item.id)}>
+                      {item.title} · {item.id.slice(0, 10)}
+                      <small>
+                        {item.profileId} · {item.model}
+                      </small>
+                    </button>
+                  ))}
+                  {refresh}
+                </div>
+              </div>
+            ))}
+        </div>
+        <div hidden={!!view && "room" in view}>
+          <label>
+            {t("Draft", "草稿")}
+            <textarea rows={5} maxLength={8192} />
+          </label>
+          <label>
+            {t("Local selection", "本地选择")}
+            <input maxLength={255} />
+          </label>
+        </div>
+      </fieldset>
+    </section>
+  );
+}

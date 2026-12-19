@@ -1,3 +1,4 @@
+import { Desk, remember } from "./Desk";
 import { useEffect, useRef, useState } from "react";
 import { Access, type Copy } from "./Access";
 import {
@@ -187,6 +188,7 @@ export function App() {
               onClick={() =>
                 run(async () => {
                   await request("auth/logout", session, null);
+                  remember(session);
                   return true;
                 })
               }
@@ -211,19 +213,18 @@ export function App() {
         {!session ? (
           busy && <p role="status">{t("Connecting…", "正在连接…")}</p>
         ) : session.state === "authenticated" ? (
-          <section className="desk" key={session.deviceId}>
-            <div className="eyebrow">{location.host}</div>
-            <h2>{session.username}</h2>
-            <p className="origin">{session.serverId}</p>
-            <label>
-              {t("Draft", "草稿")}
-              <textarea rows={5} maxLength={8192} />
-            </label>
-            <label>
-              {t("Local selection", "本地选择")}
-              <input maxLength={255} />
-            </label>
-          </section>
+          <Desk
+            expired={() => {
+              listener.current = null;
+              setSession(undefined);
+              setBusy(false);
+              setFailed(true);
+            }}
+            key={session.deviceId}
+            user={session}
+            t={t}
+            busy={busy}
+          />
         ) : (
           <Access key={version} session={session} t={t} run={run} busy={busy} />
         )}
