@@ -59,6 +59,9 @@ impl Wire {
         if write {
             request = request.header("content-type", "application/json");
         }
+        if path == "auth/target" && token.is_some() {
+            request = request.header("x-yiwo-account", &self.user);
+        }
         if let Some(token) = token {
             let mut auth =
                 HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Error::Protocol)?;

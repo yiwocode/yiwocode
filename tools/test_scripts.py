@@ -1,0 +1,154 @@
+"""Noninteractive command routing using only synthetic stdin and disposable devices."""
+
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+import unittest
+
+import test_server
+import test_session_client
+import test_subscriptions
+
+
+class ScriptTests(test_session_client.Device, unittest.TestCase):
+    base = test_subscriptions.SubscriptionTests
+    login = base.login
+    instance = base.instance
+    request = base.request
+    register = base.register
+    membership = base.membership
+    run_mock = True
+
+    def setUp(self):
+        self.base.setUp(self)
+        self.server = self.request(self.address, "server", 200, self.member)[0]["serverId"]
+        self.bind()
+
+    def bind(self):
+        self.connect_client(self.address, self.server)
+        self.identity = self.server + "/member@{}:{}".format(*self.address)
+
+    def pipe(self, op, request, *, status=0, wait=False, actor=None, identity=None):
+        token = (actor or self.member)["Authorization"].split()[1]
+        data = json.dumps(dict(identity=identity or self.identity, accessToken=token, request=request))
+        args = [test_session_client.CLI, "script", op]
+        if wait:
+            args.append("--wait")
+        proc = subprocess.run(args, env=self.env, input=data.encode(), capture_output=True, timeout=12)
+        for marker in [token.encode(), b"private-prompt", b"\x1b", b"accessToken"]:
+            self.assertFalse(marker in proc.stdout + proc.stderr)
+        self.assertEqual(proc.returncode, status, proc.stderr)
+        if status in (2, 3, 4, 5):
+            self.assertFalse(proc.stdout)
+            self.assertTrue(proc.stderr)
+            return
+        self.assertEqual(len(proc.stdout.splitlines()), 1)
+        return json.loads(proc.stdout)
+
+    def test_redirected_workflow(self):
+        created = self.pipe("create", dict(workspaceId=self.project["workspaceId"], profileId="mock",
+                                           requestId="script-create"))
+        self.assertEqual(created["state"], "created")
+        session = created["sessionId"]
+        key = dict(sessionId=session, requestId="script-send")
+        send = dict(key, expectedRevision=created["revision"], text="private-prompt\n中文")
+        accepted = self.pipe("send", send)
+        self.assertEqual(accepted["state"], "accepted")
+        self.assertEqual(self.pipe("send", send), accepted)
+        self.assertEqual(self.pipe("watch", key, wait=True)["state"], "completed")
+        snap = self.request(self.address, "sessions/" + session + "/snapshot", 200, self.member)[0]
+        self.assertEqual(len(snap["recentItems"]), 2)
+        second = self.pipe("send", dict(send, requestId="next", expectedRevision=snap["revision"]))
+        cancel = dict(sessionId=session, requestId="stop", turnId=second["turnId"],
+                      expectedRevision=second["revision"])
+        self.assertEqual(self.pipe("interrupt", cancel, wait=True)["state"], "interrupted")
+        self.assertEqual(self.pipe("watch", dict(key, requestId="next"))["state"], "interrupted")
+        self.pipe("send", dict(send, text="changed"), status=4)
+
+    def test_script_selection_and_revocation(self):
+        body = dict(sessionId=self.session, requestId="read")
+        create = dict(workspaceId=self.project["workspaceId"], profileId="mock")
+        def admin_sessions():
+            return self.request(self.address, "sessions", 200, self.admin)[0]["items"]
+
+        self.assertEqual(admin_sessions(), [])
+        self.pipe("create", dict(create, requestId="admin-create"), status=3, actor=self.admin)
+        self.assertEqual(admin_sessions(), [])
+        # The supplied account can create this private session. The script
+        # must have rejected the mismatched selection before the write.
+        created = self.request(self.address, "sessions", 201,
+                               {**self.admin, "Idempotency-Key": "admin-create"}, create)[0]
+        self.assertEqual(admin_sessions(), [created])
+        self.pipe("watch", body, status=4, identity="wrong-target")
+        self.pipe("watch", dict(body, requestId=".."), status=2)
+        self.pipe("watch", dict(body, secret="private-prompt"), status=2)
+        self.pipe("send", dict(body, expectedRevision=1, text="private-prompt"), wait=True)
+        receipt = self.pipe("watch", body)
+        self.assertEqual(receipt["state"], "completed")
+        self.request(self.address, "auth/logout", 204, self.member, b"")
+        self.pipe("watch", body, status=3)
+        other = self.login(self.address, "member")
+        self.assertEqual(self.pipe("watch", body, actor=other), receipt)
+
+    def test_dropped_ack_is_never_replayed(self):
+        posts = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(204 if self.path == "/api/v1/auth/target" else 400)
+                self.end_headers()
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                posts.append(self.path)
+                self.close_connection = True
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as fixture:
+            loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
+            loop.start()
+            try:
+                self.connect_client(fixture.server_address, "d" * 32)
+                self.identity = "d" * 32 + "/member@{}:{}".format(*fixture.server_address)
+                request = dict(sessionId=self.session, requestId="dropped", expectedRevision=1,
+                               text="private-prompt")
+                actor = {"Authorization": "Bearer synthetic"}
+                result = self.pipe("send", request, wait=True, status=6, actor=actor)
+                self.assertEqual(result["state"], "unknown")
+                self.assertEqual(result["requestId"], "dropped")
+            finally:
+                fixture.shutdown()
+                loop.join(timeout=3)
+        self.assertEqual(posts, [self.path.replace("sessions/", "/api/v1/sessions/")])
+
+    def test_wait_on_send(self):
+        body = dict(sessionId=self.session, requestId="wait", expectedRevision=1, text="private-prompt")
+        self.assertEqual(self.pipe("send", body, wait=True)["state"], "completed")
+
+    def test_unknown_after_restart(self):
+        key = dict(sessionId=self.session, requestId="in-flight")
+        self.pipe("send", dict(key, expectedRevision=1, text="private-prompt"))
+        deadline = time.monotonic() + 4
+        while True:
+            view = self.request(self.address, "sessions/" + self.session + "/snapshot", 200, self.member)[0]
+            if view["activeTurn"] and view["activeTurn"]["state"] == "running":
+                break
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        self.address = self.restart()
+        self.bind()
+        unknown = self.pipe("watch", key, status=6, wait=True)
+        self.assertEqual(unknown["state"], "unknown")
+        self.assertEqual(unknown["attemptId"], view["dispatches"][0]["attemptId"])
+
+
+if __name__ == "__main__":
+    test_server.SERVER = Path(sys.argv.pop(1)).resolve()
+    test_session_client.CLI = test_server.SERVER.with_name("yiwo" + test_server.SERVER.suffix)
+    unittest.main()

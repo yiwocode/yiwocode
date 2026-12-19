@@ -137,6 +137,11 @@ impl SessionScope {
 }
 
 impl PasswordSession {
+    /// Confirm the account of a verified device before scripted use.
+    pub(crate) fn matches_name(&self, expected: &str) -> bool {
+        self.name == expected
+    }
+
     pub(crate) fn scope(&self) -> SessionScope {
         SessionScope {
             issuer: Arc::clone(&self.issuer),
