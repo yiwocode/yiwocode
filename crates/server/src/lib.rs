@@ -1,4 +1,22 @@
 //! YiwoCode server library.
+mod application;
+mod bootstrap;
+mod domain;
+mod infrastructure;
+mod interfaces;
+
+use std::process::ExitCode;
+
+/// Run the loopback service until shutdown. Report only sanitized startup failures.
+pub fn serve() -> ExitCode {
+    bootstrap::exit(bootstrap::run_server())
+}
+
+/// Run local maintenance using process arguments and the controlling terminal.
+/// Failure after a commit requires checking durable state before any retry.
+pub fn maintain() -> ExitCode {
+    bootstrap::exit(bootstrap::run_admin())
+}
 
 /// Package version embedded at compile time.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

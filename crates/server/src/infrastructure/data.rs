@@ -19,7 +19,6 @@ pub(crate) enum DirectoryError {
     Acquire(#[source] std::io::Error),
     #[error("data_dir: expected a real directory")]
     NotDirectory,
-    #[cfg(unix)]
     #[error("data_dir: directory must be private and owned by the service user")]
     Ownership,
     #[error("data_dir: invalid lock file")]
@@ -63,17 +62,7 @@ pub(crate) fn lock(path: &Path) -> DirectoryResult<File> {
         .recursive(true)
         .create(path)
         .map_err(DirectoryError::Create)?;
-    let meta = fs::symlink_metadata(path).map_err(DirectoryError::Inspect)?;
-    if !meta.is_dir() || redirected(&meta) {
-        return Err(DirectoryError::NotDirectory);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.mode() & 0o077 != 0 || meta.uid() != rustix::process::geteuid().as_raw() {
-            return Err(DirectoryError::Ownership);
-        }
-    }
+    verify_owner(path)?;
     let file = options
         .open(path.join("server.lock"))
         .map_err(DirectoryError::OpenLock)?;
@@ -97,4 +86,56 @@ pub(super) fn redirected(meta: &fs::Metadata) -> bool {
     }
     #[cfg(unix)]
     meta.is_symlink()
+}
+
+#[cfg(unix)]
+fn private_owner(mode: u32, owner: u32, effective: u32) -> bool {
+    mode & 0o077 == 0 && owner == effective
+}
+
+pub(super) fn verify_owner(path: &Path) -> DirectoryResult<()> {
+    let path = path.components().as_path();
+    let meta = fs::symlink_metadata(path).map_err(DirectoryError::Inspect)?;
+    if !meta.is_dir() || redirected(&meta) {
+        return Err(DirectoryError::NotDirectory);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !private_owner(meta.mode(), meta.uid(), rustix::process::geteuid().as_raw()) {
+            return Err(DirectoryError::Ownership);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_permissions::{
+            constants::{SeObjectType, SecurityInformation},
+            utilities, wrappers,
+        };
+        let descriptor = wrappers::GetNamedSecurityInfo(
+            path,
+            SeObjectType::SE_FILE_OBJECT,
+            SecurityInformation::Owner,
+        )
+        .map_err(DirectoryError::Inspect)?;
+        let sid = utilities::current_process_sid().map_err(DirectoryError::Inspect)?;
+        let owner =
+            wrappers::GetSecurityDescriptorOwner(&descriptor).map_err(DirectoryError::Inspect)?;
+        if !owner.is_some_and(|owner| wrappers::EqualSid(owner, &sid)) {
+            return Err(DirectoryError::Ownership);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admin_requires_private_directory_and_matching_effective_user() {
+        assert!(private_owner(0o700, 123, 123));
+        assert!(!private_owner(0o700, 123, 124));
+        assert!(!private_owner(0o750, 123, 123));
+    }
 }

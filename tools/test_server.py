@@ -182,10 +182,10 @@ class ServerTests(unittest.TestCase):
         with closing(sqlite3.connect(self.database)) as db:
             identity, = db.execute("SELECT server_id FROM server_meta").fetchone()
         # In the bootstrap row, the final serial type precedes the ID payload.
-        # Both integer zero (8) and NULL (0) occupy zero payload bytes.
+        # Both integer one (9) and NULL (0) occupy zero payload bytes.
         damaged = bytearray(self.database.read_bytes())
         offset = damaged.index(identity.encode("ascii")) - 1
-        self.assertEqual(damaged[offset], 8)
+        self.assertEqual(damaged[offset], 9)
         damaged[offset] = 0
         self.database.write_bytes(damaged)
         with closing(sqlite3.connect(self.database)) as db:
@@ -197,10 +197,10 @@ class ServerTests(unittest.TestCase):
     def test_reject_unknown_or_incomplete_identity(self):
         self.stop(self.start()[0])
         original = self.database.read_bytes()
-        for statement in ("PRAGMA application_id=0", "PRAGMA user_version=1",
-                          "UPDATE server_meta SET schema_version=1", "DELETE FROM server_meta",
+        for statement in ("PRAGMA application_id=0", "PRAGMA user_version=2",
+                          "UPDATE server_meta SET schema_version=2", "DELETE FROM server_meta",
                           "DROP TABLE server_meta",
-                          "CREATE TABLE schema_migrations(version INTEGER, checksum BLOB)"):
+                          "DROP TABLE schema_migrations", "DELETE FROM schema_migrations"):
             with self.subTest(statement=statement):
                 self.database.write_bytes(original)
                 with closing(sqlite3.connect(self.database)) as db:
@@ -208,8 +208,8 @@ class ServerTests(unittest.TestCase):
                     db.commit()
                 before = self.database.read_bytes()
                 diagnostic = self.reject(reason="database")
-                if statement in ("PRAGMA user_version=1", "UPDATE server_meta SET schema_version=1"):
-                    self.assertEqual(diagnostic["version"], 1)
+                if statement in ("PRAGMA user_version=2", "UPDATE server_meta SET schema_version=2"):
+                    self.assertEqual(diagnostic["version"], 2)
                 self.assertEqual(self.database.read_bytes(), before)
         self.database.write_bytes(original)
         wal = Path(str(self.database) + "-wal")
@@ -278,6 +278,7 @@ class ServerTests(unittest.TestCase):
                 ("GET /api/v1/health", host, "Origin: https://evil.invalid\r\n", 403),
                 ("GET /api/v1/health", host, "Host: evil.invalid\r\n", 403),
                 ("POST /api/v1/health", host, "", 405),
+                ("POST /api/v1/admin/init", host, "", 404),
                 ("GET /api/v1/sessions", host, "", 404)):
             with socket.create_connection(address, timeout=3) as stream:
                 stream.sendall(f"{route} HTTP/1.1\r\nHost: {authority}\r\n{headers}\r\n".encode())

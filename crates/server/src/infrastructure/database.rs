@@ -163,8 +163,8 @@ pub(crate) fn prepare(root: &Path) -> DatabaseResult<DatabasePath> {
         return Err(DatabaseError::PathEncoding);
     }
     let fresh = inspect(&file)?.is_none();
-    // The bootstrap commits before switching to WAL. There are no runtime writes
-    // yet. Never ignore uncheckpointed changes when probing an immutable main file.
+    // Offline setup may leave uncheckpointed changes if interrupted.
+    // Never ignore pending writes when probing an immutable main file.
     for suffix in ["-journal", "-wal", "-shm"] {
         if let Some(len) = inspect(&root.join(format!("{NAME}{suffix}")))?
             && (fresh || suffix == "-journal" || (suffix == "-wal" && len != 0))
@@ -264,8 +264,11 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
 }
 
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
-    // Business features will supply reviewed migrations here.
-    open_with(path, &[], recovery::LOCAL).await
+    const PLAN: &[migrations::Migration] = &[migrations::Migration {
+        version: 1,
+        sql: super::admin::SCHEMA,
+    }];
+    open_with(path, PLAN, recovery::LOCAL).await
 }
 
 async fn open_with(

@@ -500,3 +500,61 @@ async fn integrity_guard_rolls_back_invalid_upgrade() {
         assert!(fs::read(fixture.file().with_file_name("yiwocode.v2.recovery")).unwrap() == before);
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn admin_upgrade_audit_failure_rollback_and_retry() -> sqlx::Result<()> {
+    use crate::application::{AdminError, AdminStore, Verifier};
+    use crate::domain::IdentityError;
+    use crate::infrastructure::admin::LocalStore;
+    use zeroize::Zeroizing;
+
+    let fixture = Fixture::new("admin");
+    fixture.run(&[]).await.unwrap();
+    let original = fs::read(fixture.file()).unwrap();
+    let root = fixture.0.join("data");
+    let _lock = data::lock(&root).unwrap();
+    let mut db = super::open(prepare(&root).unwrap()).await.unwrap();
+    assert!(fs::read(root.join("yiwocode.v0.recovery")).unwrap() == original);
+    let verifier = || Verifier(Zeroizing::new("$argon2id$synthetic-test-only".to_owned()));
+    let mut store = LocalStore {
+        db: &mut db,
+        root: &root,
+    };
+    store.check().await.unwrap();
+    // A temporary fault injector leaves the persistent schema unchanged.
+    store
+        .db
+        .execute(
+            "CREATE TEMP TRIGGER fail_audit BEFORE INSERT ON bootstrap_audit
+        WHEN EXISTS (SELECT 1 FROM users) BEGIN SELECT RAISE(ABORT, 'private-marker'); END;",
+        )
+        .await?;
+    let error = store.create_once(verifier()).await.unwrap_err();
+    assert!(matches!(error, AdminError::Storage(_)));
+    assert!(!format!("{error:?}").contains("private-marker"));
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM users)+(SELECT count(*) FROM bootstrap_audit)",
+    )
+    .fetch_one(&mut *store.db)
+    .await?;
+    assert_eq!(rows, 0);
+    store.db.execute("DROP TRIGGER fail_audit").await?;
+    store.create_once(verifier()).await.unwrap();
+    // Bypass the advisory precheck. The transaction must enforce the rule itself.
+    assert!(matches!(
+        store.create_once(verifier()).await,
+        Err(AdminError::Identity(IdentityError::Initialized))
+    ));
+    close(db).await.unwrap();
+    let mut db = super::open(prepare(&root).unwrap()).await.unwrap();
+    let rows: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM users),
+        (SELECT count(*) FROM bootstrap_audit WHERE result='created'),
+        (SELECT count(*) FROM bootstrap_audit WHERE result='denied')",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(rows, (1, 1, 1));
+    close(db).await.unwrap();
+    Ok(())
+}
