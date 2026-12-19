@@ -85,6 +85,7 @@ where
     pub(super) async fn playback(
         &self,
         open: crate::application::login::playback::Open,
+        #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))] mut probe: Option<S::Probe>,
     ) -> crate::application::login::projects::ProjectResult<()>
     where
         S: crate::application::login::playback::PlaybackStore,
@@ -94,7 +95,28 @@ where
         };
         let mut active = None;
         let mut changes = self.changes.subscribe();
+        #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+        let mut next_mock = tokio::time::Instant::now();
         loop {
+            #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+            if let Some(host) = probe.as_mut() {
+                let changed = {
+                    let mut guard = state.lock().await;
+                    let flow = &mut *guard.flow;
+                    let observed = flow.store.poll_probe(host, &*flow.clock).await?;
+                    if tokio::time::Instant::now() >= next_mock {
+                        next_mock = tokio::time::Instant::now() + Duration::from_millis(100);
+                        flow.tick(&mut active, open).await? || observed
+                    } else {
+                        observed
+                    }
+                };
+                if changed {
+                    self.changes.send_replace(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
             let changed = state.lock().await.flow.tick(&mut active, open).await?;
             if changed {
                 self.changes.send_replace(());

@@ -92,7 +92,7 @@ def package(triple):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=("web", "build", "check", "package", "ci", "perf"))
+    parser.add_argument("task", choices=("web", "rpi-probe", "build", "check", "package", "ci", "perf"))
     parser.add_argument("--provision", action="store_true",
                         help="Use only project-local build and check tools")
     args = parser.parse_args()
@@ -148,6 +148,17 @@ def main():
         raise ValueError("Check workspace licenses and editions")
     cargo("fetch", "--locked", "--target", triple)
     record("bootstrap")
+    if args.task == "rpi-probe":
+        if not sys.platform.startswith("linux"):
+            raise ValueError("The isolated RPi test peer requires Linux")
+        output = BUILD / "target" / "rpi-acceptance"
+        options = ("--locked", "--workspace", "--target", triple, "--target-dir", output,
+                   "--features", "yiwocode-server/rpi-acceptance")
+        cargo("clippy", *options, "--all-targets", "--", "-D", "warnings")
+        cargo("build", *options, "--release")
+        execute(env, sys.executable, "-B", "tools/test_probe.py", output / triple / "release" / "yiwocoded")
+        execute(env, sys.executable,"-B","-m","tools.test_probe_handoff",output / triple / "release" / "yiwocoded")
+        record("rpi-probe")
     if args.task in ("build", "ci"):
         cargo("build", "--locked", "--workspace", "--target", triple)
         record("build")

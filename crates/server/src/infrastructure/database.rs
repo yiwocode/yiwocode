@@ -274,6 +274,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const PROBE_SCHEMA: &str = include_str!("database/019_probe.sql");
 const RESOLUTION_SCHEMA: &str = include_str!("database/018_resolution.sql");
 const DISPATCH_SCHEMA: &str = include_str!("database/017_dispatch.sql");
 const TIMELINE_SCHEMA: &str = include_str!("database/016_timeline.sql");
@@ -324,9 +325,16 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
             TIMELINE_SCHEMA,
             DISPATCH_SCHEMA,
             RESOLUTION_SCHEMA,
+            PROBE_SCHEMA,
         ]
         .into_iter()
-        .flat_map(|schema| schema.trim().split("\n\n"))
+        .flat_map(|schema| {
+            schema.trim().split("\n\n").filter(move |ddl| {
+                !ddl.starts_with("DROP TRIGGER ")
+                    && !(schema == BINDING_SCHEMA
+                        && ddl.starts_with("CREATE TRIGGER session_initial_binding "))
+            })
+        })
         .filter(|ddl| !ddl.starts_with("INSERT INTO bindings("))
         .map(|ddl| ddl.trim_end_matches(';')),
     );
@@ -422,6 +430,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 18,
         sql: RESOLUTION_SCHEMA,
+    },
+    migrations::Migration {
+        version: 19,
+        sql: PROBE_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

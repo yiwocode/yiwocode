@@ -87,6 +87,20 @@ async function command(op: string, arg: string) {
       ).toBeEnabled();
       break;
 
+    case "interrupt":
+      await page
+        .getByRole("button", { name: "Interrupt", exact: true })
+        .click();
+      break;
+    case "cursor":
+      await expect(page.getByTestId("cursor")).toHaveText(
+        "Through event " + arg,
+      );
+      return page
+        .locator("[data-item]")
+        .evaluateAll((rows) =>
+          rows.map((row) => row.getAttribute("data-item")),
+        );
     case "close":
       await page.close();
       break;
@@ -117,7 +131,8 @@ async function command(op: string, arg: string) {
 }
 try {
   for await (const line of createInterface({ input: process.stdin })) {
-    const [op, arg] = line.split(" ");
+    const [op, ...parts] = line.split(" ");
+    const arg = parts.join(" ");
     if (op === "exit") break;
     process.stdout.write(
       JSON.stringify(await command(op ?? "", arg ?? "")) + "\n",

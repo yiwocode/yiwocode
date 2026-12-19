@@ -1,7 +1,7 @@
-//! Commit each bounded observation before waking subscribers. Only trusted
-//! in-memory Mock state may be consumed synchronously in this transaction.
+//! Commit each bounded observation before waking subscribers. Only bounded
+//! in-memory observations may be consumed synchronously in this transaction.
 use super::{
-    Clock, Failure, Job, MockClaim, ProjectResult, SessionId, Store, authorized, commit, one,
+    Clock, DispatchClaim, Failure, Job, ProjectResult, SessionId, Store, authorized, commit, one,
 };
 use crate::application::{
     login::playback::{Output, PlaybackStore},
@@ -12,6 +12,16 @@ use sqlx::{Connection, Sqlite, Transaction};
 use zeroize::Zeroizing;
 
 impl PlaybackStore for Store {
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    type Probe = super::probe::Host;
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    async fn connect_probe(&mut self) -> ProjectResult<Option<Self::Probe>> {
+        super::probe::Host::connect(self).await
+    }
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    async fn poll_probe(&mut self, host: &mut Self::Probe, clock: &Clock) -> ProjectResult<bool> {
+        host.tick(self, clock).await
+    }
     async fn pending(&mut self) -> ProjectResult<Option<SessionId>> {
         let next: Option<String> = sqlx::query_scalar(
             "SELECT c.session_id FROM outbox o
@@ -31,7 +41,7 @@ impl PlaybackStore for Store {
 
     async fn advance(
         &mut self,
-        claim: &MockClaim,
+        claim: &DispatchClaim,
         stream: &mut dyn Output,
         clock: &Clock,
     ) -> ProjectResult<bool> {
@@ -44,15 +54,15 @@ impl PlaybackStore for Store {
             login: lease.login.clone(),
         };
         let session = job.session.encode();
-        let (turn, state): (String, String) = sqlx::query_as(
-            "SELECT t.turn_id,t.state FROM commands c JOIN turns t USING(command_id)
+        let (turn, state, namespace): (String, String,String) = sqlx::query_as(
+            "SELECT t.turn_id,t.state,b.namespace FROM commands c JOIN turns t USING(command_id)
              JOIN outbox o USING(command_id) JOIN dispatch_attempts a USING(command_id)
              JOIN dispatch_claims d ON d.command_id=a.command_id AND d.generation=a.generation
              JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
              JOIN native_leases n ON n.namespace=b.namespace AND n.native_id=b.native_id
              AND n.binding_id=b.binding_id AND n.generation=a.generation AND n.holder=d.holder
              WHERE c.session_id=? AND c.command_id=? AND c.login_id=? AND t.session_id=c.session_id
-             AND t.turn_id=c.turn_id AND n.generation=? AND n.holder=? AND b.profile_id='mock'
+             AND t.turn_id=c.turn_id AND n.generation=? AND n.holder=? AND ((b.profile_id='mock' AND b.namespace='mock-local') OR (b.profile_id='rpi-probe' AND b.namespace='rpi-isolated'))
              AND o.state='attempting' AND t.state IN ('accepted','running','cancelling')",
         )
         .bind(&session)
@@ -63,10 +73,16 @@ impl PlaybackStore for Store {
         .fetch_one(&mut *tx)
         .await?;
         let now = clock()?;
-        if state == "cancelling" || !authorized(&mut tx, &job, now, exposure).await? {
+        if state == "cancelling" || !authorized(&mut tx, &job, now, exposure, self.3).await? {
             stream.cancel();
         }
-        let event = stream.next().ok_or(Failure::InvalidState)?;
+        let Some(event) = stream.next() else {
+            if namespace != "rpi-isolated" {
+                return Err(Failure::InvalidState.into());
+            }
+            tx.rollback().await?;
+            return Ok(false);
+        };
         let context = Context {
             session: &session,
             turn: &turn,
@@ -77,8 +93,9 @@ impl PlaybackStore for Store {
         if done {
             one(sqlx::query(
                 "UPDATE native_leases SET binding_id=NULL,holder=NULL
-                WHERE namespace='mock-local' AND native_id=? AND generation=? AND holder=?",
+                WHERE namespace=? AND native_id=? AND generation=? AND holder=?",
             )
+            .bind(namespace)
             .bind(&session)
             .bind(lease.generation)
             .bind(lease.holder.as_slice())
@@ -158,7 +175,7 @@ impl Context<'_> {
 
     async fn start(&self, tx: &mut Transaction<'_, Sqlite>) -> ProjectResult<()> {
         one(sqlx::query(
-            "UPDATE turns SET state='running' WHERE command_id=? AND state='accepted'",
+            "UPDATE turns SET state=CASE WHEN state='accepted' THEN 'running' ELSE state END WHERE command_id=? AND state IN ('accepted','cancelling')",
         )
         .bind(self.command)
         .execute(&mut **tx)

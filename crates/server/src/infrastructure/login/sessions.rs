@@ -136,6 +136,15 @@ impl Access<'_> {
             }
             return project_row(&previous, true);
         }
+        if selected.id() == "rpi-probe"
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE profile_id='rpi-probe')",
+            )
+            .fetch_one(&mut *db)
+            .await?
+        {
+            return Err(Error::Conflict);
+        }
         let row = sqlx::query(
             "INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,
              profile_revision,model,created_at,create_key)

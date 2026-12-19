@@ -101,14 +101,30 @@ impl CommandStore for Store {
                 .ok_or(Error::Conflict)?;
             let body = &input.canonical;
             let digest = Sha256::digest(body.as_slice());
-            let binding: String = sqlx::query_scalar(
-                "SELECT binding_id FROM bindings
-                WHERE session_id=? AND profile_id='mock'",
+            let (binding, profile): (String, String) = sqlx::query_as(
+                "SELECT binding_id,profile_id FROM bindings
+                WHERE session_id=? AND profile_id IN ('mock','rpi-probe')",
             )
             .bind(&id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(Error::Unsupported)?;
+            if profile == "rpi-probe" {
+                if sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM commands WHERE session_id=? AND operation='turn.start'",
+                )
+                .bind(&id)
+                .fetch_one(&mut *tx)
+                .await?
+                    >= 2
+                {
+                    return Err(Error::Conflict);
+                }
+                #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+                super::dispatch::probe::validate(body)?;
+                #[cfg(not(all(feature = "rpi-acceptance", target_os = "linux")))]
+                return Err(Error::Unsupported);
+            }
             let active: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM turns WHERE session_id=?
                 AND state NOT IN ('completed','interrupted','failed','closed'))",

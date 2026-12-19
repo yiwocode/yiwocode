@@ -20,7 +20,7 @@ pub(super) async fn request(
          JOIN outbox o USING(command_id) JOIN turns t USING(command_id)
          JOIN bindings b ON b.session_id=c.session_id AND b.binding_id=c.binding_id
          WHERE c.session_id=? AND c.turn_id=? AND t.session_id=c.session_id AND t.turn_id=c.turn_id
-           AND c.user_id=? AND c.server_id=? AND c.operation='turn.start' AND b.profile_id='mock'
+           AND c.user_id=? AND c.server_id=? AND c.operation='turn.start' AND b.profile_id IN ('mock','rpi-probe')
            AND ((o.state='queued' AND t.state='accepted') OR
            (o.state='attempting' AND t.state IN ('accepted','running')))",
     )

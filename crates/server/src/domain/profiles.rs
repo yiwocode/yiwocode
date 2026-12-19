@@ -2,6 +2,8 @@
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fixture {
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    Isolated,
     Ready,
     MissingExecutable,
     MissingLogin,
@@ -12,6 +14,8 @@ pub(crate) enum Fixture {
 impl Fixture {
     pub(crate) fn parse(name: &str) -> Option<Self> {
         match name {
+            #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+            "isolated-rpc" => Some(Self::Isolated),
             "ready" => Some(Self::Ready),
             "missing-executable" => Some(Self::MissingExecutable),
             "missing-login" => Some(Self::MissingLogin),
@@ -41,6 +45,8 @@ impl Profile {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::Mock => "mock",
+            #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+            Self::RpiFixture(Fixture::Isolated) => "rpi-probe",
             Self::RpiFixture(_) => "rpi-test",
         }
     }
@@ -52,10 +58,12 @@ impl Profile {
         }
     }
 
-    /// Offline readiness only. A real adapter must independently verify host
+    /// Catalog readiness only. A real adapter must independently verify host
     /// identity, native login and model access before any external action.
     pub(crate) fn ready(self) -> Result<Self, Blocked> {
         match self {
+            #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+            Self::RpiFixture(Fixture::Isolated) => Ok(self),
             Self::Mock | Self::RpiFixture(Fixture::Ready) => Ok(self),
             Self::RpiFixture(Fixture::MissingExecutable) => Err(Blocked::Executable),
             Self::RpiFixture(Fixture::MissingLogin) => Err(Blocked::Login),

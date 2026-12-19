@@ -35,6 +35,8 @@ class HttpTests(unittest.TestCase):
                 db.execute("INSERT INTO password_policy(user_id, enroll_required) VALUES (?, ?)",
                            (name, int(name == "setup")))
             db.execute("UPDATE password_policy SET temporary_until=4102444800 WHERE user_id='temporary'")
+        harness.service_input = getattr(self, "service_input", None)
+        harness.env.update(getattr(self, "service_settings", {}))
         proc, address = harness.start(*args)
         self.server_process = proc
 

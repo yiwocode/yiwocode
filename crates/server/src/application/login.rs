@@ -34,6 +34,9 @@ type Cause = Box<dyn std::error::Error + Send + Sync>;
 pub(crate) enum Failure {
     #[error("authentication denied")]
     Denied(Denial),
+    #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
+    #[error("native test channel unavailable")]
+    Probe(#[source] Cause),
     #[error("login storage failed")]
     Storage(#[source] Cause),
     #[error("login commit uncertain")]
