@@ -1,0 +1,176 @@
+"""Local and CI entry point for the YiwoCode workspace."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+
+if sys.version_info < (3, 9):
+    sys.exit("Python 3.9 or newer is required to run build.py")
+
+sys.dont_write_bytecode = True
+from tools import bootstrap
+from tools.bootstrap import BUILD, ROOT
+
+
+def execute(env, *args, capture=False):
+    result = subprocess.run(args, cwd=ROOT, env=env, check=True, timeout=900,
+                            stdout=subprocess.PIPE if capture else None)
+    return result.stdout
+
+
+def layout(env):
+    def git(*args):
+        return execute(env, "git", *args, capture=True)
+
+    ignore = git("check-ignore", "-v", "build/tools/probe")
+    if b":/build/\t" not in ignore or git("ls-files", "--", "build/"):
+        raise ValueError("Root build/ must be ignored and untracked")
+    files = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    for path in files.split(b"\0"):
+        if path.split(b"/")[-1] == b"mod.rs" and not path.startswith(b"vendor/"):
+            raise ValueError(f"Forbidden module layout: {os.fsdecode(path)}")
+    license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    if hashlib.sha256(license_text.encode()).hexdigest() != (
+            "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"):
+        raise ValueError("Expected the Apache-2.0 license")
+    return git("status", "--porcelain", "-z", "--untracked-files=all")
+
+
+def host_state():
+    """Detect installs and configuration changes in common user tool locations."""
+    home = Path.home()
+    cargo = Path(os.environ.get("CARGO_HOME", home / ".cargo"))
+    rustup = Path(os.environ.get("RUSTUP_HOME", home / ".rustup"))
+    paths = [home / name for name in (".profile", ".bashrc", ".zshrc", ".gitconfig")]
+    paths.extend([cargo, cargo / "config.toml", cargo / "registry", rustup,
+                  rustup / "settings.toml", home / ".cargo", home / ".rustup"])
+    for folder in (cargo / "bin", rustup / "toolchains", home / ".local/bin"):
+        if folder.is_dir():
+            paths.extend(folder.iterdir())
+    return {p: (p.lstat().st_size, p.lstat().st_mtime_ns) for p in paths if p.exists()}
+
+
+def disk():
+    totals = {}
+    seen = set()
+    for root, _, files in os.walk(BUILD):
+        for name in files:
+            path = Path(root) / name
+            info = path.lstat()
+            key = (info.st_dev, info.st_ino)
+            if key not in seen:
+                seen.add(key)
+                group = path.relative_to(BUILD).parts[0]
+                totals[group] = totals.get(group, 0) + getattr(
+                    info, "st_blocks", (info.st_size + 511) // 512) * 512
+    return totals
+
+
+def package(triple):
+    # This is a library smoke package. Product installers belong to DIST-01.
+    library = "libyiwocode_server.rlib"
+    folder = BUILD / "dist" / triple
+    folder.mkdir(parents=True, exist_ok=True)
+    output = folder / "server-library.zip"
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.write(BUILD / "target" / triple / "release" / library, library)
+        archive.write(ROOT / "LICENSE", "LICENSE")
+    with zipfile.ZipFile(output) as archive:
+        if archive.namelist() != [library, "LICENSE"] or archive.testzip():
+            raise ValueError("Unexpected archive contents")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("task", choices=("build", "check", "package", "ci"))
+    parser.add_argument("--provision", action="store_true",
+                        help="Use only project-local Rust and check tools")
+    args = parser.parse_args()
+    triple = bootstrap.host()
+    print(f"Building for {triple}", flush=True)
+    start = time.monotonic()
+    external = host_state() if args.task == "ci" else None
+    env = bootstrap.environment(BUILD)
+    previous = disk()
+    if os.name != "nt" and not shutil.which("cc"):
+        raise ValueError(f"Missing host C linker (cc) for {triple}, no local SDK available")
+    before = layout(env)
+    report = BUILD / "reports"
+    report.mkdir(exist_ok=True)
+
+    def record(phase):
+        nonlocal start, previous
+        elapsed = time.monotonic() - start
+        sizes = disk()
+        sample = dict(phase=phase, host=triple, seconds=round(elapsed, 3),
+                      bytes=sizes, delta=sum(sizes.values()) - sum(previous.values()),
+                      free=shutil.disk_usage(BUILD).free)
+        line = json.dumps(sample)
+        print(line, flush=True)
+        with (report / "disk.jsonl").open("a", encoding="utf-8") as stream:
+            print(line, file=stream)
+        previous, start = sizes, time.monotonic()
+
+    tools = bootstrap.rust(triple, env, args.provision)
+    env["PATH"] = str(tools) + os.pathsep + env["PATH"]
+    env["RUSTC"] = str(tools / ("rustc" + bootstrap.EXE))
+    env["RUSTDOC"] = str(tools / ("rustdoc" + bootstrap.EXE))
+    origin = "project" if tools.is_relative_to(BUILD) else "host"
+    print("Rust", bootstrap.PINS["rust"], origin, flush=True)
+
+    def cargo(*cmd, capture=False):
+        return execute(env, tools / ("cargo" + bootstrap.EXE), *cmd, capture=capture)
+
+    metadata = json.loads(cargo("metadata", "--locked", "--format-version", "1",
+                                "--no-deps", capture=True))
+    for key in ("target_directory", "build_directory"):
+        if Path(metadata[key]).resolve() != BUILD / "target":
+            raise ValueError(f"Unexpected Cargo {key}")
+    if any(p["license"] != "Apache-2.0" or p["edition"] != "2024"
+           for p in metadata["packages"]):
+        raise ValueError("Check workspace licenses and editions")
+    cargo("fetch", "--locked", "--target", triple)
+    record("bootstrap")
+    if args.task in ("build", "ci"):
+        cargo("build", "--locked", "--workspace", "--target", triple)
+        record("build")
+    if args.task == "ci":
+        cargo("build", "--locked", "--workspace", "--target", triple)
+        record("rebuild")
+    if args.task in ("check", "ci"):
+        execute(env, sys.executable, "-B", "-m", "unittest", "tools.test_builder")
+        cargo("fmt", "--all", "--", "--check")
+        cargo("clippy", "--locked", "--workspace", "--all-targets",
+              "--target", triple, "--", "-D", "warnings")
+        record("lint")
+        cargo("test", "--locked", "--workspace", "--target", triple)
+        record("test")
+        cargo("tree", "--locked", "-d")
+        cargo("tree", "--locked", "-e", "features")
+        deny = bootstrap.checker("deny", triple, env, args.provision)
+        audit = bootstrap.checker("audit", triple, env, args.provision)
+        execute(env, deny, "--locked", "check", "bans", "licenses", "sources")
+        execute(env, audit, "audit", "--db", BUILD / "cache/advisory-db")
+        record("dependencies")
+    if args.task in ("package", "ci"):
+        cargo("build", "--release", "--locked", "--workspace", "--target", triple)
+        package(triple)
+        record("package")
+    if external is not None and host_state() != external:
+        raise ValueError("Host tools or configuration changed during the build")
+    if layout(env) != before:
+        raise ValueError("Source checkout changed during the build")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"Build failed on {sys.platform}: {error}")
