@@ -7,7 +7,8 @@ mod interfaces;
 
 use std::process::ExitCode;
 
-// Server-only password boundary. Clients will use the authenticated transport.
+// Server-only authentication boundary. Clients will use the authenticated transport.
+pub use application::login::device::{AccessToken, DeviceCredentials, RefreshToken};
 pub use application::login::mfa::{Enrollment, FactorCode, RecoveryCodes};
 pub use application::login::step_up::RecentAuth;
 pub use application::login::{LoginError, PasswordSession};

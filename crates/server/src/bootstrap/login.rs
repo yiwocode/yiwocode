@@ -1,5 +1,6 @@
 //! Assemble a direct server handler under the same exclusive lock as startup.
 
+use crate::application::login::device::{AccessToken, DeviceCredentials, RefreshToken};
 use crate::application::login::mfa::{Enrollment, FactorCode, RecoveryCodes};
 use crate::application::login::step_up::RecentAuth;
 use crate::application::login::{Failure, LoginError, LoginFlow, PasswordSession};
@@ -83,6 +84,43 @@ impl PasswordService {
                 binding,
                 |encoded| verify(encoded, password),
             )
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Exchange a fully authenticated login once. Use check_access for subsequent operations.
+    pub async fn issue_credentials(
+        &mut self,
+        login: &PasswordSession,
+        binding: Binding,
+    ) -> Result<DeviceCredentials, LoginError> {
+        self.flow
+            .issue_credentials(login, binding)
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Authenticate this device for one operation. Resource authorization is separate.
+    pub async fn check_access(
+        &mut self,
+        token: &AccessToken,
+        binding: Binding,
+    ) -> Result<PasswordSession, LoginError> {
+        self.flow
+            .check_access(token, binding)
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Replace both credentials. Serialize calls and log in again on a lost response.
+    /// Reusing a consumed token invalidates the entire associated login.
+    pub async fn refresh(
+        &mut self,
+        token: &RefreshToken,
+        binding: Binding,
+    ) -> Result<DeviceCredentials, LoginError> {
+        self.flow
+            .refresh(token, binding)
             .await
             .map_err(LoginError::from)
     }

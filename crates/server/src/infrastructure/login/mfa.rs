@@ -4,7 +4,7 @@
 mod secrets;
 
 use super::step_up::{authorized, client, one};
-use super::{Protection, Store, WINDOW, account, consume_temporary, release};
+use super::{Protection, Store, WINDOW, consume_temporary, current_account, release};
 use crate::application::login::mfa::{Enrollment, FactorCode, FactorStore, RecoveryCodes};
 use crate::application::login::step_up::RecentAuth;
 use crate::application::login::{Account, Attempt, AuthResult, Clock, Failure, PasswordSession};
@@ -92,14 +92,15 @@ async fn claim(
     now: i64,
 ) -> AuthResult<bool> {
     let (action, kind, id) = match enrollment {
+        Some(e) if !e.scope.matches(login) => return Ok(false),
         Some(e) => (Action::VerifyEnrollment, "enroll", &e.id),
         None => (Action::VerifyMfa, "login", &login.login_id),
     };
-    let current = account(&mut *db, None, Some(&login.user)).await?;
+    let current = current_account(db, login, now).await?;
     if !login.next().permits(action)
         || !(attempt.at..attempt.at.saturating_add(WINDOW)).contains(&now)
         || current != attempt.account
-        || !current.is_some_and(|a| login.accepts(&a, now))
+        || current.is_none()
     {
         return Ok(false);
     }
@@ -258,6 +259,7 @@ impl FactorStore for Store {
                 .bind(expires)
                 .fetch_one(&mut *tx).await?;
             Some(Enrollment {
+                scope: login.scope(),
                 id,
                 uri: secrets::provision(&secret, &server, &user.name),
                 expires,

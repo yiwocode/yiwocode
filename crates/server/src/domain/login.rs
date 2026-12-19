@@ -139,3 +139,13 @@ impl Purpose {
         }
     }
 }
+
+/// Refresh never extends the original login's absolute lifetime.
+pub(crate) const FAMILY_LIFETIME: i64 = 30 * 24 * 60 * 60;
+
+impl Policy {
+    pub(crate) fn permits_device(&self, now: i64, exposure: Exposure) -> bool {
+        self.decide(now) == Ok(Next::Authenticated)
+            && (exposure != Exposure::Public || !self.admin || self.has_factor)
+    }
+}

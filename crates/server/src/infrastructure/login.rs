@@ -1,10 +1,13 @@
 //! Bounded password verification and the SQLite password-stage adapter.
 
+mod device;
 mod mfa;
 mod step_up;
 
 use crate::application::Verifier;
-use crate::application::login::{Account, Attempt, AuthResult, Clock, Failure, LoginStore};
+use crate::application::login::{
+    Account, Attempt, AuthResult, Clock, Failure, LoginStore, PasswordSession,
+};
 use crate::domain::Password;
 use crate::domain::login::{Binding, Client, Denial, Exposure, Next, Policy, Purpose};
 use argon2::{
@@ -23,6 +26,12 @@ pub(crate) struct Protection {
 }
 
 pub(crate) struct Store(pub(crate) SqliteConnection, pub(crate) Option<Protection>);
+
+impl Store {
+    fn exposure(&self) -> Exposure {
+        self.1.as_ref().map_or(Exposure::Local, |p| p.exposure)
+    }
+}
 
 impl From<sqlx::Error> for Failure {
     fn from(error: sqlx::Error) -> Self {
@@ -284,6 +293,7 @@ impl LoginStore for Store {
         binding: Binding,
         clock: &Clock,
     ) -> AuthResult<(Next, i64)> {
+        let exposure = self.exposure();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let now = clock()?;
         let decision = match &attempt.account {
@@ -295,10 +305,7 @@ impl LoginStore for Store {
                 {
                     Err(Denial::Changed)
                 } else {
-                    original.policy.after_password(
-                        now,
-                        self.1.as_ref().map_or(Exposure::Local, |p| p.exposure),
-                    )
+                    original.policy.after_password(now, exposure)
                 }
             }
             _ => Err(Denial::Invalid),
@@ -319,7 +326,24 @@ impl LoginStore for Store {
         decision.map(|next| (next, now)).map_err(Failure::Denied)
     }
 
-    async fn current(&mut self, id: &str) -> AuthResult<Option<Account>> {
-        account(&mut self.0, None, Some(id)).await
+    async fn current(&mut self, session: &PasswordSession, clock: &Clock) -> AuthResult<bool> {
+        Ok(current_account(&mut self.0, session, clock()?)
+            .await?
+            .is_some())
     }
+}
+
+// Use the writer's connection for the last check on every protected mutation.
+async fn current_account(
+    db: &mut SqliteConnection,
+    session: &PasswordSession,
+    now: i64,
+) -> AuthResult<Option<Account>> {
+    let current = account(&mut *db, None, Some(&session.user)).await?;
+    if !current.as_ref().is_some_and(|a| session.accepts(a, now))
+        || (session.next() == Next::Authenticated && !device::current(db, session, now).await?)
+    {
+        return Ok(None);
+    }
+    Ok(current)
 }
