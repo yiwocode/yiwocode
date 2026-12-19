@@ -1,7 +1,233 @@
-export function App() {
+import { useEffect, useRef, useState } from "react";
+import { Access, type Copy } from "./Access";
+import {
+  current,
+  IdentityChanged,
+  destination,
+  request,
+  restore,
+  type Login,
+} from "./api";
+
+function Switch({ t }: { t: Copy }) {
+  const [origin, setOrigin] = useState("");
+  const [target, setTarget] = useState("");
+  const [error, setError] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
   return (
-    <main>
-      <h1>YiwoCode</h1>
-    </main>
+    <>
+      <button
+        onClick={() => {
+          setTarget("");
+          setError(false);
+          dialog.current?.showModal();
+        }}
+      >
+        {t("Switch service", "切换服务")}
+      </button>
+      <dialog ref={dialog} aria-labelledby="switch-title">
+        <h2 id="switch-title">{t("Switch service", "切换服务")}</h2>
+        {target ? (
+          <>
+            <p>{target}</p>
+            <p>
+              {t(
+                "Leave this page and discard local drafts and selections?",
+                "离开此页面并丢弃本地草稿和选择？",
+              )}
+            </p>
+            <button
+              className="primary"
+              onClick={() => location.replace(target)}
+            >
+              {t("Confirm switch", "确认切换")}
+            </button>
+          </>
+        ) : (
+          <>
+            <label>
+              {t("Trusted loopback origin", "受信任的本机来源")}
+              <input
+                value={origin}
+                placeholder="http://localhost:8080"
+                onChange={(e) => setOrigin(e.target.value)}
+              />
+            </label>
+            <p>
+              {t(
+                "Use a separate hostname for each service. Cookies are shared across ports.",
+                "每个服务需使用不同的主机名。同一主机名的不同端口共享 Cookie。",
+              )}
+            </p>
+            {error && (
+              <p role="alert">
+                {t("Invalid or shared origin", "来源无效或主机名相同")}
+              </p>
+            )}
+            <button
+              onClick={() => {
+                const next = destination(origin, location.hostname);
+                if (next) setTarget(next);
+                else setError(true);
+              }}
+            >
+              {t("Review address", "核对地址")}
+            </button>
+          </>
+        )}
+        <button onClick={() => dialog.current?.close()}>
+          {t("Cancel", "取消")}
+        </button>
+      </dialog>
+    </>
+  );
+}
+
+export function App() {
+  const [zh, setZh] = useState(navigator.language.startsWith("zh"));
+  const t: Copy = (en, cn) => (zh ? cn : en);
+  const [session, setSession] = useState<Login>();
+  const [busy, setBusy] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [version, setVersion] = useState(0);
+  const listener = useRef<BroadcastChannel | null>(null);
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => {
+    document.documentElement.lang = zh ? "zh-CN" : "en";
+  }, [zh]);
+  useEffect(() => {
+    if (!busy) main.current?.focus();
+  }, [busy]);
+  useEffect(() => {
+    let active = true;
+    function reset() {
+      if (active) {
+        listener.current = null;
+        setSession(undefined);
+        setBusy(true);
+        setVersion((v) => v + 1);
+      }
+    }
+    const channel = new BroadcastChannel("yiwo-auth");
+    listener.current = channel;
+    channel.onmessage = reset;
+    const show = (e: PageTransitionEvent) => {
+      if (e.persisted) reset();
+    };
+    window.addEventListener("pageshow", show);
+    restore()
+      .then((data) => {
+        if (active) setSession(data);
+      })
+      .catch(() => {
+        if (active) setFailed(true);
+      })
+      .finally(() => {
+        if (active) setBusy(false);
+      });
+    return () => {
+      active = false;
+      channel.close();
+      window.removeEventListener("pageshow", show);
+    };
+  }, [version]);
+  async function run(op: () => Promise<boolean>) {
+    if (busy) return;
+    setBusy(true);
+    setFailed(false);
+    const channel = listener.current;
+    try {
+      const changed = await op();
+      if (channel !== listener.current) return;
+      if (changed) {
+        listener.current?.postMessage("changed");
+        setSession(undefined);
+        setVersion((v) => v + 1);
+        return;
+      }
+    } catch (error) {
+      if (channel !== listener.current) return;
+      if (
+        session?.state === "authenticated" &&
+        !(error instanceof IdentityChanged)
+      ) {
+        const confirmed = await current(session).catch(() => null);
+        if (channel !== listener.current) return;
+        if (confirmed) {
+          setSession(confirmed);
+          setFailed(true);
+          setBusy(false);
+          return;
+        }
+      }
+      setFailed(true);
+      if (session?.state === "guest" || session?.state === "authenticated") {
+        setSession(undefined);
+        setVersion((v) => v + 1);
+        return;
+      }
+    }
+    setBusy(false);
+  }
+  return (
+    <>
+      <header>
+        <h1>
+          <span className="brand" aria-hidden="true">
+            Y
+          </span>
+          YiwoCode
+        </h1>
+        <nav>
+          <button onClick={() => setZh(!zh)}>{zh ? "English" : "中文"}</button>
+          {!busy && <Switch t={t} />}
+          {session?.state === "authenticated" && (
+            <button
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  await request("auth/logout", session, null);
+                  return true;
+                })
+              }
+            >
+              {t("Sign out", "退出登录")}
+            </button>
+          )}
+        </nav>
+      </header>
+      <main ref={main} tabIndex={-1}>
+        {failed && (
+          <div role="alert">
+            {t(
+              "Request failed. Check your sign-in and service before retrying.",
+              "请求失败，请核对登录状态及服务后再试。",
+            )}{" "}
+            <button disabled={busy} onClick={() => location.reload()}>
+              {t("Reload", "刷新")}
+            </button>
+          </div>
+        )}
+        {!session ? (
+          busy && <p role="status">{t("Connecting…", "正在连接…")}</p>
+        ) : session.state === "authenticated" ? (
+          <section className="desk" key={session.deviceId}>
+            <div className="eyebrow">{location.host}</div>
+            <h2>{session.username}</h2>
+            <p className="origin">{session.serverId}</p>
+            <label>
+              {t("Draft", "草稿")}
+              <textarea rows={5} maxLength={8192} />
+            </label>
+            <label>
+              {t("Local selection", "本地选择")}
+              <input maxLength={255} />
+            </label>
+          </section>
+        ) : (
+          <Access key={version} session={session} t={t} run={run} busy={busy} />
+        )}
+      </main>
+    </>
   );
 }
