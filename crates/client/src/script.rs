@@ -1,0 +1,266 @@
+//! One request on a private pipe. The caller owns the platform device and
+//! supplies an access token explicitly scoped to the selected connection.
+
+use crate::{
+    Error,
+    directory::Directory,
+    sessions::{id, key},
+    turns::{Intent, Lookup, Outcome, Submission},
+    wire::Wire,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    ffi::OsString,
+    io::{self, IsTerminal, Read, Write},
+    time::Duration,
+};
+use yiwocode_protocol::{Text, VERSION, http};
+use zeroize::Zeroizing;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Input {
+    identity: String,
+    access_token: Text,
+    request: Box<serde_json::value::RawValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Create {
+    workspace_id: String,
+    profile_id: String,
+    request_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SendRequest {
+    session_id: String,
+    request_id: String,
+    expected_revision: u64,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Interrupt {
+    session_id: String,
+    request_id: String,
+    expected_revision: u64,
+    turn_id: String,
+}
+
+enum Operation {
+    Create(Create),
+    Turn(Lookup, Option<Submission>),
+}
+
+fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, Error> {
+    http::decode(VERSION, raw.as_bytes()).map_err(|_| Error::ScriptUsage)
+}
+
+fn operation(name: &str, request: &str, wait: bool) -> Result<Operation, Error> {
+    Ok(match name {
+        "create" if !wait => {
+            let body: Create = parse(request)?;
+            if !id(&body.workspace_id) || !key(&body.profile_id) || !key(&body.request_id) {
+                return Err(Error::ScriptUsage);
+            }
+            Operation::Create(body)
+        }
+        "send" => {
+            let body: SendRequest = parse(request)?;
+            let lookup = Lookup {
+                session_id: body.session_id,
+                request_id: body.request_id,
+            };
+            let cmd = lookup.command(body.expected_revision, Intent::Send(&body.text))?;
+            Operation::Turn(lookup, Some(cmd))
+        }
+        "interrupt" => {
+            let body: Interrupt = parse(request)?;
+            let lookup = Lookup {
+                session_id: body.session_id,
+                request_id: body.request_id,
+            };
+            let cmd = lookup.command(body.expected_revision, Intent::Interrupt(&body.turn_id))?;
+            Operation::Turn(lookup, Some(cmd))
+        }
+        "watch" => {
+            let lookup: Lookup = parse(request)?;
+            lookup.validate()?;
+            Operation::Turn(lookup, None)
+        }
+        _ => return Err(Error::ScriptUsage),
+    })
+}
+
+fn unknown(request: &str, session: Option<&str>) -> (Value, u8) {
+    (
+        json!({"state":"unknown","requestId":request,"sessionId":session}),
+        6,
+    )
+}
+
+fn uncertain(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Transport(_)
+            | Error::Timeout(_)
+            | Error::Io(_)
+            | Error::Protocol
+            | Error::Decode(_)
+            | Error::Json(_)
+            | Error::IncompleteError(_)
+            | Error::Status(500..=599)
+    )
+}
+
+async fn watch(
+    wire: &Wire,
+    token: &str,
+    lookup: &Lookup,
+    mut prior: Option<Outcome>,
+    wait: bool,
+) -> Result<(Value, u8), Error> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(current) = prior.as_ref() {
+            let status = match current.state {
+                "accepted" if wait => None,
+                "accepted" | "completed" | "interrupted" => Some(0),
+                "failed" => Some(1),
+                _ => Some(6),
+            };
+            if let Some(status) = status {
+                return Ok((current.output(lookup), status));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        match tokio::time::timeout_at(deadline, wire.receipt(token, lookup)).await {
+            Err(_) => return Ok(unknown(&lookup.request_id, Some(&lookup.session_id))),
+            Ok(Err(e)) if uncertain(&e) => {
+                return Ok(unknown(&lookup.request_id, Some(&lookup.session_id)));
+            }
+            Ok(Err(e)) => return Err(e),
+            Ok(Ok(next)) => {
+                if prior.as_ref().is_some_and(|old| {
+                    old.turn != next.turn
+                        || old.revision != next.revision
+                        || old.operation != next.operation
+                        || (old.attempt.is_some() && old.attempt != next.attempt)
+                }) {
+                    return Ok(unknown(&lookup.request_id, Some(&lookup.session_id)));
+                }
+                prior = Some(next);
+            }
+        }
+    }
+}
+
+async fn execute(
+    wire: &Wire,
+    token: &str,
+    op: Operation,
+    wait: bool,
+) -> Result<(Value, u8), Error> {
+    wire.request("auth/target", None, None, 204).await?;
+    wire.request("auth/target", None, Some(token), 204).await?;
+    match op {
+        Operation::Create(body) => {
+            match wire
+                .create(
+                    token,
+                    &body.workspace_id,
+                    &body.profile_id,
+                    &body.request_id,
+                )
+                .await
+            {
+                Ok(row) => Ok((
+                    json!({"state":"created","sessionId":row["id"],"revision":row["revision"],"requestId":body.request_id}),
+                    0,
+                )),
+                Err(e) if uncertain(&e) => Ok(unknown(&body.request_id, None)),
+                Err(e) => Err(e),
+            }
+        }
+        Operation::Turn(lookup, body) => {
+            let prior = if let Some(body) = body {
+                match wire.submit_turn(token, &lookup, body).await {
+                    Ok(ack) => Some(ack),
+                    Err(e) if uncertain(&e) => {
+                        return Ok(unknown(&lookup.request_id, Some(&lookup.session_id)));
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                None
+            };
+            watch(wire, token, &lookup, prior, wait).await
+        }
+    }
+}
+
+pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error> {
+    let name = args
+        .next()
+        .and_then(|n| n.into_string().ok())
+        .ok_or(Error::ScriptUsage)?;
+    let wait = match args.next() {
+        None => false,
+        Some(flag) if flag == "--wait" && args.next().is_none() => true,
+        _ => return Err(Error::ScriptUsage),
+    };
+    if io::stdin().is_terminal()
+        || !matches!(name.as_str(), "create" | "send" | "watch" | "interrupt")
+    {
+        return Err(Error::ScriptUsage);
+    }
+    const LIMIT: usize = 32 * 1024;
+    let mut raw = Zeroizing::new(Vec::with_capacity(LIMIT + 1));
+    io::stdin()
+        .lock()
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut raw)?;
+    if raw.len() > LIMIT {
+        return Err(Error::ScriptUsage);
+    }
+    let input: Input = http::decode(VERSION, &raw).map_err(|_| Error::ScriptUsage)?;
+    let op = operation(&name, input.request.get(), wait)?;
+    let book = Directory::open()?.read()?;
+    let target = book.selected().ok_or(Error::Conflict)?;
+    if input.identity != target.identity() {
+        return Err(Error::Conflict);
+    }
+    let wire = Wire::new(target);
+    let (value, code) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(execute(&wire, input.access_token.as_str(), op, wait))?;
+    writeln!(io::stdout().lock(), "{value}")?;
+    if code == 6 {
+        let _ = writeln!(
+            io::stderr(),
+            "Result unknown. Check the original request before taking further action."
+        );
+    }
+    Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn script_disallows_ambiguous_input() {
+        let id = "1".repeat(32);
+        let duplicate =
+            format!(r#"{{"sessionId":"{id}","requestId":"first","requestId":"second"}}"#);
+        assert!(operation("watch", &duplicate, false).is_err());
+        assert!(operation("watch", &format!(r#"["{id}","first"]"#), false).is_err());
+        assert!(operation("interrupt", "{}", true).is_err());
+        assert!(operation("create", "{}", true).is_err());
+    }
+}

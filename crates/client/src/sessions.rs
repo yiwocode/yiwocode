@@ -105,7 +105,7 @@ impl Wire {
         Err(Error::Protocol)
     }
 
-    async fn create(
+    pub(crate) async fn create(
         &self,
         token: &str,
         workspace: &str,

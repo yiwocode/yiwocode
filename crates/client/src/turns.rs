@@ -1,0 +1,224 @@
+//! Correlate command acknowledgements and receipt reads. Only a receipt
+//! can establish a terminal state. Never re-submit after transport loss.
+
+use crate::{
+    Error,
+    sessions::{id, key},
+    wire::Wire,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use yiwocode_protocol::{
+    VERSION,
+    command::{Command, Route},
+    http,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Lookup {
+    pub session_id: String,
+    pub request_id: String,
+}
+
+pub(crate) struct Submission {
+    body: String,
+    operation: &'static str,
+    revision: u64,
+    target: Option<String>,
+}
+
+impl Lookup {
+    pub fn validate(&self) -> Result<(), Error> {
+        if !id(&self.session_id)
+            || !key(&self.request_id)
+            || matches!(self.request_id.as_str(), "." | "..")
+        {
+            return Err(Error::ScriptUsage);
+        }
+        Ok(())
+    }
+
+    pub fn command(&self, revision: u64, intent: Intent<'_>) -> Result<Submission, Error> {
+        self.validate()?;
+        let (kind, payload) = match intent {
+            Intent::Send(text) if !text.is_empty() => (
+                "turn.start",
+                json!({"content":[{"type":"text","text":text}]}),
+            ),
+            Intent::Interrupt(turn) if id(turn) => ("turn.interrupt", json!({"turnId":turn})),
+            _ => return Err(Error::ScriptUsage),
+        };
+        let body = json!({"kind":"command","version":VERSION,"sessionId":self.session_id,
+            "id":self.request_id,"expectedRevision":revision,"type":kind,"payload":payload})
+        .to_string();
+        if body.len() > 16 * 1024 {
+            return Err(Error::ScriptUsage);
+        }
+        let route = Route::Http {
+            version: VERSION,
+            session_id: &self.session_id,
+            idempotency_key: Some(&self.request_id),
+        };
+        Command::decode(route, (), body.as_bytes()).map_err(|_| Error::ScriptUsage)?;
+        let target = match intent {
+            Intent::Interrupt(id) => Some(id.to_owned()),
+            Intent::Send(_) => None,
+        };
+        Ok(Submission {
+            body,
+            operation: kind,
+            revision,
+            target,
+        })
+    }
+}
+
+pub(crate) enum Intent<'a> {
+    Send(&'a str),
+    Interrupt(&'a str),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Ack {
+    version: u64,
+    kind: String,
+    request_id: String,
+    revision: u64,
+    status: String,
+    turn_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Attempt {
+    attempt_id: String,
+    operation: String,
+    binding_id: String,
+    turn_id: String,
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct Receipt {
+    ack: Ack,
+    operation: String,
+    state: String,
+    attempt: Option<Attempt>,
+}
+
+pub(crate) struct Outcome {
+    pub operation: String,
+    pub state: &'static str,
+    pub turn: String,
+    pub revision: u64,
+    pub attempt: Option<String>,
+}
+
+impl Ack {
+    fn validate(self, lookup: &Lookup, operation: String) -> Result<Outcome, Error> {
+        if self.version != VERSION
+            || self.kind != "ack"
+            || self.request_id != lookup.request_id
+            || self.status != "accepted"
+            || !id(&self.turn_id)
+            || self.revision > 9_007_199_254_740_991
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(Outcome {
+            operation,
+            state: "accepted",
+            turn: self.turn_id,
+            revision: self.revision,
+            attempt: None,
+        })
+    }
+}
+
+impl Receipt {
+    fn outcome(self, lookup: &Lookup) -> Result<Outcome, Error> {
+        let mut result = self.ack.validate(lookup, self.operation.clone())?;
+        result.state = match (self.operation.as_str(), self.state.as_str()) {
+            ("turn.start", "queued" | "accepted" | "claimed" | "attempting" | "dispatched")
+            | ("turn.interrupt", "cancelling") => "accepted",
+            ("turn.start", "completed") => "completed",
+            ("turn.start", "cancelled") | ("turn.interrupt", "interrupted") => "interrupted",
+            ("turn.start", "failed" | "blocked") => "failed",
+            ("turn.start", "unknown" | "closed") | ("turn.interrupt", "unknown" | "closed") => {
+                "unknown"
+            }
+            _ => return Err(Error::Protocol),
+        };
+        if let Some(attempt) = self.attempt {
+            if self.operation != "turn.start"
+                || attempt.operation != self.operation
+                || !id(&attempt.binding_id)
+                || !id(&attempt.attempt_id)
+                || attempt.turn_id != result.turn
+                || attempt.state != self.state
+            {
+                return Err(Error::Protocol);
+            }
+            result.attempt = Some(attempt.attempt_id);
+        } else if self.operation == "turn.start"
+            && matches!(
+                self.state.as_str(),
+                "attempting" | "dispatched" | "completed" | "unknown" | "closed"
+            )
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(result)
+    }
+}
+
+impl Outcome {
+    pub fn output(&self, lookup: &Lookup) -> Value {
+        let mut value = json!({"state":self.state,"sessionId":lookup.session_id,"requestId":lookup.request_id,
+            "turnId":self.turn,"revision":self.revision});
+        if let Some(id) = &self.attempt {
+            value["attemptId"] = json!(id);
+        }
+        value
+    }
+}
+
+impl Wire {
+    pub(crate) async fn submit_turn(
+        &self,
+        token: &str,
+        lookup: &Lookup,
+        submission: Submission,
+    ) -> Result<Outcome, Error> {
+        let path = format!("sessions/{}/commands", lookup.session_id);
+        let raw = self
+            .exchange(
+                &path,
+                Some(submission.body),
+                Some(token),
+                202,
+                Some(&lookup.request_id),
+            )
+            .await?;
+        let outcome = http::decode::<Ack>(VERSION, &raw)?
+            .validate(lookup, submission.operation.to_owned())?;
+        if outcome.revision != submission.revision + 1
+            || submission.target.is_some_and(|t| t != outcome.turn)
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(outcome)
+    }
+
+    pub(crate) async fn receipt(&self, token: &str, lookup: &Lookup) -> Result<Outcome, Error> {
+        lookup.validate()?;
+        let path = format!(
+            "sessions/{}/commands/{}",
+            lookup.session_id, lookup.request_id
+        );
+        let raw = self.request(&path, None, Some(token), 200).await?;
+        http::decode::<Receipt>(VERSION, &raw)?.outcome(lookup)
+    }
+}

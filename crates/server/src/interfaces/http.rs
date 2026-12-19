@@ -249,8 +249,22 @@ where
         }
         match path {
             "auth/target" => {
-                if expected.is_none() || !matches!(transport, Transport::Cli(None)) {
+                if expected.is_none() {
                     return Err(Forbidden);
+                }
+                let name = request::single(request.headers(), "x-yiwo-account")?;
+                match (&transport, name) {
+                    (Transport::Cli(None), None) => (),
+                    (Transport::Cli(Some(_)), Some(account)) => {
+                        if !state
+                            .authenticate(transport, false)
+                            .await?
+                            .matches_name(account)
+                        {
+                            return Err(Forbidden);
+                        }
+                    }
+                    _ => return Err(Forbidden),
                 }
                 let mut reply = Reply::default();
                 *reply.status_mut() = StatusCode::NO_CONTENT;

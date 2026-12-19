@@ -4,9 +4,11 @@ mod auth;
 mod connections;
 mod directory;
 mod prompt;
+mod script;
 mod sessions;
 #[cfg(test)]
 mod tests;
+mod turns;
 mod wire;
 
 pub use connections::{Connections, Session, Target, View};
@@ -27,6 +29,11 @@ pub enum Error {
     /// Logout failed after the requested operation may have succeeded.
     #[error("device logout failed, check device access and operation status")]
     Logout(#[source] Box<Error>),
+    /// Invalid arguments or redirected input.
+    #[error(
+        "usage: yiwo script <create|send|watch|interrupt> [--wait] with a scoped JSON request on stdin"
+    )]
+    ScriptUsage,
     /// Invalid session operation.
     #[error(
         "usage: yiwo session <list|create --workspace ID --profile ID --key KEY|attach ID> [--server SELECTED] [--json]"
@@ -102,6 +109,15 @@ pub fn session(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(sessions::run(args))
 }
 
+/// Read one bounded request from a private pipe. The caller owns the
+/// authenticated device and its logout. No credential is stored locally.
+pub fn script(args: impl Iterator<Item = OsString>) -> ExitCode {
+    match script::run(args) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => report(Err(error)),
+    }
+}
+
 fn report(result: Result<(), Error>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -112,7 +128,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 other => other,
             };
             ExitCode::from(match primary {
-                Error::Usage | Error::LoginUsage | Error::SessionUsage => 2,
+                Error::Usage | Error::LoginUsage | Error::SessionUsage | Error::ScriptUsage => 2,
                 Error::Denied | Error::RateLimited | Error::Status(404) => 3,
                 Error::Conflict => 4,
                 _ => 5,
