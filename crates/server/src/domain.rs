@@ -32,14 +32,20 @@ impl Password {
         value: Zeroizing<String>,
         confirmation: Zeroizing<String>,
     ) -> Result<Self, IdentityError> {
-        if !(15..=128).contains(&value.chars().count())
+        let password = Self::validate(value)?;
+        if password.0 != confirmation {
+            return Err(IdentityError::Mismatch);
+        }
+        Ok(password)
+    }
+
+    pub(crate) fn validate(value: Zeroizing<String>) -> Result<Self, IdentityError> {
+        if value.len() > 512
+            || !(15..=128).contains(&value.chars().count())
             || value.trim().is_empty()
             || value.chars().any(char::is_control)
         {
             return Err(IdentityError::InvalidPassword);
-        }
-        if value != confirmation {
-            return Err(IdentityError::Mismatch);
         }
         Ok(Self(value))
     }

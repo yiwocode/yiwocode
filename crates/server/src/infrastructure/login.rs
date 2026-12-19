@@ -1,7 +1,11 @@
 //! Bounded password verification and the SQLite password-stage adapter.
 
+mod step_up;
+
+use crate::application::Verifier;
 use crate::application::login::{Account, Attempt, AuthResult, Clock, Failure, LoginStore};
-use crate::domain::login::{Binding, Client, Denial, Next, Policy};
+use crate::domain::Password;
+use crate::domain::login::{Binding, Client, Denial, Next, Policy, Purpose};
 use argon2::{
     Argon2,
     password_hash::{self, PasswordVerifier, phc::PasswordHash},
@@ -33,22 +37,45 @@ pub(crate) async fn verify(
     let permit = HASH_SLOTS.try_acquire().map_err(|_| Failure::Busy)?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let text = encoded.as_ref().map_or(DUMMY, |s| s.as_str());
-        // Never let an untrusted PHC record select memory or iteration costs.
-        if !text.starts_with(PROFILE) || text.len() != DUMMY.len() {
-            return Err(Failure::InvalidState);
+        matches_password(
+            encoded.as_ref().map(|text| text.as_str()),
+            password.as_bytes(),
+        )
+    })
+    .await
+    .map_err(|e| Failure::Verification(Box::new(e)))?
+}
+
+fn matches_password(encoded: Option<&str>, password: &[u8]) -> AuthResult<bool> {
+    let text = encoded.unwrap_or(DUMMY);
+    // Never let an untrusted PHC record select memory or iteration costs.
+    if !text.starts_with(PROFILE) || text.len() != DUMMY.len() {
+        return Err(Failure::InvalidState);
+    }
+    let parsed = PasswordHash::new(text).map_err(|e| Failure::Verification(Box::new(e)))?;
+    if !parsed.salt.as_ref().is_some_and(|s| s.len() == 16)
+        || !parsed.hash.as_ref().is_some_and(|h| h.len() == 32)
+    {
+        return Err(Failure::InvalidState);
+    }
+    match Argon2::default().verify_password(password, &parsed) {
+        Ok(()) => Ok(encoded.is_some() && !password.is_empty()),
+        Err(password_hash::Error::PasswordInvalid) => Ok(false),
+        Err(e) => Err(Failure::Verification(Box::new(e))),
+    }
+}
+
+pub(crate) async fn replacement(
+    encoded: Zeroizing<String>,
+    password: Password,
+) -> AuthResult<Verifier> {
+    let permit = HASH_SLOTS.try_acquire().map_err(|_| Failure::Busy)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if matches_password(Some(&encoded), password.bytes())? {
+            return Err(Failure::Denied(Denial::Invalid));
         }
-        let parsed = PasswordHash::new(text).map_err(|e| Failure::Verification(Box::new(e)))?;
-        if !parsed.salt.as_ref().is_some_and(|s| s.len() == 16)
-            || !parsed.hash.as_ref().is_some_and(|h| h.len() == 32)
-        {
-            return Err(Failure::InvalidState);
-        }
-        match Argon2::default().verify_password(password.as_bytes(), &parsed) {
-            Ok(()) => Ok(encoded.is_some() && !password.is_empty()),
-            Err(password_hash::Error::PasswordInvalid) => Ok(false),
-            Err(e) => Err(Failure::Verification(Box::new(e))),
-        }
+        super::admin::hash(password).map_err(|e| Failure::Verification(Box::new(e)))
     })
     .await
     .map_err(|e| Failure::Verification(Box::new(e)))?
@@ -136,6 +163,19 @@ async fn audit(
     Ok(())
 }
 
+async fn release(db: &mut SqliteConnection, attempt: &Attempt) -> AuthResult<()> {
+    let released =
+        sqlx::query("DELETE FROM password_attempts WHERE attempt_id=? AND reserved_at=?")
+            .bind(&attempt.id)
+            .bind(attempt.at)
+            .execute(db)
+            .await?;
+    if released.rows_affected() != 1 {
+        return Err(Failure::InvalidState);
+    }
+    Ok(())
+}
+
 const WINDOW: i64 = 60;
 const PER_ACCOUNT: i64 = 5;
 const PER_SOURCE: i64 = 20;
@@ -146,6 +186,7 @@ impl LoginStore for Store {
         name: &str,
         source: IpAddr,
         binding: Binding,
+        purpose: Option<Purpose>,
         clock: &Clock,
     ) -> AuthResult<Attempt> {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
@@ -170,7 +211,20 @@ impl LoginStore for Store {
             account: None,
         };
         if names >= PER_ACCOUNT || peers >= PER_SOURCE {
-            audit(&mut tx, &attempt, binding, now, Err(Denial::Throttled)).await?;
+            if let Some(purpose) = purpose {
+                step_up::record(
+                    &mut tx,
+                    binding,
+                    None,
+                    now,
+                    step_up::reauth_action(purpose),
+                    "throttled",
+                    false,
+                )
+                .await?;
+            } else {
+                audit(&mut tx, &attempt, binding, now, Err(Denial::Throttled)).await?;
+            }
             tx.commit()
                 .await
                 .map_err(|e| Failure::Commit(Box::new(e)))?;
@@ -220,15 +274,7 @@ impl LoginStore for Store {
             _ => Err(Denial::Invalid),
         };
         if let Ok(next) = decision {
-            let released =
-                sqlx::query("DELETE FROM password_attempts WHERE attempt_id=? AND reserved_at=?")
-                    .bind(&attempt.id)
-                    .bind(attempt.at)
-                    .execute(&mut *tx)
-                    .await?;
-            if released.rows_affected() != 1 {
-                return Err(Failure::InvalidState);
-            }
+            release(&mut tx, attempt).await?;
             if next == Next::ChangePassword {
                 let account = attempt.account.as_ref().ok_or(Failure::InvalidState)?;
                 let changed = sqlx::query(

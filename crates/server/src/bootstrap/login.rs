@@ -1,10 +1,11 @@
 //! Assemble a direct server handler under the same exclusive lock as startup.
 
+use crate::application::login::step_up::RecentAuth;
 use crate::application::login::{Failure, LoginError, LoginFlow, PasswordSession};
-use crate::domain::login::{Action, Binding};
+use crate::domain::login::{Action, Binding, Purpose};
 use crate::infrastructure::{
     data, database,
-    login::{Store, verify},
+    login::{Store, replacement, verify},
 };
 use std::net::IpAddr;
 use std::path::Path;
@@ -68,6 +69,42 @@ impl PasswordService {
                 binding,
                 |encoded| verify(encoded, password),
             )
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Prove the current password for one purpose using a trusted device and peer.
+    /// Temporary credentials work only inside their original restricted login.
+    pub async fn reauthenticate(
+        &mut self,
+        session: &PasswordSession,
+        binding: Binding,
+        peer: IpAddr,
+        purpose: Purpose,
+        password: Zeroizing<String>,
+    ) -> Result<RecentAuth, LoginError> {
+        if password.len() > 512 {
+            return Err(LoginError::Denied);
+        }
+        self.flow
+            .reauthenticate(session, binding, peer.to_canonical(), purpose, |encoded| {
+                verify(encoded, password)
+            })
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Replace the password and invalidate every login for the account.
+    /// Start a fresh login on success. Never replay an uncertain submission.
+    pub async fn change_password(
+        &mut self,
+        session: &PasswordSession,
+        binding: Binding,
+        proof: &RecentAuth,
+        new_password: Zeroizing<String>,
+    ) -> Result<(), LoginError> {
+        self.flow
+            .change_password(session, binding, proof, new_password, replacement)
             .await
             .map_err(LoginError::from)
     }

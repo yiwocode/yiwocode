@@ -17,6 +17,7 @@ debug = 1
 [workspace.dependencies]
 # Keep the workspace on one windows-sys version until the other users support 0.101.
 argon2 = { version = "0.6.0", features = ["zeroize"] }
+getrandom = { version = "0.4.4", features = ["std"] }
 windows-permissions = "0.2.4"
 winsafe = { version = "0.0.29", features = ["kernel"] }
 zeroize = "1.9.2"

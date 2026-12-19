@@ -1,6 +1,8 @@
 //! Password checks and in-process authorization. Never accept a client-claimed login state.
 
-use crate::domain::login::{Action, Binding, Denial, Next, Policy};
+pub(crate) mod step_up;
+
+use crate::domain::login::{Action, Binding, Denial, Next, Policy, Purpose};
 use std::net::IpAddr;
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -29,6 +31,8 @@ pub(crate) enum Failure {
     Verification(#[source] Cause),
     #[error("password verification busy")]
     Busy,
+    #[error("proof generation failed")]
+    Random(#[source] Cause),
     #[error("login clock unavailable")]
     Clock(#[source] Cause),
 }
@@ -73,6 +77,7 @@ pub(crate) trait LoginStore {
         name: &str,
         source: IpAddr,
         binding: Binding,
+        purpose: Option<Purpose>,
         clock: &Clock,
     ) -> AuthResult<Attempt>;
     /// Recheck the original snapshot, consume temporary eligibility and record the
@@ -91,9 +96,11 @@ pub(crate) trait LoginStore {
 /// Its next step is informational. Recheck the password gate on each protected operation.
 pub struct PasswordSession {
     issuer: Arc<()>,
-    binding: Binding,
-    user: String,
-    version: i64,
+    pub(crate) binding: Binding,
+    pub(crate) login_id: Vec<u8>,
+    pub(crate) user: String,
+    pub(crate) version: i64,
+    name: String,
     policy: Policy,
     issued: i64,
     expires: i64,
@@ -101,6 +108,14 @@ pub struct PasswordSession {
 }
 
 impl PasswordSession {
+    pub(crate) fn accepts(&self, account: &Account, now: i64) -> bool {
+        (self.issued..self.expires).contains(&now)
+            && self.user == account.id
+            && self.name == account.name
+            && self.version == account.version
+            && self.policy == account.policy
+    }
+
     /// Return the only required setup step, or completion of the password stage.
     pub fn next(&self) -> Next {
         self.next
@@ -128,7 +143,7 @@ impl<S: LoginStore> LoginFlow<S> {
     ) -> AuthResult<PasswordSession> {
         let attempt = self
             .store
-            .reserve(name, source, binding, &*self.clock)
+            .reserve(name, source, binding, None, &*self.clock)
             .await?;
         let verified = verify(attempt.account.as_ref().map(|a| a.verifier.clone())).await?;
         let (next, issued) = self
@@ -147,6 +162,8 @@ impl<S: LoginStore> LoginFlow<S> {
             issuer: Arc::clone(&self.issuer),
             binding,
             user: account.id,
+            name: account.name,
+            login_id: attempt.id,
             version: account.version,
             policy: account.policy,
             issued,
@@ -169,10 +186,7 @@ impl<S: LoginStore> LoginFlow<S> {
         }
         let current = self.store.current(&session.user).await?;
         let now = (self.clock)()?;
-        if now < session.issued
-            || now >= session.expires
-            || !current.is_some_and(|a| a.version == session.version && a.policy == session.policy)
-        {
+        if !current.is_some_and(|a| session.accepts(&a, now)) {
             return Err(Failure::Denied(Denial::Changed));
         }
         Ok(())

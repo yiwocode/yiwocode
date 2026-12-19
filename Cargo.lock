@@ -1298,6 +1298,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "fs4",
+ "getrandom",
  "hyper",
  "hyper-util",
  "rustix",
