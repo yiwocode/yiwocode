@@ -1,4 +1,4 @@
--- Apply the continuation key before each limit. The merge sorts at most 8 * 64
+-- Apply the continuation key before each limit. The merge sorts at most 9 * 64
 -- rows. A source number breaks ties even across independent event ID spaces.
 WITH history(recorded_at,event_id,source,request_id,server_id,user_id,device_id,
              client,action,owner_id,login_id,outcome,reason) AS (
@@ -56,6 +56,13 @@ WITH history(recorded_at,event_id,source,request_id,server_id,user_id,device_id,
                NULL,action,user_id,NULL,outcome,reason
         FROM recovery_audit
         WHERE (recorded_at,event_id,8) < (?1,?2,?3)
+        ORDER BY recorded_at DESC,event_id DESC LIMIT 64
+    )
+    UNION ALL SELECT * FROM (
+        SELECT recorded_at,event_id,9,request_id,server_id,user_id,device_id,
+               client,action,target_id,NULL,outcome,reason
+        FROM account_audit
+        WHERE (recorded_at,event_id,9) < (?1,?2,?3)
         ORDER BY recorded_at DESC,event_id DESC LIMIT 64
     )
 )

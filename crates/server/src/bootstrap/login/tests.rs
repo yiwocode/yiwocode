@@ -410,6 +410,7 @@ mod step_up;
 
 mod mfa;
 
+mod accounts;
 mod audit;
 mod authorization;
 mod device;

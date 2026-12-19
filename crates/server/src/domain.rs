@@ -1,4 +1,5 @@
 //! Identity rules and administrator password policy.
+pub(crate) mod accounts;
 pub(crate) mod authorization;
 pub(crate) mod login;
 
