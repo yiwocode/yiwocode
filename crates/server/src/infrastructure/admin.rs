@@ -44,20 +44,6 @@ impl LocalStore<'_> {
     async fn attempt(&mut self, verifier: Option<Verifier>) -> AdminResult<()> {
         data::verify_owner(self.root).map_err(|e| AdminError::Owner(Box::new(e)))?;
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        // Do not feed a verifier to altered tables, views or triggers.
-        let definitions: Vec<String> = sqlx::query_scalar(
-            "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND
-             tbl_name COLLATE NOCASE IN ('users','bootstrap_audit') ORDER BY rowid LIMIT 4",
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        if !definitions
-            .iter()
-            .map(String::as_str)
-            .eq(SCHEMA.trim_end_matches([';', '\n']).split(";\n"))
-        {
-            return Err(AdminError::InvalidState);
-        }
         let (accounts, previous): (bool, bool) = sqlx::query_as(
             "SELECT EXISTS (SELECT 1 FROM users),
                     EXISTS (SELECT 1 FROM bootstrap_audit WHERE result='created')",
@@ -79,6 +65,13 @@ impl LocalStore<'_> {
                 .bind(verifier.0.as_str())
                 .fetch_one(&mut *tx)
                 .await?;
+                let policy = sqlx::query("INSERT INTO password_policy(user_id) VALUES (?)")
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await?;
+                if policy.rows_affected() != 1 {
+                    return Err(AdminError::InvalidState);
+                }
                 ("created", "first_admin", Some(id))
             }
         };

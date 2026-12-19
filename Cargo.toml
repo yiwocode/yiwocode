@@ -27,5 +27,5 @@ rustix = { version = "1.1.6", features = ["fs", "process", "termios"] }
 sha2 = { version = "0.11.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["macros", "net", "rt", "signal", "time"] }
+tokio = { version = "1.54.2", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }

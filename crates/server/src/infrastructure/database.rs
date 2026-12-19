@@ -263,12 +263,48 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const LOGIN_SCHEMA: &str = include_str!("database/002_login.sql");
+
+// The migration history authenticates neither live DDL nor extra triggers.
+// Check all identity objects before either direct handler can accept input.
+async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> {
+    let mut expected: Vec<&str> = [super::admin::SCHEMA, LOGIN_SCHEMA]
+        .into_iter()
+        .flat_map(|script| script.split(';'))
+        .map(str::trim)
+        .filter(|statement| statement.starts_with("CREATE "))
+        .collect();
+    expected.sort_unstable();
+    let actual: Vec<String> = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND tbl_name COLLATE NOCASE
+         IN ('users','bootstrap_audit','password_policy','password_attempts','password_audit')
+         ORDER BY sql LIMIT ?",
+    )
+    .bind(expected.len() as i64 + 1)
+    .fetch_all(db)
+    .await?;
+    if actual != expected {
+        return Err(DatabaseError::InvalidIdentity);
+    }
+    Ok(())
+}
+
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
-    const PLAN: &[migrations::Migration] = &[migrations::Migration {
-        version: 1,
-        sql: super::admin::SCHEMA,
-    }];
-    open_with(path, PLAN, recovery::LOCAL).await
+    const PLAN: &[migrations::Migration] = &[
+        migrations::Migration {
+            version: 1,
+            sql: super::admin::SCHEMA,
+        },
+        migrations::Migration {
+            version: 2,
+            sql: LOGIN_SCHEMA,
+        },
+    ];
+    let mut db = open_with(path, PLAN, recovery::LOCAL).await?;
+    if let Err(error) = check_identity_schema(&mut db).await {
+        return finish(Err(error), close(db).await);
+    }
+    Ok(db)
 }
 
 async fn open_with(

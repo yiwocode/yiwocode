@@ -1,0 +1,180 @@
+//! Password checks and in-process authorization. Never accept a client-claimed login state.
+
+use crate::domain::login::{Action, Binding, Denial, Next, Policy};
+use std::net::IpAddr;
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
+/// Public failures omit account existence, policy, retry counters and storage details.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum LoginError {
+    #[error("authentication denied")]
+    Denied,
+    #[error("authentication unavailable")]
+    Unavailable,
+}
+
+type Cause = Box<dyn std::error::Error + Send + Sync>;
+#[derive(thiserror::Error)]
+pub(crate) enum Failure {
+    #[error("authentication denied")]
+    Denied(Denial),
+    #[error("login storage failed")]
+    Storage(#[source] Cause),
+    #[error("login commit uncertain")]
+    Commit(#[source] Cause),
+    #[error("invalid credential state")]
+    InvalidState,
+    #[error("password verification failed")]
+    Verification(#[source] Cause),
+    #[error("password verification busy")]
+    Busy,
+    #[error("login clock unavailable")]
+    Clock(#[source] Cause),
+}
+
+impl std::fmt::Debug for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl From<Failure> for LoginError {
+    fn from(error: Failure) -> Self {
+        match error {
+            Failure::Denied(_) => Self::Denied,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+pub(crate) type AuthResult<T> = Result<T, Failure>;
+pub(crate) type Clock = dyn Fn() -> AuthResult<i64> + Send + Sync;
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct Account {
+    pub(crate) name: String,
+    pub(crate) id: String,
+    pub(crate) version: i64,
+    pub(crate) policy: Policy,
+    pub(crate) verifier: Zeroizing<String>,
+}
+
+pub(crate) struct Attempt {
+    pub(crate) id: Vec<u8>,
+    pub(crate) at: i64,
+    pub(crate) account: Option<Account>,
+}
+
+pub(crate) trait LoginStore {
+    /// Reserve both budgets before doing expensive work, including for an unknown name.
+    async fn reserve(
+        &mut self,
+        name: &str,
+        source: IpAddr,
+        binding: Binding,
+        clock: &Clock,
+    ) -> AuthResult<Attempt>;
+    /// Recheck the original snapshot, consume temporary eligibility and record the
+    /// outcome atomically. Return the effective time and decision only after commit.
+    async fn finish(
+        &mut self,
+        attempt: &Attempt,
+        matches: bool,
+        binding: Binding,
+        clock: &Clock,
+    ) -> AuthResult<(Next, i64)>;
+    async fn current(&mut self, id: &str) -> AuthResult<Option<Account>>;
+}
+
+/// Opaque, non-serializable result bound to one service instance and candidate device.
+/// Its next step is informational. Recheck the password gate on each protected operation.
+pub struct PasswordSession {
+    issuer: Arc<()>,
+    binding: Binding,
+    user: String,
+    version: i64,
+    policy: Policy,
+    issued: i64,
+    expires: i64,
+    next: Next,
+}
+
+impl PasswordSession {
+    /// Return the only required setup step, or completion of the password stage.
+    pub fn next(&self) -> Next {
+        self.next
+    }
+
+    /// Exclusive deadline in Unix seconds.
+    pub fn expires_at(&self) -> i64 {
+        self.expires
+    }
+}
+
+pub(crate) struct LoginFlow<S> {
+    pub(crate) store: S,
+    pub(crate) clock: Box<Clock>,
+    pub(crate) issuer: Arc<()>,
+}
+
+impl<S: LoginStore> LoginFlow<S> {
+    pub(crate) async fn login<F: Future<Output = AuthResult<bool>>>(
+        &mut self,
+        name: &str,
+        source: IpAddr,
+        binding: Binding,
+        verify: impl FnOnce(Option<Zeroizing<String>>) -> F,
+    ) -> AuthResult<PasswordSession> {
+        let attempt = self
+            .store
+            .reserve(name, source, binding, &*self.clock)
+            .await?;
+        let verified = verify(attempt.account.as_ref().map(|a| a.verifier.clone())).await?;
+        let (next, issued) = self
+            .store
+            .finish(&attempt, verified, binding, &*self.clock)
+            .await?;
+        let mut account = attempt.account.ok_or(Failure::InvalidState)?;
+        let mut expires = issued
+            .checked_add(next.lifetime())
+            .ok_or(Failure::InvalidState)?;
+        if let Some(until) = account.policy.temporary_until {
+            expires = expires.min(until);
+            account.policy.consumed_at = Some(issued);
+        }
+        Ok(PasswordSession {
+            issuer: Arc::clone(&self.issuer),
+            binding,
+            user: account.id,
+            version: account.version,
+            policy: account.policy,
+            issued,
+            expires,
+            next,
+        })
+    }
+
+    pub(crate) async fn check(
+        &mut self,
+        session: &PasswordSession,
+        binding: Binding,
+        action: Action,
+    ) -> AuthResult<()> {
+        if !Arc::ptr_eq(&self.issuer, &session.issuer)
+            || binding != session.binding
+            || !session.next.permits(action)
+        {
+            return Err(Failure::Denied(Denial::Invalid));
+        }
+        let current = self.store.current(&session.user).await?;
+        let now = (self.clock)()?;
+        if now < session.issued
+            || now >= session.expires
+            || !current.is_some_and(|a| a.version == session.version && a.policy == session.policy)
+        {
+            return Err(Failure::Denied(Denial::Changed));
+        }
+        Ok(())
+    }
+}

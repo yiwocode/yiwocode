@@ -180,12 +180,15 @@ class ServerTests(unittest.TestCase):
     def test_reject_null_schema_version(self):
         self.stop(self.start()[0])
         with closing(sqlite3.connect(self.database)) as db:
+            # A v0 fixture keeps the zero and NULL serial types the same size.
+            db.executescript("DROP TABLE schema_migrations; PRAGMA user_version=0; "
+                             "UPDATE server_meta SET schema_version=0; VACUUM;")
             identity, = db.execute("SELECT server_id FROM server_meta").fetchone()
         # In the bootstrap row, the final serial type precedes the ID payload.
-        # Both integer one (9) and NULL (0) occupy zero payload bytes.
+        # Both integer zero (8) and NULL (0) occupy zero payload bytes.
         damaged = bytearray(self.database.read_bytes())
         offset = damaged.index(identity.encode("ascii")) - 1
-        self.assertEqual(damaged[offset], 9)
+        self.assertEqual(damaged[offset], 8)
         damaged[offset] = 0
         self.database.write_bytes(damaged)
         with closing(sqlite3.connect(self.database)) as db:
@@ -197,9 +200,12 @@ class ServerTests(unittest.TestCase):
     def test_reject_unknown_or_incomplete_identity(self):
         self.stop(self.start()[0])
         original = self.database.read_bytes()
-        for statement in ("PRAGMA application_id=0", "PRAGMA user_version=2",
-                          "UPDATE server_meta SET schema_version=2", "DELETE FROM server_meta",
+        for statement in ("PRAGMA application_id=0", "PRAGMA user_version=3",
+                          "UPDATE server_meta SET schema_version=3", "DELETE FROM server_meta",
                           "DROP TABLE server_meta",
+                          "DROP TABLE password_policy",
+                          "CREATE TRIGGER secret AFTER INSERT ON password_audit "
+                          "BEGIN UPDATE password_policy SET consumed_at=NULL; END",
                           "DROP TABLE schema_migrations", "DELETE FROM schema_migrations"):
             with self.subTest(statement=statement):
                 self.database.write_bytes(original)
@@ -208,8 +214,8 @@ class ServerTests(unittest.TestCase):
                     db.commit()
                 before = self.database.read_bytes()
                 diagnostic = self.reject(reason="database")
-                if statement in ("PRAGMA user_version=2", "UPDATE server_meta SET schema_version=2"):
-                    self.assertEqual(diagnostic["version"], 2)
+                if statement in ("PRAGMA user_version=3", "UPDATE server_meta SET schema_version=3"):
+                    self.assertEqual(diagnostic["version"], 3)
                 self.assertEqual(self.database.read_bytes(), before)
         self.database.write_bytes(original)
         wal = Path(str(self.database) + "-wal")

@@ -1,4 +1,5 @@
-//! One offline, owner-authorized setup. Keep prompts and hashing outside SQL transactions.
+//! Identity use cases. Keep prompts and hashing outside SQL transactions.
+pub(crate) mod login;
 
 use crate::domain::{IdentityError, Password};
 use zeroize::Zeroizing;

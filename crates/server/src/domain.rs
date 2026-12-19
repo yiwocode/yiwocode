@@ -1,4 +1,5 @@
-//! Rules for the first local administrator.
+//! Identity rules and administrator password policy.
+pub(crate) mod login;
 
 use zeroize::Zeroizing;
 
