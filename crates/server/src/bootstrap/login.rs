@@ -1,5 +1,6 @@
 //! Assemble a direct server handler under the same exclusive lock as startup.
 
+use crate::application::login::audit::{AuditCursor, AuditRecord};
 use crate::application::login::device::{AccessToken, DeviceCredentials, RefreshToken};
 use crate::application::login::mfa::{Enrollment, FactorCode, RecoveryCodes};
 use crate::application::login::revocation::{
@@ -124,6 +125,20 @@ impl PasswordService {
     ) -> Result<DeviceCredentials, LoginError> {
         self.flow
             .refresh(token, binding)
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Read up to 64 audit events, newest first. Requires a current administrator
+    /// access session. Pass the last event's cursor for an older page.
+    pub async fn audit_records(
+        &mut self,
+        actor: &PasswordSession,
+        binding: Binding,
+        before: Option<AuditCursor>,
+    ) -> Result<Vec<AuditRecord>, LoginError> {
+        self.flow
+            .audit_records(actor, binding, before)
             .await
             .map_err(LoginError::from)
     }

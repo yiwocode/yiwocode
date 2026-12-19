@@ -263,6 +263,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const AUDIT_SCHEMA: &str = include_str!("database/007_audit.sql");
 const MANAGEMENT_SCHEMA: &str = include_str!("database/006_device_management.sql");
 const DEVICE_SCHEMA: &str = include_str!("database/005_devices.sql");
 const MFA_SCHEMA: &str = include_str!("database/004_mfa.sql");
@@ -285,12 +286,20 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
     .map(str::trim)
     .filter(|statement| statement.starts_with("CREATE "))
     .collect();
+    // Migration 007 separates DDL with blank lines. Trigger bodies contain
+    // interior semicolons. SQLite stores the text without its final terminator.
+    expected.extend(
+        AUDIT_SCHEMA
+            .trim()
+            .split("\n\n")
+            .map(|ddl| ddl.trim_end_matches(';')),
+    );
     expected.sort_unstable();
     let actual: Vec<String> = sqlx::query_scalar(
         "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND tbl_name COLLATE NOCASE
          IN ('users','bootstrap_audit','password_policy','password_attempts','password_audit',
              'recent_auth','step_up_audit','mfa_factors','mfa_challenges','mfa_recovery','mfa_audit',
-             'device_families','device_tokens','device_audit','device_management_audit')
+             'device_families','device_tokens','device_audit','device_management_audit','audit_queries')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -327,6 +336,10 @@ pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection>
         migrations::Migration {
             version: 6,
             sql: MANAGEMENT_SCHEMA,
+        },
+        migrations::Migration {
+            version: 7,
+            sql: AUDIT_SCHEMA,
         },
     ];
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;

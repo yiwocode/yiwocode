@@ -144,6 +144,10 @@ impl Purpose {
 pub(crate) const FAMILY_LIFETIME: i64 = 30 * 24 * 60 * 60;
 
 impl Policy {
+    pub(crate) fn can_read_audit(&self) -> bool {
+        self.admin
+    }
+
     pub(crate) fn can_manage_devices(&self, actor: &str, owner: &str) -> bool {
         self.admin || actor == owner
     }
