@@ -9,6 +9,7 @@ mod membership;
 mod mfa;
 mod projections;
 mod projects;
+pub(crate) mod replay;
 mod revocation;
 mod sessions;
 mod step_up;

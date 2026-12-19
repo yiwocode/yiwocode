@@ -77,3 +77,136 @@ async fn atomic_projection_failure_and_duplicate_race() -> sqlx::Result<()> {
     service.close().await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn recovery_pins_high_before_concurrent_append() -> sqlx::Result<()> {
+    use crate::application::login::{
+        replay::{Data, EPOCH, Page},
+        sessions::{Operation, Output},
+    };
+    use crate::infrastructure::login::replay;
+    let root = Root::new("snapshot");
+    let mut service = root.open().await;
+    service.seed("$argon2id$fixture").await?;
+    projects::seed_session(service.db()).await?;
+    let login = service
+        .flow
+        .login(NAME, PEER, CLI, |_| async { Ok(true) })
+        .await
+        .unwrap();
+    let pair = service.issue_credentials(&login, CLI).await.unwrap();
+    let actor = service.check_access(&pair.access, CLI).await.unwrap();
+    let id = SessionId::from(3);
+    let command=crate::interfaces::commands::decode(Route::WebSocket{negotiated_version:1},
+        br#"{"kind":"command","version":1,"id":"start","sessionId":"00000000000000000000000000000003","expectedRevision":1,"type":"turn.start","payload":{"content":[{"type":"text","text":"fixture"}]}}"#).unwrap();
+    service.flow.submit(&actor, &command).await.unwrap();
+    let page = |after, limit| Page {
+        after,
+        limit,
+        epoch: EPOCH.into(),
+    };
+    let history = |after, limit| Operation::Recovery(id, Some(page(after, limit)));
+    // Simulate a retained snapshot after earlier events have been pruned.
+    service
+        .db()
+        .execute("UPDATE sessions SET last_seq=44, revision=5")
+        .await?;
+    service
+        .db()
+        .execute("UPDATE turns SET state='running'")
+        .await?;
+    service
+        .db()
+        .execute(
+            "INSERT INTO items(session_id,item_id,turn_id,command_id,position,role,body,complete)
+        SELECT session_id,'item',turn_id,command_id,44,'assistant','',0 FROM commands",
+        )
+        .await?;
+    let Output::Recovery(snapshot) = service
+        .flow
+        .sessions(&actor, Operation::Recovery(id, None))
+        .await
+        .unwrap()
+    else {
+        panic!("expected snapshot")
+    };
+    assert_eq!(snapshot.high, 44);
+    assert!(
+        matches!(snapshot.data,Data::Snapshot{open,active:Some(_),..} if open.len()==1 && open[0].text.is_empty())
+    );
+    assert!(matches!(
+        service.flow.sessions(&actor, history(43, 1)).await,
+        Err(Error::Cursor)
+    ));
+    let mut writer = SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(root.0.join("yiwocode.sqlite3")),
+    )
+    .await?;
+    let mut tx = writer.begin_with("BEGIN IMMEDIATE").await?;
+    for (seq, kind, payload) in [
+        (45, "message.delta", r#"{"text":"sample"}"#),
+        (46, "message.completed", "{}"),
+        (47, "turn.completed", r#"{"revision":6}"#),
+    ] {
+        sqlx::query("INSERT INTO events(session_id,seq,command_id,turn_id,item_id,recorded_at,kind,revision,payload)
+            SELECT session_id,?,command_id,turn_id,?,1000,?,?,? FROM commands")
+            .bind(seq).bind((seq!=47).then_some("item")).bind(kind).bind(if seq==47{6}else{5}).bind(payload)
+            .execute(&mut *tx).await?;
+    }
+    tx.execute("UPDATE sessions SET last_seq=47,revision=6")
+        .await?;
+    tx.execute("UPDATE turns SET state='completed'").await?;
+    tx.execute("UPDATE items SET body='sample',complete=1")
+        .await?;
+    tx.commit().await?;
+    let Output::Detail(session) = service
+        .flow
+        .sessions(&actor, Operation::Detail(id))
+        .await
+        .unwrap()
+    else {
+        panic!("expected metadata")
+    };
+    let mut reader = service.db().begin().await?;
+    let high: i64 = sqlx::query_scalar("SELECT last_seq FROM sessions")
+        .fetch_one(&mut *reader)
+        .await?;
+    assert_eq!(session.last_seq, high);
+    let mut tx = writer.begin_with("BEGIN IMMEDIATE").await?;
+    tx.execute(
+        "INSERT INTO events(session_id,seq,command_id,turn_id,recorded_at,kind,revision,payload)
+        SELECT session_id,48,command_id,turn_id,1000,'private.notice',6,'{}' FROM commands",
+    )
+    .await?;
+    tx.execute("UPDATE sessions SET last_seq=48").await?;
+    tx.commit().await?;
+    let pinned = replay::read(&mut reader, snapshot.server, session, Some(page(44, 100)))
+        .await
+        .unwrap();
+    assert_eq!(pinned.high, 47);
+    assert!(
+        matches!(pinned.data,Data::Events{items,..} if items.iter().map(|i|i.seq).eq([45,46,47]))
+    );
+    reader.commit().await?;
+    let Output::Recovery(view) = service.flow.sessions(&actor, history(47, 1)).await.unwrap()
+    else {
+        panic!("expected page")
+    };
+    assert!(
+        matches!(view.data,Data::Events{items,..} if items.len()==1 && items[0].seq==48 && items[0].body.is_none())
+    );
+    let Output::Recovery(view) = service
+        .flow
+        .sessions(&actor, Operation::Recovery(id, None))
+        .await
+        .unwrap()
+    else {
+        panic!("expected snapshot")
+    };
+    assert!(
+        matches!(view.data,Data::Snapshot{open,recent,active:None,..} if open.is_empty() && recent[0].text=="sample")
+    );
+    writer.close().await?;
+    service.close().await.unwrap();
+    Ok(())
+}

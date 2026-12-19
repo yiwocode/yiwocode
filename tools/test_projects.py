@@ -41,6 +41,55 @@ class ProjectTests(unittest.TestCase):
         return self.request(self.address, path, status or (200 if scope else 204), headers,
                             dict(scope=scope) if scope else None, method="PUT" if scope else "DELETE")[0]
 
+    def test_snapshot_and_events(self):
+        (self.parent / "history").mkdir()
+        p = self.register("history", "history")
+        self.membership(p, "member", "execute", 1, "allow")
+        session = self.request(self.address, "sessions", 201,
+                               {**self.member, "Idempotency-Key": "create"},
+                               dict(workspaceId=p["workspaceId"], profileId="mock"))[0]
+        path = "sessions/" + session["id"]
+        snapshot = path + "/snapshot"
+        events = path + "/events?epoch=initial&afterSeq="
+        before = self.request(self.address, snapshot, 200, self.member)[0]
+        self.assertEqual(before["throughSeq"], 0)
+        self.assertIsNone(before["activeTurn"])
+        self.request(self.address, path + "/events", 400, self.member)
+        self.request(self.address, events + "0&limit=101", 400, self.member)
+        self.request(self.address, events + "0&epoch=initial", 400, self.member)
+        self.request(self.address, events + "9007199254740992", 400, self.member)
+        command = dict(version=1, kind="command", sessionId=session["id"], id="events",
+                       type="turn.start", expectedRevision=1,
+                       payload={"content": [{"type": "text", "text": "synthetic"}]})
+        ack = self.request(self.address, path + "/commands", 202, self.member, command)[0]
+        receipt = path + "/commands/events"
+        self.assertEqual(self.request(self.address, receipt, 200, self.member)[0]["ack"], ack)
+        with self.subTest("receipt forbids queries"):
+            self.request(self.address, receipt + "?x=y", 404, self.member)
+        snap = self.request(self.address, snapshot, 200, self.member)[0]
+        page = self.request(self.address, events + "0&limit=1", 200, self.member)[0]
+        self.assertEqual((snap["throughSeq"], snap["revision"]), (1, ack["revision"]))
+        self.assertEqual(snap["activeTurn"]["turnId"], ack["turnId"])
+        self.assertEqual((page["throughSeq"], page["highSeq"]), (1, 1))
+        event, = page["items"]
+        self.assertEqual(event["attribution"], snap["activeTurn"]["attribution"])
+        self.assertEqual(event["type"], "turn.accepted")
+        self.assertEqual(event["attribution"]["execution"]["profileId"], "mock")
+        self.assertNotIn("deviceId", str(page))
+        self.assertNotIn("synthetic", str(page))
+        self.assertEqual(self.request(self.address, events + "1", 200, self.member)[0]["items"], [])
+        self.request(self.address, snapshot, 404, self.admin)
+        self.request(self.address, events + "0", 404, self.admin)
+        for invalid in [events + "2", events.replace("initial", "previous") + "0"]:
+            self.assertEqual(self.request(self.address, invalid, 410, self.member)[0]["code"], "CURSOR_EXPIRED")
+        self.membership(p, "member", "view", 2, "view")
+        limited = self.request(self.address, events + "0", 200, self.member)[0]["items"][0]
+        self.assertNotIn("execution", limited["attribution"])
+        self.request(self.address, snapshot, 403, self.member)
+        self.membership(p, "member", None, 3, "revoke")
+        self.request(self.address, events + "1", 404, self.member)
+        self.request(self.address, snapshot, 404, self.member)
+
     def test_receipts(self):
         (self.parent / "project").mkdir()
         project = self.register("project", "setup")

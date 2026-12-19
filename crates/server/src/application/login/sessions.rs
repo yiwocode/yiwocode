@@ -23,6 +23,7 @@ pub(crate) enum Operation {
         limit: u8,
     },
     Detail(SessionId),
+    Recovery(SessionId, Option<super::replay::Page>),
 }
 
 pub(crate) struct Session {
@@ -37,6 +38,7 @@ pub(crate) struct Session {
 pub(crate) enum Output {
     Created(Session),
     Detail(Session),
+    Recovery(Box<super::replay::Recovery>),
     Listed(Vec<Session>, Option<SessionId>),
 }
 

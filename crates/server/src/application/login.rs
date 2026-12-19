@@ -7,6 +7,7 @@ pub(crate) mod commands;
 pub(crate) mod device;
 pub(crate) mod mfa;
 pub(crate) mod projects;
+pub(crate) mod replay;
 pub(crate) mod revocation;
 pub(crate) mod sessions;
 pub(crate) mod step_up;

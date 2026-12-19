@@ -1,0 +1,191 @@
+//! Read only within the transaction that authorized the session and pinned
+//! its revision and high sequence. Project origin groups independently.
+
+use crate::application::login::{
+    Failure,
+    projects::{Error, ProjectResult},
+    replay::{Active, Data, EPOCH, Event, EventBody, Execution, Item, Origin, Page, Recovery},
+    sessions::Session,
+};
+use sha2::{Digest, Sha256};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
+
+pub(crate) async fn read(
+    db: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    server: String,
+    session: Session,
+    page: Option<Page>,
+) -> ProjectResult<Recovery> {
+    let high = session.last_seq;
+    let data = if let Some(page) = page {
+        if page.epoch != EPOCH
+            || !(0..=high).contains(&page.after)
+            || !(1..=100).contains(&page.limit)
+        {
+            return Err(Error::Cursor);
+        }
+        let rows=sqlx::query(
+            "SELECT e.seq,e.recorded_at,e.kind,e.revision,e.turn_id,e.item_id,
+             json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
+             c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision
+             FROM events e JOIN commands c ON c.command_id=e.command_id AND c.session_id=e.session_id
+             JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=e.session_id
+             WHERE e.session_id=? AND e.seq>? AND e.seq<=? ORDER BY e.seq LIMIT ?")
+            .bind(session.id.encode()).bind(page.after).bind(high).bind(page.limit)
+            .fetch_all(&mut **db).await?;
+        if rows.len() as i64 != (high - page.after).min(i64::from(page.limit)) {
+            return Err(Error::Cursor);
+        }
+        let mut items = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let seq = row.try_get("seq")?;
+            if seq != page.after + items.len() as i64 + 1 {
+                return Err(Error::Cursor);
+            }
+            items.push(Event {
+                seq,
+                timestamp: row.try_get("recorded_at")?,
+                body: body(&session, row)?,
+            });
+        }
+        Data::Events {
+            after: page.after,
+            items,
+        }
+    } else {
+        snapshot(db, &session).await?
+    };
+    Ok(Recovery {
+        server,
+        session: session.id,
+        high,
+        data,
+    })
+}
+
+fn execution(session: &Session, row: &SqliteRow) -> ProjectResult<Option<Execution>> {
+    let Some((profile, revision, _)) = &session.execution else {
+        return Ok(None);
+    };
+    if profile != row.try_get::<&str, _>("profile_id")?
+        || *revision != row.try_get::<i64, _>("profile_revision")?
+    {
+        return Ok(None);
+    }
+    let provider = match profile.as_str() {
+        "mock" => "mock",
+        "rpi-test" => "rpi",
+        _ => return Ok(None),
+    };
+    Ok(Some(Execution {
+        binding: row.try_get("binding_id")?,
+        provider,
+        profile: profile.clone(),
+        revision: *revision,
+    }))
+}
+
+fn origin(session: &Session, row: &SqliteRow) -> ProjectResult<Origin> {
+    let user: &str = row.try_get("user_id")?;
+    let actor = Sha256::new()
+        .chain_update(session.id.encode())
+        .chain_update(user)
+        .finalize();
+    Ok(Origin {
+        actor: format!(
+            "{:032x}",
+            u128::from_be_bytes(actor[..16].try_into().map_err(|_| Failure::InvalidState)?)
+        ),
+        client: row.try_get("client")?,
+        execution: execution(session, row)?,
+    })
+}
+
+fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> {
+    let kind: &str = row.try_get("kind")?;
+    let mut item = None;
+    let mut text = None;
+    let mut role = None;
+    match kind {
+        "turn.accepted" | "turn.started" | "turn.completed" | "turn.interrupted"
+        | "turn.failed" => {}
+        "message.started" | "message.delta" | "message.completed" => {
+            item = Some(row.try_get("item_id")?);
+            if kind == "message.delta" {
+                text = Some(row.try_get("content")?);
+            }
+            if kind == "message.started" {
+                let value: &str = row.try_get("role")?;
+                if !matches!(value, "assistant" | "user") {
+                    return Err(Failure::InvalidState.into());
+                }
+                role = Some(value.into());
+            }
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(EventBody {
+        kind: kind.into(),
+        request: row.try_get("request_id")?,
+        turn: row.try_get("turn_id")?,
+        revision: row.try_get("revision")?,
+        origin: origin(session, row)?,
+        item,
+        text,
+        role,
+    }))
+}
+
+async fn snapshot(db: &mut SqliteConnection, session: &Session) -> ProjectResult<Data> {
+    let row = sqlx::query(
+        "SELECT b.binding_id,b.profile_id,b.profile_revision,t.turn_id,t.state,c.client,c.user_id
+         FROM bindings b LEFT JOIN turns t ON t.session_id=b.session_id
+         AND t.state NOT IN ('completed','interrupted','failed','closed')
+         LEFT JOIN commands c ON c.command_id=t.command_id AND c.binding_id=b.binding_id
+         WHERE b.session_id=?",
+    )
+    .bind(session.id.encode())
+    .fetch_one(&mut *db)
+    .await?;
+    let active = if let Some(turn) = row.try_get::<Option<String>, _>("turn_id")? {
+        Some(Box::new(Active {
+            turn,
+            state: row.try_get("state")?,
+            origin: origin(session, &row)?,
+        }))
+    } else {
+        None
+    };
+    let binding = execution(session, &row)?.ok_or(Error::Forbidden)?;
+    let mut open = Vec::new();
+    let mut recent = Vec::new();
+    for complete in [false, true] {
+        let rows=sqlx::query("SELECT i.item_id,i.turn_id,i.role,i.body,c.client,c.user_id,
+            b.binding_id,b.profile_id,b.profile_revision
+            FROM items i JOIN commands c ON c.command_id=i.command_id AND c.session_id=i.session_id
+            JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=i.session_id
+            WHERE i.session_id=? AND i.complete=? AND i.position<=? ORDER BY i.position DESC LIMIT ?")
+            .bind(session.id.encode()).bind(complete).bind(session.last_seq).bind(if complete{20}else{17})
+            .fetch_all(&mut *db).await?;
+        if !complete && rows.len() > 16 {
+            return Err(Failure::Busy.into());
+        }
+        let target = if complete { &mut recent } else { &mut open };
+        for row in rows.iter().rev() {
+            target.push(Item {
+                turn: row.try_get("turn_id")?,
+                id: row.try_get("item_id")?,
+                role: row.try_get("role")?,
+                text: row.try_get("body")?,
+                origin: origin(session, row)?,
+            });
+        }
+    }
+    Ok(Data::Snapshot {
+        revision: session.revision,
+        binding,
+        active,
+        open,
+        recent,
+    })
+}
