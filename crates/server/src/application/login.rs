@@ -9,6 +9,7 @@ pub(crate) mod projects;
 pub(crate) mod revocation;
 pub(crate) mod sessions;
 pub(crate) mod step_up;
+pub(crate) mod writers;
 
 use crate::domain::login::{Action, Binding, Denial, Next, Policy, Purpose};
 use std::net::IpAddr;

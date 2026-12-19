@@ -284,3 +284,139 @@ async fn private_session_requires_ready_profile_and_atomic_audit() -> sqlx::Resu
     service.close().await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn bindings_are_attached_automatically_and_immutable() -> sqlx::Result<()> {
+    let root = Root::new("binding-auto");
+    let mut service = root.open().await;
+    service.seed("$argon2id$fixture").await?;
+    seed_session(service.db()).await?;
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM bindings WHERE profile_id='mock' AND profile_revision=1 AND model='deterministic'")
+        .fetch_one(service.db()).await?;
+    assert_eq!(count, 1);
+    assert!(
+        service
+            .db()
+            .execute("UPDATE bindings SET profile_revision=2")
+            .await
+            .is_err()
+    );
+    assert!(service.db().execute("DELETE FROM bindings").await.is_err());
+    assert!(
+        service
+            .db()
+            .execute("UPDATE sessions SET profile_id='other'")
+            .await
+            .is_err()
+    );
+    service.close().await.unwrap();
+    Ok(())
+}
+
+async fn seed_session(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    db.execute("INSERT INTO projects(project_id,owner_id,name,parent_identity,root,root_identity,create_key)
+        VALUES(printf('%032x',1),'fixture-id','example','parent','root','root','seed')").await?;
+    db.execute("INSERT INTO workspaces VALUES(printf('%032x',2),printf('%032x',1),1)")
+        .await?;
+    db.execute("INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
+        VALUES(printf('%032x',3),'fixture-id',printf('%032x',2),'First','mock',1,'deterministic',1000,randomblob(32))").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn competing_profiles_fence_stale_writers() -> sqlx::Result<()> {
+    use crate::application::login::writers::WriterStore;
+    use crate::{WriterError, authorization::SessionId, domain::profiles::Fixture};
+    use sqlx::Connection;
+    let root = Root::new("binding-race");
+    let mut service = root.open().await;
+    service.seed("$argon2id$fixture").await?;
+    service
+        .db()
+        .execute("UPDATE users SET role='Admin'")
+        .await?;
+    service.flow.store.3 = Some(Fixture::Ready);
+    seed_session(service.db()).await?;
+    // Inject two aliases for one physical history in this disposable database.
+    // Normal session creation always allocates a separate offline identity.
+    service
+        .db()
+        .execute("DROP TRIGGER session_initial_binding")
+        .await?;
+    service.db().execute("INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
+        VALUES(printf('%032x',4),'fixture-id',printf('%032x',2),'Second','rpi-test',1,'model-a',1000,randomblob(32))").await?;
+    service.db().execute("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
+        SELECT lower(hex(randomblob(16))),printf('%032x',4),'rpi-test',1,'model-a',namespace,native_id FROM bindings").await?;
+    let login = service
+        .flow
+        .login(NAME, PEER, CLI, |_| async { Ok(true) })
+        .await
+        .unwrap();
+    let tokens = service.issue_credentials(&login, CLI).await.unwrap();
+    let actor = service.check_access(&tokens.access, CLI).await.unwrap();
+    let other = Binding {
+        device: [7; 16],
+        ..CLI
+    };
+    let login = service
+        .flow
+        .login(NAME, PEER, other, |_| async { Ok(true) })
+        .await
+        .unwrap();
+    let tokens = service.issue_credentials(&login, other).await.unwrap();
+    let device = service.check_access(&tokens.access, other).await.unwrap();
+    let db = SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(root.0.join("yiwocode.sqlite3")),
+    )
+    .await?;
+    let mut rival = Store(db, None, None, Some(Fixture::Ready));
+    let (first, second) = (SessionId::from(3), SessionId::from(4));
+    let (a, b) = tokio::join!(
+        service.flow.claim(&actor, first),
+        rival.claim(&device, second, &|| Ok(1000))
+    );
+    rival.0.close().await?;
+    let (old, winner, loser, waiting) = match (a, b) {
+        (Ok(lease), Err(Error::Conflict)) => (lease, &actor, &device, second),
+        (Err(Error::Conflict), Ok(lease)) => (lease, &device, &actor, first),
+        _ => panic!("expected only one current writer"),
+    };
+    assert_eq!(old.generation(), 1);
+    assert!(matches!(
+        service.advance_writer(loser, &old, 1).await,
+        Err(WriterError::Denied)
+    ));
+    service.advance_writer(winner, &old, 1).await.unwrap();
+    assert!(matches!(
+        service.advance_writer(winner, &old, 1).await,
+        Err(WriterError::Conflict)
+    ));
+    service.release_writer(&old).await.unwrap();
+    let current = service.claim_writer(loser, waiting).await.unwrap();
+    assert_eq!(current.generation(), 2);
+    assert!(matches!(
+        service.advance_writer(winner, &old, 9).await,
+        Err(WriterError::Conflict)
+    ));
+    assert!(matches!(
+        service.release_writer(&old).await,
+        Err(WriterError::Conflict)
+    ));
+    service.advance_writer(loser, &current, 2).await.unwrap();
+    service
+        .db()
+        .execute("UPDATE password_policy SET disabled=1")
+        .await?;
+    assert!(matches!(
+        service.advance_writer(loser, &current, 3).await,
+        Err(WriterError::Denied)
+    ));
+    service.release_writer(&current).await.unwrap();
+    let state: (i64, i64, bool) =
+        sqlx::query_as("SELECT generation,position,holder IS NULL FROM native_leases")
+            .fetch_one(service.db())
+            .await?;
+    assert_eq!(state, (2, 2, true));
+    service.close().await.unwrap();
+    Ok(())
+}

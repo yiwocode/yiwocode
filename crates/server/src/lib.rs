@@ -16,6 +16,7 @@ pub use application::login::revocation::{
     DeviceInvalidation, DeviceLoginId, DeviceOwner, DeviceSummary,
 };
 pub use application::login::step_up::RecentAuth;
+pub use application::login::writers::{WriterError, WriterLease};
 pub use application::login::{LoginError, PasswordSession};
 pub use bootstrap::login::PasswordService;
 pub use domain::authorization::Role;
