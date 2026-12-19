@@ -68,7 +68,7 @@ pub(super) fn logout(client: Client) -> Result<Reply> {
     Ok(reply)
 }
 
-fn timestamp(seconds: i64) -> Result<Timestamp> {
+pub(super) fn timestamp(seconds: i64) -> Result<Timestamp> {
     OffsetDateTime::from_unix_timestamp(seconds)
         .map_err(|_| StorageUnavailable)?
         .format(&Rfc3339)
