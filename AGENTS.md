@@ -4,6 +4,12 @@ Manage three independent Git repositories. The root holds the product, `docs/` h
 
 Read [the decision index](https://github.com/yiwocode/yiwocode-docs/blob/main/README.md), the relevant ADRs and [the task list](https://github.com/yiwocode/yiwocode-docs/blob/main/development/tasks.md) before editing. Follow [the workflow](https://github.com/yiwocode/yiwocode-docs/blob/main/development/workflow.md). Keep the change small, preserve unrelated work and report any unverified behavior.
 
+## Independent Agent review
+
+- For every task, including documentation, tests, tooling and releases, delegate review to a separate Agent with a fresh context who took no part in the changes. Give the reviewer the original requirements, acceptance criteria, repository bases, full diffs including new files and actual test evidence. Reviewers inspect the changes read-only and do not delegate another review of the review itself.
+- Follow the [review workflow](https://github.com/yiwocode/yiwocode-docs/blob/main/development/workflow.md). Require a separate risk assessment for sensitive work. The author addresses findings and reruns checks. Ask the independent Agent to verify fixes and review any changed scope.
+- Record the reviewer, reviewed revisions, findings, verification and explicit approval in the task ledger. Never self-approve, merge or mark a task Done without independent approval of the final changes. If no reviewer is available, record the blocker. Approval grants no permission to commit, push or publish.
+
 ## Language
 
 - Use English for identifiers, all code comments including rustdoc and JSDoc, diagnostics written by developers, and all project-authored Git and GitHub records. This includes commits, branches, issues, pull requests, reviews, discussions, workflow annotations and releases.

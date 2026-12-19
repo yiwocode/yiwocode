@@ -23,4 +23,13 @@ Use short-lived branches off `main`. Follow Conventional Commits, for example `f
 
 In the pull request, explain the user-visible change, reference the task, list checks and platforms tested, and identify risks and unverified cases. Include before-and-after resource measurements when relevant. Never include private prompts, access tokens, local credentials or unredacted traces.
 
+## Independent Agent review
+
+Every task in all three repositories requires independent Agent review before merge and before completion. This includes changes by humans, documentation-only work and releases. Self-review and passing CI alone do not qualify.
+
+1. Run the applicable checks. Give a separate Agent with a fresh context the original requirements, acceptance criteria, each repository's base and proposed changes including new files, and sanitized evidence.
+2. The reviewer must have had no part in authoring the changes. They inspect the actual diff and supporting files, verify the evidence and report findings without editing the work. Security, authentication, authorization, data migration and external execution require an additional focused assessment.
+3. The author addresses findings and reruns affected checks. Obtain independent verification of fixes and a new decision after any change to the reviewed work.
+4. Record the decision and evidence in the [task ledger](https://github.com/yiwocode/yiwocode-docs/blob/main/development/tasks.md). Only an explicit `Approved` covering every affected repository permits merge. Mark the task Done after the required merges and acceptance checks. If review is unavailable, record the blocker.
+
 See [workflow](https://github.com/yiwocode/yiwocode-docs/blob/main/development/workflow.md), [coding standards](https://github.com/yiwocode/yiwocode-docs/blob/main/development/coding-standards.md), [disk management](https://github.com/yiwocode/yiwocode-docs/blob/main/development/storage.md) and [performance measurement](https://github.com/yiwocode/yiwocode-docs/blob/main/development/performance.md).
