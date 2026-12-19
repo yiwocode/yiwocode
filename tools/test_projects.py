@@ -63,6 +63,9 @@ class ProjectTests(unittest.TestCase):
         second = self.login(self.address, "member")
         receipt = self.request(self.address, path + "/request-1", 200, second)[0]
         self.assertEqual(ack, receipt["ack"])
+        self.assertEqual(receipt["state"], "queued")
+        busy = {**command, "id": "different", "expectedRevision": ack["revision"]}
+        self.assertEqual(self.request(self.address, path, 409, second, busy)[0]["code"], "SESSION_BUSY")
         self.assertNotIn("test-only-content", str(receipt))
         self.assertEqual(ack, self.request(self.address, path, 202, second,
                                           dict(reversed(list(command.items()))))[0])
@@ -75,7 +78,9 @@ class ProjectTests(unittest.TestCase):
         self.request(self.address, path + "/request-1", 404, self.member)
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone()[0], 1)
-            self.assertEqual(db.execute("SELECT revision FROM sessions").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT revision,last_seq FROM sessions").fetchone(), (2, 1))
+            for table in ("turns", "events", "outbox"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 1)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_sessions(self):

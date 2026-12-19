@@ -7,6 +7,7 @@ mod commands;
 mod device;
 mod membership;
 mod mfa;
+mod projections;
 mod projects;
 mod revocation;
 mod sessions;

@@ -1,11 +1,7 @@
 //! Compare the normalized operation before checking the revision for a new
 //! request. The database writer lock covers authorization and receipt creation.
 
-use super::{
-    Store,
-    step_up::{client, one},
-    writers,
-};
+use super::{Store, projections, step_up::client, writers};
 use crate::application::login::{
     Clock, Failure, PasswordSession,
     commands::{CommandStore, Intent, Receipt, Submission},
@@ -14,6 +10,7 @@ use crate::application::login::{
 use crate::domain::authorization::SessionId;
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, Row};
+
 impl CommandStore for Store {
     async fn receipt(
         &mut self,
@@ -28,8 +25,9 @@ impl CommandStore for Store {
         let server = writers::authorize(&mut tx, actor, session, clock, exposure, self.3).await?;
         let id = session.encode();
         let prior = sqlx::query(
-            "SELECT operation,device_bound,device_id,login_id,digest,revision,turn_id
-            FROM commands WHERE server_id=? AND user_id=? AND session_id=? AND request_id=?",
+            "SELECT operation,device_bound,device_id,login_id,digest,revision,turn_id,
+             coalesce(o.state,'blocked') AS state FROM commands c LEFT JOIN outbox o USING(command_id)
+            WHERE server_id=? AND user_id=? AND session_id=? AND request_id=?",
         )
         .bind(&server)
         .bind(&actor.user)
@@ -57,7 +55,7 @@ impl CommandStore for Store {
                 operation: operation.into(),
                 revision: row.try_get("revision")?,
                 turn_id: row.try_get("turn_id")?,
-                state: "blocked",
+                state: row.try_get("state")?,
             }
         } else {
             let input = submission.ok_or(Error::Missing)?;
@@ -79,6 +77,16 @@ impl CommandStore for Store {
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(Error::Unsupported)?;
+            let active: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE session_id=?
+                AND state NOT IN ('completed','interrupted','failed','closed'))",
+            )
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if active {
+                return Err(Error::Busy);
+            }
             let changed =
                 sqlx::query("UPDATE sessions SET revision=? WHERE session_id=? AND revision=?")
                     .bind(revision)
@@ -92,20 +100,22 @@ impl CommandStore for Store {
             let turn: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
                 .fetch_one(&mut *tx)
                 .await?;
-            one(sqlx::query(
+            let now = clock()?;
+            let command:String=sqlx::query_scalar(
                 "INSERT INTO commands(command_id,server_id,user_id,session_id,request_id,
                 device_id,device_bound,client,login_id,binding_id,operation,digest,canonical,revision,turn_id,recorded_at)
-                VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,'turn.start',?,?,?,?,?)")
+                VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,'turn.start',?,?,?,?,?) RETURNING command_id")
                 .bind(server).bind(&actor.user).bind(&id).bind(request).bind(actor.binding.device.as_slice())
                 .bind(input.device_bound).bind(client(actor.binding)).bind(&actor.login_id)
-                .bind(binding).bind(digest.as_slice()).bind(body.as_slice()).bind(revision).bind(&turn).bind(clock()?)
-                .execute(&mut *tx).await?.rows_affected())?;
+                .bind(binding).bind(digest.as_slice()).bind(body.as_slice()).bind(revision).bind(&turn).bind(now)
+                .fetch_one(&mut *tx).await?;
+            projections::accept(&mut tx, session, &command, &turn, revision, now).await?;
             Receipt {
                 request_id: request.into(),
                 operation: "turn.start".into(),
                 revision,
                 turn_id: turn,
-                state: "blocked",
+                state: "queued".into(),
             }
         };
         tx.commit()
