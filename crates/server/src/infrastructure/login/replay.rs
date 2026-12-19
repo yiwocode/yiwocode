@@ -27,10 +27,12 @@ pub(crate) async fn read(
         let rows=sqlx::query(
             "SELECT e.seq,e.recorded_at,e.kind,e.revision,e.turn_id,e.item_id,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
-             c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,c.operation,a.attempt_id
+             c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,original.operation,a.attempt_id
              FROM events e JOIN commands c ON c.command_id=e.command_id AND c.session_id=e.session_id
              JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=e.session_id
-             LEFT JOIN dispatch_attempts a ON a.command_id=c.command_id
+             LEFT JOIN dispatch_resolutions r ON r.command_id=c.command_id
+             LEFT JOIN dispatch_attempts a ON a.command_id=c.command_id OR a.attempt_id=r.attempt_id
+             LEFT JOIN commands original ON original.command_id=a.command_id AND original.session_id=c.session_id
              WHERE e.session_id=? AND e.seq>? AND e.seq<=? ORDER BY e.seq LIMIT ?")
             .bind(session.id.encode()).bind(page.after).bind(high).bind(page.limit)
             .fetch_all(&mut **db).await?;
@@ -120,7 +122,7 @@ fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> 
     let mut text = None;
     let mut role = None;
     match kind {
-        "dispatch.unknown" => {
+        "dispatch.unknown" | "dispatch.resolved" => {
             if execution(session, row)?.is_none() {
                 return Ok(None);
             }

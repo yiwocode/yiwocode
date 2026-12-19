@@ -125,6 +125,49 @@ class SubscriptionTests(unittest.TestCase):
         busy = ws.read()
         self.assertEqual((busy["code"], busy["requestId"]), ("SESSION_BUSY", "new"))
 
+    def test_explicit_resolution(self):
+        self.request(self.address, self.path, 202, self.member, self.command)
+        # Synthetic lost attempt. Only startup recovery can fence it.
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("INSERT INTO native_leases SELECT namespace,native_id,binding_id,1,randomblob(16),0 FROM bindings")
+            db.execute("INSERT INTO dispatch_claims SELECT command_id,1,holder,1000 FROM commands JOIN native_leases USING(binding_id)")
+            db.execute("INSERT INTO dispatch_attempts SELECT command_id,1,lower(hex(randomblob(16))),1000 FROM commands")
+            db.execute("UPDATE outbox SET state='attempting'")
+        self.address = self.restart()
+        original = self.request(self.address, self.path + "/send", 200, self.member)[0]
+        attempt = original["attempt"]["attemptId"]
+        root = "sessions/" + self.session
+        snapshot = self.request(self.address, root + "/snapshot", 200, self.member)[0]
+        payload = dict(attemptId=attempt, decision="closeWithoutRetry", acknowledgeRisk=True)
+        close = dict(self.command, id="resolve", type="dispatch.resolve", payload=payload,
+                     expectedRevision=snapshot["revision"])
+        self.request(self.address, self.path, 404, self.admin, close)
+        for invalid in (dict(acknowledgeRisk=False), dict(decision="retry")):
+            self.request(self.address, self.path, 400, self.member, dict(close, payload={**payload, **invalid}))
+        self.request(self.address, self.path, 409, self.member, dict(close, payload=dict(payload, attemptId="invalid")))
+        ws = self.connect(self.member)
+        ws.send(close)
+        ack = ws.read()
+        self.assertEqual(ack["kind"], "ack")
+        self.assertEqual(self.request(self.address, self.path, 202, self.member, close)[0], ack)
+        self.request(self.address, self.path, 409, self.member, dict(close, id="different"))
+        self.address = self.restart()
+        for key in ("send", "resolve"):
+            receipt = self.request(self.address, self.path + "/" + key, 200, self.member)[0]
+            self.assertEqual(receipt["state"], "closed")
+            self.assertEqual(receipt["attempt"], dict(original["attempt"], state="closed"))
+        events = self.request(self.address, root + "/events?epoch=initial&afterSeq=1", 200, self.member)[0]["items"]
+        self.assertEqual([e["type"] for e in events], ["dispatch.unknown", "dispatch.resolved"])
+        self.assertEqual(events[-1]["requestId"], "resolve")
+        self.assertEqual(events[-1]["payload"]["attemptId"], attempt)
+        self.assertEqual(events[-1]["payload"]["operation"], "turn.start")
+        self.assertIsNone(self.request(self.address, root + "/snapshot", 200, self.member)[0]["activeTurn"])
+        self.membership(self.project, "member", "view", 2, "view")
+        self.request(self.address, self.path, 403, self.member, close)
+        hidden = self.request(self.address, root + "/events?epoch=initial&afterSeq=1", 200, self.member)[0]["items"]
+        self.assertEqual([e["type"] for e in hidden], ["event.redacted"] * 2)
+
     def append(self, first, last):
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("PRAGMA foreign_keys=ON")

@@ -16,6 +16,13 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
             content,
             overrides: None,
         } if content.iter().all(|part| matches!(part, Part::Text { .. })) => Intent::TextStart,
+        Operation::DispatchResolve {
+            attempt_id,
+            decision,
+            acknowledge_risk: true,
+        } if decision.as_str() == "closeWithoutRetry" => Intent::CloseWithoutRetry {
+            attempt: attempt_id.as_str().into(),
+        },
         _ => Intent::Unsupported,
     };
     let mut value = serde_json::to_value(&command).map_err(|_| InvalidArgument)?;

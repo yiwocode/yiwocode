@@ -1,6 +1,8 @@
 //! Compare the normalized operation before checking the revision for a new
 //! request. The database writer lock covers authorization and receipt creation.
 
+mod resolve;
+
 use super::{Store, projections, step_up::client, writers};
 use crate::application::login::{
     Clock, Failure, PasswordSession,
@@ -25,12 +27,18 @@ impl CommandStore for Store {
         let server = writers::authorize(&mut tx, actor, session, clock, exposure, self.3).await?;
         let id = session.encode();
         let prior = sqlx::query(
-            "SELECT operation,device_bound,device_id,login_id,digest,revision,turn_id,
-             binding_id,a.attempt_id,o.state AS dispatch_state,
-             CASE WHEN g.command_id IS NULL THEN 'blocked' ELSE o.state END AS state
+            "SELECT c.operation AS receipt_operation,c.device_bound,c.device_id,c.login_id,c.digest,c.revision,c.turn_id,
+             c.binding_id,a.attempt_id,original.operation,
+             CASE WHEN closed.command_id IS NOT NULL THEN 'closed' ELSE o.state END AS dispatch_state,
+             CASE WHEN closed.command_id IS NOT NULL THEN 'closed'
+                  WHEN g.command_id IS NULL THEN 'blocked' ELSE o.state END AS state
              FROM commands c LEFT JOIN outbox o USING(command_id)
-             LEFT JOIN dispatch_grants g USING(command_id) LEFT JOIN dispatch_attempts a USING(command_id)
-            WHERE server_id=? AND user_id=? AND session_id=? AND request_id=?",
+             LEFT JOIN dispatch_grants g USING(command_id)
+             LEFT JOIN dispatch_resolutions r ON r.command_id=c.command_id
+             LEFT JOIN dispatch_attempts a ON a.command_id=c.command_id OR a.attempt_id=r.attempt_id
+             LEFT JOIN dispatch_resolutions closed ON closed.attempt_id=a.attempt_id
+             LEFT JOIN commands original ON original.command_id=a.command_id AND original.session_id=c.session_id
+             WHERE c.server_id=? AND c.user_id=? AND c.session_id=? AND c.request_id=?",
         )
         .bind(&server)
         .bind(&actor.user)
@@ -39,8 +47,8 @@ impl CommandStore for Store {
         .fetch_optional(&mut *tx)
         .await?;
         let receipt = if let Some(row) = prior {
-            let operation: &str = row.try_get("operation")?;
-            if operation != "turn.start"
+            let operation: &str = row.try_get("receipt_operation")?;
+            if !matches!(operation, "turn.start" | "dispatch.resolve")
                 || (row.try_get::<bool, _>("device_bound")?
                     && (row.try_get::<&[u8], _>("device_id")? != actor.binding.device.as_slice()
                         || row.try_get::<&[u8], _>("login_id")? != actor.login_id.as_slice()))
@@ -63,6 +71,14 @@ impl CommandStore for Store {
             }
         } else {
             let input = submission.ok_or(Error::Missing)?;
+            if let Intent::CloseWithoutRetry { attempt } = &input.intent {
+                let receipt =
+                    resolve::close(&mut tx, actor, &server, input, attempt, clock()?).await?;
+                tx.commit()
+                    .await
+                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                return Ok(receipt);
+            }
             if !matches!(input.intent, Intent::TextStart) {
                 return Err(Error::Unsupported);
             }
