@@ -1,0 +1,24 @@
+# YiwoCode contributor instructions
+
+Use the independent documentation checkout under `docs/` when available. See [Contributing](CONTRIBUTING.md) for setup.
+
+Read [the decision index](https://github.com/yiwocode/yiwocode-docs/blob/main/README.md), the relevant ADRs and [the task list](https://github.com/yiwocode/yiwocode-docs/blob/main/development/tasks.md) before editing. Follow [the workflow](https://github.com/yiwocode/yiwocode-docs/blob/main/development/workflow.md). Keep the change small, preserve unrelated work and report any unverified behavior.
+
+## Language
+
+- Use English for identifiers, all code comments including rustdoc and JSDoc, diagnostics written by developers, and all project-authored Git and GitHub records. This includes commits, branches, issues, pull requests, reviews, discussions, workflow annotations and releases.
+- Documentation files may use Chinese. Product localization, user content and raw provider output retain their intended languages. Write GitHub summaries of documentation changes in English.
+
+## Boundaries
+
+- P0 ships the independent Rust server, Web client and full Rust CLI. P1 uses Rust with GPUI on desktop, Swift on Apple mobile platforms and Kotlin on Android. Never package the Web client as an app.
+- Use native adapters for RPi, Pi, Claude Code, Codex, AGY and Grok. Additional agents use negotiated ACP capabilities. Keep the client protocol independent of both.
+- Enforce authorization on the server, including subscriptions, replay and queued operations. Protect native credentials. A shared execution environment requires mutual trust.
+- Preserve the platform session across provider changes. Preview the transfer and obtain confirmation. Summary is the default. Never forward conversation data silently.
+
+## Engineering
+
+- Use the latest stable Rust toolchain, edition and stable component releases. Pin the tested resolution for repeatable builds. Use the file layout in [coding standards](https://github.com/yiwocode/yiwocode-docs/blob/main/development/coding-standards.md). Never add a project-owned `mod.rs`.
+- Follow [dependency and disk rules](https://github.com/yiwocode/yiwocode-docs/blob/main/development/storage.md). Never delete shared caches, credentials or user data to reclaim space.
+- Measure CPU, memory, latency and disk impact from the first executable using [the performance plan](https://github.com/yiwocode/yiwocode-docs/blob/main/development/performance.md). Separate server costs from agent costs.
+- Prefer a failing test before changing core behavior. Run applicable checks, record results and update affected docs and tasks. Do not claim unrun tests or unmeasured performance. Keep proposed design choices separate from accepted requirements.
