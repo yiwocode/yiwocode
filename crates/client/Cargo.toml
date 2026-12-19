@@ -10,6 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
+getrandom.workspace = true
 crossterm.workspace = true
 unicode-width.workspace = true
 yiwocode-protocol.workspace = true
