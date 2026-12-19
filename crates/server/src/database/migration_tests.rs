@@ -1,7 +1,7 @@
 //! Exercise the same locked, file-backed startup path as the service.
 
 use super::migrations::Migration;
-use super::{NAME, close, open_with, options, prepare};
+use super::{NAME, close, open_with, options, prepare, recovery};
 use crate::{Result, data};
 use sqlx::{ConnectOptions, Connection, Executor, SqliteConnection};
 use std::fs;
@@ -33,9 +33,13 @@ impl Fixture {
     }
 
     async fn run(&self, plan: &[Migration]) -> Result<()> {
+        self.run_with(plan, recovery::LOCAL).await
+    }
+
+    async fn run_with(&self, plan: &[Migration], storage: recovery::Storage) -> Result<()> {
         let root = self.0.join("data");
         let _lock = data::lock(&root)?;
-        let db = open_with(prepare(&root)?, plan).await?;
+        let db = open_with(prepare(&root)?, plan, storage).await?;
         close(db).await
     }
 
@@ -178,7 +182,204 @@ async fn invalid_plan_and_failed_step_do_not_advance_history() -> sqlx::Result<(
         version: 2,
         sql: "DELETE FROM fixture; UPDATE schema_migrations SET checksum = zeroblob(32);",
     };
-    copy.reject_unchanged(&[FIRST, corrupt]).await;
+    let before = fs::read(copy.file()).unwrap();
+    assert!(copy.run(&[FIRST, corrupt]).await.is_err());
+    assert!(fs::read(copy.file()).unwrap() == before);
+    assert_eq!(fs::read_dir(copy.0.join("data")).unwrap().count(), 3);
+    assert!(copy.file().with_file_name("yiwocode.v1.recovery").is_file());
     copy.run(&[FIRST, SECOND]).await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn upgrade_preserves_a_private_versioned_copy() -> sqlx::Result<()> {
+    let fixture = Fixture::new("recovery");
+    fixture.run(&[FIRST]).await.unwrap();
+    let point = fixture.file().with_file_name("yiwocode.v1.recovery");
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(&[FIRST]).await.unwrap();
+    assert!(!point.exists());
+    let falling_space = recovery::Storage {
+        available: |root| {
+            Ok(if root.join("yiwocode.v1.recovery").exists() {
+                0
+            } else {
+                u64::MAX
+            })
+        },
+        ..recovery::LOCAL
+    };
+    let error = fixture
+        .run_with(&[FIRST, SECOND], falling_space)
+        .await
+        .unwrap_err();
+    assert!(error.reason.contains("insufficient space"));
+    assert!(fs::read(fixture.file()).unwrap() == before);
+    assert!(fs::read(&point).unwrap() == before);
+    fixture.run(&[FIRST, SECOND]).await.unwrap();
+    assert!(point.is_file());
+    assert!(fs::read(&point).unwrap() == before);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&point).unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
+    let mut db = options(&point)
+        .read_only(true)
+        .immutable(true)
+        .connect()
+        .await?;
+    let old: (i64, i64) = sqlx::query_as("SELECT schema_version, id FROM server_meta, fixture")
+        .fetch_one(&mut db)
+        .await?;
+    assert_eq!(old, (1, 42));
+    db.close().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unsafe_upgrade_never_reaches_the_writer() {
+    use std::io::{ErrorKind, Write};
+
+    let fixture = Fixture::new("no-space");
+    fixture.run(&[FIRST]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    for (storage, reason) in [
+        (
+            recovery::Storage {
+                available: |_| Ok(0),
+                ..recovery::LOCAL
+            },
+            "insufficient space",
+        ),
+        (
+            recovery::Storage {
+                available: |_| Err(ErrorKind::PermissionDenied.into()),
+                ..recovery::LOCAL
+            },
+            "cannot check",
+        ),
+        (
+            recovery::Storage {
+                copy: |_, output| {
+                    output.write_all(b"partial")?;
+                    Err(ErrorKind::StorageFull.into())
+                },
+                ..recovery::LOCAL
+            },
+            "cannot establish",
+        ),
+        (
+            recovery::Storage {
+                copy: |_, _| Ok(0),
+                ..recovery::LOCAL
+            },
+            "cannot establish",
+        ),
+    ] {
+        let error = fixture
+            .run_with(&[FIRST, SECOND], storage)
+            .await
+            .unwrap_err();
+        assert!(error.reason.contains(reason));
+        assert_eq!(error.version, Some(2));
+        assert!(fs::read(fixture.file()).unwrap() == before);
+        assert_eq!(fs::read_dir(fixture.0.join("data")).unwrap().count(), 2);
+    }
+    let point = fixture.file().with_file_name("yiwocode.v1.recovery");
+    for reserved in [point.with_extension("partial"), point] {
+        fs::copy(fixture.file(), &reserved).unwrap();
+        fs::write(&reserved, b"preserve").unwrap();
+        assert!(fixture.run(&[FIRST, SECOND]).await.is_err());
+        assert_eq!(fs::read(&reserved).unwrap(), b"preserve");
+        assert!(fs::read(fixture.file()).unwrap() == before);
+        fs::remove_file(reserved).unwrap();
+    }
+    fixture.run(&[FIRST, SECOND]).await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn hard_link_to_main_file_is_not_a_recovery_point() {
+    let fixture = Fixture::new("alias");
+    fixture.run(&[FIRST]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    let point = fixture.file().with_file_name("yiwocode.v1.recovery");
+    fs::hard_link(fixture.file(), &point).unwrap();
+    assert!(fixture.run(&[FIRST, SECOND]).await.is_err());
+    assert!(fs::read(fixture.file()).unwrap() == before);
+    assert!(fs::read(&point).unwrap() == before);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn interrupt_before_version_write_and_retry_from_verified_state() -> sqlx::Result<()> {
+    let fixture = Fixture::new("interrupted");
+    fixture.run(&[FIRST]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    let point = fixture.file().with_file_name("yiwocode.v1.recovery");
+    // Inject a SQLite rollback precisely when the runner attempts to record
+    // the new version. The trigger only fires if the data change was visible.
+    let interrupted = Migration {
+        version: 2,
+        sql: "UPDATE fixture SET id = 43;
+              CREATE TEMP TRIGGER interrupt BEFORE INSERT ON schema_migrations
+              WHEN NEW.version = 2 AND EXISTS (SELECT 1 FROM fixture WHERE id = 43)
+              BEGIN SELECT RAISE(ROLLBACK, 'fixture interruption'); END;",
+    };
+    let error = fixture.run(&[FIRST, interrupted]).await.unwrap_err();
+    assert_eq!(error.version, Some(2));
+    assert!(
+        error
+            .source
+            .unwrap()
+            .to_string()
+            .contains("fixture interruption")
+    );
+    assert!(fs::read(fixture.file()).unwrap() == before);
+    assert!(fs::read(&point).unwrap() == before);
+
+    let clean = Fixture::new("clean");
+    clean.run(&[]).await.unwrap();
+    fs::copy(&point, clean.file()).unwrap();
+    for db in [&fixture, &clean] {
+        let root = db.0.join("data");
+        let _lock = data::lock(&root).unwrap();
+        let path = prepare(&root).unwrap();
+        let mut check = open_with(path, &[FIRST], recovery::LOCAL).await.unwrap();
+        let state: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT schema_version, (SELECT user_version FROM pragma_user_version),
+             (SELECT max(version) FROM schema_migrations), id FROM server_meta, fixture",
+        )
+        .fetch_one(&mut check)
+        .await?;
+        assert_eq!(state, (1, 1, 1, 42));
+        check.close().await?;
+    }
+    let upgrade = Migration {
+        version: 2,
+        sql: "UPDATE fixture SET id = 43;",
+    };
+    clean.run(&[FIRST, upgrade]).await.unwrap();
+    // An identical recovery point is reusable, even if a new copy cannot be made.
+    fixture
+        .run_with(
+            &[FIRST, upgrade],
+            recovery::Storage {
+                copy: |_, _| Err(std::io::ErrorKind::StorageFull.into()),
+                ..recovery::LOCAL
+            },
+        )
+        .await
+        .unwrap();
+    assert!(fs::read(fixture.file()).unwrap() == fs::read(clean.file()).unwrap());
+    assert!(fs::read(point).unwrap() == before);
+    let mut check = fixture.inspect().await?;
+    let result: (i64, i64) = sqlx::query_as("SELECT schema_version, id FROM server_meta, fixture")
+        .fetch_one(&mut check)
+        .await?;
+    assert_eq!(result, (2, 43));
+    check.close().await?;
     Ok(())
 }

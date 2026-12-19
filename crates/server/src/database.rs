@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod migration_tests;
 mod migrations;
+mod recovery;
 
 use crate::{Failure, Result, data};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteSynchronous};
@@ -133,10 +134,14 @@ async fn validate(db: &mut SqliteConnection) -> sqlx::Result<bool> {
 
 pub(crate) async fn open(path: DatabasePath) -> Result<SqliteConnection> {
     // Business features will supply reviewed migrations here.
-    open_with(path, &[]).await
+    open_with(path, &[], recovery::LOCAL).await
 }
 
-async fn open_with(path: DatabasePath, plan: &[migrations::Migration]) -> Result<SqliteConnection> {
+async fn open_with(
+    path: DatabasePath,
+    plan: &[migrations::Migration],
+    storage: recovery::Storage,
+) -> Result<SqliteConnection> {
     let steps = migrations::ordered(plan)?;
     let options = options(&path.file);
     let applied = if path.fresh {
@@ -159,6 +164,15 @@ async fn open_with(path: DatabasePath, plan: &[migrations::Migration]) -> Result
         close(probe).await?;
         result?
     };
+    if !path.fresh
+        && let Some(next) = steps.get(applied)
+    {
+        let version = applied.checked_sub(1).map_or(0, |i| steps[i].version);
+        tokio::task::spawn_blocking(move || recovery::protect(&path.file, version, storage))
+            .await
+            .map_err(|_| "database: recovery worker failed")?
+            .map_err(|error| error.at_version(i64::from(next.version)))?;
+    }
     let mut db = options.connect().await?;
     let result = async {
         if path.fresh {
