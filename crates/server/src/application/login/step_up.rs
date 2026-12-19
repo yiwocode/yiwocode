@@ -1,5 +1,6 @@
 //! Recheck the password before issuing a proof. The store owns each atomic decision.
 
+use super::mfa::FactorCode;
 use super::{Account, Attempt, AuthResult, Clock, Failure, LoginFlow, LoginStore, PasswordSession};
 use crate::application::Verifier;
 use crate::domain::Password;
@@ -28,6 +29,7 @@ pub(crate) trait StepUpStore: LoginStore {
         attempt: &Attempt,
         purpose: Purpose,
         verified: bool,
+        factor: Option<&FactorCode>,
         clock: &Clock,
     ) -> AuthResult<RecentAuth>;
 
@@ -57,6 +59,7 @@ impl<S: StepUpStore> LoginFlow<S> {
         binding: Binding,
         source: IpAddr,
         purpose: Purpose,
+        factor: Option<FactorCode>,
         verify: impl FnOnce(Option<Zeroizing<String>>) -> F,
     ) -> AuthResult<RecentAuth> {
         self.check(session, binding, purpose.action()).await?;
@@ -66,7 +69,14 @@ impl<S: StepUpStore> LoginFlow<S> {
             .await?;
         let verified = verify(attempt.account.as_ref().map(|a| a.verifier.clone())).await?;
         self.store
-            .issue(session, &attempt, purpose, verified, &*self.clock)
+            .issue(
+                session,
+                &attempt,
+                purpose,
+                verified,
+                factor.as_ref(),
+                &*self.clock,
+            )
             .await
     }
 

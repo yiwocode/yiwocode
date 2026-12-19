@@ -403,3 +403,5 @@ async fn login_scope_rejects_foreign_instances_and_disabled_or_damaged_accounts(
 }
 
 mod step_up;
+
+mod mfa;

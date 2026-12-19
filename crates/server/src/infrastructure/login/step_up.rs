@@ -1,15 +1,16 @@
 //! Proof issuance and password replacement under the SQLite writer lock.
 
-use super::{Store, WINDOW, account, release};
+use super::{Store, WINDOW, account, mfa, release};
 use crate::application::Verifier;
+use crate::application::login::mfa::FactorCode;
 use crate::application::login::step_up::{RecentAuth, StepUpStore};
 use crate::application::login::{Account, Attempt, AuthResult, Clock, Failure, PasswordSession};
-use crate::domain::login::{Action, Binding, Client, Denial, Purpose};
+use crate::domain::login::{Binding, Client, Denial, Purpose};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, SqliteConnection};
 use zeroize::Zeroizing;
 
-fn client(binding: Binding) -> &'static str {
+pub(super) fn client(binding: Binding) -> &'static str {
     match binding.client {
         Client::Web => "web",
         Client::Cli => "cli",
@@ -23,7 +24,7 @@ pub(super) fn reauth_action(purpose: Purpose) -> &'static str {
     }
 }
 
-fn one(count: u64) -> AuthResult<()> {
+pub(super) fn one(count: u64) -> AuthResult<()> {
     if count != 1 {
         return Err(Failure::InvalidState);
     }
@@ -91,20 +92,21 @@ async fn save(
 }
 
 // The same predicate guards both preflight and the final write transaction.
-async fn authorized(
+pub(super) async fn authorized(
     db: &mut SqliteConnection,
     session: &PasswordSession,
     proof: &RecentAuth,
     now: i64,
+    purpose: Purpose,
 ) -> AuthResult<Option<Account>> {
-    if !session.next().permits(Action::ChangePassword) {
+    if !session.next().permits(purpose.action()) {
         return Ok(None);
     }
     let valid: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM recent_auth
          WHERE digest=? AND server_id=(SELECT server_id FROM server_meta WHERE singleton=1)
          AND user_id=? AND credential_version=? AND login_id=? AND device_id=? AND client=?
-         AND purpose='password' AND issued_at<=? AND expires_at>? AND expires_at=?)",
+         AND purpose=? AND issued_at<=? AND expires_at>? AND expires_at=?)",
     )
     .bind(Sha256::digest(proof.secret.as_slice()).as_slice())
     .bind(&session.user)
@@ -112,6 +114,10 @@ async fn authorized(
     .bind(&session.login_id)
     .bind(session.binding.device.as_slice())
     .bind(client(session.binding))
+    .bind(match purpose {
+        Purpose::Password => "password",
+        Purpose::MfaEnroll => "mfaEnroll",
+    })
     .bind(now)
     .bind(now)
     .bind(proof.expires)
@@ -150,6 +156,7 @@ async fn update(
     one(cleared.rows_affected())?;
     // The writer still holds the lock from authorization. Consume this proof
     // together with every other proof tied to the previous credential.
+    mfa::revoke(db, &expected.id).await?;
     let revoked = sqlx::query("DELETE FROM recent_auth WHERE user_id=?")
         .bind(&expected.id)
         .execute(db)
@@ -167,6 +174,7 @@ impl StepUpStore for Store {
         attempt: &Attempt,
         purpose: Purpose,
         verified: bool,
+        factor: Option<&FactorCode>,
         clock: &Clock,
     ) -> AuthResult<RecentAuth> {
         let mut secret = Zeroizing::new([0; 32]);
@@ -178,7 +186,8 @@ impl StepUpStore for Store {
             && session.next().permits(purpose.action())
             && (attempt.at..attempt.at.saturating_add(WINDOW)).contains(&now)
             && current == attempt.account
-            && current.is_some_and(|a| session.accepts(&a, now));
+            && current.is_some_and(|a| session.accepts(&a, now))
+            && mfa::verify_active(&mut tx, self.1.as_ref(), session, factor, now).await?;
         let proof = RecentAuth {
             secret,
             expires: purpose.deadline(now, session.expires_at()),
@@ -193,10 +202,11 @@ impl StepUpStore for Store {
             Some(&session.user),
             now,
             reauth_action(purpose),
-            if allowed {
-                "verified"
-            } else {
-                "invalid_credential"
+            match (allowed, factor) {
+                (false, _) => "invalid_credential",
+                (true, Some(FactorCode::Recovery(_))) => "verified_recovery",
+                (true, Some(FactorCode::Totp(_))) => "verified_totp",
+                (true, None) => "verified",
             },
             allowed,
         )
@@ -216,7 +226,9 @@ impl StepUpStore for Store {
         clock: &Clock,
     ) -> AuthResult<Account> {
         let now = clock()?;
-        if let Some(current) = authorized(&mut self.0, session, proof, now).await? {
+        if let Some(current) =
+            authorized(&mut self.0, session, proof, now, Purpose::Password).await?
+        {
             return Ok(current);
         }
         record(
@@ -242,7 +254,7 @@ impl StepUpStore for Store {
     ) -> AuthResult<()> {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let now = clock()?;
-        let current = authorized(&mut tx, session, proof, now).await?;
+        let current = authorized(&mut tx, session, proof, now, Purpose::Password).await?;
         let allowed = current.as_ref() == Some(expected);
         if allowed {
             update(&mut tx, expected, replacement).await?;

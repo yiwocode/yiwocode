@@ -1,11 +1,12 @@
 //! Bounded password verification and the SQLite password-stage adapter.
 
+mod mfa;
 mod step_up;
 
 use crate::application::Verifier;
 use crate::application::login::{Account, Attempt, AuthResult, Clock, Failure, LoginStore};
 use crate::domain::Password;
-use crate::domain::login::{Binding, Client, Denial, Next, Policy, Purpose};
+use crate::domain::login::{Binding, Client, Denial, Exposure, Next, Policy, Purpose};
 use argon2::{
     Argon2,
     password_hash::{self, PasswordVerifier, phc::PasswordHash},
@@ -16,7 +17,12 @@ use std::net::IpAddr;
 use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
-pub(crate) struct Store(pub(crate) SqliteConnection);
+pub(crate) struct Protection {
+    pub(crate) exposure: Exposure,
+    pub(crate) key: Zeroizing<[u8; 32]>,
+}
+
+pub(crate) struct Store(pub(crate) SqliteConnection, pub(crate) Option<Protection>);
 
 impl From<sqlx::Error> for Failure {
     fn from(error: sqlx::Error) -> Self {
@@ -88,7 +94,8 @@ async fn account(
 ) -> AuthResult<Option<Account>> {
     // A missing policy must not grant a normal login.
     let Some(row) = sqlx::query(
-        "SELECT u.user_id, u.normalized_name, u.credential_version, u.password_hash,
+        "SELECT u.user_id, u.normalized_name, u.credential_version, u.password_hash, u.role='Admin' AS admin,
+                EXISTS(SELECT 1 FROM mfa_factors f WHERE f.user_id=u.user_id) AS has_factor,
                 p.temporary_until, p.consumed_at, p.disabled, p.enroll_required
          FROM users u LEFT JOIN password_policy p ON u.user_id=p.user_id
          WHERE u.normalized_name=? OR u.user_id=?",
@@ -120,6 +127,8 @@ async fn account(
             temporary_until: row.try_get("temporary_until")?,
             consumed_at: row.try_get("consumed_at")?,
             disabled: disabled == 1,
+            admin: row.try_get("admin")?,
+            has_factor: row.try_get("has_factor")?,
             enroll_required: enroll == 1,
         },
     }))
@@ -135,6 +144,7 @@ async fn audit(
     let (outcome, reason) = match decision {
         Ok(Next::Authenticated) => ("authenticated", "password_verified"),
         Ok(Next::ChangePassword) => ("restricted", "change_password"),
+        Ok(Next::VerifyMfa) => ("restricted", "verify_mfa"),
         Ok(Next::EnrollMfa) => ("restricted", "enroll_mfa"),
         Err(why) => (
             "denied",
@@ -174,6 +184,23 @@ async fn release(db: &mut SqliteConnection, attempt: &Attempt) -> AuthResult<()>
         return Err(Failure::InvalidState);
     }
     Ok(())
+}
+
+async fn consume_temporary(
+    db: &mut SqliteConnection,
+    account: &Account,
+    now: i64,
+) -> AuthResult<()> {
+    let changed = sqlx::query(
+        "UPDATE password_policy SET consumed_at=?
+         WHERE user_id=? AND consumed_at IS NULL AND temporary_until>? AND disabled=0",
+    )
+    .bind(now)
+    .bind(&account.id)
+    .bind(now)
+    .execute(db)
+    .await?;
+    step_up::one(changed.rows_affected())
 }
 
 const WINDOW: i64 = 60;
@@ -268,27 +295,21 @@ impl LoginStore for Store {
                 {
                     Err(Denial::Changed)
                 } else {
-                    original.policy.decide(now)
+                    original.policy.after_password(
+                        now,
+                        self.1.as_ref().map_or(Exposure::Local, |p| p.exposure),
+                    )
                 }
             }
             _ => Err(Denial::Invalid),
         };
         if let Ok(next) = decision {
             release(&mut tx, attempt).await?;
-            if next == Next::ChangePassword {
-                let account = attempt.account.as_ref().ok_or(Failure::InvalidState)?;
-                let changed = sqlx::query(
-                    "UPDATE password_policy SET consumed_at=?
-                     WHERE user_id=? AND consumed_at IS NULL AND temporary_until>? AND disabled=0",
-                )
-                .bind(now)
-                .bind(&account.id)
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
-                if changed.rows_affected() != 1 {
-                    return Err(Failure::InvalidState);
-                }
+            let account = attempt.account.as_ref().ok_or(Failure::InvalidState)?;
+            if next == Next::VerifyMfa {
+                mfa::challenge(&mut tx, account, &attempt.id, now).await?;
+            } else if next == Next::ChangePassword {
+                consume_temporary(&mut tx, account, now).await?;
             }
         }
         audit(&mut tx, attempt, binding, now, decision).await?;
