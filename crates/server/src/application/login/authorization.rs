@@ -23,14 +23,25 @@ impl<S: AuthorizationStore> LoginFlow<S> {
     ) -> AuthResult<()> {
         self.require_access(actor, binding)?;
         let (server, role) = self.store.authority(actor, &*self.clock).await?;
-        if grants.server != server
-            || grants.user != actor.user
-            || grants.binding != binding
-            || grants.login.0.as_slice() != actor.login_id
-            || !role.permits(request, grants)
-        {
+        if !actor.permits(&server, role, request, grants) {
             return Err(Failure::Denied(Denial::Invalid));
         }
         Ok(())
+    }
+}
+
+impl PasswordSession {
+    pub(crate) fn permits(
+        &self,
+        server: &str,
+        role: Role,
+        request: Request,
+        grants: &Grants<'_>,
+    ) -> bool {
+        grants.server == server
+            && grants.user == self.user
+            && grants.binding == self.binding
+            && grants.login.0.as_slice() == self.login_id
+            && role.permits(request, grants)
     }
 }

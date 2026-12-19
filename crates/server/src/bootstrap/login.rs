@@ -1,5 +1,6 @@
 //! Assemble a direct server handler under the same exclusive lock as startup.
 
+use crate::application::login::accounts::{AccountChange, AccountUpdate};
 use crate::application::login::audit::{AuditCursor, AuditRecord};
 use crate::application::login::device::{AccessToken, DeviceCredentials, RefreshToken};
 use crate::application::login::mfa::{Enrollment, FactorCode, RecoveryCodes};
@@ -129,6 +130,21 @@ impl PasswordService {
     ) -> Result<(), LoginError> {
         self.flow
             .authorize(actor, binding, request, grants)
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Apply one administrator action using fresh, trusted server grants.
+    /// Never replay on a lost response. Check audit before explicitly reissuing.
+    pub async fn manage_account(
+        &mut self,
+        actor: &PasswordSession,
+        binding: Binding,
+        grants: &Grants<'_>,
+        change: AccountChange<'_>,
+    ) -> Result<AccountUpdate, LoginError> {
+        self.flow
+            .manage_account(actor, binding, grants, change)
             .await
             .map_err(LoginError::from)
     }

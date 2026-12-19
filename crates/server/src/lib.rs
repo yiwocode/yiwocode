@@ -8,6 +8,7 @@ mod interfaces;
 use std::process::ExitCode;
 
 // Server-only authentication boundary. Clients will use the authenticated transport.
+pub use application::login::accounts::{AccountChange, AccountUpdate, TemporaryPassword};
 pub use application::login::audit::{AuditCursor, AuditDecision, AuditRecord, AuditResource};
 pub use application::login::device::{AccessToken, DeviceCredentials, RefreshToken};
 pub use application::login::mfa::{Enrollment, FactorCode, RecoveryCodes};
@@ -17,6 +18,7 @@ pub use application::login::revocation::{
 pub use application::login::step_up::RecentAuth;
 pub use application::login::{LoginError, PasswordSession};
 pub use bootstrap::login::PasswordService;
+pub use domain::authorization::Role;
 pub use domain::login::{Action, Binding, Client, Exposure, Next, Purpose};
 
 /// Run the loopback service until shutdown. Report only sanitized startup failures.

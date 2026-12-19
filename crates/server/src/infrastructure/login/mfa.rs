@@ -355,3 +355,22 @@ impl FactorStore for Store {
         result.ok_or(Failure::Denied(Denial::Invalid))
     }
 }
+
+/// A remaining administrator with a bound factor must be able to start
+/// verification under the active host key. Never consume the factor here.
+pub(super) async fn factor_available(
+    db: &mut SqliteConnection,
+    protection: Option<&Protection>,
+    user: &str,
+) -> AuthResult<bool> {
+    let Some(key) = protection else {
+        return Ok(false);
+    };
+    let sealed: Vec<u8> = sqlx::query_scalar("SELECT sealed FROM mfa_factors WHERE user_id=?")
+        .bind(user)
+        .fetch_one(&mut *db)
+        .await?;
+    let context = format!("active:{}:{user}", server(db).await?);
+    secrets::open(key, &sealed, &context)?;
+    Ok(true)
+}

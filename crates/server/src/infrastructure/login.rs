@@ -1,5 +1,6 @@
 //! Bounded password verification and the SQLite password-stage adapter.
 
+mod accounts;
 mod audit;
 mod authorization;
 mod device;
@@ -67,6 +68,15 @@ pub(crate) async fn verify(
 
 fn matches_password(encoded: Option<&str>, password: &[u8]) -> AuthResult<bool> {
     let text = encoded.unwrap_or(DUMMY);
+    let parsed = parse_verifier(text)?;
+    match Argon2::default().verify_password(password, &parsed) {
+        Ok(()) => Ok(encoded.is_some() && !password.is_empty()),
+        Err(password_hash::Error::PasswordInvalid) => Ok(false),
+        Err(e) => Err(Failure::Verification(Box::new(e))),
+    }
+}
+
+fn parse_verifier(text: &str) -> AuthResult<PasswordHash> {
     // Never let an untrusted PHC record select memory or iteration costs.
     if !text.starts_with(PROFILE) || text.len() != DUMMY.len() {
         return Err(Failure::InvalidState);
@@ -77,11 +87,7 @@ fn matches_password(encoded: Option<&str>, password: &[u8]) -> AuthResult<bool> 
     {
         return Err(Failure::InvalidState);
     }
-    match Argon2::default().verify_password(password, &parsed) {
-        Ok(()) => Ok(encoded.is_some() && !password.is_empty()),
-        Err(password_hash::Error::PasswordInvalid) => Ok(false),
-        Err(e) => Err(Failure::Verification(Box::new(e))),
-    }
+    Ok(parsed)
 }
 
 pub(crate) async fn replacement(

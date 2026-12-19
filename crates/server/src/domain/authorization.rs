@@ -3,7 +3,7 @@
 use super::login::Binding;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Role {
+pub enum Role {
     Admin,
     Member,
     Viewer,
