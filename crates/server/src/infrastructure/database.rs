@@ -274,6 +274,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const PROJECT_SCHEMA: &str = include_str!("database/010_projects.sql");
 const ACCOUNT_SCHEMA: &str = include_str!("database/009_accounts.sql");
 const RECOVERY_SCHEMA: &str = include_str!("database/008_recovery.sql");
 const AUDIT_SCHEMA: &str = include_str!("database/007_audit.sql");
@@ -299,13 +300,18 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
     .map(str::trim)
     .filter(|statement| statement.starts_with("CREATE "))
     .collect();
-    // Migrations 007 through 009 separate DDL with blank lines. Trigger bodies contain
+    // Migrations from 007 onward separate DDL with blank lines. Trigger bodies contain
     // interior semicolons. SQLite stores the text without its final terminator.
     expected.extend(
-        [AUDIT_SCHEMA, RECOVERY_SCHEMA, ACCOUNT_SCHEMA]
-            .into_iter()
-            .flat_map(|schema| schema.trim().split("\n\n"))
-            .map(|ddl| ddl.trim_end_matches(';')),
+        [
+            AUDIT_SCHEMA,
+            RECOVERY_SCHEMA,
+            ACCOUNT_SCHEMA,
+            PROJECT_SCHEMA,
+        ]
+        .into_iter()
+        .flat_map(|schema| schema.trim().split("\n\n"))
+        .map(|ddl| ddl.trim_end_matches(';')),
     );
     expected.sort_unstable();
     let actual: Vec<String> = sqlx::query_scalar(
@@ -313,7 +319,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
          IN ('users','bootstrap_audit','password_policy','password_attempts','password_audit',
              'recent_auth','step_up_audit','mfa_factors','mfa_challenges','mfa_recovery','mfa_audit',
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
-             'recovery_audit','account_audit')
+             'recovery_audit','account_audit','projects','workspaces','project_audit')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -325,45 +331,49 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
     Ok(())
 }
 
+const PLAN: &[migrations::Migration] = &[
+    migrations::Migration {
+        version: 1,
+        sql: super::admin::SCHEMA,
+    },
+    migrations::Migration {
+        version: 2,
+        sql: LOGIN_SCHEMA,
+    },
+    migrations::Migration {
+        version: 3,
+        sql: STEP_UP_SCHEMA,
+    },
+    migrations::Migration {
+        version: 4,
+        sql: MFA_SCHEMA,
+    },
+    migrations::Migration {
+        version: 5,
+        sql: DEVICE_SCHEMA,
+    },
+    migrations::Migration {
+        version: 6,
+        sql: MANAGEMENT_SCHEMA,
+    },
+    migrations::Migration {
+        version: 7,
+        sql: AUDIT_SCHEMA,
+    },
+    migrations::Migration {
+        version: 8,
+        sql: RECOVERY_SCHEMA,
+    },
+    migrations::Migration {
+        version: 9,
+        sql: ACCOUNT_SCHEMA,
+    },
+    migrations::Migration {
+        version: 10,
+        sql: PROJECT_SCHEMA,
+    },
+];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
-    const PLAN: &[migrations::Migration] = &[
-        migrations::Migration {
-            version: 1,
-            sql: super::admin::SCHEMA,
-        },
-        migrations::Migration {
-            version: 2,
-            sql: LOGIN_SCHEMA,
-        },
-        migrations::Migration {
-            version: 3,
-            sql: STEP_UP_SCHEMA,
-        },
-        migrations::Migration {
-            version: 4,
-            sql: MFA_SCHEMA,
-        },
-        migrations::Migration {
-            version: 5,
-            sql: DEVICE_SCHEMA,
-        },
-        migrations::Migration {
-            version: 6,
-            sql: MANAGEMENT_SCHEMA,
-        },
-        migrations::Migration {
-            version: 7,
-            sql: AUDIT_SCHEMA,
-        },
-        migrations::Migration {
-            version: 8,
-            sql: RECOVERY_SCHEMA,
-        },
-        migrations::Migration {
-            version: 9,
-            sql: ACCOUNT_SCHEMA,
-        },
-    ];
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;
     if let Err(error) = check_identity_schema(&mut db).await {
         return finish(Err(error), close(db).await);

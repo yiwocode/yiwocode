@@ -12,7 +12,7 @@ import test_server
 
 
 class HttpTests(unittest.TestCase):
-    def instance(self):
+    def instance(self, *args):
         harness = test_server.ServerTests()
         harness.setUp()
         self.addCleanup(harness.doCleanups)
@@ -32,12 +32,12 @@ class HttpTests(unittest.TestCase):
                 db.execute("INSERT INTO password_policy(user_id, enroll_required) VALUES (?, ?)",
                            (name, int(name == "setup")))
             db.execute("UPDATE password_policy SET temporary_until=4102444800 WHERE user_id='temporary'")
-        proc, address = harness.start()
+        proc, address = harness.start(*args)
         self.addCleanup(harness.stop, proc)
         return address, harness.database
 
-    def request(self, address, path, status, headers=None, body=None, version=1):
-        method = "GET" if body is None else "POST"
+    def request(self, address, path, status, headers=None, body=None, version=1, method=None):
+        method = method or ("GET" if body is None else "POST")
         payload = body if body in (None, b"") else json.dumps(body)
         with closing(HTTPConnection(*address, timeout=8)) as conn:
             conn.request(method, f"/api/v{version}/" + path, payload,

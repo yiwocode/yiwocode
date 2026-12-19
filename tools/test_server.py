@@ -200,10 +200,10 @@ class ServerTests(unittest.TestCase):
     def test_reject_unknown_or_incomplete_identity(self):
         self.stop(self.start()[0])
         original = self.database.read_bytes()
-        for statement in ("PRAGMA application_id=0", "PRAGMA user_version=10",
-                          "UPDATE server_meta SET schema_version=10", "DELETE FROM server_meta",
+        for statement in ("PRAGMA application_id=0", "PRAGMA user_version=9999",
+                          "UPDATE server_meta SET schema_version=9999", "DELETE FROM server_meta",
                           "DROP TABLE server_meta",
-                          "DROP TABLE password_policy",
+                          "DROP TABLE password_policy", "DROP TABLE workspaces", "DROP INDEX active_root",
                           "DROP TABLE recent_auth", "DROP TABLE step_up_audit",
                           "DROP TABLE mfa_challenges", "DROP TABLE mfa_factors",
                           "DROP TABLE mfa_recovery", "DROP TABLE mfa_audit",
@@ -223,8 +223,8 @@ class ServerTests(unittest.TestCase):
                     db.commit()
                 before = self.database.read_bytes()
                 diagnostic = self.reject(reason="database")
-                if statement in ("PRAGMA user_version=10", "UPDATE server_meta SET schema_version=10"):
-                    self.assertEqual(diagnostic["version"], 10)
+                if statement in ("PRAGMA user_version=9999", "UPDATE server_meta SET schema_version=9999"):
+                    self.assertEqual(diagnostic["version"], 9999)
                 self.assertEqual(self.database.read_bytes(), before)
         self.database.write_bytes(original)
         wal = Path(str(self.database) + "-wal")

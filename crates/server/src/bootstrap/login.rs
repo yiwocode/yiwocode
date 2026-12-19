@@ -37,7 +37,7 @@ pub(super) fn flow(db: sqlx::SqliteConnection) -> LoginFlow<Store> {
         i64::try_from(seconds).map_err(|e| Failure::Clock(Box::new(e)))
     };
     LoginFlow {
-        store: Store(db, None),
+        store: Store(db, None, None),
         clock: Box::new(clock),
         issuer: Arc::new(()),
     }

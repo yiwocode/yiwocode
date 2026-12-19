@@ -414,5 +414,6 @@ mod accounts;
 mod audit;
 mod authorization;
 mod device;
+mod projects;
 mod recovery;
 mod revocation;

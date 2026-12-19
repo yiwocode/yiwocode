@@ -1,0 +1,201 @@
+//! Transactions cover the complete registration, default workspace and audit.
+//! Only directory identity lookup happens outside SQLite. No source writes.
+
+use super::{Store, authorization::current_authority, step_up::one};
+use crate::application::login::{
+    Clock, Failure, PasswordSession,
+    projects::{Error, Operation, Output, Project, ProjectResult, ProjectStore},
+};
+use crate::domain::authorization::ProjectId;
+use sqlx::{Connection, Row, sqlite::SqliteRow};
+use tokio::sync::Semaphore;
+
+impl From<sqlx::Error> for Error {
+    fn from(source: sqlx::Error) -> Self {
+        Self::Login(Failure::from(source))
+    }
+}
+
+fn project(row: &SqliteRow) -> ProjectResult<Project> {
+    let id = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
+    Ok(Project {
+        id,
+        name: row.try_get("name")?,
+        workspace: row.try_get("workspace_id")?,
+        revision: row.try_get("revision")?,
+    })
+}
+
+// Timed-out callers cannot release a slot until the OS lookup finishes.
+static LOOKUPS: Semaphore = Semaphore::const_new(2);
+
+impl ProjectStore for Store {
+    async fn project(
+        &mut self,
+        actor: &PasswordSession,
+        op: Operation,
+        clock: &Clock,
+    ) -> ProjectResult<Output> {
+        let resolved = if let Operation::Register { root, .. } = &op {
+            let parent = self.2.clone().ok_or(Error::Forbidden)?;
+            let path = root.clone();
+            let permit = LOOKUPS.try_acquire().map_err(|_| Failure::Busy)?;
+            let identity = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                parent
+                    .identify(&path)
+                    .map(|id| (parent.identity.clone(), id))
+            })
+            .await
+            .map_err(|e| Failure::Storage(Box::new(e)))?;
+            Some(identity)
+        } else {
+            None
+        };
+        let exposure = self.exposure();
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let now = clock()?;
+        let (server, role) = current_authority(&mut tx, actor, now, exposure).await?;
+        op.authorize(role)?;
+        let mut audit = None;
+        let result = match op {
+            Operation::Register { name, root, key } => {
+                let resolved = resolved.ok_or(Failure::InvalidState)?;
+                if let Some(row) = sqlx::query(
+                    "SELECT p.project_id,p.name,p.revision,p.removed,p.root,
+                    p.parent_identity,p.root_identity,w.workspace_id FROM projects p
+                    JOIN workspaces w ON p.project_id=w.project_id AND w.is_default=1
+                    WHERE p.owner_id=? AND p.create_key=?",
+                )
+                .bind(&actor.user)
+                .bind(&key)
+                .fetch_optional(&mut *tx)
+                .await?
+                {
+                    if row.try_get::<&str, _>("root")? != root
+                        || row.try_get::<&str, _>("name")? != name
+                    {
+                        return Err(Error::Key);
+                    }
+                    let (parent, identity) = resolved.map_err(Error::Directory)?;
+                    if row.try_get::<i64, _>("removed")? != 0
+                        || row.try_get::<&str, _>("parent_identity")? != parent
+                        || row.try_get::<&str, _>("root_identity")? != identity
+                    {
+                        return Err(Error::Conflict);
+                    }
+                    Output::Registered(project(&row)?)
+                } else {
+                    let (parent, identity) = resolved.map_err(Error::Directory)?;
+                    let id: String = sqlx::query_scalar(
+                        "INSERT INTO projects(project_id,owner_id,name,
+                        parent_identity,root,root_identity,create_key)
+                        VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?) ON CONFLICT DO NOTHING
+                        RETURNING project_id",
+                    )
+                    .bind(&actor.user)
+                    .bind(&name)
+                    .bind(parent)
+                    .bind(root)
+                    .bind(identity)
+                    .bind(key)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or(Error::Conflict)?;
+                    let workspace: String = sqlx::query_scalar(
+                        "INSERT INTO workspaces(workspace_id,project_id,is_default)
+                        VALUES (lower(hex(randomblob(16))),?,1) RETURNING workspace_id",
+                    )
+                    .bind(&id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    let id = ProjectId::decode(&id).ok_or(Failure::InvalidState)?;
+                    audit = Some(("project.register", id));
+                    Output::Registered(Project {
+                        id,
+                        name,
+                        workspace,
+                        revision: 1,
+                    })
+                }
+            }
+            Operation::Remove { id, revision, key } => {
+                let row = sqlx::query(
+                    "SELECT revision,remove_key FROM projects WHERE project_id=? AND owner_id=?",
+                )
+                .bind(id.encode())
+                .bind(&actor.user)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Error::Missing)?;
+                let current: i64 = row.try_get("revision")?;
+                if let Some(previous) = row.try_get::<Option<String>, _>("remove_key")? {
+                    if previous != key {
+                        return Err(Error::Missing);
+                    }
+                    if revision != current - 1 {
+                        return Err(Error::Key);
+                    }
+                } else {
+                    if current != revision {
+                        return Err(Error::Conflict);
+                    }
+                    one(sqlx::query(
+                        "UPDATE projects SET removed=1,remove_key=?,revision=revision+1
+                        WHERE project_id=? AND owner_id=? AND removed=0 AND revision=?",
+                    )
+                    .bind(key)
+                    .bind(id.encode())
+                    .bind(&actor.user)
+                    .bind(revision)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected())?;
+                    audit = Some(("project.remove", id));
+                }
+                Output::Removed
+            }
+            Operation::List { after, limit } => {
+                let rows=sqlx::query("SELECT p.project_id,p.name,p.revision,w.workspace_id
+                    FROM projects p JOIN workspaces w ON p.project_id=w.project_id AND w.is_default=1
+                    WHERE p.owner_id=? AND p.removed=0 AND p.project_id>? ORDER BY p.project_id LIMIT ?")
+                    .bind(&actor.user).bind(after.map(ProjectId::encode).unwrap_or_default())
+                    .bind(i64::from(limit)+1).fetch_all(&mut *tx).await?;
+                let page = rows
+                    .iter()
+                    .take(limit as usize)
+                    .map(project)
+                    .collect::<ProjectResult<Vec<_>>>()?;
+                let next = if rows.len() > limit as usize {
+                    page.last().map(|p| p.id)
+                } else {
+                    None
+                };
+                Output::Listed(page, next)
+            }
+            Operation::Workspaces(id) => {
+                let workspace = sqlx::query_scalar(
+                    "SELECT w.workspace_id FROM projects p
+                    JOIN workspaces w ON w.project_id=p.project_id AND w.is_default=1
+                    WHERE p.owner_id=? AND p.project_id=? AND p.removed=0",
+                )
+                .bind(&actor.user)
+                .bind(id.encode())
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Error::Missing)?;
+                Output::Default(workspace)
+            }
+        };
+        if let Some((action, id)) = audit {
+            one(sqlx::query("INSERT INTO project_audit(event_id,recorded_at,server_id,user_id,device_id,
+                request_id,action,project_id,outcome) VALUES(randomblob(16),?,?,?,?,randomblob(16),?,?,'success')")
+                .bind(now).bind(server).bind(&actor.user).bind(actor.binding.device.as_slice())
+                .bind(action).bind(id.encode()).execute(&mut *tx).await?.rows_affected())?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| Failure::Commit(Box::new(e)))?;
+        Ok(result)
+    }
+}

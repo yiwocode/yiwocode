@@ -44,6 +44,8 @@ pub(crate) enum ConfigError {
     MissingListen,
     #[error("data_dir: missing path")]
     MissingDirectory,
+    #[error("project_root: invalid or missing path")]
+    ProjectRoot,
     #[error("argument: unknown option")]
     UnknownOption,
     #[error("argument: duplicate option")]
@@ -71,6 +73,7 @@ impl std::fmt::Debug for ConfigError {
 pub(super) struct Config {
     pub listen: SocketAddr,
     pub data_dir: PathBuf,
+    pub project_root: Option<PathBuf>,
 }
 
 const LIMIT: u64 = 64 * 1024;
@@ -110,6 +113,7 @@ fn file_settings(path: &Path) -> ConfigResult<Settings> {
             let field = match (section.as_str(), key.as_str()) {
                 ("server", "mode") => "mode",
                 ("server", "listen") => "listen",
+                ("server", "project_root") => "project_root",
                 ("server", "data_dir") => "data_dir",
                 ("logging", "level") if value.as_str() == Some("info") => continue,
                 ("logging", "format") if value.as_str() == Some("json") => continue,
@@ -147,6 +151,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             "CONFIG" => "config",
             "MODE" => "mode",
             "LISTEN" => "listen",
+            "PROJECT_ROOT" => "project_root",
             "DATA_DIR" => "data_dir",
             _ => return Err(ConfigError::UnknownVariable),
         };
@@ -161,6 +166,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             Some("--config") => ("config", ConfigError::MissingConfig),
             Some("--mode") => ("mode", ConfigError::MissingMode),
             Some("--listen") => ("listen", ConfigError::MissingListen),
+            Some("--project-root") => ("project_root", ConfigError::ProjectRoot),
             Some("--data-dir") => ("data_dir", ConfigError::MissingDirectory),
             _ => return Err(ConfigError::UnknownOption),
         };
@@ -196,7 +202,15 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             .map_or("~/.yiwocode", String::as_str),
         ConfigError::DataPath,
     )?;
-    Ok(Config { listen, data_dir })
+    let project_root = settings
+        .get("project_root")
+        .map(|v| expand(v, ConfigError::ProjectRoot))
+        .transpose()?;
+    Ok(Config {
+        listen,
+        data_dir,
+        project_root,
+    })
 }
 
 #[cfg(test)]
