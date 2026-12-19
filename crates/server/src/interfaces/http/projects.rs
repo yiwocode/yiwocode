@@ -211,6 +211,7 @@ pub(super) fn error(error: Error) -> ErrorCode {
         Error::Invalid | Error::Directory(_) => InvalidArgument,
         Error::Missing => NotFound,
         Error::Unsupported => UnsupportedCapability,
+        Error::Busy => SessionBusy,
         Error::Conflict => Conflict,
         Error::Key => IdempotencyConflict,
     }

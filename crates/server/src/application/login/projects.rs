@@ -134,6 +134,8 @@ pub(crate) enum Error {
     Missing,
     #[error("unsupported operation")]
     Unsupported,
+    #[error("session already active")]
+    Busy,
     #[error("project conflict")]
     Conflict,
     #[error("key already used")]

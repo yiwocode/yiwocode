@@ -28,7 +28,7 @@ pub(crate) struct Receipt {
     pub operation: String,
     pub revision: i64,
     pub turn_id: String,
-    pub state: &'static str,
+    pub state: String,
 }
 
 pub(crate) trait CommandStore: SessionStore {

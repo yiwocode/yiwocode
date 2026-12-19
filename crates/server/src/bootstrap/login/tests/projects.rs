@@ -313,7 +313,7 @@ async fn bindings_are_attached_automatically_and_immutable() -> sqlx::Result<()>
     Ok(())
 }
 
-async fn seed_session(db: &mut SqliteConnection) -> sqlx::Result<()> {
+pub(super) async fn seed_session(db: &mut SqliteConnection) -> sqlx::Result<()> {
     db.execute("INSERT INTO projects(project_id,owner_id,name,parent_identity,root,root_identity,create_key)
         VALUES(printf('%032x',1),'fixture-id','example','parent','root','root','seed')").await?;
     db.execute("INSERT INTO workspaces VALUES(printf('%032x',2),printf('%032x',1),1)")
