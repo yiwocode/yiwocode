@@ -1,6 +1,7 @@
 //! Loopback HTTP v1. Parse bounded input before acquiring the service, then
 //! authenticate every protected request against the live device record.
 
+mod commands;
 mod context;
 mod projects;
 mod request;
@@ -12,7 +13,7 @@ use self::request::{Cookies, Source, Transport};
 use self::response::{Reply, cookie};
 use crate::application::login::{
     AuthResult, Failure, LoginFlow, LoginSupport, authorization::AuthorizationStore,
-    device::DeviceStore, revocation::ManagementStore, sessions::SessionStore,
+    commands::CommandStore, device::DeviceStore, revocation::ManagementStore,
 };
 use crate::{Binding, Client, Next};
 use hyper::body::Incoming;
@@ -57,7 +58,7 @@ pub(super) struct Api<'a, S, V> {
 
 impl<'a, S, V> Api<'a, S, V>
 where
-    S: DeviceStore + AuthorizationStore + ManagementStore + SessionStore,
+    S: DeviceStore + AuthorizationStore + ManagementStore + CommandStore,
     V: AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
 {
     pub(super) fn new(flow: Option<&'a mut LoginFlow<S>>, verify: V) -> Self {
@@ -153,6 +154,11 @@ where
         let json = match (method, path) {
             (&Method::POST, "auth/login" | "projects" | "sessions") => true,
             (&Method::GET, "projects" | "sessions") => false,
+            (&Method::POST, path)
+                if path.starts_with("sessions/") && path.ends_with("/commands") =>
+            {
+                true
+            }
             (&Method::GET, path) if path.starts_with("sessions/") => false,
             (&Method::PUT, path) if path.starts_with("projects/") => true,
             (&Method::GET | &Method::DELETE, path) if path.starts_with("projects/") => false,
@@ -178,6 +184,9 @@ where
             "auth/logout" => state.logout(transport).await,
             _ => {
                 let session = state.authenticate(transport, method != Method::GET).await?;
+                if path.starts_with("sessions/") && path.contains("/commands") {
+                    return commands::handle(state.flow, &session, &request, path, &data).await;
+                }
                 if path == "sessions" || path.starts_with("sessions/") {
                     let op = sessions::decode(&request, path, &data)?;
                     return state
@@ -206,7 +215,7 @@ where
     }
 }
 
-impl<S: DeviceStore + ManagementStore + SessionStore> State<'_, S> {
+impl<S: DeviceStore + ManagementStore + CommandStore> State<'_, S> {
     async fn authenticate(
         &mut self,
         transport: Transport<'_>,

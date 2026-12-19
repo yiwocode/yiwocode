@@ -420,3 +420,101 @@ async fn competing_profiles_fence_stale_writers() -> sqlx::Result<()> {
     service.close().await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn command_receipt_survives_lost_http_ack_on_socket_and_enforces_bound_device()
+-> sqlx::Result<()> {
+    use crate::domain::authorization::SessionId;
+    use yiwocode_protocol::command::Route;
+    let root = Root::new("receipt");
+    let mut service = root.open().await;
+    service.seed("$argon2id$fixture").await?;
+    seed_session(service.db()).await?;
+    let mut actors = Vec::new();
+    for binding in [
+        CLI,
+        Binding {
+            device: [4; 16],
+            ..CLI
+        },
+    ] {
+        let login = service
+            .flow
+            .login(NAME, PEER, binding, |_| async { Ok(true) })
+            .await
+            .unwrap();
+        let pair = service.issue_credentials(&login, binding).await.unwrap();
+        actors.push(service.check_access(&pair.access, binding).await.unwrap());
+    }
+    let id = SessionId::from(3);
+    let encoded = id.encode();
+    let http = Route::Http {
+        version: 1,
+        session_id: &encoded,
+        idempotency_key: Some("original"),
+    };
+    let ws = Route::WebSocket {
+        negotiated_version: 1,
+    };
+    let input = |route, bound| {
+        let bytes = serde_json::to_vec(
+            &serde_json::json!({"kind":"command","version":1,"id":"original",
+            "type":"turn.start","sessionId":encoded,"expectedRevision":1,
+            "payload":{"content":[{"type":"text","text":"synthetic"}]}}),
+        )
+        .unwrap();
+        let mut input = crate::interfaces::commands::decode(route, &bytes).unwrap();
+        input.device_bound = bound;
+        input
+    };
+    service
+        .db()
+        .execute(
+            "CREATE TEMP TRIGGER fail_receipt BEFORE INSERT ON commands
+        BEGIN SELECT RAISE(ABORT, 'unavailable'); END",
+        )
+        .await?;
+    assert!(matches!(
+        service.flow.submit(&actors[0], &input(http, true)).await,
+        Err(Error::Login(Failure::Storage(_)))
+    ));
+    let rev: i64 = sqlx::query_scalar("SELECT revision FROM sessions")
+        .fetch_one(service.db())
+        .await?;
+    assert_eq!(rev, 1);
+    service.db().execute("DROP TRIGGER fail_receipt").await?;
+    let first = service
+        .flow
+        .submit(&actors[0], &input(http, true))
+        .await
+        .unwrap();
+    let retry = service
+        .flow
+        .submit(&actors[0], &input(ws, false))
+        .await
+        .unwrap();
+    assert_eq!(first.turn_id, retry.turn_id);
+    assert_eq!(first.revision, retry.revision);
+    assert!(matches!(
+        service.flow.submit(&actors[1], &input(ws, false)).await,
+        Err(Error::Missing)
+    ));
+    assert!(matches!(
+        service.flow.lookup(&actors[1], id, "original").await,
+        Err(Error::Missing)
+    ));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM commands")
+        .fetch_one(service.db())
+        .await?;
+    assert_eq!(count, 1);
+    service
+        .db()
+        .execute("UPDATE password_policy SET disabled=1")
+        .await?;
+    assert!(matches!(
+        service.flow.submit(&actors[0], &input(ws, false)).await,
+        Err(Error::Login(Failure::Denied(_)))
+    ));
+    service.close().await.unwrap();
+    Ok(())
+}

@@ -3,6 +3,7 @@
 mod accounts;
 mod audit;
 mod authorization;
+mod commands;
 mod device;
 mod membership;
 mod mfa;

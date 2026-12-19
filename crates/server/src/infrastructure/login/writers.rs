@@ -14,15 +14,15 @@ use crate::domain::{
 };
 use sqlx::{Connection, Row, SqliteConnection};
 
-async fn authorize(
+pub(super) async fn authorize(
     db: &mut SqliteConnection,
     actor: &PasswordSession,
     id: SessionId,
     clock: &Clock,
     exposure: Exposure,
     fixture: Option<Fixture>,
-) -> ProjectResult<()> {
-    let (_, role) = current_authority(db, actor, clock()?, exposure).await?;
+) -> ProjectResult<String> {
+    let (server, role) = current_authority(db, actor, clock()?, exposure).await?;
     let row = sqlx::query(
         "SELECT w.project_id,w.workspace_id,b.profile_id,b.profile_revision,b.model
          FROM sessions s JOIN workspaces w ON w.workspace_id=s.workspace_id
@@ -47,7 +47,7 @@ async fn authorize(
         .ok_or(Error::Missing)?
         .ready()
         .map_err(|_| Error::Conflict)?;
-    Ok(())
+    Ok(server)
 }
 
 impl WriterStore for Store {

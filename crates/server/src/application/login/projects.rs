@@ -132,6 +132,8 @@ pub(crate) enum Error {
     Directory(#[source] std::io::Error),
     #[error("project not found")]
     Missing,
+    #[error("unsupported operation")]
+    Unsupported,
     #[error("project conflict")]
     Conflict,
     #[error("key already used")]

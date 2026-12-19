@@ -274,6 +274,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const COMMAND_SCHEMA: &str = include_str!("database/014_commands.sql");
 const BINDING_SCHEMA: &str = include_str!("database/013_bindings.sql");
 const SESSION_SCHEMA: &str = include_str!("database/012_sessions.sql");
 const MEMBERSHIP_SCHEMA: &str = include_str!("database/011_membership.sql");
@@ -314,6 +315,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
             MEMBERSHIP_SCHEMA,
             SESSION_SCHEMA,
             BINDING_SCHEMA,
+            COMMAND_SCHEMA,
         ]
         .into_iter()
         .flat_map(|schema| schema.trim().split("\n\n"))
@@ -327,7 +329,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
              'recent_auth','step_up_audit','mfa_factors','mfa_challenges','mfa_recovery','mfa_audit',
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
-             'sessions','session_creation_audit','bindings','native_leases')
+             'sessions','session_creation_audit','bindings','native_leases','commands')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -391,6 +393,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 13,
         sql: BINDING_SCHEMA,
+    },
+    migrations::Migration {
+        version: 14,
+        sql: COMMAND_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
