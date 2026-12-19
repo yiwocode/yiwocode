@@ -209,3 +209,40 @@ async fn dispatch_cannot_reuse_a_restored_grant() -> sqlx::Result<()> {
     service.close().await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn mock_stream_requires_one_committed_attempt() -> sqlx::Result<()> {
+    use crate::StreamEvent::*;
+    let root = Root::new("stream");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let login = actor(&mut service, 1).await;
+    service.flow.submit(&login, &input("start")).await.unwrap();
+    let claim = service.claim_mock(SessionId::from(3)).await.unwrap();
+    let mut receiver = crate::MockReceiver::default();
+    assert!(receiver.take_stream().is_none());
+    service.deliver_mock(&claim, &mut receiver).await.unwrap();
+    let stream = receiver.take_stream().unwrap();
+    assert!(receiver.take_stream().is_none());
+    assert!(service.deliver_mock(&claim, &mut receiver).await.is_err());
+    assert!(receiver.take_stream().is_none());
+    assert_eq!(
+        stream.collect::<Vec<_>>(),
+        vec![
+            TurnStarted,
+            MessageStarted,
+            Text("Mock ".into()),
+            Text("reply.".into()),
+            MessageCompleted,
+            ToolStarted("fixture".into()),
+            ChildSpawned,
+            ToolOutput("ok".into()),
+            ChildCompleted,
+            ToolCompleted(0),
+            TurnCompleted
+        ]
+    );
+    assert_eq!(receiver.calls(), 1);
+    service.close().await.unwrap();
+    Ok(())
+}
