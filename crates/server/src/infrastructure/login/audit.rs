@@ -27,6 +27,7 @@ fn checked_id(value: String) -> AuthResult<String> {
 
 const ACTIONS: &[&str] = &[
     "admin.init",
+    "admin.recover",
     "password.login",
     "password.reauth",
     "mfaEnroll.reauth",
@@ -52,6 +53,7 @@ const OUTCOMES: &[&str] = &[
 
 const REASONS: &[&str] = &[
     "first_admin",
+    "recovered",
     "already_initialized",
     "password_verified",
     "change_password",

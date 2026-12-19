@@ -156,6 +156,14 @@ pub(crate) struct DatabasePath {
 }
 
 pub(crate) fn prepare(root: &Path) -> DatabaseResult<DatabasePath> {
+    prepare_file(root, true)
+}
+
+pub(crate) fn existing(root: &Path) -> DatabaseResult<DatabasePath> {
+    prepare_file(root, false)
+}
+
+fn prepare_file(root: &Path, create: bool) -> DatabaseResult<DatabasePath> {
     // Absolute paths cannot be interpreted as user-supplied SQLite file: URIs.
     let root = std::path::absolute(root).map_err(DatabaseError::Root)?;
     let file = root.join(NAME);
@@ -171,6 +179,9 @@ pub(crate) fn prepare(root: &Path) -> DatabaseResult<DatabasePath> {
         {
             return Err(DatabaseError::Sidecar);
         }
+    }
+    if fresh && !create {
+        return Err(DatabaseError::NotFile);
     }
     if fresh {
         let mut options = OpenOptions::new();
@@ -263,6 +274,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const RECOVERY_SCHEMA: &str = include_str!("database/008_recovery.sql");
 const AUDIT_SCHEMA: &str = include_str!("database/007_audit.sql");
 const MANAGEMENT_SCHEMA: &str = include_str!("database/006_device_management.sql");
 const DEVICE_SCHEMA: &str = include_str!("database/005_devices.sql");
@@ -286,12 +298,12 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
     .map(str::trim)
     .filter(|statement| statement.starts_with("CREATE "))
     .collect();
-    // Migration 007 separates DDL with blank lines. Trigger bodies contain
+    // Migrations 007 and 008 separate DDL with blank lines. Trigger bodies contain
     // interior semicolons. SQLite stores the text without its final terminator.
     expected.extend(
-        AUDIT_SCHEMA
-            .trim()
-            .split("\n\n")
+        [AUDIT_SCHEMA, RECOVERY_SCHEMA]
+            .into_iter()
+            .flat_map(|schema| schema.trim().split("\n\n"))
             .map(|ddl| ddl.trim_end_matches(';')),
     );
     expected.sort_unstable();
@@ -299,7 +311,8 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
         "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND tbl_name COLLATE NOCASE
          IN ('users','bootstrap_audit','password_policy','password_attempts','password_audit',
              'recent_auth','step_up_audit','mfa_factors','mfa_challenges','mfa_recovery','mfa_audit',
-             'device_families','device_tokens','device_audit','device_management_audit','audit_queries')
+             'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
+             'recovery_audit')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -340,6 +353,10 @@ pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection>
         migrations::Migration {
             version: 7,
             sql: AUDIT_SCHEMA,
+        },
+        migrations::Migration {
+            version: 8,
+            sql: RECOVERY_SCHEMA,
         },
     ];
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;

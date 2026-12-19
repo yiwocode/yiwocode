@@ -1,5 +1,6 @@
 //! Identity use cases. Keep prompts and hashing outside SQL transactions.
 pub(crate) mod login;
+pub(crate) mod recovery;
 
 use crate::domain::{IdentityError, Password};
 use zeroize::Zeroizing;
@@ -9,6 +10,8 @@ pub(crate) type AdminResult<T> = Result<T, AdminError>;
 
 #[derive(thiserror::Error)]
 pub(crate) enum AdminError {
+    #[error("admin: recovery denied")]
+    RecoveryDenied,
     #[error("{0}")]
     Identity(#[from] IdentityError),
     #[error("admin: directory ownership required")]

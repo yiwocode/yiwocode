@@ -11,6 +11,7 @@ fn new_password() -> Zeroizing<String> {
 #[tokio::test(flavor = "current_thread")]
 async fn step_up_changes_a_consumed_temporary_password_and_preserves_enrollment() -> sqlx::Result<()>
 {
+    let _permit = PASSWORD_FIXTURES.acquire().await.unwrap();
     let root = Root::new("temporary");
     let mut service = root.open().await;
     let verifier = admin::hash(Password::confirmed(secret(), secret()).unwrap()).unwrap();

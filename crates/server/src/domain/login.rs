@@ -144,6 +144,10 @@ impl Purpose {
 pub(crate) const FAMILY_LIFETIME: i64 = 30 * 24 * 60 * 60;
 
 impl Policy {
+    pub(crate) fn can_recover_admin(&self) -> bool {
+        self.admin && !self.disabled
+    }
+
     pub(crate) fn can_read_audit(&self) -> bool {
         self.admin
     }

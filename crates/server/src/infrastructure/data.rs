@@ -93,7 +93,7 @@ fn private_owner(mode: u32, owner: u32, effective: u32) -> bool {
     mode & 0o077 == 0 && owner == effective
 }
 
-pub(super) fn verify_owner(path: &Path) -> DirectoryResult<()> {
+pub(crate) fn verify_owner(path: &Path) -> DirectoryResult<()> {
     let path = path.components().as_path();
     let meta = fs::symlink_metadata(path).map_err(DirectoryError::Inspect)?;
     if !meta.is_dir() || redirected(&meta) {
