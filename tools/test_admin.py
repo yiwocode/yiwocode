@@ -130,6 +130,10 @@ class AdminTests(unittest.TestCase):
             with closing(sqlite3.connect(self.db)) as db:
                 [(user, name, role, verifier, version)] = db.execute("SELECT * FROM users")
                 self.assertEqual((name, role, version), ("admin", "Admin", 1))
+                self.assertEqual(db.execute(
+                    "SELECT temporary_until, consumed_at, disabled, enroll_required "
+                    "FROM password_policy WHERE user_id=?", (user,)
+                ).fetchall(), [(None, None, 0, 0)])
                 self.assertTrue(verifier.startswith("$argon2id$v=19$m=19456,t=2,p=1$"))
                 self.assertEqual(db.execute("SELECT created_user_id FROM bootstrap_audit "
                                             "WHERE result='created'").fetchall(), [(user,)])

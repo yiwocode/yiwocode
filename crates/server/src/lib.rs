@@ -7,6 +7,11 @@ mod interfaces;
 
 use std::process::ExitCode;
 
+// Server-only password boundary. Clients will use the authenticated transport.
+pub use application::login::{LoginError, PasswordSession};
+pub use bootstrap::login::PasswordService;
+pub use domain::login::{Action, Binding, Client, Next};
+
 /// Run the loopback service until shutdown. Report only sanitized startup failures.
 pub fn serve() -> ExitCode {
     bootstrap::exit(bootstrap::run_server())

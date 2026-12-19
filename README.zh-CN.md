@@ -6,7 +6,7 @@
 
 YiwoCode 是可自托管的多 Agent 编程工作台。Agent 在开发机上执行。用户可以从浏览器创建会话，用 CLI 接续操作，在同一条时间线上查看执行结果、处理审批和审查代码变更。
 
-**本机开发预览。** 运行 `python3 -B build.py build`，将构建器显示的宿主三元组代入 `build/target/<host>/debug/yiwocoded` 并启动（Windows 使用 `yiwocoded.exe`）。默认只提供 `GET http://127.0.0.1:8443/api/v1/health`。按 Ctrl+C 退出。参阅[开发环境](CONTRIBUTING.md)和[配置说明](https://github.com/yiwocode/yiwocode-docs/blob/main/operations/configuration.md)。停服后以数据目录所有者在终端运行同目录下的 `yiwo admin init`，为首个管理员设置密码。两个程序须使用相同的 `--data-dir`，详见[本机初始化与升级注意事项](https://github.com/yiwocode/yiwocode-docs/blob/main/security/authentication.md)。登录、其他业务接口、远程客户端和安装脚本仍待实现。
+**本机开发预览。** 运行 `python3 -B build.py build`，将构建器显示的宿主三元组代入 `build/target/<host>/debug/yiwocoded` 并启动（Windows 使用 `yiwocoded.exe`）。默认只提供 `GET http://127.0.0.1:8443/api/v1/health`。按 Ctrl+C 退出。参阅[开发环境](CONTRIBUTING.md)和[配置说明](https://github.com/yiwocode/yiwocode-docs/blob/main/operations/configuration.md)。停服后以数据目录所有者在终端运行同目录下的 `yiwo admin init`，为首个管理员设置密码。两个程序须使用相同的 `--data-dir`，详见[本机初始化与升级注意事项](https://github.com/yiwocode/yiwocode-docs/blob/main/security/authentication.md)。服务端库可直接验证密码。网络登录、其他业务接口、远程客户端和安装脚本仍待实现。
 
 ## 首版
 

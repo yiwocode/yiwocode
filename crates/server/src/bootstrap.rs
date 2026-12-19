@@ -1,4 +1,5 @@
 //! Assemble the local instance and project failures into safe process diagnostics.
+pub(crate) mod login;
 
 mod config;
 
