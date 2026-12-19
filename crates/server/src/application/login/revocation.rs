@@ -10,9 +10,7 @@ pub enum DeviceOwner<'a> {
     Account(&'a str),
 }
 
-/// A listing key, never proof of possession. Each login has an independent ID.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct DeviceLoginId(pub [u8; 16]);
+pub use crate::domain::authorization::DeviceLoginId;
 
 /// A credential family in the current account version. Times are Unix seconds.
 /// Presence here does not grant access or imply a live network connection.

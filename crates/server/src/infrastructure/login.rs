@@ -1,6 +1,7 @@
 //! Bounded password verification and the SQLite password-stage adapter.
 
 mod audit;
+mod authorization;
 mod device;
 mod mfa;
 mod revocation;
@@ -11,6 +12,7 @@ use crate::application::login::{
     Account, Attempt, AuthResult, Clock, Failure, LoginStore, PasswordSession,
 };
 use crate::domain::Password;
+use crate::domain::authorization::Role;
 use crate::domain::login::{Binding, Client, Denial, Exposure, Next, Policy, Purpose};
 use argon2::{
     Argon2,
@@ -105,7 +107,7 @@ pub(super) async fn account(
 ) -> AuthResult<Option<Account>> {
     // A missing policy must not grant a normal login.
     let Some(row) = sqlx::query(
-        "SELECT u.user_id, u.normalized_name, u.credential_version, u.password_hash, u.role='Admin' AS admin,
+        "SELECT u.user_id, u.normalized_name, u.credential_version, u.password_hash, u.role,
                 EXISTS(SELECT 1 FROM mfa_factors f WHERE f.user_id=u.user_id) AS has_factor,
                 p.temporary_until, p.consumed_at, p.disabled, p.enroll_required
          FROM users u LEFT JOIN password_policy p ON u.user_id=p.user_id
@@ -138,7 +140,12 @@ pub(super) async fn account(
             temporary_until: row.try_get("temporary_until")?,
             consumed_at: row.try_get("consumed_at")?,
             disabled: disabled == 1,
-            admin: row.try_get("admin")?,
+            role: match row.try_get::<&str, _>("role")? {
+                "Admin" => Role::Admin,
+                "Member" => Role::Member,
+                "Viewer" => Role::Viewer,
+                _ => return Err(Failure::InvalidState),
+            },
             has_factor: row.try_get("has_factor")?,
             enroll_required: enroll == 1,
         },

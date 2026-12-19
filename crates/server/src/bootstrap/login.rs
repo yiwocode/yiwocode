@@ -8,6 +8,7 @@ use crate::application::login::revocation::{
 };
 use crate::application::login::step_up::RecentAuth;
 use crate::application::login::{Failure, LoginError, LoginFlow, PasswordSession};
+use crate::domain::authorization::{Grants, Request};
 use crate::domain::login::{Action, Binding, Exposure, Purpose};
 use crate::infrastructure::{
     data, database,
@@ -112,6 +113,22 @@ impl PasswordService {
     ) -> Result<PasswordSession, LoginError> {
         self.flow
             .check_access(token, binding)
+            .await
+            .map_err(LoginError::from)
+    }
+
+    /// Evaluate one operation against a trusted server snapshot. Never take grants
+    /// from a client. Recheck with fresh facts at delivery and inside each mutation
+    /// or dispatch transaction. Shared execution hosts require mutual trust.
+    pub async fn authorize(
+        &mut self,
+        actor: &PasswordSession,
+        binding: Binding,
+        request: Request,
+        grants: &Grants<'_>,
+    ) -> Result<(), LoginError> {
+        self.flow
+            .authorize(actor, binding, request, grants)
             .await
             .map_err(LoginError::from)
     }
