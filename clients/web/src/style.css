@@ -218,3 +218,42 @@ select {
   border-radius: 9px;
   padding: 12px;
 }
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin: 16px 0;
+  font-size: 14px;
+  color: var(--action);
+}
+.bar button {
+  margin-inline-start: auto;
+}
+.bubble,
+.activity {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+.bubble small {
+  color: var(--muted);
+  padding-inline-start: 6px;
+}
+.bubble pre {
+  margin: 8px 0 0;
+}
+.activity {
+  font:
+    12px/1.7 ui-monospace,
+    monospace;
+  background: var(--base);
+  color: var(--muted);
+  max-height: 180px;
+  overflow: auto;
+}
+.activity:empty {
+  display: none;
+}

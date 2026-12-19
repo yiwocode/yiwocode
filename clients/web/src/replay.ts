@@ -1,0 +1,249 @@
+import { Failure, record, request, text, type Identity } from "./api";
+import {
+  check,
+  rows,
+  sequence,
+  snapshot,
+  source,
+  type Snapshot,
+} from "./sessions";
+
+type Data = Record<string, unknown>;
+export type Timeline = Snapshot & {
+  events: { seq: number; label: string }[];
+  high: number;
+};
+export function initial(room: Snapshot): Timeline {
+  return { ...room, events: [], high: room.through };
+}
+
+function frame(item: Data, sid: string) {
+  check(item.kind === "event" && item.version === 1 && item.sessionId === sid);
+  text(item.timestamp);
+  const type = text(item.type),
+    seq = sequence(item.seq),
+    payload = record(item.payload);
+  check(seq > 0);
+  if (type === "event.redacted") {
+    check(!Object.keys(payload).length);
+    return {
+      seq,
+      label: type,
+      type,
+      payload,
+      actor: "",
+      turnId: "",
+      itemId: "",
+    };
+  }
+  const actor = source(item.attribution),
+    turnId = text(item.turnId);
+  text(item.requestId);
+  const itemId =
+    type.startsWith("message.") || type.startsWith("tool.")
+      ? text(item.itemId)
+      : "";
+  let detail = "";
+  switch (type) {
+    case "tool.started":
+      detail = text(payload.name);
+      break;
+    case "tool.delta":
+      detail = text(payload.text);
+      break;
+    case "tool.completed":
+      check(Number.isSafeInteger(payload.exitCode));
+      detail = String(payload.exitCode);
+      break;
+    case "agent.spawned":
+      detail = text(payload.agentId);
+      break;
+    case "agent.completed":
+      detail = text(payload.agentId) + " " + text(payload.state);
+      break;
+    case "message.started":
+      detail = text(payload.role);
+      break;
+    case "message.delta":
+      text(payload.text);
+      break;
+    case "message.completed":
+    case "tool.failed":
+      break;
+    case "turn.accepted":
+    case "turn.started":
+    case "turn.cancelling":
+    case "turn.failed":
+    case "turn.interrupted":
+    case "turn.completed":
+    case "dispatch.unknown":
+    case "dispatch.resolved":
+      sequence(payload.revision);
+      break;
+    default:
+      throw new Failure(0);
+  }
+  return {
+    seq,
+    type,
+    payload,
+    actor,
+    turnId,
+    itemId,
+    label: [type, detail, itemId || turnId, actor].filter(Boolean).join(" · "),
+  };
+}
+function project(next: Timeline, event: ReturnType<typeof frame>) {
+  const { type, turnId, itemId, actor, payload } = event;
+  if (type === "event.redacted") return;
+  if (type === "turn.accepted") {
+    check(!next.active);
+    next.active = { turnId, state: "accepted", source: actor };
+  }
+  check(next.active?.turnId === turnId);
+  if (type.startsWith("turn.") || type.startsWith("dispatch.")) {
+    const revision = sequence(payload.revision);
+    check(revision >= next.revision);
+    next.revision = revision;
+    if (
+      [
+        "turn.completed",
+        "turn.interrupted",
+        "turn.failed",
+        "dispatch.resolved",
+      ].includes(type)
+    ) {
+      if (type === "turn.completed")
+        check(
+          next.active.source === actor && !next.messages.some((m) => m.open),
+        );
+      next.active = null;
+      for (const m of next.messages) m.open = false;
+    } else if (type !== "turn.accepted") {
+      next.active.state =
+        type === "turn.started"
+          ? "running"
+          : type === "turn.cancelling"
+            ? "cancelling"
+            : "unknown";
+    }
+  }
+  if (!type.startsWith("message.")) return;
+  const found = next.messages.find((m) => m.itemId === itemId);
+  if (type === "message.started") {
+    check(!found);
+    next.messages.push({
+      itemId,
+      turnId,
+      source: actor,
+      text: "",
+      role: text(payload.role),
+      open: true,
+    });
+  } else {
+    check(found?.open && found.turnId === turnId && found.source === actor);
+    if (type === "message.delta") {
+      found.text += text(payload.text);
+      check(found.text.length <= 1048576);
+    } else found.open = false;
+  }
+}
+
+// Validate the entire page before publishing a cursor or any visible changes.
+export function applyPage(
+  previous: Timeline,
+  server: string,
+  data: Data,
+  history = false,
+) {
+  check(
+    data.serverId === server &&
+      data.sessionId === previous.sid &&
+      data.epoch === previous.epoch,
+  );
+  const through = sequence(data.throughSeq),
+    high = sequence(data.highSeq);
+  const frames = rows(data.items).map((item) => frame(item, previous.sid));
+  check(frames.length <= 100 && through <= high && high >= previous.high);
+  let last = 0;
+  const next: Timeline = {
+    ...previous,
+    high,
+    active: previous.active && { ...previous.active },
+    messages: previous.messages.map((m) => ({ ...m })),
+    events: [...previous.events],
+  };
+  for (const event of frames) {
+    check(!last || event.seq === last + 1);
+    last = event.seq;
+    if (history) check(last <= previous.through);
+    else {
+      if (last <= previous.through) continue;
+      check(last === next.through + 1);
+      project(next, event);
+      next.through = last;
+    }
+    next.events.push({ seq: last, label: event.label });
+  }
+  check(through === (last || previous.through));
+  if (history)
+    check(
+      through === previous.through &&
+        frames.length === Math.min(previous.through, 64),
+    );
+  else check(frames.length > 0 || high === previous.through);
+  next.events = next.events.slice(-64);
+  next.messages = next.messages.slice(-64);
+  return next;
+}
+
+async function page(user: Identity, state: Timeline, history = false) {
+  const after = history ? Math.max(0, state.through - 64) : state.through;
+  const url =
+    "sessions/" +
+    state.sid +
+    "/events?epoch=" +
+    encodeURIComponent(state.epoch) +
+    "&afterSeq=" +
+    after +
+    "&limit=" +
+    (history ? state.through - after : 100);
+  return applyPage(state, user.serverId, await request(url, user), history);
+}
+export async function advance(user: Identity, state: Timeline) {
+  try {
+    if (!state.events.length && state.through && !state.active)
+      state = await page(user, state, true);
+    let next = await page(user, state);
+    if (next.through === state.through && next.high > state.through) {
+      next = await page(user, next);
+      check(next.through > state.through);
+    }
+    // An empty events response alone cannot prove execution visibility.
+    const visible = await snapshot(user, state.sid);
+    if (visible.epoch !== next.epoch) return initial(visible);
+    check(visible.through >= next.through);
+    if (
+      visible.bindingId !== next.bindingId ||
+      visible.profile !== next.profile ||
+      visible.profileRevision !== next.profileRevision ||
+      visible.messages.some((m) =>
+        next.messages.some(
+          (old) => old.itemId === m.itemId && old.source !== m.source,
+        ),
+      ) ||
+      (visible.active &&
+        next.active &&
+        visible.active.turnId === next.active.turnId &&
+        visible.active.source !== next.active.source)
+    )
+      return initial(visible);
+    return next;
+  } catch (error) {
+    if (!(error instanceof Failure) || ![0, 410].includes(error.status))
+      throw error;
+    const fresh = await snapshot(user, state.sid);
+    check(fresh.epoch !== state.epoch || fresh.through >= state.through);
+    return initial(fresh);
+  }
+}
