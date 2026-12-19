@@ -5,6 +5,9 @@ use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::path::Path;
 
 pub(crate) fn lock(path: &Path) -> Result<File> {
+    // A trailing slash or "/." makes Unix follow the final symlink even for lstat.
+    // Trim these components without resolving links or collapsing "..".
+    let path = path.components().as_path();
     let mut directory = DirBuilder::new();
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);

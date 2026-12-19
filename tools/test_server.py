@@ -106,6 +106,11 @@ class ServerTests(unittest.TestCase):
             self.data.chmod(0o755)
             self.reject(reason="private")
             self.data.chmod(0o700)
+            alias = self.root / "redirect"
+            alias.symlink_to(self.data, target_is_directory=True)
+            for suffix in ("", "/", "/.", "//"):
+                self.reject("--data-dir", str(alias) + suffix, reason="data_dir")
+                self.assertFalse((self.data / "server.lock").exists())
             target = self.root / "secret"
             target.write_bytes(b"keep")
             (self.data / "server.lock").symlink_to(target)
