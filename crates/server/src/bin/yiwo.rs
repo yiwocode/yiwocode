@@ -2,6 +2,9 @@
 
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
+    if args.len() == 0 {
+        return yiwocode_client::terminal();
+    }
     match args.next().and_then(|s| s.into_string().ok()).as_deref() {
         Some("connection") => yiwocode_client::connection(args),
         Some("script") => yiwocode_client::script(args),

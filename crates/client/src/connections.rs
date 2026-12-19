@@ -195,6 +195,23 @@ impl Connections {
         Ok(())
     }
 
+    pub(crate) fn view(
+        &mut self,
+        server: &str,
+        account: &str,
+        project: &str,
+        session: &str,
+    ) -> Result<&mut View, Error> {
+        let active = self.session(server, account)?;
+        active.token().ok_or(Error::Denied)?;
+        Ok(active
+            .0
+            .state
+            .views
+            .entry((project.into(), session.into()))
+            .or_default())
+    }
+
     /// Call with the identity observed on the authenticated transport.
     /// Reject a mismatch before lending exclusive access to the selected cache.
     pub fn session(&mut self, server: &str, account: &str) -> Result<Session<'_>, Error> {
