@@ -89,7 +89,7 @@ def package(triple):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=("build", "check", "package", "ci"))
+    parser.add_argument("task", choices=("build", "check", "package", "ci", "perf"))
     parser.add_argument("--provision", action="store_true",
                         help="Use only project-local Rust and check tools")
     args = parser.parse_args()
@@ -145,7 +145,8 @@ def main():
         cargo("build", "--locked", "--workspace", "--target", triple)
         record("rebuild")
     if args.task in ("check", "ci"):
-        execute(env, sys.executable, "-B", "-m", "unittest", "tools.test_builder")
+        execute(env, sys.executable, "-B", "-m", "unittest", "tools.test_builder",
+                "tools.test_performance")
         cargo("fmt", "--all", "--", "--check")
         cargo("clippy", "--locked", "--workspace", "--all-targets",
               "--target", triple, "--", "-D", "warnings")
@@ -163,10 +164,19 @@ def main():
         execute(env, deny, "--locked", "check", "bans", "licenses", "sources")
         execute(env, audit, "audit", "--db", BUILD / "cache/advisory-db")
         record("dependencies")
-    if args.task in ("package", "ci"):
+    if args.task in ("package", "ci", "perf"):
         cargo("build", "--release", "--locked", "--workspace", "--target", triple)
-        package(triple)
-        record("package")
+        if args.task != "perf":
+            package(triple)
+        record("release" if args.task == "perf" else "package")
+    if args.task in ("ci", "perf"):
+        mode = "smoke" if args.task == "ci" else "baseline"
+        monitor = bootstrap.monitor(triple, env, args.provision)
+        revision = execute(env, "git", "rev-parse", "HEAD", capture=True).decode().strip()
+        subprocess.run([sys.executable, "-I", "-B", "tools/performance.py", monitor, mode,
+                        triple, bootstrap.PINS["rust"], revision + ("-dirty" if before else "")],
+                       env=env, cwd=ROOT, timeout=3900 if mode == "baseline" else 90, check=True)
+        record(mode)
     if external is not None and host_state() != external:
         raise ValueError("Host tools or configuration changed during the build")
     if layout(env) != before:

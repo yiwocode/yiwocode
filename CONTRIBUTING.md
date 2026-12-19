@@ -32,6 +32,8 @@ python3 -B build.py ci --provision
 
 The last command runs all steps and a no-change rebuild using project-local tools. Omit `--provision` to allow read-only reuse of matching tools. The first run needs HTTPS access to Rust and GitHub. Checks refresh RustSec advisories and the crates.io index. See [tool pins](tools/versions.json) and [setup](https://github.com/yiwocode/yiwocode-docs/blob/main/development/setup.md). Inspect `build/reports/disk.jsonl` for costs. The archive in `build/dist/` tests packaging of the library and license only. The local service executable is under `build/target/<host>/debug/` after `build` and `build/target/<host>/release/` after `package` or `ci`.
 
+For the [server baseline](https://github.com/yiwocode/yiwocode-docs/blob/main/development/performance.md), run `python3 -B build.py perf --provision` on a quiet host. Allow about 53 minutes after compilation. Both `ci` (short smoke only) and `perf` use a pinned psutil wheel from PyPI with standard CPython. They write separate reports under `build/reports/perf/`. Dispatch **Server idle baseline** or push a dedicated `perf-baseline/**` branch for the full native matrix. Only run it when needed to limit CI cost.
+
 To run the local service in an isolated test directory on Linux x86_64, use the following command after building. The ready event reports the loopback port assigned by the OS. Query `GET /api/v1/health` on that address, then press Ctrl+C to release the directory lock. Only use a private directory on a trusted local filesystem.
 
 ```sh

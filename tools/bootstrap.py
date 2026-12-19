@@ -204,3 +204,35 @@ def checker(key, triple, env, force):
     folder = provision(f"{name}-{version}-{triple}", [(url, PINS[triple][key])],
                        lambda path: matches(path / binary, expected, env), binary)
     return folder / binary
+
+
+def monitor(triple, env, force):
+    """Locate a matching isolated psutil or stage the pinned native wheel."""
+    import sys
+    version = PINS["psutil"]
+
+    def valid(prefix):
+        probe = ("import sys; "
+                 "sys.path[:0] = sys.argv[2:]; "
+                 "import psutil; "
+                 "sys.exit(psutil.__version__ != sys.argv[1])")
+        return subprocess.run([sys.executable, "-I", "-B", "-c", probe, version,
+                               *([prefix] if prefix else [])], env=env, timeout=15,
+                              stderr=subprocess.DEVNULL).returncode == 0
+
+    if not force and valid(None):
+        return ""
+    name = f"psutil-{version}-{triple}"
+    target = BUILD / "tools" / name
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=BUILD / "tmp") as tmp:
+            archive = download(*PINS[triple]["psutil"], tmp)
+            stage = Path(tmp) / "wheel"
+            with zipfile.ZipFile(archive) as wheel:
+                wheel.extractall(stage)
+            if not (stage / "psutil/__init__.py").is_file() or not valid(stage):
+                raise ValueError(f"Incompatible {name} wheel. Use standard CPython")
+            install_tool(stage, target)
+    if not (target / "psutil/__init__.py").is_file() or not valid(target):
+        raise ValueError(f"Invalid local tool directory: {target}")
+    return str(target)
