@@ -18,6 +18,8 @@ Read [the decision index](https://github.com/yiwocode/yiwocode-docs/blob/main/RE
 
 ## Engineering
 
+- Use a cross-platform builder for local development and CI. Keep all generated output, caches and provisioned tools under the source checkout's Git-ignored `build/` directory. Create it on demand. Keep the builder source, manifests, version pins and lockfiles tracked outside it.
+- Reuse compatible installed tools read-only. Provision missing or new build dependencies only under `build/`. Never install or upgrade tools globally at system or user level, or modify persistent PATH or shell settings. Scope environment changes to the build process and its children. Report tools that cannot be provisioned locally.
 - Use the latest stable Rust toolchain, edition and stable component releases. Pin the tested resolution for repeatable builds. Use the file layout in [coding standards](https://github.com/yiwocode/yiwocode-docs/blob/main/development/coding-standards.md). Never add a project-owned `mod.rs`.
 - Follow [dependency and disk rules](https://github.com/yiwocode/yiwocode-docs/blob/main/development/storage.md). Never delete shared caches, credentials or user data to reclaim space.
 - Measure CPU, memory, latency and disk impact from the first executable using [the performance plan](https://github.com/yiwocode/yiwocode-docs/blob/main/development/performance.md). Separate server costs from agent costs.
