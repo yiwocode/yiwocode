@@ -3,7 +3,7 @@
 
 mod auth;
 
-use crate::error::ErrorCode;
+pub use crate::{DecodeError, VERSION};
 pub use auth::{
     Authenticated, ChallengeAnswer, ClientKind, CsrfResponse, EnrollRequest, EnrollResponse,
     LoginRequest, LoginResponse, MfaResponse, PasswordRequest, PasswordResponse, ReauthAction,
@@ -11,30 +11,6 @@ pub use auth::{
     SetupStep, TicketResponse, VerifyRequest, VerifyResponse,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-
-/// The supported HTTP route and error envelope major version.
-pub const VERSION: u64 = 1;
-
-/// Failure safe to format without including untrusted fields or parser details.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum DecodeError {
-    /// The selected route or decoded envelope specifies another major version.
-    #[error("Unsupported protocol version")]
-    UnsupportedVersion,
-    /// The body fails JSON decoding or the selected operation contract.
-    #[error("Invalid protocol payload")]
-    InvalidPayload,
-}
-
-impl DecodeError {
-    /// Map a rejected request to its public code. Do not blame clients for invalid upstream responses.
-    pub fn code(&self) -> ErrorCode {
-        match self {
-            Self::UnsupportedVersion => ErrorCode::VersionUnsupported,
-            Self::InvalidPayload => ErrorCode::InvalidArgument,
-        }
-    }
-}
 
 /// Decode a size-limited UTF-8 JSON object for the selected operation.
 /// Use the version from the route and the corresponding body type. Bound input

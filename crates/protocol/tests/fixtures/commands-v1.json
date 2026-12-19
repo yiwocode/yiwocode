@@ -1,0 +1,183 @@
+[
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "turn.start",
+    "payload": {
+      "content": [
+        {
+          "type": "text",
+          "text": "Review the change."
+        },
+        {
+          "type": "image",
+          "attachmentId": "image_1"
+        },
+        {
+          "type": "file",
+          "attachmentId": "file_1"
+        },
+        {
+          "type": "file_reference",
+          "path": "src/main.rs"
+        }
+      ],
+      "overrides": {
+        "model": "example",
+        "temperature": 0.5
+      }
+    }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "turn.steer",
+    "payload": {
+      "turnId": "t_1",
+      "content": [
+        {
+          "type": "text",
+          "text": "Review the change."
+        }
+      ]
+    }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "turn.follow_up",
+    "payload": {
+      "turnId": "t_1",
+      "content": [
+        {
+          "type": "text",
+          "text": "Review the change."
+        }
+      ]
+    }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "turn.interrupt",
+    "payload": {
+      "turnId": "t_1"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "queue.add",
+    "payload": {
+      "bindingId": "b_1",
+      "content": [
+        {
+          "type": "text",
+          "text": "Review the change."
+        }
+      ]
+    }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "queue.update",
+    "payload": {
+      "entryId": "q_1",
+      "content": [
+        {
+          "type": "text",
+          "text": "Review the change."
+        }
+      ]
+    }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "queue.cancel",
+    "payload": {
+      "entryId": "q_1"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "approval.respond",
+    "payload": {
+      "approvalId": "a_1",
+      "decision": "deny"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "input.respond",
+    "payload": {
+      "inputId": "i_1",
+      "value": ""
+    }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "handoff.confirm",
+    "payload": {
+      "previewId": "p_1"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "session.resume",
+    "payload": {
+      "bindingId": "b_1"
+    }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "dispatch.resolve",
+    "payload": {
+      "attemptId": "d_1",
+      "decision": "closeWithoutRetry",
+      "acknowledgeRisk": true
+    }
+  }
+]
