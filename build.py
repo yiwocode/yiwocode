@@ -156,6 +156,7 @@ def main():
             cargo("build", "--locked", "--bins", "--target", triple)
         server = BUILD / "target" / triple / "debug" / ("yiwocoded" + bootstrap.EXE)
         execute(env, sys.executable, "-B", "tools/test_server.py", server)
+        execute(env, sys.executable, "-B", "tools/test_http.py", server)
         execute(env, sys.executable, "-B", "tools/test_admin.py", server.with_name("yiwo" + bootstrap.EXE))
         record("test")
         cargo("tree", "--locked", "-d")

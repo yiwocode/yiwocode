@@ -1,12 +1,17 @@
-//! Serve the loopback health endpoint until a shutdown signal arrives.
+//! Serve bounded loopback HTTP requests until a shutdown signal arrives.
 
-mod health;
+mod http;
 pub(crate) mod local;
 
+use crate::application::login::{
+    AuthResult, LoginFlow, authorization::AuthorizationStore, device::DeviceStore,
+    revocation::ManagementStore,
+};
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::io::{self, Write};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::task::JoinSet;
+use zeroize::Zeroizing;
 
 const MAX_CONNECTIONS: usize = 64;
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -33,8 +38,6 @@ pub(crate) enum ListenerError {
     Ready(#[source] io::Error),
     #[error("listen: accept failed")]
     Accept(#[source] io::Error),
-    #[error("health: connection task failed")]
-    Connection(#[source] tokio::task::JoinError),
 }
 
 impl std::fmt::Debug for ListenerError {
@@ -43,7 +46,11 @@ impl std::fmt::Debug for ListenerError {
     }
 }
 
-pub(crate) async fn serve(listen: std::net::SocketAddr) -> Result<(), ListenerError> {
+pub(crate) async fn serve<S: DeviceStore + AuthorizationStore + ManagementStore>(
+    listen: std::net::SocketAddr,
+    login: Option<&mut LoginFlow<S>>,
+    verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
+) -> Result<(), ListenerError> {
     #[cfg(unix)]
     let (mut interrupt, mut terminate) = {
         use tokio::signal::unix::{SignalKind, signal};
@@ -67,19 +74,20 @@ pub(crate) async fn serve(listen: std::net::SocketAddr) -> Result<(), ListenerEr
     writeln!(io::stdout(), r#"{{"event":"ready","listen":"{address}"}}"#)
         .map_err(ListenerError::Ready)?;
 
-    let mut clients = JoinSet::new();
+    // Borrow the one service for the lifetime of this listener. Dropping the
+    // set cancels every remaining connection before bootstrap closes SQLite.
+    let api = http::Api::new(login, verify);
+    let mut clients = FuturesUnordered::new();
     loop {
         tokio::select! {
             biased;
             _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
-            Some(result) = clients.join_next(), if !clients.is_empty() => {
-                result.map_err(ListenerError::Connection)?;
-            }
+            Some(()) = clients.next(), if !clients.is_empty() => {}
             accepted = listener.accept(), if clients.len() < MAX_CONNECTIONS => {
                 match accepted {
                     Ok((stream, peer)) if peer.ip().is_loopback() => {
-                        clients.spawn(health::serve(stream, address));
+                        clients.push(api.serve(stream, address, peer.ip()));
                     }
                     Ok(_) => {}
                     Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,
@@ -89,9 +97,7 @@ pub(crate) async fn serve(listen: std::net::SocketAddr) -> Result<(), ListenerEr
         }
     }
     drop(listener);
-    let drain = async { while clients.join_next().await.is_some() {} };
-    if tokio::time::timeout(DRAIN_TIMEOUT, drain).await.is_err() {
-        clients.shutdown().await;
-    }
+    let drain = async { while clients.next().await.is_some() {} };
+    let _ = tokio::time::timeout(DRAIN_TIMEOUT, drain).await;
     Ok(())
 }

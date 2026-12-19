@@ -1,0 +1,171 @@
+"""Two independent loopback instances with disposable users and devices."""
+
+from contextlib import closing
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import unittest
+
+import test_server
+
+
+class HttpTests(unittest.TestCase):
+    def instance(self):
+        harness = test_server.ServerTests()
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        harness.stop(harness.start()[0])
+        # Synthetic verifier for a public fixture password. No user config or credentials.
+        verifier = ("$argon2id$v=19$m=19456,t=2,p=1$9SFBtk00WkyevMWrVfzW+A$"
+                    "gud7zP2k1l4q3dkpb2YQZlecmOWpZ9Z+8P/4AQHh6Yw")
+        with closing(sqlite3.connect(harness.database)) as db, db:
+            db.execute("INSERT INTO users VALUES ('first', 'admin', 'Admin', ?, 1)", (verifier,))
+            db.execute("INSERT INTO password_policy(user_id) VALUES ('first')")
+            db.execute("INSERT INTO bootstrap_audit(event_id, server_id, action, resource_type, "
+                       "request_id, result, reason, created_user_id) "
+                       "SELECT lower(hex(randomblob(16))), server_id, 'admin.init', 'server', "
+                       "lower(hex(randomblob(16))), 'created', 'first_admin', 'first' FROM server_meta")
+            for name in ("member", "setup", "temporary"):
+                db.execute("INSERT INTO users VALUES (?, ?, 'Member', ?, 1)", (name, name, verifier))
+                db.execute("INSERT INTO password_policy(user_id, enroll_required) VALUES (?, ?)",
+                           (name, int(name == "setup")))
+            db.execute("UPDATE password_policy SET temporary_until=4102444800 WHERE user_id='temporary'")
+        proc, address = harness.start()
+        self.addCleanup(harness.stop, proc)
+        return address, harness.database
+
+    def request(self, address, path, status, headers=None, body=None, version=1):
+        method = "GET" if body is None else "POST"
+        payload = body if body in (None, b"") else json.dumps(body)
+        with closing(HTTPConnection(*address, timeout=8)) as conn:
+            conn.request(method, f"/api/v{version}/" + path, payload,
+                         {"Content-Type": "application/json", **(headers or {})})
+            response = conn.getresponse()
+            self.assertEqual(response.status, status, path)
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            data = response.read()
+            self.assertFalse(b"fixture-password" in data)
+            obj = json.loads(data) if data else {}
+            if status >= 400:
+                self.assertEqual(obj["kind"], "error")
+                self.assertNotIn("serverId", obj)
+                self.assertFalse(response.getheader("Set-Cookie"))
+            cookies = {}
+            for field, value in response.getheaders():
+                if field.lower() == "set-cookie":
+                    self.assertTrue("HttpOnly" in value and "SameSite=Strict" in value)
+                    self.assertFalse("Domain=" in value)
+                    name, token = value.split(";", 1)[0].split("=", 1)
+                    if token:
+                        self.assertFalse(token.encode() in data)
+                        cookies[name] = token
+            return obj, cookies
+
+    def test_uninitialized_is_health_only(self):
+        harness = test_server.ServerTests()
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        proc, address = harness.start()
+        self.addCleanup(harness.stop, proc)
+        origin = {"Origin": f"http://{address[0]}:{address[1]}"}
+        self.request(address, "health", 200)
+        self.request(address, "auth/csrf", 404, origin)
+        self.request(address, "auth/login", 404, {}, {
+            "username": "admin", "password": "fixture-password", "clientKind": "cli"})
+        self.request(address, "server", 404)
+        with closing(sqlite3.connect(harness.database)) as db:
+            for table in ("password_attempts", "password_audit", "device_families", "device_audit"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+
+    def test_version_and_limits(self):
+        address, _ = self.instance()
+        error, _ = self.request(address, "server", 426, version=2)
+        self.assertEqual(error["code"], "VERSION_UNSUPPORTED")
+        for name in ("member", "unknown"):
+            login = {"username": name, "password": "wrong", "clientKind": "cli"}
+            for _ in range(5):
+                self.request(address, "auth/login", 401, {}, login)
+            error, _ = self.request(address, "auth/login", 429, {}, login)
+            self.assertEqual((error["code"], error["retryAfterMs"]), ("RATE_LIMITED", 60000))
+
+    def test_transport_isolation(self):
+        a, db = self.instance()
+        b, _ = self.instance()
+        web = {"username": "member", "password": "fixture-password", "clientKind": "web"}
+        cli = dict(web, clientKind="cli")
+        origin = {"Origin": f"http://{a[0]}:{a[1]}"}
+        obj, jar = self.request(a, "auth/csrf", 200, origin)
+        pre = {"Cookie": "yiwo_pre=" + jar["yiwo_pre"], "X-CSRF-Token": obj["csrfToken"]}
+        headers = {**origin, **pre}
+        for bad in (pre, origin, {**headers, "Origin": "null"},
+                    {**headers, "X-CSRF-Token": "wrong"}, {**origin, "Cookie": pre["Cookie"]}):
+            self.request(a, "auth/login", 403, bad, web)
+        self.request(a, "auth/login", 403, origin, cli)
+        self.request(a, "auth/login", 403, {"Sec-Fetch-Site": "same-origin"}, cli)
+        self.request(a, "auth/login", 403, headers, cli)
+        self.request(b, "auth/login", 403, {**pre, "Origin": f"http://{b[0]}:{b[1]}"}, web)
+        self.request(a, "auth/login", 413, {}, dict(cli, password="x" * 20000))
+        with closing(sqlite3.connect(db)) as con:
+            self.assertEqual(con.execute("SELECT count(*) FROM password_attempts").fetchone()[0], 0)
+        result, jar = self.request(a, "auth/login", 200, headers, web)
+        self.assertEqual(set(result), {"state", "clientKind", "deviceId", "accessExpiresAt",
+                                       "refreshExpiresAt"})
+        self.assertEqual(set(jar), {"yiwo_session", "yiwo_refresh"})
+        self.request(a, "auth/login", 403, headers, web)
+        cookie = {"Cookie": "yiwo_session=" + jar["yiwo_session"]}
+        browser = {**cookie, **origin}
+        info, _ = self.request(a, "server", 200, browser)
+        self.request(a, "server", 200, {**cookie, "Sec-Fetch-Site": "same-origin"})
+        self.request(a, "server", 403, {**browser, "Sec-Fetch-Site": "cross-site"})
+        self.request(a, "server", 403, cookie)
+        self.request(a, "server", 403, {**origin, "Cookie": cookie["Cookie"] + "; " + cookie["Cookie"]})
+        self.request(a, "server", 401, {"Authorization": "Bearer " + jar["yiwo_session"]})
+        self.request(b, "server", 401, {**cookie, "Origin": f"http://{b[0]}:{b[1]}"})
+        self.request(a, "auth/login", 401, {}, dict(cli, password="wrong"))
+        result, cookies = self.request(a, "auth/login", 200, {}, cli)
+        self.assertFalse(cookies)
+        bearer = {"Authorization": "Bearer " + result["accessToken"]}
+        self.assertTrue(info == self.request(a, "server", 200, bearer)[0])
+        self.request(a, "server", 401, {"Authorization": "Bearer " + result["refreshToken"]})
+        self.request(a, "server", 403, {**bearer, **cookie})
+        self.request(a, "server", 403, {**bearer, **origin})
+        self.request(a, "server", 401, {**origin, "Cookie": "yiwo_session=" + result["accessToken"]})
+        self.request(b, "server", 401, bearer)
+        other, _ = self.request(b, "auth/login", 200, {}, cli)
+        second, _ = self.request(b, "server", 200, {"Authorization": "Bearer " + other["accessToken"]})
+        self.assertTrue(info["serverId"] != second["serverId"])
+        setup, _ = self.request(a, "auth/login", 200, {}, dict(cli, username="setup"))
+        self.assertEqual(set(setup), {"state", "clientKind", "next", "expiresAt", "setupToken"})
+        self.request(a, "server", 401, {"Authorization": "Bearer " + setup["setupToken"]})
+        self.request(a, "auth/login", 401, {}, dict(cli, username="temporary"))
+        with closing(sqlite3.connect(db)) as con:
+            self.assertEqual(con.execute("SELECT count(*) FROM device_families").fetchone()[0], 2)
+            self.assertIsNone(con.execute("SELECT consumed_at FROM password_policy "
+                                          "WHERE user_id='temporary'").fetchone()[0])
+        self.request(a, "auth/logout", 204, bearer, b"")
+        self.request(a, "server", 401, bearer)
+        self.request(a, "server", 200, browser)
+        csrf, _ = self.request(a, "auth/csrf", 200, browser)
+        self.request(a, "auth/logout", 403, browser, b"")
+        self.request(a, "auth/logout", 403, {**browser, "X-CSRF-Token": pre["X-CSRF-Token"]}, b"")
+        self.request(a, "server", 200, browser)
+        self.request(a, "auth/logout", 204, {**browser, "X-CSRF-Token": csrf["csrfToken"]}, b"")
+        self.request(a, "server", 401, browser)
+        fresh, cookies = self.request(a, "auth/csrf", 200, origin)
+        login = {**origin, "Cookie": "yiwo_pre=" + cookies["yiwo_pre"],
+                 "X-CSRF-Token": fresh["csrfToken"]}
+        limited, jar = self.request(a, "auth/login", 200, login, dict(web, username="setup"))
+        self.assertEqual(set(limited), {"state", "clientKind", "next", "expiresAt"})
+        self.assertEqual(set(jar), {"yiwo_setup"})
+        restricted = {**origin, "Cookie": "yiwo_setup=" + jar["yiwo_setup"]}
+        self.request(a, "server", 401, restricted)
+        token, _ = self.request(a, "auth/csrf", 200, restricted)
+        self.request(a, "auth/logout", 204, {**restricted, "X-CSRF-Token": token["csrfToken"]}, b"")
+        self.request(a, "auth/csrf", 401, restricted)
+
+
+if __name__ == "__main__":
+    test_server.SERVER = Path(sys.argv.pop(1))
+    unittest.main()

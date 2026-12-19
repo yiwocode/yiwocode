@@ -14,6 +14,13 @@ pub(crate) trait AuthorizationStore: LoginStore {
 }
 
 impl<S: AuthorizationStore> LoginFlow<S> {
+    /// Any current full device login may discover its issuing service.
+    pub(crate) async fn server_id(&mut self, actor: &PasswordSession) -> AuthResult<String> {
+        self.require_access(actor, actor.binding)?;
+        let (server, _) = self.store.authority(actor, &*self.clock).await?;
+        Ok(server)
+    }
+
     pub(crate) async fn authorize(
         &mut self,
         actor: &PasswordSession,
