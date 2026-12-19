@@ -1,6 +1,8 @@
 //! Only commands with an original grant can enter the dispatcher. Normal
 //! access-token rotation does not revoke a live background device family.
 
+mod restart;
+
 use super::{Store, account, membership, step_up::one, writers};
 use crate::application::login::{
     Clock, Failure,
@@ -96,6 +98,8 @@ enum Step {
     Claim,
     Attempt,
     Cancel,
+    Requeue,
+    Unknown,
 }
 
 async fn transition(
@@ -107,6 +111,8 @@ async fn transition(
     let (stage, kind) = match step {
         Step::Claim => ("claimed", "dispatch.claimed"),
         Step::Attempt => ("attempting", "dispatch.attempting"),
+        Step::Requeue => ("queued", "dispatch.requeued"),
+        Step::Unknown => ("unknown", "dispatch.unknown"),
         Step::Cancel => ("cancelled", "turn.interrupted"),
     };
     one(sqlx::query("UPDATE outbox SET state=? WHERE command_id=?")
@@ -115,8 +121,12 @@ async fn transition(
         .execute(&mut **tx)
         .await?
         .rows_affected())?;
-    let cancelled = matches!(step, Step::Cancel);
-    if cancelled {
+    let changed = matches!(step, Step::Cancel | Step::Unknown);
+    if matches!(step, Step::Unknown) {
+        one(sqlx::query("UPDATE turns SET state='unknown' WHERE command_id=? AND state IN ('accepted','running','waiting_approval','waiting_input','cancelling')")
+        .bind(&job.command).execute(&mut **tx).await?.rows_affected())?;
+    }
+    if matches!(step, Step::Cancel) {
         one(sqlx::query(
             "UPDATE turns SET state='interrupted' WHERE command_id=? AND state='accepted'",
         )
@@ -129,7 +139,7 @@ async fn transition(
         "UPDATE sessions SET last_seq=last_seq+1,revision=revision+?
         WHERE session_id=? RETURNING last_seq,revision",
     )
-    .bind(i64::from(cancelled))
+    .bind(i64::from(changed))
     .bind(job.session.encode())
     .fetch_one(&mut **tx)
     .await?;
@@ -154,6 +164,10 @@ async fn commit(tx: Transaction<'_, Sqlite>) -> ProjectResult<()> {
 }
 
 impl DispatchStore for Store {
+    async fn recover_mock(&mut self, clock: &Clock) -> ProjectResult<()> {
+        restart::recover(&mut self.0, clock).await
+    }
+
     async fn claim_mock(&mut self, session: SessionId, clock: &Clock) -> ProjectResult<MockClaim> {
         let exposure = self.exposure();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;

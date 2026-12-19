@@ -33,6 +33,8 @@ pub(crate) enum StartupError {
     Runtime(#[source] io::Error),
     #[error("project_root: cannot open a separate trusted directory")]
     ProjectRoot(#[source] io::Error),
+    #[error("dispatch: cannot reconcile persisted work")]
+    Dispatch(#[source] crate::application::login::projects::Error),
     #[error("cannot report shutdown")]
     Shutdown(#[source] io::Error),
 }
@@ -163,14 +165,18 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                     let mut flow = login::flow(database);
                     flow.store.2 = roots;
                     flow.store.3 = config.fixture;
-                    let result = interfaces::serve(
-                        config.listen,
-                        initialized.then_some(&mut flow),
-                        crate::infrastructure::login::verify,
-                    )
-                    .await;
+                    let result = match flow.recover_mock().await {
+                        Ok(()) => interfaces::serve(
+                            config.listen,
+                            initialized.then_some(&mut flow),
+                            crate::infrastructure::login::verify,
+                        )
+                        .await
+                        .map_err(StartupError::from),
+                        Err(error) => Err(StartupError::Dispatch(error)),
+                    };
                     database = flow.store.0;
-                    result.map_err(StartupError::from)
+                    result
                 }
                 Err(error) => Err(StartupError::Admin(error)),
             },

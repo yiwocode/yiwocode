@@ -109,10 +109,14 @@ impl PasswordService {
         let db = database::open(path)
             .await
             .map_err(|_| LoginError::Unavailable)?;
-        Ok(Self {
-            flow: flow(db),
-            _lock: lock,
-        })
+        let mut flow = flow(db);
+        if flow.recover_mock().await.is_err() {
+            database::close(flow.store.0)
+                .await
+                .map_err(|_| LoginError::Unavailable)?;
+            return Err(LoginError::Unavailable);
+        }
+        Ok(Self { flow, _lock: lock })
     }
 
     /// Open with a trusted deployment policy and an independent, persistent

@@ -31,11 +31,17 @@ impl MockReceiver {
 }
 
 pub(crate) trait DispatchStore: LoginStore {
+    async fn recover_mock(&mut self, clock: &Clock) -> ProjectResult<()>;
     async fn claim_mock(&mut self, session: SessionId, clock: &Clock) -> ProjectResult<MockClaim>;
     async fn attempt(&mut self, claim: &MockClaim, clock: &Clock) -> ProjectResult<()>;
 }
 
 impl<S: DispatchStore> LoginFlow<S> {
+    // Bootstrap holds the data-root lock. Call once before serving any request.
+    pub(crate) async fn recover_mock(&mut self) -> ProjectResult<()> {
+        self.store.recover_mock(&*self.clock).await
+    }
+
     pub(crate) async fn claim_mock(&mut self, session: SessionId) -> ProjectResult<MockClaim> {
         self.store.claim_mock(session, &*self.clock).await
     }
