@@ -1,5 +1,7 @@
 [licenses]
 allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+# SQLx uses foldhash through hashbrown. Limit the exception to the reviewed release.
+exceptions = [{ crate = "foldhash@0.2.0", allow = ["Zlib"] }]
 
 [sources]
 unknown-registry = "deny"
@@ -8,3 +10,5 @@ unknown-git = "deny"
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+# SQLx and hashlink require 0.16, while indexmap requires 0.17.
+skip = [{ crate = "hashbrown@0.16.1", reason = "Required by SQLx 0.9.1 and hashlink 0.11.1" }]

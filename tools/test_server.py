@@ -1,10 +1,13 @@
 """End-to-end checks against the host executable, using disposable data only."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -18,6 +21,7 @@ class ServerTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.data = self.root / "private data"
+        self.database = self.data / "yiwocode.sqlite3"
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("YIWO_")}
         self.env.update(HOME=str(self.root), USERPROFILE=str(self.root),
                         YIWO_DATA_DIR=str(self.data), YIWO_LISTEN="127.0.0.1:0")
@@ -94,7 +98,93 @@ class ServerTests(unittest.TestCase):
             occupied.bind(("127.0.0.1", 0))
             occupied.listen()
             self.reject("--listen", f"127.0.0.1:{occupied.getsockname()[1]}", reason="bind")
+            self.assertTrue(self.database.is_file())
+            self.assertFalse(Path(str(self.database) + "-wal").exists())
             self.stop(self.start()[0])
+
+    def test_private_database_identity(self):
+        def restart():
+            self.stop(self.start()[0])
+            self.assertTrue(self.database.is_file())
+            if os.name == "posix":
+                self.assertEqual(self.database.stat().st_mode & 0o077, 0)
+            with closing(sqlite3.connect(self.database)) as db:
+                self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+                [(identity,)] = db.execute("SELECT server_id FROM server_meta")
+                self.assertRegex(identity, r"^[0-9a-f]{32}$")
+                return identity
+
+        original = restart()
+        self.assertEqual(restart(), original)
+        copy = self.root / "copy"
+        copy.mkdir(mode=0o700)
+        self.env["YIWO_DATA_DIR"] = str(copy)
+        self.database = copy / self.database.name
+        other = restart()
+        self.assertNotEqual(other, original)
+        shutil.copy(self.data / self.database.name, self.database)
+        self.assertEqual(restart(), original)
+
+    def test_reject_foreign_database_unchanged(self):
+        self.data.mkdir(mode=0o700)
+        self.database.touch(mode=0o600)
+        for kind in ("empty", "foreign", "wal", "invalid"):
+            with self.subTest(kind=kind):
+                if kind == "foreign":
+                    with closing(sqlite3.connect(self.database)) as db:
+                        db.execute("CREATE TABLE secret(value TEXT)")
+                elif kind == "wal":
+                    with closing(sqlite3.connect(self.database)) as db:
+                        db.execute("PRAGMA journal_mode=WAL")
+                elif kind == "invalid":
+                    self.database.write_bytes(b"secret")
+                before = self.database.read_bytes()
+                self.reject(reason="database")
+                self.assertEqual(self.database.read_bytes(), before)
+                self.assertEqual(set(self.data.iterdir()), {self.database, self.data / "server.lock"})
+        self.database.unlink()
+        self.stop(self.start()[0])
+
+    def test_reject_unknown_or_incomplete_identity(self):
+        self.stop(self.start()[0])
+        original = self.database.read_bytes()
+        for statement in ("PRAGMA application_id=0", "PRAGMA user_version=1",
+                          "UPDATE server_meta SET schema_version=1", "DELETE FROM server_meta",
+                          "DROP TABLE server_meta"):
+            with self.subTest(statement=statement):
+                self.database.write_bytes(original)
+                with closing(sqlite3.connect(self.database)) as db:
+                    db.execute(statement)
+                    db.commit()
+                before = self.database.read_bytes()
+                self.reject(reason="database")
+                self.assertEqual(self.database.read_bytes(), before)
+        self.database.write_bytes(original)
+        wal = Path(str(self.database) + "-wal")
+        wal.write_bytes(b"secret")
+        wal.chmod(0o600)
+        self.reject(reason="database")
+        self.assertEqual(wal.read_bytes(), b"secret")
+        self.assertEqual(self.database.read_bytes(), original)
+        wal.unlink()
+        self.stop(self.start()[0])
+
+    @unittest.skipUnless(os.name == "posix", "Unix file permissions and links")
+    def test_database_path_safety(self):
+        self.stop(self.start()[0])
+        self.database.chmod(0o644)
+        self.reject(reason="database")
+        self.database.chmod(0o600)
+        target = self.root / "secret"
+        target.write_bytes(b"keep")
+        for suffix in ("-wal", "-shm", "-journal", ""):
+            path = Path(str(self.database) + suffix)
+            if not suffix:
+                self.database.unlink()
+            path.symlink_to(target)
+            self.reject(reason="database")
+            self.assertEqual(target.read_bytes(), b"keep")
+            path.unlink()
 
     def test_data_directory_safety(self):
         self.data.write_bytes(b"secret")

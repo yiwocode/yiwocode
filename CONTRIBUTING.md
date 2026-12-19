@@ -21,7 +21,7 @@ The [build standard](https://github.com/yiwocode/yiwocode-docs/blob/main/develop
 
 ## Build and check
 
-Use a trusted Git checkout, Python 3.9+ with TLS and LZMA support, and the host linker and SDK (Linux glibc development files and `cc`, Apple Command Line Tools, or MSVC x64 with the Windows SDK). Git, Python and the host SDK are prerequisites. The builder does not install them. On Windows use `python` if that is the Python 3 command.
+Use a trusted Git checkout, Python 3.9+ with TLS and LZMA support, and the host linker and SDK (Linux glibc development files and `cc`, Apple Command Line Tools, or MSVC x64 with the Windows SDK). Git, Python and the host SDK are prerequisites. The builder does not install them. On Windows use `python` if that is the Python 3 command. Server process tests use Python's `sqlite3` module with SQLite 3.37+ to read STRICT tables. The server bundles its own SQLite.
 
 ```sh
 python3 -B build.py build

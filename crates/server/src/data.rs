@@ -61,7 +61,7 @@ pub(crate) fn lock(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn redirected(meta: &fs::Metadata) -> bool {
+pub(crate) fn redirected(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
