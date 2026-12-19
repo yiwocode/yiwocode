@@ -40,6 +40,91 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual(client.auth(self.ticket(actor))["type"], "auth.authenticated")
         return client
 
+    def test_http_ack_lost_then_socket_retry(self):
+        from http.client import HTTPConnection
+        import json
+
+        with closing(HTTPConnection(*self.address, timeout=8)) as conn:
+            conn.request("POST", "/api/v1/" + self.path, json.dumps(self.command),
+                         {**self.member, "Content-Type": "application/json"})
+            # Check only the status. Drop the connection without reading the ack.
+            with closing(conn.getresponse()) as reply:
+                self.assertEqual(reply.status, 202)
+        ws = self.connect(self.member)
+        ws.send(dict(reversed(list(self.command.items()))))
+        ack = ws.read()
+        self.assertEqual(ack["kind"], "ack")
+        self.assertEqual(ack["requestId"], "send")
+        self.assertEqual(self.request(self.address, self.path + "/send", 200, self.member)[0]["ack"], ack)
+        other = self.connect(self.login(self.address, "member"))
+        other.send(self.command)
+        self.assertEqual(other.read(), ack)
+        for altered, expected in [
+                (dict(expectedRevision=2), "IDEMPOTENCY_CONFLICT"),
+                (dict(payload={"content": [{"type": "text", "text": "different"}]}), "IDEMPOTENCY_CONFLICT"),
+                (dict(version=2), "VERSION_UNSUPPORTED"),
+                (dict(idempotencyKey="other"), "INVALID_ARGUMENT")]:
+            other.send({**self.command, **altered})
+            error = other.read()
+            self.assertEqual((error["requestId"], error["code"]), ("send", expected))
+            self.assertNotIn("turnId", error)
+        self.request(self.address, self.path, 400, {**self.member, "Idempotency-Key": "other"}, self.command)
+        self.membership(self.project, "member", None, 2, "revoke")
+        other.send(self.command)
+        denied = other.read()
+        self.assertEqual((denied["requestId"], denied["code"]), ("send", "NOT_FOUND"))
+        self.assertNotIn(ack["turnId"], str(denied))
+        with closing(sqlite3.connect(self.db)) as db:
+            for table in ["commands", "turns", "events", "outbox"]:
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 1)
+
+    def test_simultaneous_http_and_socket_commands(self):
+        socket = self.connect(self.login(self.address, "member"))
+        gate = threading.Barrier(2, timeout=4)
+
+        def post():
+            gate.wait()
+            return self.request(self.address, self.path, 202, self.member, self.command)[0]
+
+        with ThreadPoolExecutor(1) as pool:
+            accepted = pool.submit(post)
+            gate.wait()
+            socket.send(self.command)
+            self.assertEqual(socket.read(), accepted.result())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 1)
+        rejected = self.connect(self.admin)
+        rejected.send(self.command)
+        self.assertEqual(rejected.read()["code"], "NOT_FOUND")
+
+    def test_control_trace_cannot_match_command_id(self):
+        ws = self.connect(self.member)
+        ws.send(dict(self.subscribe, epoch="old"))
+        ws.send(dict(self.command, id="http-1"))
+        error, ack = ws.read(), ws.read()
+        self.assertEqual(error["code"], "CURSOR_EXPIRED")
+        self.assertEqual(ack["requestId"], "http-1")
+        self.assertNotEqual(error["requestId"], ack["requestId"])
+        self.assertIn(":", error["requestId"])
+
+    def test_socket_start_then_http_retry(self):
+        ws = self.connect(self.member)
+        ws.send(self.subscribe)
+        self.assertEqual(ws.read()["highSeq"], 0)
+        ws.send(self.command)
+        ack = ws.read()
+        self.assertEqual(ack["requestId"], "send")
+        event = ws.read()
+        self.assertEqual((event["seq"], event["turnId"], event["requestId"]), (1, ack["turnId"], "send"))
+        self.assertEqual(self.request(self.address, self.path, 202, self.member, self.command)[0], ack)
+        ws.send(b'{"kind":"command","id":"a","id":"b"}')
+        invalid = ws.read()
+        self.assertEqual(invalid["code"], "INVALID_ARGUMENT")
+        self.assertNotIn(invalid["requestId"], ["a", "b"])
+        ws.send(dict(self.command, id="new", expectedRevision=2))
+        busy = ws.read()
+        self.assertEqual((busy["code"], busy["requestId"]), ("SESSION_BUSY", "new"))
+
     def append(self, first, last):
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("PRAGMA foreign_keys=ON")

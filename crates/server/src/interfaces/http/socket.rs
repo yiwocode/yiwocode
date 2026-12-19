@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     PasswordSession,
-    application::login::{authorization::AuthorizationStore, sessions::SessionStore},
+    application::login::{authorization::AuthorizationStore, commands::CommandStore},
 };
 use data_encoding::BASE64;
 use futures_util::{SinkExt, StreamExt};
@@ -164,11 +164,11 @@ async fn authenticate<S: AuthorizationStore>(
     Ok(actor)
 }
 
-pub(super) async fn run<S: SessionStore>(
+pub(super) async fn run<S: CommandStore>(
     state: &Mutex<State<'_, S>>,
     upgrade: Upgrade,
     mut stopping: watch::Receiver<()>,
-    changes: watch::Receiver<()>,
+    changes: &watch::Sender<()>,
 ) {
     let Ok(Ok(io)) = timeout(CONNECTION_LIMIT, upgrade.io).await else {
         return;
@@ -198,13 +198,14 @@ pub(super) async fn run<S: SessionStore>(
     }
 }
 
-async fn connected<S: SessionStore>(
+async fn connected<S: CommandStore>(
     state: &Mutex<State<'_, S>>,
     ws: &mut Socket,
     actor: &PasswordSession,
     mut stopping: watch::Receiver<()>,
-    mut changes: watch::Receiver<()>,
+    notify: &watch::Sender<()>,
 ) -> SocketResult<()> {
+    let mut changes = notify.subscribe();
     let mut subscriptions = subscriptions::Subscriptions::default();
     let mut sweep = tokio::time::interval(Duration::from_secs(1));
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -240,9 +241,20 @@ async fn connected<S: SessionStore>(
                 timeout(CONNECTION_LIMIT, async {
                     let mut guard = state.lock().await;
                     guard.flow.server_id(actor).await?;
-                    subscriptions
-                        .control(guard.flow, actor, ws, input.as_bytes())
-                        .await
+                    let bytes = input.as_bytes();
+                    if business_frame(bytes) {
+                        let route = yiwocode_protocol::command::Route::WebSocket {
+                            negotiated_version: http::VERSION,
+                        };
+                        let reply = super::commands::submit(guard.flow, actor, route, bytes).await;
+                        if reply.status().is_success() {
+                            // Wake readers after commit even when this writer disconnects.
+                            notify.send_replace(());
+                        }
+                        subscriptions::send(ws, reply.into_body()).await
+                    } else {
+                        subscriptions.control(guard.flow, actor, ws, bytes).await
+                    }
                 })
                 .await??;
                 continue;
@@ -270,4 +282,12 @@ async fn connected<S: SessionStore>(
         };
         timeout(CONNECTION_LIMIT, ws.send(outgoing)).await??;
     }
+}
+
+fn business_frame(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Tag {
+        kind: String,
+    }
+    matches!(http::decode::<Tag>(http::VERSION, bytes), Ok(tag) if tag.kind == "command")
 }

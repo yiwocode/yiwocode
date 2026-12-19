@@ -18,7 +18,11 @@ pub(super) type Reply = Response<String>;
 
 pub(super) fn error(code: ErrorCode) -> Reply {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let id = format!("http-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let id = format!("trace:{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    correlated(code, id)
+}
+
+pub(super) fn correlated(code: ErrorCode, id: String) -> Reply {
     let mut reply = Reply::default();
     if let Ok(id) = id.try_into()
         && let Ok(envelope) = ErrorEnvelope::new(id, code)
