@@ -29,7 +29,14 @@ pub(crate) struct Event {
     pub body: Option<EventBody>,
 }
 
+pub(crate) enum Activity {
+    ToolName(String),
+    Exit(i32),
+    Child { id: String, state: Option<String> },
+}
+
 pub(crate) struct EventBody {
+    pub activity: Option<Activity>,
     pub dispatch: Option<(String, String)>,
     pub kind: String,
     pub request: String,

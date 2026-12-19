@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 pub(crate) enum Intent {
     TextStart,
+    Interrupt { turn: String },
     CloseWithoutRetry { attempt: String },
     Unsupported,
 }

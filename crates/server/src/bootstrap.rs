@@ -122,7 +122,7 @@ pub(crate) fn run_server() -> StartupResult<()> {
     if args.len() == 1 {
         let message = match args.peek().and_then(|arg| arg.to_str()) {
             Some("--help") => Some(
-                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO]",
+                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|paused]",
             ),
             Some("--version") => Some(crate::VERSION),
             _ => None,
@@ -168,6 +168,8 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                     let result = match flow.recover_mock().await {
                         Ok(()) => interfaces::serve(
                             config.listen,
+                            config.auto_mock,
+                            |receiver| Some(Box::new(receiver.take_stream()?)),
                             initialized.then_some(&mut flow),
                             crate::infrastructure::login::verify,
                         )

@@ -4,7 +4,9 @@
 use crate::application::login::{
     Failure,
     projects::{Error, ProjectResult},
-    replay::{Active, Data, EPOCH, Event, EventBody, Execution, Item, Origin, Page, Recovery},
+    replay::{
+        Active, Activity, Data, EPOCH, Event, EventBody, Execution, Item, Origin, Page, Recovery,
+    },
     sessions::Session,
 };
 use sha2::{Digest, Sha256};
@@ -27,6 +29,8 @@ pub(crate) async fn read(
         let rows=sqlx::query(
             "SELECT e.seq,e.recorded_at,e.kind,e.revision,e.turn_id,e.item_id,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
+             json_extract(e.payload,'$.name') AS name,json_extract(e.payload,'$.exitCode') AS exit_code,
+             json_extract(e.payload,'$.agentId') AS agent_id,json_extract(e.payload,'$.state') AS agent_state,
              c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,original.operation,a.attempt_id
              FROM events e JOIN commands c ON c.command_id=e.command_id AND c.session_id=e.session_id
              JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=e.session_id
@@ -117,6 +121,7 @@ fn origin(session: &Session, row: &SqliteRow) -> ProjectResult<Origin> {
 
 fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> {
     let kind: &str = row.try_get("kind")?;
+    let mut activity = None;
     let mut dispatch = None;
     let mut item = None;
     let mut text = None;
@@ -129,7 +134,28 @@ fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> 
             dispatch = Some((row.try_get("attempt_id")?, row.try_get("operation")?));
         }
         "turn.accepted" | "turn.started" | "turn.completed" | "turn.interrupted"
-        | "turn.failed" => {}
+        | "turn.failed" | "turn.cancelling" => {}
+        "tool.started" | "tool.delta" | "tool.completed" | "tool.failed" | "agent.spawned"
+        | "agent.completed" => {
+            if execution(session, row)?.is_none() {
+                return Ok(None);
+            }
+            if kind.starts_with("tool.") {
+                item = Some(row.try_get("item_id")?);
+            }
+            match kind {
+                "tool.started" => activity = Some(Activity::ToolName(row.try_get("name")?)),
+                "tool.delta" => text = Some(row.try_get("content")?),
+                "tool.completed" => activity = Some(Activity::Exit(row.try_get("exit_code")?)),
+                "tool.failed" => {}
+                _ => {
+                    activity = Some(Activity::Child {
+                        id: row.try_get("agent_id")?,
+                        state: row.try_get("agent_state")?,
+                    })
+                }
+            }
+        }
         "message.started" | "message.delta" | "message.completed" => {
             item = Some(row.try_get("item_id")?);
             if kind == "message.delta" {
@@ -146,6 +172,7 @@ fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> 
         _ => return Ok(None),
     }
     Ok(Some(EventBody {
+        activity,
         dispatch,
         kind: kind.into(),
         request: row.try_get("request_id")?,

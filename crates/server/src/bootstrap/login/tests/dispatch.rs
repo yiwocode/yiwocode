@@ -246,3 +246,68 @@ async fn mock_stream_requires_one_committed_attempt() -> sqlx::Result<()> {
     service.close().await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn dispatch_playback_storage_failure_blocks_replay() -> sqlx::Result<()> {
+    let root = Root::new("playback-rollback");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let login = actor(&mut service, 1).await;
+    service.flow.submit(&login, &input("start")).await.unwrap();
+    let mut active = None;
+    let open: crate::application::login::playback::Open =
+        |receiver| Some(Box::new(receiver.take_stream()?));
+    for _ in 0..3 {
+        assert!(service.flow.tick(&mut active, open).await.unwrap());
+    }
+    service.db().execute("CREATE TEMP TRIGGER reject_output BEFORE INSERT ON events WHEN NEW.kind='message.delta' BEGIN SELECT RAISE(ABORT,'fixture'); END").await?;
+    assert!(service.flow.tick(&mut active, open).await.is_err());
+    assert!(active.is_none());
+    assert!(!service.flow.tick(&mut active, open).await.unwrap());
+    let partial: (String, i64) =
+        sqlx::query_as("SELECT body,complete FROM items WHERE role='assistant'")
+            .fetch_one(service.db())
+            .await?;
+    assert_eq!(partial, (String::new(), 0));
+    service.close().await.unwrap();
+    let mut service = root.open().await;
+    let login = actor(&mut service, 2).await;
+    let receipt = service
+        .flow
+        .lookup(&login, SessionId::from(3), "start")
+        .await
+        .unwrap();
+    assert_eq!(receipt.state, "unknown");
+    assert!(!service.flow.tick(&mut active, open).await.unwrap());
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dispatch_playback_queued_interrupt_consumes_no_attempt() -> sqlx::Result<()> {
+    let root = Root::new("playback-queued");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let login = actor(&mut service, 1).await;
+    let start = service.flow.submit(&login, &input("start")).await.unwrap();
+    let value = serde_json::json!({"kind":"command","version":1,"id":"stop","sessionId":SessionId::from(3).encode(),"expectedRevision":start.revision,
+        "type":"turn.interrupt","payload":{"turnId":start.turn_id}});
+    let cancel = crate::interfaces::commands::decode(
+        Route::WebSocket {
+            negotiated_version: 1,
+        },
+        value.to_string().as_bytes(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            service.flow.submit(&login, &cancel).await.unwrap().state,
+            "interrupted"
+        );
+    }
+    assert!(service.claim_mock(SessionId::from(3)).await.is_err());
+    let facts:(i64,i64,String)=sqlx::query_as("SELECT (SELECT count(*) FROM dispatch_attempts),(SELECT count(*) FROM commands),state FROM outbox").fetch_one(service.db()).await?;
+    assert_eq!(facts, (0, 2, "cancelled".into()));
+    service.close().await.unwrap();
+    Ok(())
+}

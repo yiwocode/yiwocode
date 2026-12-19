@@ -15,6 +15,9 @@ class HttpTests(unittest.TestCase):
     def instance(self, *args):
         harness = test_server.ServerTests()
         harness.setUp()
+        if not getattr(self, "run_mock", False):
+            # Earlier boundary probes inspect queued work before dispatch.
+            harness.env["YIWO_MOCK_RUNTIME"] = "paused"
         self.addCleanup(harness.doCleanups)
         harness.stop(harness.start()[0])
         # Synthetic verifier for a public fixture password. No user config or credentials.

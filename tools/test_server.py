@@ -70,6 +70,7 @@ class ServerTests(unittest.TestCase):
         for address in ("0.0.0.0:8080", "[::]:8080", "192.0.2.1:1234", "secret:8888"):
             self.reject("--listen", address, reason="listen")
         self.reject("--mode", "public", reason="mode")
+        self.reject("--mock-runtime", "unsafe", reason="mock_runtime")
         self.reject("--secret", reason="argument")
         self.reject("--listen", reason="listen")
         config = self.root / "secret.toml"

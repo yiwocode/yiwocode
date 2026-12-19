@@ -48,6 +48,8 @@ pub(crate) enum ConfigError {
     ProjectRoot,
     #[error("rpi_fixture: expected a supported offline scenario")]
     Fixture,
+    #[error("mock_runtime: expected auto or paused")]
+    MockRuntime,
     #[error("argument: unknown option")]
     UnknownOption,
     #[error("argument: duplicate option")]
@@ -75,6 +77,7 @@ impl std::fmt::Debug for ConfigError {
 pub(super) struct Config {
     pub listen: SocketAddr,
     pub data_dir: PathBuf,
+    pub auto_mock: bool,
     pub fixture: Option<crate::domain::profiles::Fixture>,
     pub project_root: Option<PathBuf>,
 }
@@ -114,6 +117,7 @@ fn file_settings(path: &Path) -> ConfigResult<Settings> {
         let fields = value.as_table().ok_or(ConfigError::ExpectedTable)?;
         for (key, value) in fields {
             let field = match (section.as_str(), key.as_str()) {
+                ("server", "mock_runtime") => "mock_runtime",
                 ("server", "mode") => "mode",
                 ("server", "listen") => "listen",
                 ("server", "rpi_fixture") => "rpi_fixture",
@@ -155,6 +159,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             "CONFIG" => "config",
             "MODE" => "mode",
             "LISTEN" => "listen",
+            "MOCK_RUNTIME" => "mock_runtime",
             "RPI_FIXTURE" => "rpi_fixture",
             "PROJECT_ROOT" => "project_root",
             "DATA_DIR" => "data_dir",
@@ -171,6 +176,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             Some("--config") => ("config", ConfigError::MissingConfig),
             Some("--mode") => ("mode", ConfigError::MissingMode),
             Some("--listen") => ("listen", ConfigError::MissingListen),
+            Some("--mock-runtime") => ("mock_runtime", ConfigError::MockRuntime),
             Some("--rpi-fixture") => ("rpi_fixture", ConfigError::Fixture),
             Some("--project-root") => ("project_root", ConfigError::ProjectRoot),
             Some("--data-dir") => ("data_dir", ConfigError::MissingDirectory),
@@ -216,7 +222,13 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         .get("rpi_fixture")
         .map(|state| crate::domain::profiles::Fixture::parse(state).ok_or(ConfigError::Fixture))
         .transpose()?;
+    let auto_mock = match settings.get("mock_runtime").map(String::as_str) {
+        None | Some("auto") => true,
+        Some("paused") => false,
+        _ => return Err(ConfigError::MockRuntime),
+    };
     Ok(Config {
+        auto_mock,
         fixture,
         listen,
         data_dir,

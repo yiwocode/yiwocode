@@ -1,6 +1,7 @@
 //! Compare the normalized operation before checking the revision for a new
 //! request. The database writer lock covers authorization and receipt creation.
 
+mod interrupt;
 mod resolve;
 
 use super::{Store, projections, step_up::client, writers};
@@ -31,9 +32,10 @@ impl CommandStore for Store {
              c.binding_id,a.attempt_id,original.operation,
              CASE WHEN closed.command_id IS NOT NULL THEN 'closed' ELSE o.state END AS dispatch_state,
              CASE WHEN closed.command_id IS NOT NULL THEN 'closed'
-                  WHEN g.command_id IS NULL THEN 'blocked' ELSE o.state END AS state
+                  WHEN c.operation='turn.interrupt' THEN target.state WHEN g.command_id IS NULL THEN 'blocked' ELSE o.state END AS state
              FROM commands c LEFT JOIN outbox o USING(command_id)
              LEFT JOIN dispatch_grants g USING(command_id)
+             LEFT JOIN turns target ON target.turn_id=c.turn_id AND target.session_id=c.session_id
              LEFT JOIN dispatch_resolutions r ON r.command_id=c.command_id
              LEFT JOIN dispatch_attempts a ON a.command_id=c.command_id OR a.attempt_id=r.attempt_id
              LEFT JOIN dispatch_resolutions closed ON closed.attempt_id=a.attempt_id
@@ -48,10 +50,12 @@ impl CommandStore for Store {
         .await?;
         let receipt = if let Some(row) = prior {
             let operation: &str = row.try_get("receipt_operation")?;
-            if !matches!(operation, "turn.start" | "dispatch.resolve")
-                || (row.try_get::<bool, _>("device_bound")?
-                    && (row.try_get::<&[u8], _>("device_id")? != actor.binding.device.as_slice()
-                        || row.try_get::<&[u8], _>("login_id")? != actor.login_id.as_slice()))
+            if !matches!(
+                operation,
+                "turn.start" | "dispatch.resolve" | "turn.interrupt"
+            ) || (row.try_get::<bool, _>("device_bound")?
+                && (row.try_get::<&[u8], _>("device_id")? != actor.binding.device.as_slice()
+                    || row.try_get::<&[u8], _>("login_id")? != actor.login_id.as_slice()))
             {
                 return Err(Error::Missing);
             }
@@ -74,6 +78,14 @@ impl CommandStore for Store {
             if let Intent::CloseWithoutRetry { attempt } = &input.intent {
                 let receipt =
                     resolve::close(&mut tx, actor, &server, input, attempt, clock()?).await?;
+                tx.commit()
+                    .await
+                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                return Ok(receipt);
+            }
+            if let Intent::Interrupt { turn } = &input.intent {
+                let receipt =
+                    interrupt::request(&mut tx, actor, &server, input, turn, clock()?).await?;
                 tx.commit()
                     .await
                     .map_err(|e| Failure::Commit(Box::new(e)))?;

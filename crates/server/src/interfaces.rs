@@ -5,8 +5,12 @@ mod http;
 pub(crate) mod local;
 
 use crate::application::login::{
-    AuthResult, LoginFlow, authorization::AuthorizationStore, commands::CommandStore,
-    device::DeviceStore, revocation::ManagementStore,
+    AuthResult, LoginFlow,
+    authorization::AuthorizationStore,
+    commands::CommandStore,
+    device::DeviceStore,
+    playback::{Open, PlaybackStore},
+    revocation::ManagementStore,
 };
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::io::{self, Write};
@@ -39,6 +43,8 @@ pub(crate) enum ListenerError {
     Ready(#[source] io::Error),
     #[error("listen: accept failed")]
     Accept(#[source] io::Error),
+    #[error("mock: stopped, verify durable dispatch state")]
+    Playback(#[source] crate::application::login::projects::Error),
 }
 
 impl std::fmt::Debug for ListenerError {
@@ -47,8 +53,12 @@ impl std::fmt::Debug for ListenerError {
     }
 }
 
-pub(crate) async fn serve<S: DeviceStore + AuthorizationStore + ManagementStore + CommandStore>(
+pub(crate) async fn serve<
+    S: DeviceStore + AuthorizationStore + ManagementStore + CommandStore + PlaybackStore,
+>(
     listen: std::net::SocketAddr,
+    auto_mock: bool,
+    open: Open,
     login: Option<&mut LoginFlow<S>>,
     verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
 ) -> Result<(), ListenerError> {
@@ -80,20 +90,27 @@ pub(crate) async fn serve<S: DeviceStore + AuthorizationStore + ManagementStore 
     let api = http::Api::new(login, verify);
     let (shutdown, stopping) = tokio::sync::watch::channel(());
     let mut clients = FuturesUnordered::new();
-    loop {
-        tokio::select! {
-            biased;
-            _ = interrupt.recv() => break,
-            _ = terminate.recv() => break,
-            Some(()) = clients.next(), if !clients.is_empty() => {}
-            accepted = listener.accept(), if clients.len() < MAX_CONNECTIONS => {
-                match accepted {
-                    Ok((stream, peer)) if peer.ip().is_loopback() => {
-                        clients.push(api.serve(stream, address, peer.ip(), stopping.clone()));
+    // Drop the actual worker, including any held service guard, before
+    // authenticated sockets acquire the same lock for shutdown.
+    {
+        let worker = api.playback(open);
+        tokio::pin!(worker);
+        loop {
+            tokio::select! {
+                biased;
+                _ = interrupt.recv() => break,
+                _ = terminate.recv() => break,
+                result=&mut worker, if auto_mock=>return result.map_err(ListenerError::Playback),
+                Some(()) = clients.next(), if !clients.is_empty() => {}
+                accepted = listener.accept(), if clients.len() < MAX_CONNECTIONS => {
+                    match accepted {
+                        Ok((stream, peer)) if peer.ip().is_loopback() => {
+                            clients.push(api.serve(stream, address, peer.ip(), stopping.clone()));
+                        }
+                        Ok(_) => {}
+                        Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,
+                        Err(e) => return Err(ListenerError::Accept(e)),
                     }
-                    Ok(_) => {}
-                    Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,
-                    Err(e) => return Err(ListenerError::Accept(e)),
                 }
             }
         }

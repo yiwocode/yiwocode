@@ -47,6 +47,10 @@ pub(super) async fn close(
         .bind(input.canonical.as_slice()).bind(revision).bind(&turn).bind(now).fetch_one(&mut **tx).await?;
     sqlx::query("INSERT INTO dispatch_resolutions(command_id,attempt_id,decision,risk_confirmed,previous_seq)
         VALUES(?,?,'closeWithoutRetry',1,?)").bind(&command).bind(attempt).bind(previous).execute(&mut **tx).await?;
+    sqlx::query("UPDATE items SET complete=1 WHERE command_id=? AND complete=0")
+        .bind(original)
+        .execute(&mut **tx)
+        .await?;
     one(
         sqlx::query("UPDATE turns SET state='closed' WHERE command_id=? AND state='unknown'")
             .bind(original)
