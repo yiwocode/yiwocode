@@ -1,6 +1,7 @@
 //! Only commands with an original grant can enter the dispatcher. Normal
 //! access-token rotation does not revoke a live background device family.
 
+mod playback;
 mod restart;
 
 use super::{Store, account, membership, step_up::one, writers};
@@ -25,7 +26,7 @@ pub(super) fn projection(
     let state: String = row.try_get("dispatch_state")?;
     if !matches!(
         state.as_str(),
-        "attempting" | "dispatched" | "unknown" | "closed" | "completed" | "failed"
+        "attempting" | "dispatched" | "unknown" | "closed" | "completed" | "failed" | "cancelled"
     ) {
         return Err(Failure::InvalidState.into());
     }

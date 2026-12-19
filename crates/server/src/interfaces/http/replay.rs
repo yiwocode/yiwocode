@@ -3,7 +3,7 @@
 
 use super::Result;
 use crate::application::login::replay::{
-    Data, EPOCH, Event, Execution, Item, Origin, Page, Recovery,
+    Activity, Data, EPOCH, Event, Execution, Item, Origin, Page, Recovery,
 };
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -74,6 +74,18 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
         result["turnId"] = json!(body.turn);
         result["requestId"] = json!(body.request);
         result["attribution"] = attribution(&body.origin);
+        if let Some(activity) = &body.activity {
+            match activity {
+                Activity::ToolName(name) => result["payload"]["name"] = json!(name),
+                Activity::Exit(code) => result["payload"]["exitCode"] = json!(code),
+                Activity::Child { id, state } => {
+                    result["payload"]["agentId"] = json!(id);
+                    if let Some(state) = state {
+                        result["payload"]["state"] = json!(state);
+                    }
+                }
+            }
+        }
         if let Some(id) = &body.item {
             result["itemId"] = json!(id);
             if let Some(text) = &body.text {

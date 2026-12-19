@@ -1,0 +1,289 @@
+//! Commit each bounded observation before waking subscribers. Only trusted
+//! in-memory Mock state may be consumed synchronously in this transaction.
+use super::{
+    Clock, Failure, Job, MockClaim, ProjectResult, SessionId, Store, authorized, commit, one,
+};
+use crate::application::{
+    login::playback::{Output, PlaybackStore},
+    stream::StreamEvent,
+};
+use serde_json::{Value, json};
+use sqlx::{Connection, Sqlite, Transaction};
+use zeroize::Zeroizing;
+
+impl PlaybackStore for Store {
+    async fn pending(&mut self) -> ProjectResult<Option<SessionId>> {
+        let next: Option<String> = sqlx::query_scalar(
+            "SELECT c.session_id FROM outbox o
+          JOIN dispatch_grants g USING(command_id) JOIN commands c USING(command_id)
+          JOIN turns t USING(command_id) JOIN bindings b ON b.binding_id=c.binding_id
+          LEFT JOIN native_leases n ON n.namespace=b.namespace AND n.native_id=b.native_id
+          WHERE o.state='queued' AND t.state='accepted' AND n.holder IS NULL
+          AND b.profile_id='mock' AND b.namespace='mock-local' AND c.operation='turn.start'
+          ORDER BY o.rowid LIMIT 1",
+        )
+        .fetch_optional(&mut self.0)
+        .await?;
+        Ok(next
+            .map(|s| SessionId::decode(&s).ok_or(Failure::InvalidState))
+            .transpose()?)
+    }
+
+    async fn advance(
+        &mut self,
+        claim: &MockClaim,
+        stream: &mut dyn Output,
+        clock: &Clock,
+    ) -> ProjectResult<bool> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let lease = &claim.writer;
+        let job = Job {
+            command: claim.command.clone(),
+            session: lease.session,
+            login: lease.login.clone(),
+        };
+        let session = job.session.encode();
+        let (turn, state): (String, String) = sqlx::query_as(
+            "SELECT t.turn_id,t.state FROM commands c JOIN turns t USING(command_id)
+             JOIN outbox o USING(command_id) JOIN dispatch_attempts a USING(command_id)
+             JOIN dispatch_claims d ON d.command_id=a.command_id AND d.generation=a.generation
+             JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
+             JOIN native_leases n ON n.namespace=b.namespace AND n.native_id=b.native_id
+             AND n.binding_id=b.binding_id AND n.generation=a.generation AND n.holder=d.holder
+             WHERE c.session_id=? AND c.command_id=? AND c.login_id=? AND t.session_id=c.session_id
+             AND t.turn_id=c.turn_id AND n.generation=? AND n.holder=? AND b.profile_id='mock'
+             AND o.state='attempting' AND t.state IN ('accepted','running','cancelling')",
+        )
+        .bind(&session)
+        .bind(&claim.command)
+        .bind(&lease.login)
+        .bind(lease.generation)
+        .bind(lease.holder.as_slice())
+        .fetch_one(&mut *tx)
+        .await?;
+        let now = clock()?;
+        if state == "cancelling" || !authorized(&mut tx, &job, now, exposure).await? {
+            stream.cancel();
+        }
+        let event = stream.next().ok_or(Failure::InvalidState)?;
+        let context = Context {
+            session: &session,
+            turn: &turn,
+            command: &claim.command,
+            now,
+        };
+        let done = context.project(&mut tx, event).await?;
+        if done {
+            one(sqlx::query(
+                "UPDATE native_leases SET binding_id=NULL,holder=NULL
+                WHERE namespace='mock-local' AND native_id=? AND generation=? AND holder=?",
+            )
+            .bind(&session)
+            .bind(lease.generation)
+            .bind(lease.holder.as_slice())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected())?;
+        }
+        commit(tx).await?;
+        Ok(done)
+    }
+}
+
+struct Context<'a> {
+    session: &'a str,
+    turn: &'a str,
+    command: &'a str,
+    now: i64,
+}
+
+impl Context<'_> {
+    async fn append(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        kind: &str,
+        item: Option<&str>,
+        mut payload: Value,
+        terminal: bool,
+    ) -> ProjectResult<i64> {
+        let (seq,revision):(i64,i64)=sqlx::query_as("UPDATE sessions SET last_seq=last_seq+1,revision=revision+?
+            WHERE session_id=? AND last_seq<9007199254740991 AND revision<9007199254740991 RETURNING last_seq,revision")
+            .bind(i64::from(terminal)).bind(self.session).fetch_one(&mut **tx).await?;
+        payload["revision"] = json!(revision);
+        sqlx::query("INSERT INTO events(session_id,seq,command_id,turn_id,item_id,recorded_at,kind,revision,payload)
+            VALUES(?,?,?,?,?,?,?,?,?)").bind(self.session).bind(seq).bind(self.command).bind(self.turn)
+            .bind(item).bind(self.now).bind(kind).bind(revision).bind(payload.to_string()).execute(&mut **tx).await?;
+        Ok(seq)
+    }
+
+    async fn message(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        role: &str,
+        text: Option<&str>,
+    ) -> ProjectResult<()> {
+        let id = format!("{}-{role}", self.turn);
+        let seq = self
+            .append(
+                tx,
+                "message.started",
+                Some(&id),
+                json!({"role":role}),
+                false,
+            )
+            .await?;
+        sqlx::query(
+            "INSERT INTO items(session_id,item_id,turn_id,command_id,position,role,body,complete)
+            VALUES(?,?,?,?,?,?,?,?)",
+        )
+        .bind(self.session)
+        .bind(&id)
+        .bind(self.turn)
+        .bind(self.command)
+        .bind(seq)
+        .bind(role)
+        .bind(text.unwrap_or_default())
+        .bind(text.is_some())
+        .execute(&mut **tx)
+        .await?;
+        if let Some(text) = text {
+            self.append(tx, "message.delta", Some(&id), json!({"text":text}), false)
+                .await?;
+            self.append(tx, "message.completed", Some(&id), json!({}), false)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn start(&self, tx: &mut Transaction<'_, Sqlite>) -> ProjectResult<()> {
+        one(sqlx::query(
+            "UPDATE turns SET state='running' WHERE command_id=? AND state='accepted'",
+        )
+        .bind(self.command)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected())?;
+        let raw: Vec<u8> = sqlx::query_scalar("SELECT canonical FROM commands WHERE command_id=?")
+            .bind(self.command)
+            .fetch_one(&mut **tx)
+            .await?;
+        let value: Value =
+            serde_json::from_slice(&Zeroizing::new(raw)).map_err(|_| Failure::InvalidState)?;
+        let mut text = Zeroizing::new(String::new());
+        for part in value["payload"]["content"]
+            .as_array()
+            .ok_or(Failure::InvalidState)?
+        {
+            if part["type"] != "text" {
+                return Err(Failure::InvalidState.into());
+            }
+            text.push_str(part["text"].as_str().ok_or(Failure::InvalidState)?);
+        }
+        if text.is_empty() {
+            return Err(Failure::InvalidState.into());
+        }
+        self.append(tx, "turn.started", None, json!({}), false)
+            .await?;
+        self.message(tx, "user", Some(&text)).await
+    }
+
+    async fn project(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        event: StreamEvent,
+    ) -> ProjectResult<bool> {
+        use StreamEvent::*;
+        let message = format!("{}-assistant", self.turn);
+        let tool = format!("{}-tool", self.turn);
+        let agent = format!("{}-agent", self.turn);
+        let (kind, id, payload) = match event {
+            TurnStarted => {
+                self.start(tx).await?;
+                return Ok(false);
+            }
+            MessageStarted => {
+                self.message(tx, "assistant", None).await?;
+                return Ok(false);
+            }
+            Text(text) => {
+                one(sqlx::query(
+                    "UPDATE items SET body=body||? WHERE command_id=? AND item_id=? AND complete=0",
+                )
+                .bind(&text)
+                .bind(self.command)
+                .bind(&message)
+                .execute(&mut **tx)
+                .await?
+                .rows_affected())?;
+                ("message.delta", Some(message), json!({"text":text}))
+            }
+            MessageCompleted => {
+                one(sqlx::query(
+                    "UPDATE items SET complete=1 WHERE command_id=? AND item_id=? AND complete=0",
+                )
+                .bind(self.command)
+                .bind(&message)
+                .execute(&mut **tx)
+                .await?
+                .rows_affected())?;
+                ("message.completed", Some(message), json!({}))
+            }
+            ToolStarted(name) => ("tool.started", Some(tool), json!({"name":name})),
+            ToolOutput(text) => ("tool.delta", Some(tool), json!({"text":text})),
+            ToolCompleted(code) => ("tool.completed", Some(tool), json!({"exitCode":code})),
+            ToolFailed => ("tool.failed", Some(tool), json!({})),
+            ChildSpawned => ("agent.spawned", None, json!({"agentId":agent})),
+            ChildCompleted => (
+                "agent.completed",
+                None,
+                json!({"agentId":agent,"state":"completed"}),
+            ),
+            ChildInterrupted => (
+                "agent.completed",
+                None,
+                json!({"agentId":agent,"state":"interrupted"}),
+            ),
+            TurnCompleted => return self.finish(tx, "completed", "completed").await,
+            TurnInterrupted => return self.finish(tx, "interrupted", "cancelled").await,
+            TurnFailed => return self.finish(tx, "failed", "failed").await,
+        };
+        self.append(tx, kind, id.as_deref(), payload, false).await?;
+        Ok(false)
+    }
+
+    async fn finish(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        state: &str,
+        stage: &str,
+    ) -> ProjectResult<bool> {
+        one(sqlx::query("UPDATE turns SET state=? WHERE command_id=?")
+            .bind(state)
+            .bind(self.command)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected())?;
+        one(sqlx::query("UPDATE outbox SET state=? WHERE command_id=?")
+            .bind(stage)
+            .bind(self.command)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected())?;
+        sqlx::query("UPDATE items SET complete=1 WHERE command_id=? AND complete=0")
+            .bind(self.command)
+            .execute(&mut **tx)
+            .await?;
+        let seq = self
+            .append(tx, &format!("turn.{state}"), None, json!({}), true)
+            .await?;
+        sqlx::query("INSERT INTO dispatch_audit(command_id,seq,state,recorded_at) VALUES(?,?,?,?)")
+            .bind(self.command)
+            .bind(seq)
+            .bind(stage)
+            .bind(self.now)
+            .execute(&mut **tx)
+            .await?;
+        Ok(true)
+    }
+}

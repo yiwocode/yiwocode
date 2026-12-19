@@ -80,6 +80,31 @@ where
         }
     }
 
+    pub(super) async fn playback(
+        &self,
+        open: crate::application::login::playback::Open,
+    ) -> crate::application::login::projects::ProjectResult<()>
+    where
+        S: crate::application::login::playback::PlaybackStore,
+    {
+        let Some(state) = &self.state else {
+            return std::future::pending().await;
+        };
+        let mut active = None;
+        let mut changes = self.changes.subscribe();
+        loop {
+            let changed = state.lock().await.flow.tick(&mut active, open).await?;
+            if changed {
+                self.changes.send_replace(());
+                // Pace the deterministic fixture, never hold the lock while waiting.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            } else {
+                // A dropped acknowledgement can suppress a notification.
+                let _ = timeout(Duration::from_secs(2), changes.changed()).await;
+            }
+        }
+    }
+
     pub(super) async fn serve(
         &self,
         stream: TcpStream,

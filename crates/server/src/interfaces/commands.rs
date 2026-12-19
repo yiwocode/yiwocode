@@ -16,6 +16,9 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
             content,
             overrides: None,
         } if content.iter().all(|part| matches!(part, Part::Text { .. })) => Intent::TextStart,
+        Operation::Interrupt { turn_id } => Intent::Interrupt {
+            turn: turn_id.as_str().into(),
+        },
         Operation::DispatchResolve {
             attempt_id,
             decision,

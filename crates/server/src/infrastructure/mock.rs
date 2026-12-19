@@ -164,3 +164,9 @@ impl Iterator for MockTurn {
 
 #[cfg(test)]
 mod tests;
+
+impl crate::application::login::playback::Output for MockTurn {
+    fn cancel(&mut self) {
+        MockTurn::cancel(self)
+    }
+}
