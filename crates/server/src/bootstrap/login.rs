@@ -8,7 +8,7 @@ use crate::application::login::revocation::{
     DeviceInvalidation, DeviceLoginId, DeviceOwner, DeviceSummary,
 };
 use crate::application::login::step_up::RecentAuth;
-use crate::application::login::{Failure, LoginError, LoginFlow, PasswordSession};
+use crate::application::login::{Failure, LoginError, LoginFlow, LoginSupport, PasswordSession};
 use crate::domain::authorization::{Grants, Request};
 use crate::domain::login::{Action, Binding, Exposure, Purpose};
 use crate::infrastructure::{
@@ -28,6 +28,21 @@ pub struct PasswordService {
     _lock: std::fs::File,
 }
 
+pub(super) fn flow(db: sqlx::SqliteConnection) -> LoginFlow<Store> {
+    let clock = || {
+        let seconds = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| Failure::Clock(Box::new(e)))?
+            .as_secs();
+        i64::try_from(seconds).map_err(|e| Failure::Clock(Box::new(e)))
+    };
+    LoginFlow {
+        store: Store(db, None),
+        clock: Box::new(clock),
+        issuer: Arc::new(()),
+    }
+}
+
 impl PasswordService {
     /// Validate the root, migrate if needed and acquire exclusive use until close.
     /// Local deployment only. Enrolled accounts still require their factor.
@@ -38,19 +53,8 @@ impl PasswordService {
         let db = database::open(path)
             .await
             .map_err(|_| LoginError::Unavailable)?;
-        let clock = || {
-            let seconds = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|e| Failure::Clock(Box::new(e)))?
-                .as_secs();
-            i64::try_from(seconds).map_err(|e| Failure::Clock(Box::new(e)))
-        };
         Ok(Self {
-            flow: LoginFlow {
-                store: Store(db, None),
-                clock: Box::new(clock),
-                issuer: Arc::new(()),
-            },
+            flow: flow(db),
             _lock: lock,
         })
     }
@@ -76,19 +80,14 @@ impl PasswordService {
         peer: IpAddr,
         binding: Binding,
     ) -> Result<PasswordSession, LoginError> {
-        if name.is_empty()
-            || name.len() > 256
-            || name.chars().any(char::is_control)
-            || password.len() > 512
-        {
-            return Err(LoginError::Denied);
-        }
         self.flow
-            .login(
-                &name.to_ascii_lowercase(),
-                peer.to_canonical(),
+            .password(
+                name,
+                password,
+                peer,
                 binding,
-                |encoded| verify(encoded, password),
+                LoginSupport::Complete,
+                verify,
             )
             .await
             .map_err(LoginError::from)

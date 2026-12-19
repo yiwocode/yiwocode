@@ -146,9 +146,20 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
     runtime.block_on(async {
         let mut database = database::open(path).await?;
         let result = match command {
-            Command::Serve => interfaces::serve(config.listen)
-                .await
-                .map_err(StartupError::from),
+            Command::Serve => match admin::initialized(&mut database).await {
+                Ok(initialized) => {
+                    let mut flow = login::flow(database);
+                    let result = interfaces::serve(
+                        config.listen,
+                        initialized.then_some(&mut flow),
+                        crate::infrastructure::login::verify,
+                    )
+                    .await;
+                    database = flow.store.0;
+                    result.map_err(StartupError::from)
+                }
+                Err(error) => Err(StartupError::Admin(error)),
+            },
             Command::Initialize | Command::Recover => {
                 let mut store = admin::LocalStore {
                     db: &mut database,

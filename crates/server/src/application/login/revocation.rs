@@ -74,6 +74,19 @@ impl<S: ManagementStore> LoginFlow<S> {
         Ok(id)
     }
 
+    pub(crate) async fn logout(
+        &mut self,
+        actor: &PasswordSession,
+    ) -> AuthResult<DeviceInvalidation> {
+        let id = actor
+            .login_id
+            .as_slice()
+            .try_into()
+            .map_err(|_| Failure::InvalidState)?;
+        self.revoke_device(actor, actor.binding, DeviceOwner::Own, DeviceLoginId(id))
+            .await
+    }
+
     pub(crate) async fn list_devices(
         &mut self,
         actor: &PasswordSession,

@@ -14,6 +14,10 @@ name = "yiwocoded"
 path = "src/main.rs"
 
 [dependencies]
+futures-util.workspace = true
+yiwocode-protocol.workspace = true
+serde_json.workspace = true
+time = { workspace = true, features = ["formatting"] }
 argon2.workspace = true
 chacha20poly1305.workspace = true
 totp-rs.workspace = true

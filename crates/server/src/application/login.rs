@@ -162,7 +162,40 @@ pub(crate) struct LoginFlow<S> {
     pub(crate) issuer: Arc<()>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum LoginSupport {
+    PasswordOnly,
+    Complete,
+}
+
 impl<S: LoginStore> LoginFlow<S> {
+    pub(crate) async fn password(
+        &mut self,
+        name: &str,
+        password: Zeroizing<String>,
+        peer: IpAddr,
+        binding: Binding,
+        support: LoginSupport,
+        verify: impl AsyncFnOnce(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
+    ) -> AuthResult<PasswordSession> {
+        if name.is_empty()
+            || name.len() > 256
+            || name.chars().any(char::is_control)
+            || password.len() > 512
+        {
+            return Err(Failure::Denied(Denial::Invalid));
+        }
+        self.login_supported(
+            &name.to_ascii_lowercase(),
+            peer.to_canonical(),
+            binding,
+            support,
+            |encoded| verify(encoded, password),
+        )
+        .await
+    }
+
+    #[cfg(test)]
     pub(crate) async fn login<F: Future<Output = AuthResult<bool>>>(
         &mut self,
         name: &str,
@@ -170,11 +203,30 @@ impl<S: LoginStore> LoginFlow<S> {
         binding: Binding,
         verify: impl FnOnce(Option<Zeroizing<String>>) -> F,
     ) -> AuthResult<PasswordSession> {
+        self.login_supported(name, source, binding, LoginSupport::Complete, verify)
+            .await
+    }
+
+    async fn login_supported<F: Future<Output = AuthResult<bool>>>(
+        &mut self,
+        name: &str,
+        source: IpAddr,
+        binding: Binding,
+        support: LoginSupport,
+        verify: impl FnOnce(Option<Zeroizing<String>>) -> F,
+    ) -> AuthResult<PasswordSession> {
         let attempt = self
             .store
             .reserve(name, source, binding, None, &*self.clock)
             .await?;
-        let verified = verify(attempt.account.as_ref().map(|a| a.verifier.clone())).await?;
+        // Do not consume a one-use password or create an MFA challenge on a
+        // transport that cannot yet complete that flow. Keep the dummy hash,
+        // rate limits and denied audit identical to an unknown account.
+        let candidate = attempt.account.as_ref().filter(|a| {
+            matches!(support, LoginSupport::Complete)
+                || (a.policy.temporary_until.is_none() && !a.policy.has_factor)
+        });
+        let verified = verify(candidate.map(|a| a.verifier.clone())).await? && candidate.is_some();
         let (next, issued) = self
             .store
             .finish(&attempt, verified, binding, &*self.clock)

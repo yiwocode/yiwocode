@@ -1,0 +1,163 @@
+//! Validate request provenance before selecting a credential transport.
+
+use super::{MAX_BODY, Result};
+use hyper::body::{Body, Incoming};
+use hyper::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, HOST, ORIGIN};
+use hyper::{HeaderMap, Method, Request};
+use std::net::SocketAddr;
+use std::pin::Pin;
+use yiwocode_protocol::error::ErrorCode::*;
+use zeroize::Zeroizing;
+
+pub(super) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(Forbidden);
+    }
+    first.to_str().map(Some).map_err(|_| Forbidden)
+}
+
+pub(super) struct Source<'a> {
+    pub host: &'a str,
+    pub browser: bool,
+}
+
+impl<'a> Source<'a> {
+    pub fn check(req: &'a Request<()>, address: SocketAddr) -> Result<Self> {
+        let headers = req.headers();
+        let host = single(headers, HOST.as_str())?.ok_or(Forbidden)?;
+        if host != address.to_string() && host != format!("localhost:{}", address.port()) {
+            return Err(Forbidden);
+        }
+        let origin = single(headers, ORIGIN.as_str())?;
+        if origin.is_some_and(|v| v != format!("http://{host}")) {
+            return Err(Forbidden);
+        }
+        if req.uri().authority().is_some() || req.uri().query().is_some() {
+            return Err(NotFound);
+        }
+        let site = single(headers, "sec-fetch-site")?;
+        // Browsers commonly omit Origin on same-origin GET requests.
+        let browser =
+            origin.is_some() || (req.method() == Method::GET && site == Some("same-origin"));
+        Ok(Self { host, browser })
+    }
+
+    pub fn transport(&self, headers: &'a HeaderMap) -> Result<Transport<'a>> {
+        let auth = single(headers, AUTHORIZATION.as_str())?;
+        let cookie = single(headers, COOKIE.as_str())?;
+        let csrf = single(headers, "x-csrf-token")?;
+        let site = single(headers, "sec-fetch-site")?;
+        if self.browser {
+            if auth.is_some() || site.is_some_and(|v| v != "same-origin") {
+                return Err(Forbidden);
+            }
+            return Ok(Transport::Web(Cookies::parse(cookie, csrf, self.host)?));
+        }
+        if cookie.is_some()
+            || csrf.is_some()
+            || headers.contains_key("referer")
+            || headers
+                .keys()
+                .any(|name| name.as_str().starts_with("sec-fetch-"))
+        {
+            return Err(Forbidden);
+        }
+        let bearer = auth
+            .map(|v| {
+                let (scheme, token) = v.split_once(' ').ok_or(AuthRequired)?;
+                if !scheme.eq_ignore_ascii_case("Bearer") || token.is_empty() {
+                    return Err(AuthRequired);
+                }
+                Ok(token)
+            })
+            .transpose()?;
+        Ok(Transport::Cli(bearer))
+    }
+}
+
+pub(super) enum Transport<'a> {
+    Web(Cookies<'a>),
+    Cli(Option<&'a str>),
+}
+
+pub(super) struct Cookies<'a> {
+    pub host: &'a str,
+    pub csrf: Option<&'a str>,
+    pub pre: Option<&'a str>,
+    pub setup: Option<&'a str>,
+    pub access: Option<&'a str>,
+    pub refresh: Option<&'a str>,
+}
+
+impl<'a> Cookies<'a> {
+    fn parse(header: Option<&'a str>, csrf: Option<&'a str>, host: &'a str) -> Result<Self> {
+        let mut jar = Self {
+            host,
+            csrf,
+            pre: None,
+            setup: None,
+            access: None,
+            refresh: None,
+        };
+        if let Some(header) = header {
+            for pair in header.split(';') {
+                let (name, value) = pair.trim().split_once('=').ok_or(Forbidden)?;
+                let slot = match name {
+                    "yiwo_pre" => &mut jar.pre,
+                    "yiwo_setup" => &mut jar.setup,
+                    "yiwo_session" => &mut jar.access,
+                    "yiwo_refresh" => &mut jar.refresh,
+                    _ => continue,
+                };
+                if value.is_empty() || slot.replace(value).is_some() {
+                    return Err(Forbidden);
+                }
+            }
+        }
+        if (jar.access.is_some() || jar.refresh.is_some())
+            && (jar.pre.is_some() || jar.setup.is_some())
+            || jar.pre.is_some() && jar.setup.is_some()
+        {
+            return Err(Forbidden);
+        }
+        Ok(jar)
+    }
+}
+
+pub(super) async fn body(
+    mut input: Incoming,
+    headers: &HeaderMap,
+    json: bool,
+) -> Result<Zeroizing<Vec<u8>>> {
+    if json
+        && !single(headers, CONTENT_TYPE.as_str())?.is_some_and(|s| {
+            s.split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+        })
+    {
+        return Err(InvalidArgument);
+    }
+    if headers.contains_key("content-encoding") {
+        return Err(InvalidArgument);
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut input).poll_frame(cx)).await {
+        let data = frame
+            .map_err(|_| InvalidArgument)?
+            .into_data()
+            .map_err(|_| InvalidArgument)?;
+        if data.len() > MAX_BODY - bytes.len() {
+            return Err(PayloadTooLarge);
+        }
+        if !json && !data.is_empty() {
+            return Err(InvalidArgument);
+        }
+        bytes.extend_from_slice(&data);
+    }
+    Ok(bytes)
+}

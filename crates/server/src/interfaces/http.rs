@@ -1,0 +1,299 @@
+//! Loopback HTTP v1. Parse bounded input before acquiring the service, then
+//! authenticate every protected request against the live device record.
+
+mod context;
+mod request;
+mod response;
+
+use self::context::{Contexts, access, hex, random};
+use self::request::{Cookies, Source, Transport};
+use self::response::{Reply, cookie};
+use crate::application::login::{
+    AuthResult, Failure, LoginFlow, LoginSupport, authorization::AuthorizationStore,
+    device::DeviceStore, revocation::ManagementStore,
+};
+use crate::{Binding, Client, Next};
+use hyper::body::Incoming;
+use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use std::convert::Infallible;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio::sync::Mutex;
+use tokio::time::timeout;
+use yiwocode_protocol::error::{ErrorCode, ErrorCode::*};
+use yiwocode_protocol::http::{self, ClientKind, LoginRequest};
+use zeroize::Zeroizing;
+
+const CONNECTION_LIMIT: Duration = Duration::from_secs(5);
+const MAX_BODY: usize = 16 * 1024;
+type Result<T> = std::result::Result<T, ErrorCode>;
+
+fn public(error: Failure) -> ErrorCode {
+    match error {
+        Failure::Denied(crate::domain::login::Denial::Throttled) => RateLimited,
+        Failure::Denied(_) => AuthRequired,
+        Failure::Commit(_) => OutcomeUnknown,
+        Failure::Busy => CapacityExceeded,
+        _ => StorageUnavailable,
+    }
+}
+
+struct State<'a, S> {
+    flow: &'a mut LoginFlow<S>,
+    contexts: Contexts,
+}
+
+pub(super) struct Api<'a, S, V> {
+    state: Option<Mutex<State<'a, S>>>,
+    verify: V,
+}
+
+impl<'a, S, V> Api<'a, S, V>
+where
+    S: DeviceStore + AuthorizationStore + ManagementStore,
+    V: AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
+{
+    pub(super) fn new(flow: Option<&'a mut LoginFlow<S>>, verify: V) -> Self {
+        Self {
+            state: flow.map(|flow| {
+                Mutex::new(State {
+                    flow,
+                    contexts: Contexts::default(),
+                })
+            }),
+            verify,
+        }
+    }
+
+    pub(super) async fn serve(&self, stream: TcpStream, address: SocketAddr, peer: IpAddr) {
+        let service = service_fn(|request| async {
+            let mut reply = self
+                .route(request, address, peer)
+                .await
+                .unwrap_or_else(response::error);
+            reply
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if !reply.body().is_empty() {
+                reply
+                    .headers_mut()
+                    .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            }
+            Ok::<_, Infallible>(reply)
+        });
+        let mut builder = http1::Builder::new();
+        builder
+            .keep_alive(false)
+            .max_headers(32)
+            .max_buf_size(16 * 1024)
+            .header_read_timeout(None);
+        // Includes body reads, waiting for the application, and slow writes.
+        let _ = timeout(
+            CONNECTION_LIMIT,
+            builder.serve_connection(TokioIo::new(stream), service),
+        )
+        .await;
+    }
+
+    async fn route(
+        &self,
+        request: Request<Incoming>,
+        address: SocketAddr,
+        peer: IpAddr,
+    ) -> Result<Reply> {
+        let (parts, body) = request.into_parts();
+        let request = Request::from_parts(parts, ());
+        let source = Source::check(&request, address)?;
+        let (version, path) = request
+            .uri()
+            .path()
+            .strip_prefix("/api/v")
+            .and_then(|v| v.split_once('/'))
+            .ok_or(NotFound)?;
+        if version != "1"
+            && !version.is_empty()
+            && version.bytes().all(|b| b.is_ascii_digit())
+            && (path == "health"
+                || (self.state.is_some()
+                    && matches!(path, "server" | "auth/csrf" | "auth/login" | "auth/logout")))
+        {
+            return Err(VersionUnsupported);
+        }
+        if version != "1" {
+            return Err(NotFound);
+        }
+        let method = request.method();
+        if path == "health" {
+            let mut reply = Reply::default();
+            if method == Method::GET {
+                *reply.body_mut() = r#"{"ready":true}"#.to_owned();
+            } else {
+                *reply.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+            }
+            return Ok(reply);
+        }
+        let service = self.state.as_ref().ok_or(NotFound)?;
+        let transport = source.transport(request.headers())?;
+        let json = match (method, path) {
+            (&Method::POST, "auth/login") => true,
+            (&Method::GET, "auth/csrf" | "server") | (&Method::POST, "auth/logout") => false,
+            _ => return Err(NotFound),
+        };
+        let data = request::body(body, request.headers(), json).await?;
+        // One SQLite connection. The outer deadline bounds waits and hashing,
+        // and no service lock survives the return to Hyper for socket I/O.
+        let mut state = service.lock().await;
+        match path {
+            "auth/csrf" => {
+                let Transport::Web(jar) = transport else {
+                    return Err(Forbidden);
+                };
+                state.csrf(jar).await
+            }
+            "auth/login" => {
+                let login: LoginRequest =
+                    http::decode(http::VERSION, &data).map_err(|_| InvalidArgument)?;
+                state.login(transport, login, peer, &self.verify).await
+            }
+            "auth/logout" => state.logout(transport).await,
+            "server" => {
+                let (client, raw) = match transport {
+                    Transport::Cli(token) => (Client::Cli, token),
+                    Transport::Web(jar) => (Client::Web, jar.access),
+                };
+                let (binding, token) = access(raw.ok_or(AuthRequired)?, client)?;
+                let session = state
+                    .flow
+                    .check_access(&token, binding)
+                    .await
+                    .map_err(public)?;
+                let server = state.flow.server_id(&session).await.map_err(public)?;
+                Ok(Response::new(serde_json::json!({
+                    "serverId":server,"epoch":"initial","versions":[http::VERSION],"features":[],
+                    "limits":{"maxBodyBytes":MAX_BODY,"maxEventPage":100,"idempotencyWindowMs":86400000}
+                }).to_string()))
+            }
+            _ => Err(NotFound),
+        }
+    }
+}
+
+impl<S: DeviceStore + ManagementStore> State<'_, S> {
+    async fn csrf(&mut self, jar: Cookies<'_>) -> Result<Reply> {
+        let pre;
+        let context = if let Some(raw) = jar.access {
+            let (binding, token) = access(raw, Client::Web)?;
+            self.flow
+                .check_access(&token, binding)
+                .await
+                .map_err(public)?;
+            raw
+        } else if let Some(raw) = jar.setup {
+            self.contexts
+                .setup(raw, Client::Web, (self.flow.clock)().map_err(public)?)?;
+            raw
+        } else if jar.refresh.is_some() {
+            return Err(AuthRequired);
+        } else {
+            // Never adopt a caller-selected pre-login cookie.
+            pre = format!("pre-{}", hex(&random::<32>()?));
+            &pre
+        };
+        let token = self.contexts.issue(jar.host, context)?;
+        let mut reply = Response::new(serde_json::json!({"csrfToken":token}).to_string());
+        if jar.access.is_none() && jar.setup.is_none() {
+            cookie(&mut reply, "yiwo_pre", context)?;
+        }
+        Ok(reply)
+    }
+
+    async fn login(
+        &mut self,
+        transport: Transport<'_>,
+        login: LoginRequest,
+        peer: IpAddr,
+        verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
+    ) -> Result<Reply> {
+        let client = match (&transport, login.client_kind) {
+            (Transport::Cli(None), ClientKind::Cli) => Client::Cli,
+            (Transport::Web(jar), ClientKind::Web) => {
+                let pre = jar.pre.filter(|v| v.starts_with("pre-")).ok_or(Forbidden)?;
+                self.contexts.check(jar, pre)?;
+                self.contexts.forget(jar.host, pre);
+                Client::Web
+            }
+            _ => return Err(Forbidden),
+        };
+        let binding = Binding {
+            client,
+            device: random()?,
+        };
+        let session = self
+            .flow
+            .password(
+                login.username.as_str(),
+                login.password.into_inner(),
+                peer,
+                binding,
+                LoginSupport::PasswordOnly,
+                verify,
+            )
+            .await
+            .map_err(public)?;
+        let mut reply = match session.next() {
+            Next::Authenticated => {
+                let pair = self
+                    .flow
+                    .issue_credentials(&session, binding)
+                    .await
+                    .map_err(public)?;
+                response::authenticated(binding, pair)?
+            }
+            step @ (Next::ChangePassword | Next::EnrollMfa) => {
+                let expires = session.expires_at();
+                let token = self
+                    .contexts
+                    .restrict(session, (self.flow.clock)().map_err(public)?)?;
+                response::restricted(client, step, expires, token)?
+            }
+            Next::VerifyMfa => return Err(AuthRequired),
+        };
+        if client == Client::Web {
+            cookie(&mut reply, "yiwo_pre", "")?;
+        }
+        Ok(reply)
+    }
+
+    async fn logout(&mut self, transport: Transport<'_>) -> Result<Reply> {
+        let (client, raw) = match transport {
+            Transport::Cli(token) => (Client::Cli, token.ok_or(AuthRequired)?),
+            Transport::Web(jar) => {
+                let raw = jar.access.or(jar.setup).ok_or(AuthRequired)?;
+                if jar.access.is_some() != raw.contains('.') {
+                    return Err(AuthRequired);
+                }
+                self.contexts.check(&jar, raw)?;
+                self.contexts.forget(jar.host, raw);
+                (Client::Web, raw)
+            }
+        };
+        if raw.contains('.') {
+            let (binding, token) = access(raw, client)?;
+            let actor = self
+                .flow
+                .check_access(&token, binding)
+                .await
+                .map_err(public)?;
+            let _invalidation = self.flow.logout(&actor).await.map_err(public)?;
+        } else {
+            self.contexts
+                .end_setup(raw, client, (self.flow.clock)().map_err(public)?)?;
+        }
+        response::logout(client)
+    }
+}
