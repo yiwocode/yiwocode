@@ -7,6 +7,7 @@ pub(crate) mod device;
 pub(crate) mod mfa;
 pub(crate) mod projects;
 pub(crate) mod revocation;
+pub(crate) mod sessions;
 pub(crate) mod step_up;
 
 use crate::domain::login::{Action, Binding, Denial, Next, Policy, Purpose};

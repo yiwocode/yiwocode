@@ -1,0 +1,109 @@
+//! Private session metadata only. Never accept a caller-supplied owner.
+
+use super::{Result, projects::key, response::Reply};
+use crate::application::login::sessions::{Create, Operation, Output, Session};
+use crate::domain::authorization::{SessionId, WorkspaceId};
+use hyper::{Method, Request, Response, StatusCode};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use yiwocode_protocol::{error::ErrorCode::*, http};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Input {
+    workspace_id: String,
+    profile_id: String,
+    #[serde(default, deserialize_with = "present")]
+    model: Option<String>,
+    #[serde(default = "default_title")]
+    title: String,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+fn default_title() -> String {
+    "Untitled".into()
+}
+
+pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<Operation> {
+    match (request.method(), path) {
+        (&Method::POST, "sessions") => {
+            let input: Input = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
+            if input.profile_id.is_empty() || input.model.as_ref().is_some_and(String::is_empty) {
+                return Err(InvalidArgument);
+            }
+            Ok(Operation::Create(Create {
+                workspace: WorkspaceId::decode(&input.workspace_id).ok_or(InvalidArgument)?,
+                profile: input.profile_id,
+                model: input.model,
+                title: input.title,
+                key: key(request)?,
+            }))
+        }
+        (&Method::GET, "sessions") => {
+            let (mut after, mut workspace, mut limit) = (None, None, None);
+            if let Some(query) = request.uri().query() {
+                for pair in query.split('&') {
+                    let (name, value) = pair.split_once('=').ok_or(InvalidArgument)?;
+                    match name {
+                        "workspaceId" if workspace.is_none() => {
+                            workspace = Some(WorkspaceId::decode(value).ok_or(InvalidArgument)?)
+                        }
+                        "cursor" if after.is_none() => {
+                            after = Some(SessionId::decode(value).ok_or(InvalidArgument)?)
+                        }
+                        "limit" if limit.is_none() => {
+                            limit = Some(
+                                value
+                                    .parse::<u8>()
+                                    .ok()
+                                    .filter(|n| (1..=100).contains(n))
+                                    .ok_or(InvalidArgument)?,
+                            )
+                        }
+                        _ => return Err(InvalidArgument),
+                    }
+                }
+            }
+            Ok(Operation::List {
+                workspace,
+                after,
+                limit: limit.unwrap_or(50),
+            })
+        }
+        (&Method::GET, path) => Ok(Operation::Detail(
+            path.strip_prefix("sessions/")
+                .and_then(SessionId::decode)
+                .ok_or(NotFound)?,
+        )),
+        _ => Err(NotFound),
+    }
+}
+
+fn view(item: Session) -> Value {
+    let mut value = json!({"id":item.id.encode(),"workspaceId":item.workspace.encode(),"title":item.title,"revision":item.revision,"lastSeq":item.last_seq});
+    if let Some((profile, revision, model)) = item.execution {
+        value["profileId"] = json!(profile);
+        value["profileRevision"] = json!(revision);
+        value["model"] = json!(model);
+    }
+    value
+}
+
+pub(super) fn reply(output: Output) -> Reply {
+    let (status, data) = match output {
+        Output::Created(item) => (StatusCode::CREATED, view(item)),
+        Output::Detail(item) => (StatusCode::OK, view(item)),
+        Output::Listed(page, next) => (
+            StatusCode::OK,
+            json!({"items":page.into_iter().map(view).collect::<Vec<_>>(),"nextCursor":next.map(SessionId::encode)}),
+        ),
+    };
+    let mut reply = Response::new(data.to_string());
+    *reply.status_mut() = status;
+    reply
+}

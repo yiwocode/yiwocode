@@ -33,7 +33,15 @@ class HttpTests(unittest.TestCase):
                            (name, int(name == "setup")))
             db.execute("UPDATE password_policy SET temporary_until=4102444800 WHERE user_id='temporary'")
         proc, address = harness.start(*args)
-        self.addCleanup(harness.stop, proc)
+
+        def restart():
+            nonlocal proc
+            harness.stop(proc)
+            proc, new_address = harness.start(*args)
+            return new_address
+
+        self.restart = restart
+        self.addCleanup(lambda: harness.stop(proc) if proc.poll() is None else None)
         return address, harness.database
 
     def request(self, address, path, status, headers=None, body=None, version=1, method=None):

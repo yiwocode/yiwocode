@@ -5,7 +5,7 @@ pub(crate) mod local;
 
 use crate::application::login::{
     AuthResult, LoginFlow, authorization::AuthorizationStore, device::DeviceStore,
-    projects::ProjectStore, revocation::ManagementStore,
+    revocation::ManagementStore, sessions::SessionStore,
 };
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::io::{self, Write};
@@ -46,7 +46,7 @@ impl std::fmt::Debug for ListenerError {
     }
 }
 
-pub(crate) async fn serve<S: DeviceStore + AuthorizationStore + ManagementStore + ProjectStore>(
+pub(crate) async fn serve<S: DeviceStore + AuthorizationStore + ManagementStore + SessionStore>(
     listen: std::net::SocketAddr,
     login: Option<&mut LoginFlow<S>>,
     verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
