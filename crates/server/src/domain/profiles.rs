@@ -1,0 +1,113 @@
+//! Closed, versioned test profiles. No fixture carries a native launch grant.
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fixture {
+    Ready,
+    MissingExecutable,
+    MissingLogin,
+    UnknownLogin,
+    MissingModel,
+}
+
+impl Fixture {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "ready" => Some(Self::Ready),
+            "missing-executable" => Some(Self::MissingExecutable),
+            "missing-login" => Some(Self::MissingLogin),
+            "unknown-login" => Some(Self::UnknownLogin),
+            "missing-model" => Some(Self::MissingModel),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Profile {
+    Mock,
+    RpiFixture(Fixture),
+}
+
+pub(crate) enum Blocked {
+    Executable,
+    Login,
+    VerifyLogin,
+    Model,
+}
+
+impl Profile {
+    pub(crate) const REVISION: i64 = 1;
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Mock => "mock",
+            Self::RpiFixture(_) => "rpi-test",
+        }
+    }
+
+    pub(crate) fn model(self) -> &'static str {
+        match self {
+            Self::Mock => "deterministic",
+            Self::RpiFixture(_) => "model-a",
+        }
+    }
+
+    /// Offline readiness only. A real adapter must independently verify host
+    /// identity, native login and model access before any external action.
+    pub(crate) fn ready(self) -> Result<Self, Blocked> {
+        match self {
+            Self::Mock | Self::RpiFixture(Fixture::Ready) => Ok(self),
+            Self::RpiFixture(Fixture::MissingExecutable) => Err(Blocked::Executable),
+            Self::RpiFixture(Fixture::MissingLogin) => Err(Blocked::Login),
+            Self::RpiFixture(Fixture::UnknownLogin) => Err(Blocked::VerifyLogin),
+            Self::RpiFixture(Fixture::MissingModel) => Err(Blocked::Model),
+        }
+    }
+}
+
+pub(crate) struct Catalog {
+    pub(crate) fixture: Option<Fixture>,
+}
+
+impl Catalog {
+    pub(crate) fn profiles(&self) -> impl Iterator<Item = Profile> {
+        std::iter::once(Profile::Mock).chain(self.fixture.map(Profile::RpiFixture))
+    }
+
+    pub(crate) fn find(&self, id: &str, model: &str) -> Option<Profile> {
+        self.profiles()
+            .find(|profile| profile.id() == id && profile.model() == model)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocked_profiles_never_reach_execution_or_fall_back() {
+        for state in [
+            Fixture::MissingExecutable,
+            Fixture::MissingLogin,
+            Fixture::UnknownLogin,
+            Fixture::MissingModel,
+        ] {
+            let catalog = Catalog {
+                fixture: Some(state),
+            };
+            let mut calls = 0;
+            let mut attempt = |id, model| {
+                catalog
+                    .find(id, model)
+                    .and_then(|p| p.ready().ok())
+                    .inspect(|_| {
+                        calls += 1;
+                    })
+            };
+            assert!(attempt("rpi-test", "model-a").is_none());
+            assert!(attempt("rpi-test", "deterministic").is_none());
+            assert!(attempt("mock", "deterministic") == Some(Profile::Mock));
+            assert_eq!(calls, 1);
+        }
+    }
+}

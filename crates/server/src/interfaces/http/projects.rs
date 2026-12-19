@@ -117,6 +117,21 @@ pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<O
                 revision: revision(request)?,
             })
         }
+        (&Method::GET, path) if path.contains("/profiles") => {
+            let mut parts = path.strip_prefix("projects/").ok_or(NotFound)?.split('/');
+            let id = parts.next().and_then(ProjectId::decode).ok_or(NotFound)?;
+            if parts.next() != Some("profiles") {
+                return Err(NotFound);
+            }
+            let selection = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                (None, None, None, None) => None,
+                (Some(profile), Some("models"), Some(model), None) => {
+                    Some((profile.to_owned(), model.to_owned()))
+                }
+                _ => return Err(NotFound),
+            };
+            Ok(Operation::Profiles(id, selection))
+        }
         (&Method::GET, path) if path.ends_with("/git-write-check") => {
             let (project, workspace) = path
                 .strip_prefix("projects/")
@@ -144,8 +159,31 @@ fn view(project: Project) -> Value {
     json!({"id":project.id.encode(),"name":project.name,"revision":project.revision,"aclRevision":project.acl_revision,"workspaceId":project.workspace})
 }
 
+fn profile_view(profile: crate::domain::profiles::Profile) -> Value {
+    use crate::domain::profiles::{Blocked, Profile};
+    let remedy = profile.ready().err().map(|e| match e {
+        Blocked::Executable => "verifyExecutableOnHost",
+        Blocked::Login => "signInOnHost",
+        Blocked::VerifyLogin => "verifyLoginOnHost",
+        Blocked::Model => "configureModelOnHost",
+    });
+    let adapter = match profile {
+        Profile::Mock => "mock",
+        Profile::RpiFixture(_) => "rpi",
+    };
+    let models = if remedy.is_none() {
+        vec![profile.model()]
+    } else {
+        vec![]
+    };
+    json!({"id":profile.id(),"adapter":adapter,"revision":Profile::REVISION,"models":models,
+        "available":remedy.is_none(),"remedy":remedy,"fixture":matches!(profile,Profile::RpiFixture(_))})
+}
+
 pub(super) fn reply(output: Output) -> Reply {
     let (status, body) = match output {
+        Output::Profiles(catalog) => (StatusCode::OK,json!({"items":catalog.profiles().map(profile_view).collect::<Vec<_>>(),"nextCursor":null}).to_string()),
+        Output::Profile(profile) => (StatusCode::OK,profile_view(profile).to_string()),
         Output::Registered(project) => (StatusCode::CREATED, view(project).to_string()),
         Output::Listed(page, next) => (
             StatusCode::OK,

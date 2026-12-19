@@ -46,6 +46,8 @@ pub(crate) enum ConfigError {
     MissingDirectory,
     #[error("project_root: invalid or missing path")]
     ProjectRoot,
+    #[error("rpi_fixture: expected a supported offline scenario")]
+    Fixture,
     #[error("argument: unknown option")]
     UnknownOption,
     #[error("argument: duplicate option")]
@@ -73,6 +75,7 @@ impl std::fmt::Debug for ConfigError {
 pub(super) struct Config {
     pub listen: SocketAddr,
     pub data_dir: PathBuf,
+    pub fixture: Option<crate::domain::profiles::Fixture>,
     pub project_root: Option<PathBuf>,
 }
 
@@ -113,6 +116,7 @@ fn file_settings(path: &Path) -> ConfigResult<Settings> {
             let field = match (section.as_str(), key.as_str()) {
                 ("server", "mode") => "mode",
                 ("server", "listen") => "listen",
+                ("server", "rpi_fixture") => "rpi_fixture",
                 ("server", "project_root") => "project_root",
                 ("server", "data_dir") => "data_dir",
                 ("logging", "level") if value.as_str() == Some("info") => continue,
@@ -151,6 +155,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             "CONFIG" => "config",
             "MODE" => "mode",
             "LISTEN" => "listen",
+            "RPI_FIXTURE" => "rpi_fixture",
             "PROJECT_ROOT" => "project_root",
             "DATA_DIR" => "data_dir",
             _ => return Err(ConfigError::UnknownVariable),
@@ -166,6 +171,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             Some("--config") => ("config", ConfigError::MissingConfig),
             Some("--mode") => ("mode", ConfigError::MissingMode),
             Some("--listen") => ("listen", ConfigError::MissingListen),
+            Some("--rpi-fixture") => ("rpi_fixture", ConfigError::Fixture),
             Some("--project-root") => ("project_root", ConfigError::ProjectRoot),
             Some("--data-dir") => ("data_dir", ConfigError::MissingDirectory),
             _ => return Err(ConfigError::UnknownOption),
@@ -206,7 +212,12 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         .get("project_root")
         .map(|v| expand(v, ConfigError::ProjectRoot))
         .transpose()?;
+    let fixture = settings
+        .get("rpi_fixture")
+        .map(|state| crate::domain::profiles::Fixture::parse(state).ok_or(ConfigError::Fixture))
+        .transpose()?;
     Ok(Config {
+        fixture,
         listen,
         data_dir,
         project_root,

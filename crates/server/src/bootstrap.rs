@@ -120,7 +120,7 @@ pub(crate) fn run_server() -> StartupResult<()> {
     if args.len() == 1 {
         let message = match args.peek().and_then(|arg| arg.to_str()) {
             Some("--help") => Some(
-                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH]",
+                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO]",
             ),
             Some("--version") => Some(crate::VERSION),
             _ => None,
@@ -162,6 +162,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                 Ok(initialized) => {
                     let mut flow = login::flow(database);
                     flow.store.2 = roots;
+                    flow.store.3 = config.fixture;
                     let result = interfaces::serve(
                         config.listen,
                         initialized.then_some(&mut flow),

@@ -41,6 +41,56 @@ class ProjectTests(unittest.TestCase):
         return self.request(self.address, path, status or (200 if scope else 204), headers,
                             dict(scope=scope) if scope else None, method="PUT" if scope else "DELETE")[0]
 
+    def test_profiles(self):
+        (self.parent / "demo").mkdir()
+        project = self.register("demo", "register")
+        path = "projects/" + project["id"] + "/profiles"
+
+        def choices(actor):
+            return self.request(self.address, path, 200, actor)[0]["items"]
+
+        self.assertEqual([p["id"] for p in choices(self.admin)], ["mock"])
+        self.request(self.address, path, 404, self.member)
+        self.membership(project, "member", "view", 1, "read")
+        self.request(self.address, path, 403, self.member)
+        self.membership(project, "member", "execute", 2, "run")
+        self.assertEqual(choices(self.member), choices(self.admin))
+        self.request(self.address, path + "/mock/models/unknown", 404, self.member)
+        self.request(self.address, path + "/rpi-test/models/model-a", 404, self.admin)
+        self.membership(project, "member", None, 3, "remove")
+        self.request(self.address, path + "/mock/models/deterministic", 404, self.member)
+
+    def test_profile_fixtures(self):
+        (self.parent / "fixture").mkdir()
+        for state, remedy in [("ready", None), ("missing-login", "signInOnHost"),
+                              ("missing-model", "configureModelOnHost"),
+                              ("unknown-login", "verifyLoginOnHost"),
+                              ("missing-executable", "verifyExecutableOnHost")]:
+            with self.subTest(state=state):
+                self.address, _ = self.instance("--project-root", self.parent, "--rpi-fixture", state)
+                self.request(self.address, "projects", 401, self.admin)
+                self.admin = self.login(self.address, "admin")
+                member = self.login(self.address, "member")
+                project = self.register("fixture", "register")
+                self.membership(project, "member", "execute", 1, "run")
+                path = "projects/" + project["id"] + "/profiles"
+                route = path + "/rpi-test/models/model-a"
+                profiles = self.request(self.address, path, 200, self.admin)[0]["items"]
+                mock, rpi = profiles
+                self.assertEqual(self.request(self.address, path, 200, member)[0]["items"], [mock])
+                self.request(self.address, route, 404, member)
+                self.request(self.address, path + "/rpi-test/models/unapproved", 404, self.admin)
+                self.assertEqual(rpi["remedy"], remedy)
+                self.assertEqual(rpi["available"], remedy is None)
+                self.assertEqual(rpi["models"], [] if remedy else ["model-a"])
+                self.assertTrue(rpi["fixture"])
+                self.assertNotIn("account", rpi)
+                self.assertNotIn("path", rpi)
+                self.assertEqual(self.request(self.address, route, 200, self.admin)[0], rpi)
+                self.assertEqual(self.request(self.address, path + "/mock/models/deterministic",
+                                              200, member)[0], mock)
+                self.assertTrue(mock["available"])
+
     def test_membership(self):
         peer = self.login(self.address, "peer")
         (self.parent / "a/sub").mkdir(parents=True)

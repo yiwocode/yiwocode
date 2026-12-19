@@ -122,7 +122,8 @@ pub(super) async fn workspace(
         WHERE p.project_id=? AND p.removed=0 AND (p.owner_id=? OR m.user_id IS NOT NULL)")
         .bind(user).bind(id.encode()).bind(user)
         .fetch_optional(db).await?.ok_or(Error::Missing)?;
-    let scope = if row.try_get::<&str, _>("owner_id")? == user {
+    let owner = row.try_get::<&str, _>("owner_id")? == user;
+    let scope = if owner {
         Scope::ExecuteAndGitWrite
     } else {
         Scope::decode(row.try_get("scope")?).ok_or(Failure::InvalidState)?
@@ -130,6 +131,7 @@ pub(super) async fn workspace(
     let execute = scope.can_execute(role);
     let git_write = scope.can_write_git(role);
     Ok(Workspace {
+        owner,
         id: row.try_get("workspace_id")?,
         overlap: (execute || git_write) && row.try_get("overlap")?,
         execute,

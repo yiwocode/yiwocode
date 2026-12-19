@@ -327,7 +327,7 @@ async fn device_concurrent_refresh_commits_one_rotation_then_revokes_the_winner(
         &sqlx::sqlite::SqliteConnectOptions::new().filename(root.0.join("yiwocode.sqlite3")),
     )
     .await?;
-    let mut rival = Store(db, None, None);
+    let mut rival = Store(db, None, None, None);
     let (one, two) = tokio::join!(
         service.flow.store.rotate(&a.refresh, CLI, &|| Ok(1000)),
         rival.rotate(&a.refresh, CLI, &|| Ok(1000))
