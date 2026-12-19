@@ -8,7 +8,7 @@ use crate::{
 use sqlx::Connection;
 use yiwocode_protocol::command::Route;
 
-async fn actor(service: &mut PasswordService, device: u8) -> PasswordSession {
+pub(super) async fn actor(service: &mut PasswordService, device: u8) -> PasswordSession {
     let binding = Binding {
         device: [device; 16],
         ..CLI
@@ -22,7 +22,7 @@ async fn actor(service: &mut PasswordService, device: u8) -> PasswordSession {
     service.check_access(&pair.access, binding).await.unwrap()
 }
 
-fn input(key: &str) -> crate::application::login::commands::Submission {
+pub(super) fn input(key: &str) -> crate::application::login::commands::Submission {
     let value = serde_json::json!({"kind":"command","version":1,"id":key,"sessionId":SessionId::from(3).encode(),"expectedRevision":1,
         "type":"turn.start","payload":{"content":[{"type":"text","text":"synthetic"}]}});
     crate::interfaces::commands::decode(
@@ -34,7 +34,7 @@ fn input(key: &str) -> crate::application::login::commands::Submission {
     .unwrap()
 }
 
-async fn seed(service: &mut PasswordService) -> sqlx::Result<()> {
+pub(super) async fn seed(service: &mut PasswordService) -> sqlx::Result<()> {
     service.seed("$argon2id$fixture").await?;
     projects::seed_session(service.db()).await?;
     service

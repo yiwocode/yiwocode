@@ -30,6 +30,7 @@ pub(crate) struct Event {
 }
 
 pub(crate) struct EventBody {
+    pub dispatch: Option<(String, String)>,
     pub kind: String,
     pub request: String,
     pub turn: String,

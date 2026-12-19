@@ -84,6 +84,12 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
             }
         } else {
             result["payload"]["revision"] = json!(body.revision);
+            if let Some((id, operation)) = &body.dispatch {
+                let execution = body.origin.execution.as_ref().ok_or(StorageUnavailable)?;
+                result["payload"]["attemptId"] = json!(id);
+                result["payload"]["operation"] = json!(operation);
+                result["payload"]["bindingId"] = json!(execution.binding);
+            }
         }
     }
     Ok(result)

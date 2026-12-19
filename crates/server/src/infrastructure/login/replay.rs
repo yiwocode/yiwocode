@@ -27,9 +27,10 @@ pub(crate) async fn read(
         let rows=sqlx::query(
             "SELECT e.seq,e.recorded_at,e.kind,e.revision,e.turn_id,e.item_id,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
-             c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision
+             c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,c.operation,a.attempt_id
              FROM events e JOIN commands c ON c.command_id=e.command_id AND c.session_id=e.session_id
              JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=e.session_id
+             LEFT JOIN dispatch_attempts a ON a.command_id=c.command_id
              WHERE e.session_id=? AND e.seq>? AND e.seq<=? ORDER BY e.seq LIMIT ?")
             .bind(session.id.encode()).bind(page.after).bind(high).bind(page.limit)
             .fetch_all(&mut **db).await?;
@@ -114,10 +115,17 @@ fn origin(session: &Session, row: &SqliteRow) -> ProjectResult<Origin> {
 
 fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> {
     let kind: &str = row.try_get("kind")?;
+    let mut dispatch = None;
     let mut item = None;
     let mut text = None;
     let mut role = None;
     match kind {
+        "dispatch.unknown" => {
+            if execution(session, row)?.is_none() {
+                return Ok(None);
+            }
+            dispatch = Some((row.try_get("attempt_id")?, row.try_get("operation")?));
+        }
         "turn.accepted" | "turn.started" | "turn.completed" | "turn.interrupted"
         | "turn.failed" => {}
         "message.started" | "message.delta" | "message.completed" => {
@@ -136,6 +144,7 @@ fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> 
         _ => return Ok(None),
     }
     Ok(Some(EventBody {
+        dispatch,
         kind: kind.into(),
         request: row.try_get("request_id")?,
         turn: row.try_get("turn_id")?,

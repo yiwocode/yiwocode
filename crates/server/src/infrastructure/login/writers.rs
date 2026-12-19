@@ -129,6 +129,9 @@ pub(super) async fn reserve(
     let row = sqlx::query(
         "INSERT INTO native_leases(namespace,native_id,binding_id,generation,holder)
              SELECT namespace,native_id,binding_id,1,randomblob(16) FROM bindings WHERE session_id=?
+             AND NOT EXISTS (SELECT 1 FROM turns t JOIN bindings other ON other.session_id=t.session_id
+                 WHERE other.namespace=bindings.namespace AND other.native_id=bindings.native_id
+                 AND t.state='unknown')
              ON CONFLICT(namespace,native_id) DO UPDATE SET binding_id=excluded.binding_id,
                 generation=native_leases.generation+1,holder=excluded.holder
              WHERE native_leases.holder IS NULL AND native_leases.generation<9223372036854775807

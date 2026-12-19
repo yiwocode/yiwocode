@@ -418,4 +418,5 @@ mod dispatch;
 mod projections;
 mod projects;
 mod recovery;
+mod restart;
 mod revocation;
