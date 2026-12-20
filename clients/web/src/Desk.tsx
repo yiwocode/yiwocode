@@ -244,6 +244,12 @@ export function Desk({ user, t, busy, expired }: Props) {
                 </button>
                 <code data-testid="session-id">{view.room.sid}</code>
                 <Room
+                  key={JSON.stringify([
+                    user.serverId,
+                    user.deviceId,
+                    view.room.sid,
+                    view.room.bindingId,
+                  ])}
                   drafts={drafts}
                   user={user}
                   room={view.room}

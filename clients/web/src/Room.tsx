@@ -8,6 +8,7 @@ import type { Snapshot } from "./sessions";
 import { content, sendCommand, type Action } from "./commands";
 import { Reconciliation } from "./Reconciliation";
 import { LiveControls } from "./LiveControls";
+import { InputTools, useFiles } from "./InputTools";
 
 type Props = {
   drafts: Map<string, string>;
@@ -106,6 +107,8 @@ export function Room({ drafts, user, room, t, denied }: Props) {
     state.shared || state.archived || state.profile === "rpi-history";
   const synced = !managing && connected && !pending && state.revision >= ack;
   const ready = synced && !readOnly;
+  const files = useFiles(configurable && ready);
+  const selected = files.items.length > 0;
   const responds =
     configurable &&
     !state.archived &&
@@ -118,6 +121,10 @@ export function Room({ drafts, user, room, t, denied }: Props) {
       action.type === "approval.respond" || action.type === "input.respond";
     if (
       !synced ||
+      (selected &&
+        ["turn.start", "turn.follow_up", "turn.steer", "queue.add"].includes(
+          action.type,
+        )) ||
       (action.type === "dispatch.resolve" && !reviewReady) ||
       sending.current ||
       !navigator.onLine ||
@@ -275,6 +282,7 @@ export function Room({ drafts, user, room, t, denied }: Props) {
       <label>
         {t("Message", "消息")}
         <textarea
+          {...files.events}
           ref={composer}
           rows={3}
           disabled={readOnly}
@@ -285,10 +293,21 @@ export function Room({ drafts, user, room, t, denied }: Props) {
       </label>
       {configurable && !state.shared && (
         <>
+          {!readOnly && (
+            <InputTools
+              user={user}
+              room={state}
+              t={t}
+              files={files}
+              options={settings.options}
+              denied={denied}
+              disabled={!ready || !settings.valid}
+            />
+          )}
           <TurnSettings
             settings={settings}
             t={t}
-            disabled={!ready}
+            disabled={!ready || files.pending}
             active={!!state.active}
           />
           <TurnPreview settings={settings} t={t} />
@@ -324,6 +343,7 @@ export function Room({ drafts, user, room, t, denied }: Props) {
             className="primary"
             disabled={
               !ready ||
+              selected ||
               !draft.trim() ||
               state.controls.blocksStart ||
               !settings.valid ||
@@ -347,6 +367,7 @@ export function Room({ drafts, user, room, t, denied }: Props) {
             <button
               disabled={
                 !ready ||
+                selected ||
                 !draft.trim() ||
                 settings.changed ||
                 state.controls.queue.length >= 64 ||
@@ -364,7 +385,9 @@ export function Room({ drafts, user, room, t, denied }: Props) {
             {live && state.controls.steer && (
               <button
                 key={"steer-" + live.turnId}
-                disabled={!ready || !draft.trim() || settings.changed}
+                disabled={
+                  !ready || selected || !draft.trim() || settings.changed
+                }
                 onClick={() =>
                   submit({
                     type: "turn.steer",
@@ -378,7 +401,9 @@ export function Room({ drafts, user, room, t, denied }: Props) {
             {live && state.controls.followUp && (
               <button
                 key={"follow-" + live.turnId}
-                disabled={!ready || !draft.trim() || settings.changed}
+                disabled={
+                  !ready || selected || !draft.trim() || settings.changed
+                }
                 onClick={() =>
                   submit({
                     type: "turn.follow_up",

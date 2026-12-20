@@ -437,3 +437,98 @@ select {
 .reconcile dd {
   font-size: 13px;
 }
+.input-tools {
+  margin: 12px 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.input-tools > div {
+  background: var(--base);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  margin-top: 8px;
+}
+.input-tools .file-picker {
+  position: relative;
+  text-align: center;
+  color: var(--action);
+  background: var(--panel);
+  margin: 0;
+  border: 1px dashed var(--action);
+  padding: 12px;
+  border-radius: 10px;
+}
+.input-tools .file-picker:focus-within {
+  outline: 3px solid var(--action);
+  outline-offset: 3px;
+}
+.input-tools .file-picker input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.input-tools h4 {
+  margin: 16px 0 0;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.input-tools ol li {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--panel);
+  margin-bottom: 6px;
+}
+.input-tools input {
+  max-width: 100%;
+}
+.input-tools .reference {
+  display: flex;
+  gap: 8px;
+  align-items: end;
+  flex-wrap: wrap;
+}
+.input-tools .reference label {
+  flex: 1 1 12rem;
+  min-width: 0;
+  margin: 0;
+}
+.input-tools li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+}
+.input-tools ul,
+.input-tools ol {
+  padding: 0;
+}
+.input-tools li > div {
+  min-width: 0;
+}
+.input-tools li button {
+  flex: none;
+}
+.input-tools code {
+  display: block;
+  font-size: 12px;
+}
+.input-tools small {
+  color: var(--muted);
+  font-size: 13px;
+}
+.input-tools p {
+  margin: 8px 0;
+}
+.input-tools .session-actions button.primary,
+.input-tools button {
+  margin: 4px 0;
+  width: auto;
+  padding: 9px 12px;
+}
+.input-tools bdi {
+  white-space: pre-wrap;
+}
