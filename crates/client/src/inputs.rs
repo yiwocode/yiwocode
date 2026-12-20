@@ -1,6 +1,7 @@
 //! Shared terminal input checks. A review binds an explicit caller selection
 //! to a current service projection. No agent command contains file bytes.
 pub(crate) mod files;
+pub(crate) mod handoff;
 pub(crate) mod native;
 
 use crate::{Error, sessions::id, wire::Wire};

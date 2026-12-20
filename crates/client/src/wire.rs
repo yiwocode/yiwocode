@@ -86,6 +86,24 @@ impl Wire {
         Ok(())
     }
 
+    pub(crate) async fn hold(
+        &self,
+        token: &str,
+        path: &str,
+        revision: u64,
+        body: Option<String>,
+        cancel: bool,
+    ) -> Result<serde_json::Value, Error> {
+        let request = Request::builder()
+            .method(if cancel { "DELETE" } else { "POST" })
+            .header("if-match", format!(r#""{revision}""#));
+        let raw = self.transmit(request, path, body, Some(token), 200).await?;
+        Ok(yiwocode_protocol::http::decode(
+            yiwocode_protocol::VERSION,
+            &raw,
+        )?)
+    }
+
     async fn transmit(
         &self,
         builder: hyper::http::request::Builder,

@@ -119,6 +119,11 @@ struct Receipt {
     attempt: Option<Attempt>,
 }
 
+pub(crate) enum Readback {
+    Turn(Outcome),
+    Handoff(crate::inputs::handoff::Delivery),
+}
+
 pub(crate) struct Outcome {
     pub operation: String,
     pub state: &'static str,
@@ -228,13 +233,22 @@ impl Wire {
         Ok(outcome)
     }
 
-    pub(crate) async fn receipt(&self, token: &str, lookup: &Lookup) -> Result<Outcome, Error> {
+    pub(crate) async fn receipt(&self, token: &str, lookup: &Lookup) -> Result<Readback, Error> {
         lookup.validate()?;
         let path = format!(
             "sessions/{}/commands/{}",
             lookup.session_id, lookup.request_id
         );
         let raw = self.request(&path, None, Some(token), 200).await?;
-        http::decode::<Receipt>(VERSION, &raw)?.outcome(lookup)
+        #[derive(Deserialize)]
+        struct Header {
+            operation: String,
+        }
+        if http::decode::<Header>(VERSION, &raw)?.operation == "handoff.confirm" {
+            return crate::inputs::handoff::Delivery::decode(&raw, lookup).map(Readback::Handoff);
+        }
+        http::decode::<Receipt>(VERSION, &raw)?
+            .outcome(lookup)
+            .map(Readback::Turn)
     }
 }

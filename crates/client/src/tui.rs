@@ -1,5 +1,6 @@
 //! Keyboard-only workbench. The active view exists only after verification.
 mod actions;
+mod handoff;
 mod history;
 mod inputs;
 mod live;
@@ -157,6 +158,11 @@ impl Desk {
             }
         }
         frame.draw()?;
+        // A key queued during preview generation or page navigation cannot
+        // authorize this transfer. Keep processing other keys normally.
+        if confirm && matches!(&self.panel,Panel::Room(room) if room.reviewing_transfer()) {
+            confirm = !event::poll(Duration::ZERO)?;
+        }
         Ok(confirm)
     }
 
