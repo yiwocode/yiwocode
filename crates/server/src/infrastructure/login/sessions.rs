@@ -3,6 +3,7 @@
 
 mod archive;
 mod attachments;
+mod handoff;
 mod preflight;
 mod shares;
 
@@ -62,6 +63,15 @@ impl SessionStore for Store {
             .await
             .map_err(|e| Failure::Commit(Box::new(e)))?;
         Ok(target)
+    }
+
+    async fn handoff_plan(
+        &mut self,
+        actor: &PasswordSession,
+        query: &crate::application::login::handoff::Query,
+        clock: &Clock,
+    ) -> ProjectResult<crate::application::login::handoff::Plan> {
+        handoff::plan(self, actor, query, clock).await
     }
 
     async fn input_plan(

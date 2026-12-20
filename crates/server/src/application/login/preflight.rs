@@ -64,7 +64,7 @@ pub(crate) struct Preview {
     pub total: usize,
 }
 
-fn valid_path(path: &str) -> bool {
+pub(super) fn valid_path(path: &str) -> bool {
     super::projects::valid_root(path)
         && path.split('/').all(|part| {
             let stem = part
@@ -157,6 +157,19 @@ impl Plan {
         query: Query,
         files: Vec<ProjectFile>,
     ) -> ProjectResult<Preview> {
+        let receiver = self.target.launch;
+        self.release_for(current, query, files, receiver)
+    }
+
+    // The source remains pinned. A handoff reviews a separate receiver
+    // whose capabilities have been checked in both authorized reads.
+    pub(super) fn release_for(
+        self,
+        current: Self,
+        query: Query,
+        files: Vec<ProjectFile>,
+        receiver: Launch,
+    ) -> ProjectResult<Preview> {
         if self.target != current.target || self.uploads != current.uploads {
             return Err(Error::Conflict);
         }
@@ -195,7 +208,7 @@ impl Plan {
             if total > TOTAL {
                 return Err(Error::Invalid);
             }
-            if self.target.launch.model() == "compact" && object.media() != "text/plain" {
+            if receiver.model() == "compact" && object.media() != "text/plain" {
                 return Err(Error::Unsupported);
             }
             field(&mut hash, object.name());

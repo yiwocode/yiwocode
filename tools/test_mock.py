@@ -46,6 +46,153 @@ class MockTests(unittest.TestCase):
     def snapshot(self, headers):
         return self.request(self.address, "sessions/" + self.session + "/snapshot", 200, headers)[0]
 
+    def handoff_targets(self):
+        for name, model in [("mock-alt", "compact"), ("mock-wide", "deterministic")]:
+            path = f"projects/{self.project['id']}/profiles/{name}"
+            self.request(self.address, path, 200, {**self.admin, "Idempotency-Key": name},
+                         dict(name="Private display", executable="mock", environment="alternate", model=model),
+                         method="PUT")
+        return f"sessions/{self.session}/handoffs/preview"
+
+    def test_handoff_preview(self):
+        endpoint = self.handoff_targets()
+        remote = self.parent / "timeline" / "example.txt"
+        remote.write_bytes(b"unselected-file-content")
+        upload = self.request(self.address, f"sessions/{self.session}/attachments", 201,
+                              {**self.member, "Idempotency-Key": "object"},
+                              self.base.attachment("unattached.txt", b"unselected"))[0]
+        watch = self.follow(self.member, 0)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        self.until(watch, "turn.completed")
+        snapshot = self.snapshot(self.member)
+        user, reply = snapshot["recentItems"]
+        def preview(status=200, target="mock-alt", **fields):
+            return self.request(self.address, endpoint, status, self.member, dict(targetProfileId=target, **fields))[0]
+
+        def effects():
+            with closing(sqlite3.connect(self.db)) as db:
+                return [db.execute("SELECT count(*) FROM " + table).fetchone()[0]
+                        for table in ("commands", "outbox", "dispatch_attempts", "dispatch_audit", "events", "bindings")]
+        before = effects()
+        summary = preview(references=["example.txt"])
+        self.assertEqual(summary["state"], "draft")
+        self.assertEqual(summary["sourceBindingId"], snapshot["binding"]["bindingId"])
+        self.assertEqual(summary["targetProfileId"], "mock-alt")
+        self.assertEqual(summary["targetModel"], "compact")
+        self.assertTrue(summary["targetIdentity"])
+        self.assertEqual(summary["transfer"]["mode"], "Summary")
+        self.assertIn("synthetic", summary["transfer"]["summary"])
+        self.assertIn("Mock reply.", summary["transfer"]["summary"])
+        self.assertEqual(summary["transfer"]["references"][0]["bytes"], remote.stat().st_size)
+        self.assertTrue({"contextLoss", "additionalUsage", "workspaceVisible", "destinationChange",
+                         "permissionsChange", "toolsChange"}.issubset(summary["risks"]))
+        self.assertGreater(summary["transferBytes"], 0)
+        self.assertLessEqual(summary["transferBytes"], summary["capacityBytes"])
+        self.assertNotIn("previewId", summary)
+        for private in ("Private display", "unselected", upload["attachmentId"], "alternate"):
+            self.assertNotIn(private, json.dumps(summary))
+        self.assertEqual(preview(references=["example.txt"]), summary)
+        remote.write_bytes(b"changed")
+        self.assertNotEqual(preview(references=["example.txt"])["digest"], summary["digest"])
+        edited = preview(mode="Summary", summary="edited", firstMessage="first")
+        self.assertEqual(edited["transfer"], dict(mode="Summary", summary="edited", references=[], firstMessage="first"))
+        empty = preview(mode="Empty")
+        self.assertEqual(empty["transfer"], dict(mode="Empty"))
+        self.assertNotIn("synthetic", json.dumps(empty))
+        selected = [reply["itemId"], user["itemId"]]
+        full = preview(mode="Full", selection=selected, firstMessage="new")
+        self.assertEqual(full["transfer"], dict(mode="Full", firstMessage="new", messages=[
+            dict(itemId=item["itemId"], role=item["role"], text=item["text"], attachments=[])
+            for item in (reply, user)]))
+        single = preview(mode="Full", selection=selected[:1])
+        self.assertNotIn("synthetic", json.dumps(single))
+        self.assertNotEqual(preview(target="mock-wide", mode="Empty")["digest"], empty["digest"])
+        for bad in [dict(mode="Full"), dict(mode="Full", selection=[]), dict(mode="Full", selection=selected * 2),
+                    dict(mode="Empty", summary="ignored"), dict(mode="Empty", references=[]), dict(mode=None),
+                    dict(selection=selected), dict(summary=None), dict(firstMessage=" "), dict(confirmed=True),
+                    dict(references=["../escape"]), dict(references=["example.txt"] * 2)]:
+            preview(400, **bad)
+        preview(404, target="mock-absent")
+        preview(409, target="mock")
+        preview(422, mode="Full", selection=["missing"])
+        preview(422, mode="Full", selection=[upload["attachmentId"]])
+        preview(413, mode="Full", selection=selected, firstMessage="a" * 4096)
+        preview(413, mode="Full", selection=selected, firstMessage="中" * 1400)
+        self.assertEqual(preview(target="mock-wide", mode="Full", selection=selected,
+                                 firstMessage="a" * 4096)["transfer"]["firstMessage"], "a" * 4096)
+        self.request(self.address, endpoint, 404, self.admin, dict(targetProfileId="mock-alt"))
+        self.assertEqual(effects(), before)
+        self.assertEqual(self.snapshot(self.member), snapshot)
+        self.membership(self.project, "member", "view", 2, "revoke")
+        preview(403)
+
+    def test_handoff_destination_media(self):
+        endpoint = self.handoff_targets()
+        (self.parent / "timeline" / "blob").write_bytes(b"\x00\xff")
+        other = self.request(self.address, "sessions", 201, {**self.member, "Idempotency-Key": "compact"},
+                             dict(workspaceId=self.project["workspaceId"], profileId="mock-alt"))[0]["id"]
+        parts = dict(parts=[dict(type="file_reference", path="blob")])
+        for sid, status in [(self.session, 200), (other, 422)]:
+            self.request(self.address, f"sessions/{sid}/inputs/preflight", status, self.member, parts)
+        for route, target, expected in [(endpoint, "mock-alt", 422),
+                                        (f"sessions/{other}/handoffs/preview", "mock", 200)]:
+            with self.subTest(target=target):
+                self.request(self.address, route, expected, self.member,
+                             dict(targetProfileId=target, references=["blob"]))
+
+    def test_handoff_device_markers(self):
+        endpoint = self.handoff_targets()
+        synthetic = "a" * 32 + "." + "b" * 64
+        watch = self.follow(self.member, 0)
+        command = dict(self.command, payload=dict(content=[dict(type="text", text=synthetic)]))
+        self.request(self.address, self.path, 202, self.member, command)
+        self.until(watch, "turn.completed")
+        user = self.snapshot(self.member)["recentItems"][0]
+        def preview(status, **fields):
+            return self.request(self.address, endpoint, status, self.member,
+                                dict(targetProfileId="mock-wide", **fields))[0]
+        with self.subTest(mode="Summary"):
+            self.assertFalse(synthetic in json.dumps(preview(200)))
+        with self.subTest(mode="Full"):
+            preview(422, mode="Full", selection=[user["itemId"]])
+        for i, marker in enumerate((synthetic, "yiwo_session=sample", "yiwo_refresh=sample")):
+            with self.subTest(shape=i):
+                preview(422, summary=marker)
+                preview(422, firstMessage=marker)
+                preview(422, references=[marker])
+
+    def test_handoff_idle_and_capacity(self):
+        endpoint = self.handoff_targets()
+        watch = self.follow(self.member, 0)
+        command = dict(self.command, payload=dict(content=[dict(type="text", text="x" * 4096)]))
+        self.request(self.address, self.path, 202, self.member, command)
+        self.until(watch, "turn.started")
+        self.request(self.address, endpoint, 409, self.member, dict(targetProfileId="mock-alt", mode="Empty"))
+        self.until(watch, "turn.completed")
+        user = self.snapshot(self.member)["recentItems"][0]
+        query = dict(targetProfileId="mock-alt", mode="Full", selection=[user["itemId"]])
+        error = self.request(self.address, endpoint, 413, self.member, query)[0]
+        self.assertEqual(error["code"], "PAYLOAD_TOO_LARGE")
+        wide = self.request(self.address, endpoint, 200, self.member, dict(query, targetProfileId="mock-wide"))[0]
+        self.assertEqual(wide["transfer"]["messages"][0]["text"], user["text"])
+
+    def test_handoff_prohibited_content(self):
+        endpoint = self.handoff_targets()
+        watch = self.follow(self.member, 0)
+        marker = "Authorization: Bearer hidden-fixture"
+        command = dict(self.command, payload=dict(content=[dict(type="text", text=marker)]))
+        self.request(self.address, self.path, 202, self.member, command)
+        self.until(watch, "turn.completed")
+        user, reply = self.snapshot(self.member)["recentItems"]
+        def preview(status, **fields):
+            return self.request(self.address, endpoint, status, self.member,
+                                dict(targetProfileId="mock-wide", **fields))[0]
+        self.assertNotIn(marker, json.dumps(preview(200)))
+        preview(422, mode="Full", selection=[reply["itemId"], user["itemId"]])
+        preview(422, summary=marker)
+        preview(422, mode="Empty", firstMessage=marker)
+        self.assertEqual(len(preview(200, mode="Full", selection=[reply["itemId"]])["transfer"]["messages"]), 1)
+
     def test_live_guidance(self):
         self.address = self.restart("--project-root", self.parent, "--mock-runtime", "follow-up")
         self.member = self.login(self.address, "member")

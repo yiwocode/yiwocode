@@ -107,6 +107,13 @@ pub(crate) trait SessionStore: ProjectStore {
         clock: &Clock,
     ) -> ProjectResult<super::native::Target<Self::Reader>>;
 
+    async fn handoff_plan(
+        &mut self,
+        actor: &PasswordSession,
+        query: &super::handoff::Query,
+        clock: &Clock,
+    ) -> ProjectResult<super::handoff::Plan>;
+
     async fn input_plan(
         &mut self,
         actor: &PasswordSession,

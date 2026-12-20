@@ -3,6 +3,7 @@ pub(crate) mod accounts;
 pub(crate) mod attachments;
 pub(crate) mod authorization;
 pub(crate) mod budgets;
+pub(crate) mod handoff;
 pub(crate) mod history;
 pub(crate) mod login;
 pub(crate) mod profiles;
