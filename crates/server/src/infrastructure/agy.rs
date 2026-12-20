@@ -6,8 +6,10 @@ mod records;
 mod tests;
 
 use crate::StreamEvent;
+use crate::domain::display::{Content, Item, Measurement, Scope};
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
+use yiwocode_protocol::capabilities::Offer;
 use zeroize::{Zeroize, Zeroizing};
 
 const MAX_FRAME: usize = 256 * 1024;
@@ -133,6 +135,62 @@ impl Agy {
         self.phase == Phase::Idle && self.completed >= 2 && self.line.is_empty()
     }
 
+    /// Last native DONE step in an accepted batch, for host reconciliation.
+    /// This is neither a platform event sequence nor a safe retry point.
+    pub fn confirmed_step(&self) -> Option<u64> {
+        if self.initialized {
+            self.identity.last_step
+        } else {
+            None
+        }
+    }
+
+    /// Authorize the current binding before projecting this observation.
+    pub fn step_reading(&self) -> Option<Item> {
+        if self.phase == Phase::Closed {
+            return None;
+        }
+        Some(Item {
+            key: "ext.agy.step_index".into(),
+            content: Content::Metric {
+                value: self.confirmed_step()? as f64,
+                unit: "index".into(),
+                scope: Scope::Binding,
+                source: Measurement::Native,
+                window_ms: None,
+                label: None,
+            },
+        })
+    }
+
+    /// The native tool list and permission mode do not establish support
+    /// for interactive actions. Only a matching init confirms resume.
+    pub fn capabilities(&self) -> Offer {
+        if !self.initialized || self.phase == Phase::Closed {
+            return Offer::support(&[], &[]);
+        }
+        let mut available = vec!["stream"];
+        if self.resumed {
+            available.push("resume");
+        }
+        if self.confirmed_step().is_some() {
+            available.push("display");
+        }
+        Offer::support(
+            &available,
+            &[
+                "approval",
+                "input",
+                "interrupt",
+                "history",
+                "nativeCommands",
+                "subagents",
+                "steer",
+                "followUp",
+            ],
+        )
+    }
+
     /// Encode one previously authorized, recorded submission for a single write.
     pub fn prompt(&mut self, text: &str) -> Result<Zeroizing<Vec<u8>>> {
         if self.phase != Phase::Idle
@@ -159,8 +217,11 @@ impl Agy {
     /// Accept bounded chunks including partial UTF-8. Any protocol failure
     /// discards observations from this batch and seals the peer.
     pub fn feed(&mut self, generation: u64, bytes: &[u8]) -> Result<Vec<StreamEvent>> {
+        let previous = (self.initialized, self.identity.last_step);
         let result = self.batch(generation, bytes);
         if result.is_err() {
+            // The host never received this batch's events.
+            (self.initialized, self.identity.last_step) = previous;
             self.close()
         }
         result
