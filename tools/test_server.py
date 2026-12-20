@@ -37,6 +37,7 @@ class ServerTests(unittest.TestCase):
 
     def start(self, *args):
         proc = subprocess.Popen([SERVER, *args], env=self.env, stdout=subprocess.PIPE,
+                                cwd=getattr(self, "working_dir", None),
                                 stdin=getattr(self, "service_input", None),
                                 stderr=subprocess.PIPE,
                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)

@@ -4,13 +4,14 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from tools import bootstrap as boot
+from tools import bootstrap as boot, web
 
 
 class BootstrapTests(unittest.TestCase):
@@ -18,6 +19,64 @@ class BootstrapTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir=boot.BUILD / "tmp", prefix="test 构建 ")
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
+
+    def test_embedded_web_inventory(self):
+        for name in ("app.js", "app.css", "index.html"):
+            (self.base / name).write_bytes(b"content")
+        manifest = web.inventory(self.base, "0.1.0")
+        self.assertIn("0.1.0", manifest)
+        self.assertEqual(manifest.count(hashlib.sha256(b"content").hexdigest()), 3)
+        for unsupported in ("app.js.map", ".env", "config.json"):
+            path = self.base / unsupported
+            path.write_bytes(b"private")
+            with self.assertRaises(ValueError):
+                web.inventory(self.base, "0.1.0")
+            path.unlink()
+        for name in ("app.js", "app.css"):
+            path = self.base / name
+            path.write_bytes(b"/*# sourceMappingURL=data:application/json;base64,AAAA */")
+            with self.assertRaises(ValueError):
+                web.inventory(self.base, "0.1.0")
+            path.write_bytes(b"content")
+        with self.assertRaises(ValueError):
+            web.inventory(self.base, "0.1.0\ninvalid")
+
+    def test_embedded_web_build_rejects_drift(self):
+        # Exercise the actual build script against a private copy of the verified distribution.
+        server = self.base / "crates/server"
+        (server / "src").mkdir(parents=True)
+        (server / "src/lib.rs").touch()
+        (server / "Cargo.toml").write_text(
+            '[package]\nname = "web-probe"\nversion.workspace = true\nedition.workspace = true\n'
+            '[build-dependencies]\nsha2.workspace = true\ndata-encoding.workspace = true\n')
+        shutil.copyfile(boot.ROOT / "crates/server/build.rs", server / "build.rs")
+        workspace = (boot.ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        (self.base / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/server"]\nresolver = "3"\n'
+            + workspace[workspace.index("[workspace.package]"):], encoding="utf-8")
+        shutil.copyfile(boot.ROOT / "Cargo.lock", self.base / "Cargo.lock")
+        dist = self.base / "build/web/dist"
+        shutil.copytree(boot.BUILD / "web/dist", dist)
+        env = dict(os.environ, CARGO_TARGET_DIR=str(self.base / "target"),
+                   CARGO_BUILD_BUILD_DIR=str(self.base / "target"), YIWOCODE_EMBED_WEB="1")
+        command = ["cargo", "check", "--offline"]
+        subprocess.run(command, cwd=self.base, env=env, check=True, timeout=180)
+        for name, data in (("inventory.txt", b"yiwocode-web 0.0.0-invalid\n" +
+                            (dist / "inventory.txt").read_bytes().split(b"\n", 1)[1]),
+                           ("app.js", b"changed"), ("app.js.map", b"private")):
+            with self.subTest(name=name):
+                path = dist / name
+                original = path.read_bytes() if path.exists() else None
+                path.write_bytes(data)
+                failed = subprocess.run([*command, "--locked"], cwd=self.base, env=env,
+                                        capture_output=True, timeout=90)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn(b"Web inventory or version mismatch", failed.stderr)
+                if original is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(original)
+        subprocess.run([*command, "--locked"], cwd=self.base, env=env, check=True, timeout=90)
 
     def test_environment_is_private(self):
         with patch.dict(os.environ, CARGO_BUILD_BUILD_DIR="outside", RUSTC_WRAPPER="outside"):

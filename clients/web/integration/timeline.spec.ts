@@ -8,6 +8,28 @@ async function room(page: Page) {
   await page.getByText("Create private session").click();
   await expect(page.getByTestId("session-id")).toBeVisible();
 }
+test("embedded session reload uses only the server origin", async ({
+  page,
+}) => {
+  const origin = new URL(process.env.YIWO_C!).origin;
+  const external: string[] = [];
+  await page.route("**/*", (route) => {
+    if (new URL(route.request().url()).origin === origin)
+      return route.continue();
+    external.push(route.request().resourceType());
+    return route.abort();
+  });
+  await access(page, "member", origin + "/app/sessions");
+  await choose(page);
+  await page.getByText("Create private session").click();
+  const session = page.getByTestId("session-id");
+  await expect(session).toBeVisible();
+  const id = await session.innerText();
+  await page.reload();
+  await expect(session).toHaveText(id);
+  await expect(page).toHaveURL(origin + "/app/sessions");
+  expect(external).toEqual([]);
+});
 test("stream, reopen, go offline and interrupt", async ({ page, context }) => {
   const writes: string[] = [];
   page.on("request", (r) => {

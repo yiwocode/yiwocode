@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -119,6 +120,27 @@ def browser_tests(triple, work, env, run, suite):
     run("@playwright/test/cli.js", "test", suite, "--workers=1", "--reporter=line")
 
 
+def inventory(dist, version):
+    """Describe the exact public assets that the Rust build is allowed to embed."""
+    names = ("index.html", "app.js", "app.css")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version):
+        raise ValueError("Invalid Web version")
+    boot.reject_links(dist)
+    if {path.name for path in dist.iterdir()} != set(names):
+        raise ValueError("Unexpected Web distribution")
+    lines = [f"yiwocode-web {version}"]
+    for name in names:
+        path = dist / name
+        boot.reject_links(path)
+        if not path.is_file():
+            raise ValueError("Expected a regular Web asset")
+        data = path.read_bytes()
+        if not data or b"sourceMappingURL" in data:
+            raise ValueError("Empty Web asset or private source map")
+        lines.append(f"{name} {len(data)} {hashlib.sha256(data).hexdigest()}")
+    return "\n".join(lines) + "\n"
+
+
 def build(triple, base, force, checks=True):
     with workspace(triple, base, force) as (work, env, run):
         if checks:
@@ -130,11 +152,11 @@ def build(triple, base, force, checks=True):
             env["YIWO_ADAPTER_VIEWS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/adapter-views-v1.json")
             run("vitest/vitest.mjs", "run", "src")
         run("vite/bin/vite.js", "build")
-        files = {p.relative_to(work / "dist").as_posix() for p in (work / "dist").rglob("*")}
-        if files != {"index.html", "app.js", "app.css"}:
-            raise ValueError("Unexpected Web distribution")
         if checks:
             browser_tests(triple, work, env, run, "e2e")
+        version = json.loads((work / "package.json").read_text(encoding="utf-8")).get("version")
+        receipt = inventory(work / "dist", version)
+        (work / "dist/inventory.txt").write_bytes(receipt.encode("ascii"))
         dist = boot.BUILD / "web/dist"
         if dist.exists():
             shutil.rmtree(dist)

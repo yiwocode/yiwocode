@@ -11,15 +11,11 @@ pub(super) fn get(path: &str) -> Option<Reply> {
     use hyper::header::HeaderValue;
     macro_rules! asset {
         ($name:literal) => {
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../build/web/dist/",
-                $name
-            ))
+            include_str!(concat!(env!("OUT_DIR"), "/", $name))
         };
     }
     let (kind, data) = match path {
-        "/" => ("text/html; charset=utf-8", asset!("index.html")),
+        "/" | "/app/sessions" => ("text/html; charset=utf-8", asset!("index.html")),
         "/app.js" => ("text/javascript; charset=utf-8", asset!("app.js")),
         "/app.css" => ("text/css; charset=utf-8", asset!("app.css")),
         _ => return None,
@@ -27,6 +23,7 @@ pub(super) fn get(path: &str) -> Option<Reply> {
     let mut reply = Reply::new(data.to_owned());
     for (name, value) in [
         ("content-type", kind),
+        ("x-yiwo-web-version", crate::VERSION),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "no-referrer"),
         ("cross-origin-resource-policy", "same-origin"),
