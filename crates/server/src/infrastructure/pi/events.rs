@@ -1,5 +1,5 @@
-//! Normalize one text-only Pi run. Retries, tools, and compaction are
-//! unsupported in this subset and cannot manufacture terminal success.
+//! Normalize one text-only Pi run. Retries and tools are unsupported.
+//! Compaction observations never produce lifecycle events.
 use super::{Outcome, Phase, Pi, PiError, Result, StreamEvent, Value};
 
 impl Pi {
