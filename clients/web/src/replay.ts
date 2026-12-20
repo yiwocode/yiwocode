@@ -10,7 +10,7 @@ import {
 
 type Data = Record<string, unknown>;
 export type Timeline = Snapshot & {
-  events: { seq: number; label: string }[];
+  events: { seq: number; label: string; type: string }[];
   high: number;
 };
 export function initial(room: Snapshot): Timeline {
@@ -236,7 +236,7 @@ export function applyPage(
       project(next, event);
       next.through = last;
     }
-    next.events.push({ seq: last, label: event.label });
+    next.events.push({ seq: last, label: event.label, type: event.type });
   }
   check(through === (last || previous.through));
   if (history)
@@ -265,9 +265,18 @@ async function page(user: Identity, state: Timeline, history = false) {
 }
 export async function advance(user: Identity, state: Timeline) {
   try {
-    if (!state.events.length && state.through && !state.active)
-      state = await page(user, state, true);
-    let next = await page(user, state);
+    // A grant can narrow after a decision without moving either cursor.
+    // Replace the authorized history window before appending any new rows.
+    const recheck =
+      state.shared &&
+      state.events.some(
+        (e) => e.type.startsWith("approval.") || e.type.startsWith("input."),
+      );
+    const history =
+      state.through > 0 && ((!state.events.length && !state.active) || recheck);
+    let next = history
+      ? await page(user, { ...state, events: [] }, true)
+      : await page(user, state);
     if (next.through === state.through && next.high > state.through) {
       next = await page(user, next);
       check(next.through > state.through);

@@ -297,3 +297,18 @@ fn live_controls_are_scoped_to_the_running_owner_turn() {
     snap["activeTurn"]["state"] = json!("waiting_input");
     assert!(parse(&snap).is_err());
 }
+
+#[test]
+fn display_activity_never_infers_an_actor_or_binding() {
+    use yiwocode_protocol::events::activity_attribution;
+    let mut event = json!({"type":"approval.resolved","payload":{}});
+    assert!(activity_attribution(&event).unwrap().is_none());
+    event["attribution"] = json!({"actor":{"actorId":"member","clientKind":"cli"}});
+    let shown = activity_attribution(&event).unwrap().unwrap();
+    assert!(shown.actor.unwrap().actor_id.as_str() == "member" && shown.execution.is_none());
+    event["payload"]["attribution"] = event["attribution"].clone();
+    assert!(activity_attribution(&event).is_err());
+    event["payload"] = json!({});
+    event["attribution"]["actor"]["clientKind"] = json!("other");
+    assert!(activity_attribution(&event).is_err());
+}

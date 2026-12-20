@@ -86,6 +86,20 @@ fn no_identity(value: &Value) -> Result<(), ReplayError> {
     }))
 }
 
+/// Read historical attribution for a display-only activity event.
+/// The caller must validate the stream, event type and sequence separately.
+/// Missing groups stay absent and cannot grant authority.
+pub fn activity_attribution(event: &Value) -> Result<Option<Attribution>, ReplayError> {
+    origin(event)?;
+    let payload = &event["payload"];
+    no_identity(payload)?;
+    check(payload.get("attribution").is_none())?;
+    event
+        .get("attribution")
+        .map(|value| serde_json::from_value(value.clone()).map_err(|_| ReplayError::Invalid))
+        .transpose()
+}
+
 fn origin(value: &Value) -> Result<(), ReplayError> {
     no_identity(value)?;
     check(value.get("bindingId").is_none())?;

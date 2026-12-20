@@ -428,6 +428,44 @@ class TerminalTests(unittest.TestCase):
         self.stop()
 
 
+    def test_decision_source_hidden_on_downgrade(self):
+        import test_projects
+
+        self.run_mock = True
+        project = self.project("--mock-runtime", "interactive")
+        self.register("member", self.address, self.db, "member")
+        test_projects.ProjectTests.membership(self, project, "member", "execute", 1, "allow")
+        sid = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "new"},
+                           dict(workspaceId=project["workspaceId"], profileId="mock"))[0]["id"]
+        path = f"sessions/{sid}"
+        self.request(self.address, path + "/members/member", 200,
+                     {**self.admin, "If-Match": '"1"', "Idempotency-Key": "grant"},
+                     dict(scope="control", approve=True), method="PUT")
+        self.request(self.address, path + "/commands", 202, self.admin,
+                     dict(kind="command", version=1, id="begin", sessionId=sid, expectedRevision=1,
+                          type="turn.start", payload=dict(content=[dict(type="text", text="begin")])))
+        self.start()
+        self.choose(b"j")
+        self.expect("Enter reopen", b"l")
+        self.expect("waiting_approval", b"\r")
+        self.expect("Work controls", b"w")
+        self.expect("y confirm approval.respond", b"d")
+        self.expect("approval.respond verified", b"y")
+        self.expect("turn.interrupted", b"\x1b")
+        self.expect("Esc home   q disconnect")
+        before = self.expect("Reconnected", b"r")
+        self.assertIn(b"approval.resolved", before)
+        self.assertNotIn(b"mock@1", before)
+        self.expect("Esc home   q disconnect")
+        self.request(self.address, path + "/members/member", 200,
+                     {**self.admin, "If-Match": '"2"', "Idempotency-Key": "downgrade"},
+                     dict(scope="control", approve=False), method="PUT")
+        after = self.expect("Esc home   q disconnect")
+        self.assertIn(b"turn.interrupted", after)
+        self.assertNotIn(b"approval.resolved", after)
+        self.stop()
+
+
     def test_receipt_survives_refresh_failure(self):
         for conflict in (False, True):
             with self.subTest(conflict=conflict):
