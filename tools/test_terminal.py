@@ -1,6 +1,8 @@
 """Drive the full-screen client on disposable loopback identities."""
 
 from contextlib import closing
+import hashlib
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -731,6 +733,114 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT operation,o.state FROM commands JOIN outbox o USING(command_id) "
                                         "WHERE operation=?", (operation,)).fetchall(), [(operation, "completed")])
             self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (2,))
+        self.stop()
+
+    def handoff_target(self, *args):
+        self.run_mock = True
+        project = self.project(*args)
+        self.start()
+        self.choose()
+        self.profiles()
+        sid = self.create()
+        self.request(self.address, f"projects/{project['id']}/profiles/mock-alt", 200,
+                     {**self.admin, "Idempotency-Key": "target"},
+                     dict(name="Other", executable="mock", environment="alternate", model="compact"),
+                     method="PUT")
+        return sid
+
+    def test_handoff_queued_confirmation(self):
+        self.handoff_target()
+        self.expect("Mode  Summary", b"b")
+        self.expect("Target profile", b"p")
+        self.expect("Target  mock-alt", b"mock-alt\r")
+        self.expect("y confirm switch", b"vy")
+        self.expect("y confirm switch")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (0,))
+        self.expect("Transfer received", b"y")
+        self.stop()
+
+    def test_handoff_unknown_narrow(self):
+        import fcntl
+        import struct
+        import termios
+
+        self.handoff_target("--mock-handoff", "lose-reply")
+        self.expect("Mode  Summary", b"b")
+        self.expect("v preview")
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 71, 0, 0))
+        self.expect("v preview")
+        self.expect("Target profile", b"p")
+        self.expect("Target  mock-alt", b"mock-alt\r")
+        self.expect("y confirm switch", b"v")
+        self.expect("Do not resend", b"y")
+        footer = self.expect("f files")
+        with closing(sqlite3.connect(self.db)) as db:
+            key, = db.execute("SELECT request_id FROM commands WHERE operation='handoff.confirm'").fetchone()
+            self.assertEqual(len(key), 32)
+            self.assertTrue(key.encode() in footer)
+        self.stop()
+
+    def test_handoff_keyboard(self):
+        import fcntl
+        import re
+        import struct
+        import termios
+
+        sid = self.handoff_target()
+        self.expect("Ctrl-S send", b"e")
+        self.expect("turn.completed", b"first\x13")
+        self.expect("Ctrl-S send", b"e")
+        self.expect("kept-draft", b"kept-draft")
+        self.expect("Esc home", b"\x1b")
+        receipts = []
+        for mode, keys in [("Summary", b"tReviewed\r"), ("Empty", b"e"), ("Full", b"f ")]:
+            self.expect("Mode  Summary", b"b")
+            self.expect("Target profile", b"p")
+            target = b"mock" if mode == "Empty" else b"mock-alt"
+            self.expect("v preview", target + b"\r" + keys)
+            screen = self.expect("y confirm switch", b"v")
+            if not receipts:
+                fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 8, 32, 0, 0))
+                self.expect("Enlarge terminal")
+                self.expect("Enlarge terminal", b"y")
+                fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 114, 0, 0))
+                self.expect("y confirm switch")
+                fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 14, 114, 0, 0))
+                self.expect("PgDn next")
+                self.expect("PgDn next", b"y")
+                self.expect("y confirm switch", b"\x1b[6~y")
+                self.expect("y confirm switch")
+                self.expect("y confirm switch", b"\x1b[200~y\x1b[201~")
+                fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 114, 0, 0))
+                self.expect("y confirm switch")
+                self.expect("Preview cancelled", b"\x1b")
+                with closing(sqlite3.connect(self.db)) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (0,))
+                screen = self.expect("y confirm switch", b"v")
+            self.assertIn(b"Mock / " + target + b"@", screen)
+            self.assertIn(b"Extra usage", screen)
+            self.assertIn(b"working directory", screen)
+            self.assertNotIn(b"kept-draft", screen)
+            self.assertNotIn(b"previewId", screen)
+            visible = re.sub(rb"\x1b\[[0-9;?]*[a-zA-Z]", b"", screen)
+            transfer, _ = json.JSONDecoder().raw_decode(visible.split(b"Exact transfer  ")[-1].decode())
+            self.assertEqual(transfer["mode"], mode)
+            if mode == "Summary":
+                self.assertEqual(transfer["summary"], "Reviewed")
+            if mode == "Full":
+                self.assertEqual([m["text"] for m in transfer["messages"]], ["first"])
+            wire = json.dumps(transfer, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+            receipts.append((hashlib.sha256(wire).digest(), len(wire)))
+            self.expect("Transfer received", b"y")
+            self.expect("Esc home")
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertCountEqual(db.execute("SELECT received_hash, received_bytes FROM handoff_outcomes").fetchall(),
+                                      receipts)
+            self.assertEqual(self.sessions()[0]["id"], sid)
+        self.expect("kept-draft", b"e")
+        self.expect("Esc home", b"\x1b")
+        self.expect("s switch", b"\x1b")
         self.stop()
 
     def test_live_and_reconnect(self):

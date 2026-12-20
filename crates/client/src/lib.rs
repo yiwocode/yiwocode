@@ -46,9 +46,18 @@ pub enum Error {
     Logout(#[source] Box<Error>),
     /// Invalid arguments or redirected input.
     #[error(
-        "usage: yiwo script <create|send|watch|interrupt|inspect|resolve|files|catalog|native> [--wait] with a scoped JSON request on stdin"
+        "usage: yiwo script <create|send|watch|interrupt|inspect|resolve|files|catalog|native|handoff-preview|handoff-cancel|handoff-confirm> [--wait] with a scoped JSON request on stdin"
     )]
     ScriptUsage,
+    /// The exact handoff must be previewed again.
+    #[error("Preview expired. Review again.")]
+    PreviewExpired(#[source] Box<Error>),
+    /// The selection exceeds the target or transport limit.
+    #[error("Exceeds capacity. Shorten the text or select fewer items.")]
+    TransferSize(#[source] Box<Error>),
+    /// A handoff cannot carry an unsupported selection.
+    #[error("Unsupported content or attachment. Check for private data and adjust the selection.")]
+    TransferContent(#[source] Box<Error>),
     /// Local file reader failed.
     #[error("local file reader failed")]
     LocalWorker(#[source] tokio::task::JoinError),
@@ -167,7 +176,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 | Error::SessionUsage
                 | Error::ScriptUsage => 2,
                 Error::Denied | Error::RateLimited | Error::Status(404) => 3,
-                Error::Conflict => 4,
+                Error::Conflict | Error::PreviewExpired(_) => 4,
                 _ => 5,
             })
         }

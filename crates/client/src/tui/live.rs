@@ -25,6 +25,7 @@ pub(super) struct Room {
     tools: Option<Settings>,
     editing: bool,
     inputs: Option<super::inputs::Inputs>,
+    transfer: Option<super::handoff::Panel>,
     actions: Option<Actions>,
     position: Position,
     notice: String,
@@ -92,6 +93,10 @@ fn activity(events: &[Value]) -> Result<Activity, Error> {
 }
 
 impl Room {
+    pub(super) fn reviewing_transfer(&self) -> bool {
+        self.transfer.is_some()
+    }
+
     pub(super) fn id(&self) -> &str {
         self.replay.snapshot().session_id.as_str()
     }
@@ -108,6 +113,7 @@ impl Room {
             replay,
             tools: None,
             inputs: None,
+            transfer: None,
             actions: None,
             position: Position::default(),
             editing: false,
@@ -146,13 +152,24 @@ impl Room {
         }
         // Never route a partially typed member ID to room shortcuts on a
         // background update. Keep the original confirmation revisions.
-        if (self.tools.is_some() || self.actions.is_some() || self.inputs.is_some())
+        if (self.tools.is_some()
+            || self.actions.is_some()
+            || self.inputs.is_some()
+            || self.transfer.is_some())
             && (state.shared != previous.shared
                 || state.epoch != previous.epoch
                 || state.binding.binding_id != previous.binding.binding_id)
         {
             return Err(Error::Conflict);
         }
+        if let Some(panel) = &mut self.transfer {
+            if state.state.as_str() != "active" || state.active_turn.is_some() {
+                return Err(Error::Conflict);
+            }
+            panel.stale(state);
+        }
+        let switched =
+            !crate::inputs::same_binding(state, previous) || previous.epoch != state.epoch;
         if let Some(panel) = &mut self.inputs {
             if state.state.as_str() != "active" {
                 return Err(Error::Conflict);
@@ -163,6 +180,7 @@ impl Room {
             }
         }
         let mut changed = force
+            || switched
             || previous.shared != state.shared
             || previous.active_turn != state.active_turn
             || Frozen::current(previous) != Frozen::current(state)
@@ -183,7 +201,7 @@ impl Room {
             }
             self.activity = rows;
             self.replay = replay;
-            if self.read_only() {
+            if self.read_only() || switched {
                 self.editing = false;
                 self.preview = None;
                 self.settings = Overrides::default();
@@ -201,6 +219,9 @@ impl Room {
     }
 
     pub(super) fn render(&self, frame: &mut Frame) -> bool {
+        if let Some(panel) = &self.transfer {
+            return panel.render(frame, self.replay.snapshot());
+        }
         if let Some(inputs) = &self.inputs {
             return inputs.render(frame, self.replay.snapshot());
         }
@@ -224,6 +245,14 @@ impl Room {
             state.through_seq
         );
         let mut footer = vec![];
+        if let Some(h) = &state.handoff {
+            footer.push(format!(
+                "Transfer  {}  {}  {}",
+                h.state.as_str(),
+                h.target_profile_id.as_str(),
+                h.attempt_id.as_ref().map_or("", |a| a.as_str())
+            ));
+        }
         if let Some(turn) = &state.active_turn {
             footer.push(format!(
                 "{}  {}  {}",
@@ -251,7 +280,7 @@ impl Room {
                 ""
             };
             let files = if self.configurable() && !self.read_only() {
-                "f files   "
+                "f files   b switch   "
             } else {
                 ""
             };
@@ -541,6 +570,27 @@ impl Room {
         confirmed: bool,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
+        if let Some(panel) = &mut self.transfer {
+            use super::handoff::Action;
+            let room = crate::inputs::Room {
+                wire,
+                token,
+                state: self.replay.snapshot(),
+            };
+            match panel.input(event, confirmed, room, prompts).await? {
+                Action::Back => self.transfer = None,
+                Action::Refresh => {
+                    self.refresh(wire, token, true).await?;
+                }
+                Action::Sent(notice) => {
+                    self.transfer = None;
+                    self.notice = notice;
+                    self.refresh_after_write(wire, token).await?;
+                }
+                Action::Stay => (),
+            }
+            return Ok(());
+        }
         if let Some(panel) = &mut self.inputs {
             if panel.leave() && matches!(event,Event::Key(k) if k.code==Key::Esc) {
                 self.inputs = None;
@@ -624,6 +674,13 @@ impl Room {
                     self.tools = Some(Settings::new(access, self.replay.snapshot()));
                 }
                 _ if self.read_only() && key.code != Key::Char('r') => (),
+                Key::Char('b')
+                    if self.configurable()
+                        && self.replay.snapshot().handoff.is_none()
+                        && self.replay.snapshot().active_turn.is_none() =>
+                {
+                    self.transfer = Some(super::handoff::Panel::default());
+                }
                 Key::Char('f') if self.configurable() => {
                     self.inputs = Some(super::inputs::Inputs::default())
                 }
@@ -666,6 +723,7 @@ impl Desk {
             None => room.refresh(&wire, token, false).await,
             Some(Event::Key(k))
                 if !room.editing
+                    && room.transfer.is_none()
                     && room.inputs.is_none()
                     && room.actions.is_none()
                     && room.tools.is_none()
@@ -696,6 +754,6 @@ impl Desk {
     }
 
     pub(super) fn quitting(&self) -> bool {
-        matches!(&self.panel,Panel::Room(room) if !room.editing && room.inputs.is_none() && room.actions.is_none() && !room.tools.as_ref().is_some_and(Settings::typing))
+        matches!(&self.panel,Panel::Room(room) if !room.editing && room.transfer.is_none() && room.inputs.is_none() && room.actions.is_none() && !room.tools.as_ref().is_some_and(Settings::typing))
     }
 }

@@ -4,10 +4,10 @@
 use crate::{
     Error,
     directory::Directory,
-    inputs::{Room, files, native},
+    inputs::{Room, files, handoff, native},
     sessions::{id, key},
     turns::{
-        Control, Intent, Lookup, Outcome, Submission,
+        Control, Intent, Lookup, Outcome, Readback, Submission,
         reconcile::{Frozen, RISK, evidence},
     },
     wire::Wire,
@@ -84,6 +84,9 @@ fn present_attempt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Stri
 }
 
 enum Operation {
+    Preview(Box<handoff::Draft>),
+    Confirm(handoff::Consent),
+    Cancel(handoff::Ticket),
     Files(Box<files::Request>, files::Selection),
     Catalog(String),
     Native(native::Query),
@@ -99,6 +102,21 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, Error> {
 
 fn operation(name: &str, request: &str, wait: bool) -> Result<Operation, Error> {
     Ok(match name {
+        "handoff-preview" if !wait => {
+            let draft: handoff::Draft = parse(request)?;
+            draft.validate()?;
+            Operation::Preview(Box::new(draft))
+        }
+        "handoff-confirm" if !wait => {
+            let c: handoff::Consent = parse(request)?;
+            c.validate()?;
+            Operation::Confirm(c)
+        }
+        "handoff-cancel" if !wait => {
+            let ticket: handoff::Ticket = parse(request)?;
+            ticket.validate()?;
+            Operation::Cancel(ticket)
+        }
         "files" if !wait => {
             let mut body: files::Request = parse(request)?;
             let selection = body.selection()?;
@@ -236,7 +254,13 @@ async fn watch(
                 return Ok(unknown(&lookup.request_id, Some(&lookup.session_id)));
             }
             Ok(Err(e)) => return Err(e),
-            Ok(Ok(next)) => {
+            Ok(Ok(Readback::Handoff(result))) => {
+                if prior.is_some() {
+                    return Ok(unknown(&lookup.request_id, Some(&lookup.session_id)));
+                }
+                return Ok(result.output(lookup));
+            }
+            Ok(Ok(Readback::Turn(next))) => {
                 if prior.as_ref().is_some_and(|old| {
                     old.turn != next.turn
                         || old.revision != next.revision
@@ -304,6 +328,36 @@ async fn execute(
     wire.request("auth/target", None, None, 204).await?;
     wire.request("auth/target", None, Some(token), 204).await?;
     match op {
+        Operation::Preview(draft) => {
+            let replay = wire.snapshot(token, &draft.session_id).await?;
+            let room = Room {
+                wire,
+                token,
+                state: replay.snapshot(),
+            };
+            Ok((room.reserve(&draft).await?, 0))
+        }
+        Operation::Cancel(ticket) => {
+            let replay = wire.snapshot(token, &ticket.session_id).await?;
+            let room = Room {
+                wire,
+                token,
+                state: replay.snapshot(),
+            };
+            Ok((room.cancel(&ticket).await?, 0))
+        }
+        Operation::Confirm(c) => {
+            let replay = wire.snapshot(token, &c.session_id).await?;
+            let room = Room {
+                wire,
+                token,
+                state: replay.snapshot(),
+            };
+            Ok(room
+                .confirm(&c, std::future::ready(Ok(())))
+                .await?
+                .output(&c.lookup()))
+        }
         Operation::Catalog(session) => {
             let replay = wire.snapshot(token, &session).await?;
             let room = Room {
@@ -423,6 +477,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
                 | "files"
                 | "catalog"
                 | "native"
+                | "handoff-preview"
+                | "handoff-cancel"
+                | "handoff-confirm"
         )
     {
         return Err(Error::ScriptUsage);
@@ -442,6 +499,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
     }
     let input: Input = http::decode(VERSION, &raw).map_err(|_| Error::ScriptUsage)?;
     let op = operation(&name, input.request.get(), wait)?;
+    if matches!(op, Operation::Preview(_)) && io::stdout().is_terminal() {
+        return Err(Error::ScriptUsage);
+    }
     let book = Directory::open()?.read()?;
     let target = book.selected().ok_or(Error::Conflict)?;
     if input.identity != target.identity() {
