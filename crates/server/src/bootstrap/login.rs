@@ -64,6 +64,47 @@ impl PasswordService {
             .map_err(Into::into)
     }
 
+    /// Reserve an existing RPi binding and prepare a read-only RPC handshake.
+    /// Supply only trusted current profile and independent login/model facts.
+    /// No launch or inference permission is implied. Stop the peer before
+    /// releasing the writer. Reconcile persistent occupancy on cancellation
+    /// or uncertain commit instead of retrying.
+    pub async fn resume_rpi(
+        &mut self,
+        actor: &PasswordSession,
+        session: crate::authorization::SessionId,
+        profile: crate::RpiProfile<'_>,
+        verified: Option<crate::RpiTarget<'_>>,
+        history: &str,
+    ) -> Result<crate::RpiResume, crate::WriterError> {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|_| crate::WriterError::Unavailable)?;
+        let nonce = u128::from_be_bytes(bytes);
+        let lease = self
+            .flow
+            .claim_rpi(actor, session, profile, verified, history)
+            .await?;
+        crate::RpiResume::new(lease, profile.target, history, nonce)
+    }
+
+    /// Recheck the original platform login, binding, host observation and
+    /// lease before encoding a read for this peer only. The host owns the
+    /// transport. On denial or ambiguity stop the peer and reconcile.
+    pub async fn rpi_read(
+        &mut self,
+        actor: &PasswordSession,
+        job: &mut crate::RpiResume,
+        profile: crate::RpiProfile<'_>,
+        verified: Option<crate::RpiTarget<'_>>,
+        query: crate::RpiQuery,
+    ) -> Result<Zeroizing<Vec<u8>>, crate::WriterError> {
+        let history = job.native().ok_or(crate::WriterError::Denied)?;
+        self.flow
+            .verify_rpi(actor, &job.lease, profile, verified, history)
+            .await?;
+        job.read(query).map_err(|_| crate::WriterError::Conflict)
+    }
+
     /// Reserve the current private session binding for a server-side writer.
     /// This does not grant permission to launch or resume an external process.
     pub async fn claim_writer(

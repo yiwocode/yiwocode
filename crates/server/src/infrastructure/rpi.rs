@@ -3,6 +3,8 @@
 //! A prompt is consumed before exposing its bytes. A failed write, timeout,
 //! protocol failure or exit never makes that prompt available again.
 mod events;
+mod resume;
+pub use resume::{RpiQuery, RpiResume};
 
 use crate::application::stream::StreamEvent;
 use serde_json::{Value, json};
@@ -74,6 +76,7 @@ pub struct Rpi {
     phase: Phase,
     sequence: u64,
     request: String,
+    request_prefix: String,
     line: Zeroizing<Vec<u8>>,
     text: Zeroizing<String>,
     outcome: Option<Outcome>,
@@ -105,6 +108,7 @@ impl Rpi {
             phase: Phase::Fresh,
             sequence: 0,
             request: String::new(),
+            request_prefix: generation.to_string(),
             line: Zeroizing::default(),
             text: Zeroizing::default(),
             outcome: None,
@@ -150,7 +154,7 @@ impl Rpi {
 
     fn encode(&mut self, kind: &str, message: Option<&str>) -> Result<Zeroizing<Vec<u8>>> {
         self.sequence = self.sequence.checked_add(1).ok_or(RpiError::Limit)?;
-        self.request = format!("{}-{}", self.generation, self.sequence);
+        self.request = format!("{}-{}", self.request_prefix, self.sequence);
         let mut v = json!({"id":self.request,"type":kind});
         if let Some(message) = message {
             v["message"] = json!(message);

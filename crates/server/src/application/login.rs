@@ -12,6 +12,7 @@ pub(crate) mod playback;
 pub(crate) mod projects;
 pub(crate) mod replay;
 pub(crate) mod revocation;
+pub(crate) mod rpi;
 pub(crate) mod sessions;
 pub(crate) mod step_up;
 pub(crate) mod writers;
