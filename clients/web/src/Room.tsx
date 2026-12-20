@@ -3,9 +3,10 @@ import { SessionTools } from "./SessionTools";
 import { TurnPreview, TurnSettings, useSettings } from "./TurnSettings";
 import type { Copy } from "./Access";
 import { Failure, IdentityChanged, type Identity } from "./api";
-import { advance, initial } from "./replay";
+import { advance, hasEvidence, initial } from "./replay";
 import type { Snapshot } from "./sessions";
 import { content, sendCommand, type Action } from "./commands";
+import { Reconciliation } from "./Reconciliation";
 import { LiveControls } from "./LiveControls";
 
 type Props = {
@@ -111,11 +112,13 @@ export function Room({ drafts, user, room, t, denied }: Props) {
     !!state.active &&
     !!(state.controls.approval || state.controls.input);
   const live = state.active;
+  const reviewReady = ready && hasEvidence(state);
   async function submit(action: Action) {
     const response =
       action.type === "approval.respond" || action.type === "input.respond";
     if (
       !synced ||
+      (action.type === "dispatch.resolve" && !reviewReady) ||
       sending.current ||
       !navigator.onLine ||
       (response ? !responds : readOnly)
@@ -237,6 +240,20 @@ export function Room({ drafts, user, room, t, denied }: Props) {
               )}{" "}
           <code>{notice.command}</code>
         </p>
+      )}
+      {configurable && !readOnly && live?.state === "unknown" && (
+        <Reconciliation
+          key={JSON.stringify([
+            state.epoch,
+            state.controls.resolution?.attemptId,
+            reviewReady,
+          ])}
+          server={user.serverId}
+          state={state}
+          t={t}
+          disabled={!reviewReady}
+          send={submit}
+        />
       )}
       {configurable && !state.archived && (
         <LiveControls state={state} t={t} disabled={!synced} send={submit} />

@@ -55,9 +55,9 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT state FROM queue_entries JOIN outbox USING(command_id)").fetchall(),
                              [("cancelled",)])
 
-    def blocked_queue(self, project):
-        session = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "blocked"},
-                               dict(workspaceId=project["workspaceId"], profileId="mock", title="Blocked history"))[0]["id"]
+    def blocked_queue(self, project, title="Blocked history"):
+        session = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": title.replace(" ", "-")},
+                               dict(workspaceId=project["workspaceId"], profileId="mock", title=title))[0]["id"]
         path = f"sessions/{session}"
 
         def snapshot():
@@ -75,12 +75,44 @@ class BrowserTests(unittest.TestCase):
             time.sleep(.02)
         submit("queue.add", state["revision"], bindingId=state["binding"]["bindingId"],
                content=[dict(type="text", text="held")])
+        if title == "Review attempt":
+            self.request(self.address, path + "/commands", 202, self.admin, dict(
+                kind="command", version=1, sessionId=session, id="another", expectedRevision=snapshot()["revision"],
+                type="queue.add", payload=dict(bindingId=state["binding"]["bindingId"],
+                                               content=[dict(type="text", text="held")])))
         self.address = self.restart()
         self.admin = self.login(self.address, "admin")
         state = snapshot()
+        if title != "Blocked history":
+            self.assertEqual(state["activeTurn"]["state"], "unknown")
+            return session
         submit("dispatch.resolve", state["revision"], decision="closeWithoutRetry", acknowledgeRisk=True,
                attemptId=state["dispatches"][0]["attemptId"])
         self.assertEqual(snapshot()["queue"][0]["state"], "blocked")
+
+    def reconciliation(self, projects):
+        self.address, db = self.instance("--project-root", projects, "--mock-runtime", "interactive")
+        self.admin = self.login(self.address, "admin")
+        project = self.register("studio", "recovery")
+        review = self.blocked_queue(project, "Review attempt")
+        stale = self.blocked_queue(project, "Stale generation")
+        # Simulate a newer fenced writer without changing the session revision.
+        with closing(sqlite3.connect(db)) as conn, conn:
+            changed = conn.execute("UPDATE native_leases SET generation=generation+1 WHERE holder IS NULL "
+                                   "AND (namespace,native_id) IN (SELECT namespace,native_id FROM bindings "
+                                   "WHERE session_id=?)", (stale,)).rowcount
+            self.assertEqual(changed, 1)
+        return f"http://127.0.0.1:{self.address[1]}", db, review, stale
+
+    def verify_reconciliation(self, db, review, stale):
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT session_id, state FROM turns ORDER BY state").fetchall(),
+                             [(review, "closed"), (stale, "unknown")])
+            self.assertEqual(conn.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (2,))
+            self.assertEqual(conn.execute("SELECT count(*) FROM dispatch_resolutions "
+                                          "WHERE risk_confirmed=1 AND decision='closeWithoutRetry'").fetchone(), (1,))
+            self.assertEqual(conn.execute("SELECT state FROM queue_entries JOIN outbox USING(command_id) "
+                                          "ORDER BY state").fetchall(), [("blocked",), ("blocked",), ("cancelled",)])
 
     def test_browser(self):
         triple = boot.host()
@@ -134,9 +166,10 @@ class BrowserTests(unittest.TestCase):
                 if mode == "interactive":
                     self.blocked_queue(project)
                 actions[mode] = (f"http://127.0.0.1:{self.address[1]}", db)
+            recovery = self.reconciliation(projects)
             race = self.contention(projects) if os.name == "posix" else {}
             with web.workspace(triple, base, True) as (work, env, run):
-                env.update(race)
+                env.update(race, YIWO_RECOVERY=recovery[0])
                 env.update(YIWO_INTERACTIVE=actions["interactive"][0], YIWO_LIVE=actions["follow-up"][0])
                 env["YIWO_EVENTS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/events-v1.json")
                 env.update(YIWO_A=origins[0], YIWO_B=origins[1],
@@ -144,6 +177,7 @@ class BrowserTests(unittest.TestCase):
                            YIWO_HISTORY=f"http://127.0.0.1:{history[1]}",
                            YIWO_IMPORT=f"http://127.0.0.1:{import_port}")
                 web.browser_tests(triple, work, env, run, "integration")
+            self.verify_reconciliation(*recovery[1:])
             if race:
                 self.verify_contention(race)
             with closing(sqlite3.connect(actions["interactive"][1])) as db:

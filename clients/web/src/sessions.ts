@@ -161,6 +161,47 @@ function message(data: Data, open: boolean) {
     open,
   };
 }
+// Only a frozen owner snapshot identifies a candidate. The service must
+// still verify its lease generation and durable audit at confirmation.
+function resolution(data: Data, active: Data | null, binding: string) {
+  if (active?.state !== "unknown" || data.shared || data.state !== "active")
+    return null;
+  const dispatches = rows(data.dispatches ?? []);
+  if (!dispatches.length) return null;
+  check(dispatches.length <= 2);
+  const seen = new Set<string>();
+  let root = false;
+  const attempts = dispatches.map((row) => {
+    const attemptId = id(row.attemptId);
+    const operation = text(row.operation);
+    const child = operation === "turn.steer" || operation === "turn.follow_up";
+    check(
+      !seen.has(attemptId) &&
+        id(row.turnId) === active.turnId &&
+        id(row.bindingId) === binding,
+    );
+    seen.add(attemptId);
+    if (child) {
+      check(
+        ["unknown", "completed", "cancelled", "failed"].includes(
+          text(row.state),
+        ),
+      );
+    } else {
+      check(
+        !root &&
+          ["turn.start", "queue.add", "queue.update"].includes(operation) &&
+          row.state === "unknown",
+      );
+      root = true;
+    }
+    return { attemptId, operation, child, frozen: row.state === "unknown" };
+  });
+  check(root);
+  const frozen = attempts.filter((a) => a.frozen);
+  return frozen.find((a) => a.child) ?? frozen[0] ?? null;
+}
+
 function controls(data: Data, active: Data | null, binding: string) {
   const pending = (key: string) => {
     const requests = rows(data[key] === undefined ? [] : data[key]);
@@ -219,6 +260,7 @@ function controls(data: Data, active: Data | null, binding: string) {
   check(!data.shared || (!queue.length && !live.length));
   return {
     queue,
+    resolution: resolution(data, active, binding),
     blocksStart: queue.some(
       (entry) => entry.state === "queued" || entry.state === "claimed",
     ),
