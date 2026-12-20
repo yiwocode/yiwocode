@@ -58,6 +58,7 @@ impl Pump {
 pub struct MockTurn {
     follow_up: Option<Correlated>,
     interactive: bool,
+    changes: bool,
     answered: bool,
     decided: bool,
     pump: Option<Pump>,
@@ -82,6 +83,11 @@ enum Phase {
 }
 
 impl MockReceiver {
+    pub(crate) fn take_changes_stream(&mut self) -> Option<MockTurn> {
+        let mut turn = self.take_stream()?;
+        turn.changes = true;
+        Some(turn)
+    }
     pub(crate) fn take_follow_up_stream(&mut self) -> Option<MockTurn> {
         let mut turn = self.take_stream()?;
         turn.follow_up = Some(Correlated::default());
@@ -107,6 +113,7 @@ impl MockTurn {
         let (tx, rx) = mpsc::sync_channel(CAPACITY);
         Self {
             interactive: false,
+            changes: false,
             follow_up: None,
             answered: false,
             decided: false,
@@ -267,6 +274,19 @@ impl MockTurn {
 mod tests;
 
 impl crate::application::login::playback::Output for MockTurn {
+    fn file_evidence(&self) -> Vec<(String, crate::domain::changes::Evidence)> {
+        use crate::domain::changes::Evidence::*;
+        if !self.changes {
+            return Vec::new();
+        }
+        vec![
+            ("reported.txt".into(), ToolReport),
+            ("outside.txt".into(), External),
+            ("unknown.txt".into(), Workspace),
+            ("mixed.txt".into(), ToolReport),
+            ("mixed.txt".into(), External),
+        ]
+    }
     fn native_queue(&mut self) -> Option<&mut dyn NativeQueue> {
         self.follow_up.as_mut().map(|q| q as &mut dyn NativeQueue)
     }

@@ -3,6 +3,7 @@
 
 mod archive;
 mod attachments;
+mod changes;
 pub(super) mod handoff;
 pub(super) mod preflight;
 mod shares;
@@ -91,7 +92,10 @@ impl SessionStore for Store {
         let exposure = self.exposure();
         let mut tx = if matches!(
             op,
-            Operation::Recovery(..) | Operation::Display(..) | Operation::Download(..)
+            Operation::Changes(..)
+                | Operation::Recovery(..)
+                | Operation::Display(..)
+                | Operation::Download(..)
         ) {
             self.0.begin().await?
         } else {
@@ -124,6 +128,14 @@ impl SessionStore for Store {
                 writers::authorize(&mut tx, actor, id, clock, exposure, self.3).await?;
                 let (effective, restart) = parameters::resolve(&mut tx, &id.encode(), turn).await?;
                 Output::Preview(effective, restart)
+            }
+            Operation::Changes(id, after) => {
+                let session = access
+                    .read(&mut tx, Some(id), None, None, 1)
+                    .await?
+                    .pop()
+                    .ok_or(Error::Missing)?;
+                changes::read(&mut tx, &session, after).await?
             }
             Operation::Recovery(id, _) | Operation::Display(id, _, _) => {
                 let (page, kinds) = match op {

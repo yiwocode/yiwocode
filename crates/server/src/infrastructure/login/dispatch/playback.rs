@@ -151,7 +151,12 @@ impl PlaybackStore for Store {
             now,
         };
         let issue = stream.interactive() && !cancelled && matches!(event, StreamEvent::TurnStarted);
-        let done = context.project(&mut tx, event).await?;
+        let observations = if !cancelled && matches!(event, StreamEvent::ToolCompleted(0)) {
+            stream.file_evidence()
+        } else {
+            Vec::new()
+        };
+        let done = context.project(&mut tx, event, observations).await?;
         if issue {
             super::interactions::issue(&mut tx, &claim.command, lease.generation, now).await?;
         }
@@ -289,6 +294,7 @@ impl Context<'_> {
         &self,
         tx: &mut Transaction<'_, Sqlite>,
         event: StreamEvent,
+        observations: Vec<(String, crate::domain::changes::Evidence)>,
     ) -> ProjectResult<bool> {
         use StreamEvent::*;
         let message = format!("{}-assistant", self.turn);
@@ -328,7 +334,26 @@ impl Context<'_> {
             }
             ToolStarted(name) => ("tool.started", Some(tool), json!({"name":name})),
             ToolOutput(text) => ("tool.delta", Some(tool), json!({"text":text})),
-            ToolCompleted(code) => ("tool.completed", Some(tool), json!({"exitCode":code})),
+            ToolCompleted(code) => {
+                let mut payload = json!({"exitCode":code});
+                if !observations.is_empty() {
+                    let changes = crate::domain::changes::Change::collect(observations)
+                        .ok_or(Failure::InvalidState)?;
+                    let entries: Vec<_> = changes
+                        .into_iter()
+                        .map(|change| {
+                            let evidence: Vec<_> = change
+                                .evidence
+                                .into_iter()
+                                .map(|item| item.label())
+                                .collect();
+                            json!({"path":change.path,"evidence":evidence})
+                        })
+                        .collect();
+                    payload["fileEvidence"] = Value::Array(entries);
+                }
+                ("tool.completed", Some(tool), payload)
+            }
             ToolFailed => ("tool.failed", Some(tool), json!({})),
             ChildSpawned => ("agent.spawned", None, json!({"agentId":agent})),
             ChildCompleted => (

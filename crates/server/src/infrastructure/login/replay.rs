@@ -143,7 +143,7 @@ pub(crate) async fn read(
     Ok(result)
 }
 
-fn execution(session: &Session, row: &SqliteRow) -> ProjectResult<Option<Execution>> {
+pub(super) fn execution(session: &Session, row: &SqliteRow) -> ProjectResult<Option<Execution>> {
     if session.shared_revision.is_some() {
         return Ok(None);
     }
