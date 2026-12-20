@@ -20,6 +20,7 @@ mod sessions;
 mod setup;
 mod socket;
 mod tickets;
+mod workspace;
 
 use self::context::{Contexts, access, hex, random};
 use self::request::{Cookies, Source, Transport};
@@ -281,6 +282,7 @@ where
                             | "auth/ws-ticket"
                             | "ws"
                     ) || path.starts_with("projects/")
+                        || workspace::route(path).is_some()
                         || path.starts_with("sessions/"))))
         {
             return Err(VersionUnsupported);
@@ -322,6 +324,7 @@ where
                 | "auth/mfa/verify" | "auth/mfa" | "projects" | "sessions",
             ) => true,
             (&Method::GET, "projects" | "sessions") => false,
+            (&Method::GET, path) if workspace::route(path).is_some() => false,
             (&Method::POST, path)
                 if path.starts_with("sessions/")
                     && (path.ends_with("/commands")
@@ -468,6 +471,26 @@ where
                 if let Some(route) = handoff {
                     drop(state);
                     return holds::handle(service, &session, &request, route, path, &data).await;
+                }
+                if let Some((id, resource)) = workspace::route(path) {
+                    let query = workspace::decode(resource, request.uri().query())?;
+                    let plan = state
+                        .flow
+                        .workspace_plan(&session, id)
+                        .await
+                        .map_err(projects::error)?;
+                    drop(state);
+                    let page = plan.inspect(query).await;
+                    let mut state = service.lock().await;
+                    let current = state
+                        .flow
+                        .workspace_plan(&session, id)
+                        .await
+                        .map_err(projects::error)?;
+                    return plan
+                        .release(current, page)
+                        .map(workspace::reply)
+                        .map_err(projects::error);
                 }
                 if method == Method::POST && path.ends_with("/inputs/preflight") {
                     let query = preflight::decode(path, &data)?;

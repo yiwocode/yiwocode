@@ -181,6 +181,13 @@ impl std::fmt::Debug for Error {
 pub(crate) type ProjectResult<T> = Result<T, Error>;
 
 pub(crate) trait ProjectStore: AuthorizationStore {
+    async fn workspace_plan(
+        &mut self,
+        actor: &PasswordSession,
+        workspace: WorkspaceId,
+        clock: &Clock,
+    ) -> ProjectResult<super::workspace::Plan>;
+
     async fn project(
         &mut self,
         actor: &PasswordSession,

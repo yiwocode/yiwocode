@@ -1,5 +1,6 @@
 //! The registered identity must still be the directory we open.
 //! Only read through the validated handle. Never deliver by reopening a path.
+mod pages;
 use super::Parent;
 use crate::application::login::preflight::{ProjectFile, WorkspaceReader};
 use crate::domain::attachments::{MAX_BYTES, Object};
@@ -80,9 +81,23 @@ impl OpenFile<'_> {
     }
 }
 
-#[cfg(unix)]
+struct Node {
+    file: File,
+    identity: String,
+    #[cfg(windows)]
+    _guards: Vec<File>,
+}
+
 impl Workspace {
     fn open_relative(&self, path: &str) -> io::Result<(File, String)> {
+        let node = self.open_node(path, false)?;
+        Ok((node.file, node.identity))
+    }
+}
+
+#[cfg(unix)]
+impl Workspace {
+    fn open_node(&self, path: &str, directory: bool) -> io::Result<Node> {
         use rustix::fs::{Mode, OFlags};
         use std::os::unix::fs::MetadataExt;
         fn child(dir: &File, path: &str, flags: OFlags) -> io::Result<File> {
@@ -126,6 +141,17 @@ impl Workspace {
         if super::identity(&root)? != self.identity {
             return Err(invalid());
         }
+        if directory {
+            let file = if path.is_empty() {
+                root
+            } else {
+                child(&root, path, OFlags::RDONLY | OFlags::DIRECTORY)?
+            };
+            return Ok(Node {
+                identity: super::identity(&file)?,
+                file,
+            });
+        }
         let file = child(
             &root,
             path,
@@ -135,22 +161,22 @@ impl Workspace {
         if !meta.is_file() || meta.nlink() != 1 {
             return Err(invalid());
         }
-        Ok((
+        Ok(Node {
             file,
-            format!(
+            identity: format!(
                 "{}:{}:{}:{}",
                 meta.dev(),
                 meta.ino(),
                 meta.ctime(),
                 meta.ctime_nsec()
             ),
-        ))
+        })
     }
 }
 
 #[cfg(windows)]
 impl Workspace {
-    fn open_relative(&self, path: &str) -> io::Result<(File, String)> {
+    fn open_node(&self, path: &str, directory: bool) -> io::Result<Node> {
         use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
         let mut guards = Vec::new();
         let mut absolute = self.parent.directory.clone();
@@ -186,10 +212,22 @@ impl Workspace {
         if root != self.identity {
             return Err(invalid());
         }
+        if directory && path.is_empty() {
+            return Ok(Node {
+                file: guards.pop().ok_or_else(invalid)?,
+                identity: root,
+                _guards: guards,
+            });
+        }
         let mut components = path.split('/').peekable();
         while let Some(part) = components.next() {
             if components.peek().is_none() {
-                return add(part, false);
+                let (file, identity) = add(part, directory)?;
+                return Ok(Node {
+                    file,
+                    identity,
+                    _guards: guards,
+                });
             }
             guards.push(add(part, true)?.0);
         }
@@ -231,6 +269,24 @@ mod tests {
                 identity,
             },
         )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_pages_unknown_entry_type() {
+        use rustix::fs::FileType;
+        let (fixture, workspace) = setup("unknown-type");
+        let project = fixture.0.join("allowed/project");
+        std::os::unix::fs::symlink("sub/file", project.join("link")).unwrap();
+        let root = workspace.open_node("", true).unwrap();
+        let sub = workspace.open_node("sub", true).unwrap();
+        let lookup =
+            |node: &Node, name: &str| pages::entry_type(node, name, FileType::Unknown).unwrap();
+        assert_eq!(lookup(&root, "sub"), Some(FileType::Directory));
+        assert_eq!(lookup(&sub, "file"), Some(FileType::RegularFile));
+        assert_eq!(lookup(&root, "link"), Some(FileType::Symlink));
+        assert_eq!(lookup(&root, "."), None);
+        assert_eq!(lookup(&root, ".."), None);
     }
 
     #[test]
