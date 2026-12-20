@@ -26,8 +26,16 @@ struct SessionState {
     positions: BTreeMap<String, Position>,
 }
 
+// Transient preferences only, never the readings or the raw item IDs.
+#[derive(Clone, Default)]
+pub(crate) struct DisplayLayout {
+    pub order: Vec<u64>,
+    pub hidden: Vec<u64>,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Position {
+    pub display: DisplayLayout,
     pub anchor: Option<String>,
     pub selected: Option<String>,
 }

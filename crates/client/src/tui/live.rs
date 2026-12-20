@@ -21,6 +21,7 @@ use yiwocode_protocol::events::{
 
 pub(super) struct Room {
     replay: Replay,
+    readings: super::readings::Panel,
     activity: Activity,
     tools: Option<Settings>,
     editing: bool,
@@ -106,11 +107,14 @@ impl Room {
     }
 
     pub(super) async fn open(wire: &Wire, token: &str, id: &str) -> Result<Box<Self>, Error> {
-        let replay = wire.snapshot(token, id).await?;
+        let (replay, view) = wire.live_snapshot(token, id).await?;
+        let mut readings = super::readings::Panel::default();
+        readings.replace(view, true);
         let state = replay.snapshot();
         let mut room = Box::new(Self {
             activity: Self::recent(wire, token, state).await?,
             replay,
+            readings,
             tools: None,
             inputs: None,
             transfer: None,
@@ -143,7 +147,7 @@ impl Room {
 
     async fn refresh(&mut self, wire: &Wire, token: &str, force: bool) -> Result<bool, Error> {
         let previous = self.replay.snapshot();
-        let replay = wire.snapshot(token, self.id()).await?;
+        let (replay, view) = wire.live_snapshot(token, self.id()).await?;
         let state = replay.snapshot();
         if previous.epoch == state.epoch
             && (state.through_seq < previous.through_seq || state.revision < previous.revision)
@@ -207,6 +211,7 @@ impl Room {
                 self.settings = Overrides::default();
             }
         }
+        changed |= self.readings.replace(view, switched);
         self.schedule();
         Ok(changed)
     }
@@ -219,6 +224,9 @@ impl Room {
     }
 
     pub(super) fn render(&self, frame: &mut Frame) -> bool {
+        if self.readings.open {
+            return self.readings.render(frame, &self.position.display);
+        }
         if let Some(panel) = &self.transfer {
             return panel.render(frame, self.replay.snapshot());
         }
@@ -328,6 +336,12 @@ impl Room {
             frame.keys = format!(
                 " e edit   i interrupt   r reconnect   a settings {extras}   Esc home   q disconnect "
             );
+        }
+        if !self.editing
+            && footer.len() < frame.height
+            && let Some(summary) = self.readings.summary(&self.position.display)
+        {
+            footer.push(summary);
         }
         let available = frame.height.saturating_sub(footer.len());
         if let Some(anchor) = &self.position.anchor
@@ -570,6 +584,12 @@ impl Room {
         confirmed: bool,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
+        if self.readings.open {
+            if let Event::Key(key) = event {
+                self.readings.input(key.code, &mut self.position.display);
+            }
+            return Ok(());
+        }
         if let Some(panel) = &mut self.transfer {
             use super::handoff::Action;
             let room = crate::inputs::Room {
@@ -662,6 +682,7 @@ impl Room {
             }
         } else {
             match key.code {
+                Key::Char('u') => self.readings.open = true,
                 Key::PageUp | Key::PageDown | Key::End => self.scroll(key.code),
                 Key::Char('w') if self.work_controls() => {
                     self.notice.clear();
@@ -723,6 +744,7 @@ impl Desk {
             None => room.refresh(&wire, token, false).await,
             Some(Event::Key(k))
                 if !room.editing
+                    && !room.readings.open
                     && room.transfer.is_none()
                     && room.inputs.is_none()
                     && room.actions.is_none()
