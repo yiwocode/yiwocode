@@ -344,3 +344,70 @@ test("command controls require matching snapshot targets and explicit capabiliti
   });
   expect(() => live(["turn.start"])).toThrow();
 });
+
+test("unknown attempts stay scoped to the frozen owner turn and close children first", () => {
+  const bindingId = "b".repeat(32);
+  const turnId = "a".repeat(32);
+  const root = {
+    attemptId: "1".repeat(32),
+    turnId,
+    bindingId,
+    operation: "queue.update",
+    state: "unknown",
+  };
+  const child = {
+    ...root,
+    attemptId: "2".repeat(32),
+    operation: "turn.follow_up",
+  };
+  const activeTurn = { turnId, state: "unknown", attribution };
+  const candidate = (dispatches: unknown[], extra = {}) =>
+    parseSnapshot(
+      {
+        ...scope,
+        state: "active",
+        throughSeq: 10,
+        revision: 5,
+        activeTurn,
+        binding: { bindingId, profileId: "mock", profileRevision: 1 },
+        dispatches,
+        openItems: [],
+        recentItems: [],
+        ...extra,
+      },
+      "a",
+      "s",
+    ).controls.resolution;
+  expect(candidate([])).toBeNull();
+  expect(candidate([root], { shared: true })).toBeNull();
+  expect(candidate([root], { state: "archived" })).toBeNull();
+  expect(
+    candidate([root], { activeTurn: { ...activeTurn, state: "running" } }),
+  ).toBeNull();
+  expect(candidate([root])).toMatchObject({
+    attemptId: root.attemptId,
+    child: false,
+  });
+  expect(candidate([root, child])).toMatchObject({
+    attemptId: child.attemptId,
+    child: true,
+  });
+  expect(
+    candidate([{ ...child, operation: "turn.steer" }, root]),
+  ).toMatchObject({ attemptId: child.attemptId });
+  expect(candidate([root, { ...child, state: "completed" }])).toMatchObject({
+    attemptId: root.attemptId,
+  });
+  for (const rows of [
+    [root, root],
+    [child],
+    [root, { ...child, operation: "turn.start" }],
+    [{ ...root, bindingId: "e".repeat(32) }],
+    [{ ...root, turnId: "3".repeat(32) }],
+    [{ ...root, state: "dispatched" }],
+    [{ ...root, operation: "approval.respond" }],
+    [{ ...root, attemptId: "bad" }],
+    [root, { ...child, state: "attempting" }],
+  ])
+    expect(() => candidate(rows)).toThrow();
+});

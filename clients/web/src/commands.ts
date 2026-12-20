@@ -4,6 +4,14 @@ import type { TurnOptions } from "./profiles";
 
 type Content = { content: { type: "text"; text: string }[] };
 export type Action =
+  | {
+      type: "dispatch.resolve";
+      payload: {
+        attemptId: string;
+        decision: "closeWithoutRetry";
+        acknowledgeRisk: true;
+      };
+    }
   | { type: "turn.start"; payload: Content & { overrides?: TurnOptions } }
   | { type: "turn.interrupt"; payload: { turnId: string } }
   | {
@@ -29,6 +37,14 @@ export async function sendCommand(
   id: string,
   action: Action,
 ) {
+  if (action.type === "dispatch.resolve") {
+    check(
+      !state.shared &&
+        !state.archived &&
+        state.active?.state === "unknown" &&
+        action.payload.attemptId === state.controls.resolution?.attemptId,
+    );
+  }
   const reply = await request("sessions/" + state.sid + "/commands", user, {
     version: 1,
     kind: "command",

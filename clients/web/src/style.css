@@ -362,3 +362,78 @@ select {
 .decision li + li {
   border-top: 1px solid var(--line);
 }
+
+.reconcile {
+  width: min(36rem, 94vw);
+  max-width: 94vw;
+  max-height: 90dvh;
+  padding: clamp(12px, 3vw, 20px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--ink);
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+.reconcile::backdrop {
+  background: rgb(7 23 26 / 60%);
+}
+.reconcile h3 {
+  margin-top: 0;
+}
+.reconcile dl {
+  background: var(--base);
+  padding: 12px;
+  border-radius: 8px;
+}
+.reconcile dl div {
+  display: grid;
+  grid-template-columns: min(6em, 25%) minmax(0, 1fr);
+  gap: 6px;
+  font-size: 14px;
+  padding-block: 3px;
+}
+.reconcile dt {
+  color: var(--muted);
+}
+.reconcile dd {
+  margin: 0;
+  font-family: monospace;
+}
+.reconcile ol {
+  margin-top: 6px;
+  font: 13px/1.5 monospace;
+}
+.reconcile li {
+  padding: 2px 0;
+  border: 0;
+}
+.reconcile label {
+  display: flex;
+  gap: 10px;
+  align-items: start;
+}
+.reconcile input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0;
+}
+.reconcile .session-actions button {
+  margin: 0;
+  width: auto;
+  padding: 10px 12px;
+}
+.reconcile .primary {
+  flex: 1;
+}
+.reconcile p,
+.reconcile dl,
+.reconcile h3 {
+  margin-block: 0 10px;
+}
+.reconcile label {
+  margin-bottom: 12px;
+}
+.reconcile dd {
+  font-size: 13px;
+}

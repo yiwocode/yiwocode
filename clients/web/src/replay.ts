@@ -263,6 +263,16 @@ async function page(user: Identity, state: Timeline, history = false) {
     (history ? state.through - after : 100);
   return applyPage(state, user.serverId, await request(url, user), history);
 }
+// A replacement snapshot has matching cursors before any events are read.
+// Review requires the validated, continuous window ending at that snapshot.
+export function hasEvidence(state: Timeline) {
+  return (
+    state.through > 0 &&
+    state.events.length === Math.min(64, state.through) &&
+    state.events.at(-1)?.seq === state.through
+  );
+}
+
 export async function advance(user: Identity, state: Timeline) {
   try {
     // A grant can narrow after a decision without moving either cursor.
@@ -273,7 +283,10 @@ export async function advance(user: Identity, state: Timeline) {
         (e) => e.type.startsWith("approval.") || e.type.startsWith("input."),
       );
     const history =
-      state.through > 0 && ((!state.events.length && !state.active) || recheck);
+      state.through > 0 &&
+      ((!state.events.length && !state.active) ||
+        (state.active?.state === "unknown" && !hasEvidence(state)) ||
+        recheck);
     let next = history
       ? await page(user, { ...state, events: [] }, true)
       : await page(user, state);
