@@ -13,11 +13,26 @@ use crate::application::login::{
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
+async fn responder(
+    db: &mut SqliteConnection,
+    session: &Session,
+    user: &str,
+) -> ProjectResult<Option<bool>> {
+    Ok(sqlx::query_scalar(
+        "SELECT approve FROM current_responders WHERE session_id=? AND target_id=?",
+    )
+    .bind(session.id.encode())
+    .bind(user)
+    .fetch_optional(db)
+    .await?)
+}
+
 pub(crate) async fn read(
     db: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     server: String,
     session: Session,
     page: Option<Page>,
+    user: &str,
 ) -> ProjectResult<Recovery> {
     let high = session.last_seq;
     let data = if let Some(page) = page {
@@ -31,6 +46,7 @@ pub(crate) async fn read(
             "SELECT e.seq,e.recorded_at,e.kind,e.revision,coalesce(e.turn_id,c.turn_id) AS turn_id,e.item_id,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
              json_extract(e.payload,'$.name') AS name,json_extract(e.payload,'$.exitCode') AS exit_code,
+             json_extract(e.payload,'$.promptId') AS prompt_id,
              json_extract(e.payload,'$.agentId') AS agent_id,json_extract(e.payload,'$.state') AS agent_state,
              c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,original.operation,a.attempt_id
              FROM (
@@ -50,6 +66,14 @@ pub(crate) async fn read(
         if rows.len() as i64 != (high - page.after).min(i64::from(page.limit)) {
             return Err(Error::Cursor);
         }
+        let control = if rows
+            .iter()
+            .any(|r| matches!(r.try_get::<Option<&str>, _>("prompt_id"), Ok(Some(_))))
+        {
+            responder(db, &session, user).await?
+        } else {
+            None
+        };
         let mut items = Vec::with_capacity(rows.len());
         for row in &rows {
             let seq = row.try_get("seq")?;
@@ -59,7 +83,7 @@ pub(crate) async fn read(
             items.push(Event {
                 seq,
                 timestamp: row.try_get("recorded_at")?,
-                body: body(&session, row)?,
+                body: body(&session, row, control)?,
             });
         }
         Data::Events {
@@ -67,7 +91,7 @@ pub(crate) async fn read(
             items,
         }
     } else {
-        snapshot(db, &session).await?
+        snapshot(db, &session, user).await?
     };
     // A quick revoke followed by a regrant must not revive an old socket.
     let revoked_at = sqlx::query_scalar(
@@ -138,7 +162,11 @@ fn origin(session: &Session, row: &SqliteRow) -> ProjectResult<Origin> {
     })
 }
 
-fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> {
+fn body(
+    session: &Session,
+    row: &SqliteRow,
+    control: Option<bool>,
+) -> ProjectResult<Option<EventBody>> {
     let kind: &str = row.try_get("kind")?;
     let mut activity = None;
     let mut dispatch = None;
@@ -146,6 +174,17 @@ fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> 
     let mut text = None;
     let mut role = None;
     match kind {
+        "approval.requested"
+        | "input.requested"
+        | "approval.resolved"
+        | "input.resolved"
+        | "approval.invalidated"
+        | "input.invalidated" => {
+            if control.is_none() || (kind.starts_with("approval.") && control != Some(true)) {
+                return Ok(None);
+            }
+            activity = Some(Activity::Interaction(row.try_get("prompt_id")?));
+        }
         "queue.added" | "queue.updated" | "queue.claimed" | "queue.cancelled" | "queue.blocked"
         | "queue.dispatched" => {
             if execution(session, row)?.is_none() {
@@ -210,7 +249,7 @@ fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> 
     }))
 }
 
-async fn snapshot(db: &mut SqliteConnection, session: &Session) -> ProjectResult<Data> {
+async fn snapshot(db: &mut SqliteConnection, session: &Session, user: &str) -> ProjectResult<Data> {
     let row = sqlx::query(
         "SELECT b.binding_id,b.profile_id,b.profile_revision,t.turn_id,t.state,c.client,c.user_id,c.operation,a.attempt_id,o.state AS dispatch_state
          FROM bindings b LEFT JOIN turns t ON t.session_id=b.session_id
@@ -291,7 +330,18 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session) -> ProjectResult
             });
         }
     }
+    let mut prompts = Vec::new();
+    if active
+        .as_ref()
+        .is_some_and(|t| matches!(t.state.as_str(), "waiting_approval" | "waiting_input"))
+        && let Some(approve) = responder(db, session, user).await?
+    {
+        for row in sqlx::query("SELECT request_id,turn_id,kind FROM live_requests WHERE session_id=? AND (kind='input' OR ?)").bind(session.id.encode()).bind(approve).fetch_all(&mut *db).await?{
+            prompts.push(crate::application::login::replay::Prompt{id:row.try_get("request_id")?,turn:row.try_get("turn_id")?,approval:row.try_get::<&str,_>("kind")?=="approval"});
+        }
+    }
     Ok(Data::Snapshot {
+        prompts,
         queue,
         archived: session.archived,
         shared: session.shared_revision.is_some(),

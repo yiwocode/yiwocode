@@ -78,15 +78,19 @@ export async function viewers(user: Identity, sid: string) {
   const revision = sequence(data.aclRevision);
   const items = rows(data.items);
   check(revision > 0 && items.length <= 100);
+  const controls = new Map<string, boolean>();
   const members = items.map((item) => {
     const target = text(item.userId);
     check(
-      validMember(target) && item.scope === "view" && item.approve === false,
+      validMember(target) &&
+        typeof item.approve === "boolean" &&
+        ((item.scope === "view" && !item.approve) || item.scope === "control"),
     );
+    if (item.scope === "control") controls.set(target, item.approve);
     return target;
   });
   check(new Set(members).size === members.length);
-  return { revision, members };
+  return { revision, members, controls };
 }
 
 export type Change =

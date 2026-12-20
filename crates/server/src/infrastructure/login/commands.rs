@@ -1,6 +1,7 @@
 //! Compare the normalized operation before checking the revision for a new
 //! request. The database writer lock covers authorization and receipt creation.
 
+mod decisions;
 mod interrupt;
 pub(super) mod queue;
 mod resolve;
@@ -27,6 +28,21 @@ impl CommandStore for Store {
     ) -> ProjectResult<Receipt> {
         let exposure = self.exposure();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let replying = matches!(submission.map(|s| &s.intent), Some(Intent::Respond { .. }));
+        if replying
+            || (submission.is_none() && decisions::exists(&mut tx, actor, session, request).await?)
+        {
+            let now = clock()?;
+            let (server, _) =
+                super::authorization::current_authority(&mut tx, actor, now, exposure).await?;
+            let result =
+                decisions::respond(&mut tx, actor, &server, session, request, submission, now)
+                    .await?;
+            tx.commit()
+                .await
+                .map_err(|e| Failure::Commit(Box::new(e)))?;
+            return Ok(result);
+        }
         let server = writers::authorize(&mut tx, actor, session, clock, exposure, self.3).await?;
         let id = session.encode();
         let prior = sqlx::query(
@@ -52,6 +68,13 @@ impl CommandStore for Store {
         .await?;
         let receipt = if let Some(row) = prior {
             let operation: &str = row.try_get("receipt_operation")?;
+            if matches!(operation, "approval.respond" | "input.respond") {
+                // A different operation still requires access to the saved
+                // response before reporting an idempotency conflict.
+                decisions::respond(&mut tx, actor, &server, session, request, None, clock()?)
+                    .await?;
+                return Err(Error::Key);
+            }
             if !matches!(
                 operation,
                 "turn.start"

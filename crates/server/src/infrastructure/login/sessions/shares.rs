@@ -32,8 +32,8 @@ impl Access<'_> {
         id: SessionId,
     ) -> ProjectResult<Output> {
         let revision = self.owner_revision(db, id).await?;
-        let targets = sqlx::query_scalar(
-            "SELECT target_id FROM current_session_views
+        let targets = sqlx::query_as(
+            "SELECT target_id,approve FROM current_session_views LEFT JOIN current_responders USING(session_id,target_id,acl_revision)
             WHERE session_id=? ORDER BY target_id LIMIT ?",
         )
         .bind(id.encode())
@@ -71,15 +71,12 @@ impl Access<'_> {
         } else {
             Output::Revoked
         };
-        let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM current_session_views WHERE session_id=? AND target_id=?)",
-        )
-        .bind(&id)
-        .bind(&input.target)
-        .fetch_one(&mut *db)
-        .await?;
+        let existing:Option<Option<bool>>=sqlx::query_scalar("SELECT approve FROM current_session_views
+        LEFT JOIN current_responders USING(session_id,target_id,acl_revision) WHERE session_id=? AND target_id=?")
+        .bind(&id).bind(&input.target).fetch_optional(&mut *db).await?;
+        let desired = input.grant.then_some(input.control);
         if let Some(previous) = sqlx::query(
-            "SELECT target_id,acl_revision,action FROM session_shares
+            "SELECT target_id,acl_revision,action,approve FROM session_shares LEFT JOIN session_controls USING(session_id,acl_revision)
              WHERE session_id=? AND user_id=? AND request_key=?",
         )
         .bind(&id)
@@ -90,19 +87,20 @@ impl Access<'_> {
         {
             if previous.try_get::<&str, _>("target_id")? != input.target
                 || previous.try_get::<i64, _>("acl_revision")? != next
+                || previous.try_get::<Option<bool>,_>("approve")? != input.control
                 || previous.try_get::<&str, _>("action")? != action
             {
                 return Err(Error::Key);
             }
-            if current != next || active != input.grant {
+            if current != next || existing != desired {
                 return Err(Error::Conflict);
             }
             return Ok(output);
         }
-        if current != input.revision || active == input.grant {
+        if current != input.revision || existing == desired {
             return Err(Error::Conflict);
         }
-        if input.grant {
+        if input.grant && existing.is_none() {
             let count: i64 =
                 sqlx::query_scalar("SELECT count(*) FROM current_session_views WHERE session_id=?")
                     .bind(&id)
@@ -129,10 +127,36 @@ impl Access<'_> {
                    WHERE m.project_id=p.project_id AND m.user_id=target.user_id))",
         ).bind(next).bind(action).bind(key.as_slice()).bind(server)
             .bind(self.actor.binding.device.as_slice()).bind(now).bind(input.target)
-            .bind(id).bind(&self.actor.user).execute(db).await?;
+            .bind(&id).bind(&self.actor.user).execute(&mut *db).await?;
         if change.rows_affected() != 1 {
             return Err(Error::Missing);
         }
+        if let Some(approve) = input.control {
+            sqlx::query(
+                "INSERT INTO session_controls(session_id,acl_revision,approve) VALUES(?,?,?)",
+            )
+            .bind(&id)
+            .bind(next)
+            .bind(approve)
+            .execute(&mut *db)
+            .await?;
+            check_control(db, &id, next).await?;
+        }
         Ok(output)
+    }
+}
+
+async fn check_control(db: &mut SqliteConnection, id: &str, revision: i64) -> ProjectResult<()> {
+    if sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM current_responders WHERE session_id=? AND acl_revision=?)",
+    )
+    .bind(id)
+    .bind(revision)
+    .fetch_one(db)
+    .await?
+    {
+        Ok(())
+    } else {
+        Err(Error::Forbidden)
     }
 }

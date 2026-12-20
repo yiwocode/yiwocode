@@ -46,6 +46,7 @@ pub(crate) struct Share {
     pub session: SessionId,
     pub target: String,
     pub grant: bool,
+    pub control: Option<bool>,
     pub revision: i64,
     pub key: String,
 }
@@ -77,7 +78,7 @@ pub(crate) struct Session {
 }
 
 pub(crate) enum Output {
-    Members(i64, Vec<String>),
+    Members(i64, Vec<(String, Option<bool>)>),
     Granted(i64),
     Revoked,
     Changed(Action, i64),

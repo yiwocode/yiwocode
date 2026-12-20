@@ -187,9 +187,15 @@ async fn recovery_pins_high_before_concurrent_append() -> sqlx::Result<()> {
     .await?;
     tx.execute("UPDATE sessions SET last_seq=48").await?;
     tx.commit().await?;
-    let pinned = replay::read(&mut reader, snapshot.server, session, Some(page(44, 100)))
-        .await
-        .unwrap();
+    let pinned = replay::read(
+        &mut reader,
+        snapshot.server,
+        session,
+        Some(page(44, 100)),
+        &actor.user,
+    )
+    .await
+    .unwrap();
     assert_eq!(pinned.high, 47);
     assert!(
         matches!(pinned.data,Data::Events{items,..} if items.iter().map(|i|i.seq).eq([45,46,47]))

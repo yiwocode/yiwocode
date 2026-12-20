@@ -2,6 +2,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from http.client import HTTPConnection
+import json
 import socket
 from pathlib import Path
 import sqlite3
@@ -43,6 +45,138 @@ class MockTests(unittest.TestCase):
 
     def snapshot(self, headers):
         return self.request(self.address, "sessions/" + self.session + "/snapshot", 200, headers)[0]
+
+    def test_response_id_conflicts(self):
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
+        self.member = self.login(self.address, "member")
+        self.request(self.address, self.path, 202, self.member, self.command)
+        self.until(self.follow(self.member, 0), "input.requested")
+        state = self.snapshot(self.member)
+        prompt, = state["inputs"]
+        answer = dict(self.command, type="input.respond", expectedRevision=state["revision"],
+                      payload=dict(inputId=prompt["inputId"], value="ordinary"))
+
+        def conflict(body):
+            result = self.request(self.address, self.path, 409, self.member, body)[0]
+            self.assertEqual(result["code"], "IDEMPOTENCY_CONFLICT")
+
+        conflict(answer)
+        answer["id"] = "answer"
+        ack = self.request(self.address, self.path, 202, self.member, answer)[0]
+        clash = dict(self.command, id="answer", expectedRevision=ack["revision"])
+        conflict(clash)
+        conflict(dict(clash, type="turn.interrupt", payload=dict(turnId=ack["turnId"])))
+        self.assertEqual(self.request(self.address, self.path, 202, self.member, answer)[0], ack)
+        self.assertEqual(self.snapshot(self.member)["revision"], ack["revision"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT count(*) FROM events WHERE kind='input.resolved'").fetchone(), (1,))
+
+    def test_one_shot_requests(self):
+        self.membership(self.project, "peer", "execute", 2, "permit")
+        def delegate(rev, approve):
+            return self.request(self.address, "sessions/" + self.session + "/members/peer", 200,
+                                {**self.member, "Idempotency-Key": f"grant-{rev}", "If-Match": f'"{rev}"'},
+                                dict(scope="control", approve=approve), method="PUT")[0]
+
+        delegate(1, False)
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
+        self.member = self.login(self.address, "member")
+        peer = self.login(self.address, "peer")
+        self.request(self.address, self.path, 202, self.member, self.command)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            state = self.snapshot(self.member)
+            if state["approvals"] and state["inputs"]:
+                break
+            time.sleep(.04)
+        approval, = state["approvals"]
+        prompt, = state["inputs"]
+        rev = state["revision"]
+        observer = self.follow(self.member, state["throughSeq"])
+        self.assertEqual(approval["options"], ["allow", "deny"])
+        self.assertEqual(self.snapshot(peer)["approvals"], [])
+        members = "sessions/" + self.session + "/members"
+        self.assertEqual(self.request(self.address, members, 200, self.member)[0],
+                         dict(aclRevision=2, items=[dict(userId="peer", scope="control", approve=False)]))
+        self.request(self.address, members + "/peer", 409,
+                     {**self.member, "Idempotency-Key": "grant-1", "If-Match": '"1"'},
+                     dict(scope="control", approve=True), method="PUT")
+        decision = dict(self.command, type="approval.respond", id="allow", expectedRevision=rev,
+                        payload=dict(approvalId=approval["approvalId"], decision="allow"))
+        self.request(self.address, self.path, 403, peer, decision)
+        self.request(self.address, self.path, 409, self.member,
+                     dict(decision, payload=dict(approvalId=prompt["inputId"], decision="allow")))
+        self.request(self.address, self.path, 400, self.member,
+                     dict(decision, payload=dict(approvalId=approval["approvalId"], decision="always")))
+        answer = dict(self.command, type="input.respond", id="note", expectedRevision=rev,
+                      payload=dict(inputId=prompt["inputId"], value="synthetic-answer"))
+        self.request(self.address, self.path, 202, peer, answer)
+        self.request(self.address, self.path, 409, peer, dict(answer, id="late", expectedRevision=rev+1))
+        while time.monotonic() < deadline:
+            if self.request(self.address, self.path + "/note", 200, peer)[0]["state"] == "completed":
+                break
+            time.sleep(.04)
+        else:
+            self.fail("Input was not consumed")
+        delegate(2, True)
+        self.assertTrue(self.snapshot(peer)["approvals"][0]["canRespond"])
+        decision["expectedRevision"] += 1
+        reject = dict(decision, id="deny", payload=dict(decision["payload"], decision="deny"))
+        def submit(actor, body):
+            with closing(HTTPConnection(*self.address, timeout=8)) as conn:
+                conn.request("POST", "/api/v1/" + self.path, json.dumps(body),
+                             {"Content-Type": "application/json", **actor})
+                response = conn.getresponse()
+                self.assertIn(response.status, (202, 409))
+                return json.loads(response.read())
+
+        with ThreadPoolExecutor(2) as pool:
+            jobs = [pool.submit(submit, self.member, decision), pool.submit(submit, peer, reject)]
+            results = [job.result() for job in jobs]
+        self.assertEqual(sum(result.get("kind") == "ack" for result in results), 1)
+        winner = 0 if results[0].get("kind") == "ack" else 1
+        actor, command = [(self.member, decision), (peer, reject)][winner]
+        self.assertEqual(self.request(self.address, self.path, 202, actor, command)[0], results[winner])
+        deadline = time.monotonic() + 6
+        while self.snapshot(self.member)["activeTurn"] and time.monotonic() < deadline:
+            time.sleep(.08)
+        final = self.snapshot(self.member)
+        self.assertIsNone(final["activeTurn"])
+        self.assertFalse(final["inputs"] or final["approvals"])
+        delivered = self.until(observer, "turn.interrupted" if winner else "turn.completed")
+        self.assertEqual(sum(e["type"] == "approval.resolved" for e in delivered), 1)
+        self.assertEqual(sum(e["type"] == "tool.started" for e in delivered), 0 if winner else 1)
+        self.request(self.address, self.path, 409, self.member,
+                     dict(decision, id="stale", expectedRevision=final["revision"]))
+        path = "sessions/" + self.session + "/events?epoch=initial&afterSeq=0"
+        events = self.request(self.address, path, 200, self.member)[0]["items"]
+        kinds = [e["type"] for e in events]
+        self.assertEqual(kinds.count("approval.resolved"), 1)
+        self.assertEqual(kinds.count("input.resolved"), 1)
+        self.assertNotIn("synthetic-answer", str(events) + str(final))
+        delegate(3, False)
+        self.request(self.address, self.path + "/note", 403, peer)
+        self.request(self.address, self.path + "/" + command["id"], 403 if winner else 404, peer)
+        self.assertNotIn("approval.", str(self.request(self.address, path, 200, peer)[0]))
+        delegate(4, True)
+        self.request(self.address, self.path + "/note", 403, peer)
+        self.admin = self.login(self.address, "admin")
+        self.membership(self.project, "peer", "view", 3, "downgrade")
+        self.membership(self.project, "peer", "execute", 4, "restore")
+        self.assertEqual(self.request(self.address, members, 200, self.member)[0]["items"],
+                         [dict(userId="peer", scope="view", approve=False)])
+        hidden = str(self.request(self.address, path, 200, peer)[0])
+        self.assertNotIn("approval.", hidden)
+        self.assertNotIn("input.", hidden)
+        self.assertEqual(delegate(5, True), dict(aclRevision=6))
+        self.request(self.address, self.path + "/note", 403, peer)
+        self.assertEqual(self.request(self.address, members, 200, self.member)[0]["items"],
+                         [dict(userId="peer", scope="control", approve=True)])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM commands WHERE operation='approval.respond'").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM interaction_requests WHERE attempted_at IS NOT NULL AND state='completed'").fetchone(), (2,))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_turn_budget(self):
         self.address = self.restart("--project-root", self.parent, "--mock-turns", "1")

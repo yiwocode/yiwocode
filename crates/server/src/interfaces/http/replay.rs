@@ -86,6 +86,17 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
         result["attribution"] = attribution(&body.origin);
         if let Some(activity) = &body.activity {
             match activity {
+                Activity::Interaction(id) => {
+                    let approval = body.kind.starts_with("approval.");
+                    result["payload"][if approval { "approvalId" } else { "inputId" }] = json!(id);
+                    if body.kind.ends_with(".requested") {
+                        if approval {
+                            result["payload"]["options"] = json!(["allow", "deny"]);
+                        } else {
+                            result["payload"]["prompt"] = json!("Mock input");
+                        }
+                    }
+                }
                 Activity::ToolName(name) => result["payload"]["name"] = json!(name),
                 Activity::Exit(code) => result["payload"]["exitCode"] = json!(code),
                 Activity::Child { id, state } => {
@@ -129,6 +140,7 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                 Value::Array(items.iter().map(|e| event(&id, e)).collect::<Result<_>>()?);
         }
         Data::Snapshot {
+            prompts,
             queue,
             archived,
             shared,
@@ -166,6 +178,23 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
             );
             for field in ["approvals", "inputs"] {
                 result[field] = json!([]);
+            }
+            for prompt in prompts {
+                let (field, value) = if prompt.approval {
+                    (
+                        "approvals",
+                        json!({"approvalId":prompt.id,"turnId":prompt.turn,"canRespond":true,"options":["allow","deny"]}),
+                    )
+                } else {
+                    (
+                        "inputs",
+                        json!({"inputId":prompt.id,"turnId":prompt.turn,"prompt":"Mock input"}),
+                    )
+                };
+                result[field]
+                    .as_array_mut()
+                    .ok_or(StorageUnavailable)?
+                    .push(value);
             }
             result["handoff"] = Value::Null;
         }

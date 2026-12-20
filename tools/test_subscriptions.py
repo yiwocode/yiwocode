@@ -128,7 +128,7 @@ class SubscriptionTests(unittest.TestCase):
         denied(peer)
         change(1, "no-membership", status=404)
         self.membership(self.project, "peer", "view", 2, "member")
-        change(1, "control", scope="control", status=400)
+        change(1, "control", scope="control", status=403)
         change(1, "approve", approve=True, status=400)
         change(1, "not-owner", actor=self.admin, status=404)
         with closing(sqlite3.connect(self.db)) as db:

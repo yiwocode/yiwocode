@@ -212,3 +212,25 @@ test("queue events preserve the active turn and mixed activity history", () => {
     ).toThrow();
   }
 });
+test("one-shot events advance revisions without closing the turn", () => {
+  const prompt = {
+    ...first,
+    type: "approval.requested",
+    payload: { approvalId: "p", options: ["allow", "deny"], revision: 5 },
+  };
+  const decision = {
+    ...first,
+    seq: 46,
+    type: "approval.resolved",
+    payload: { approvalId: "p", revision: 6 },
+  };
+  const result = applyPage(base, "a", { ...page, items: [prompt, decision] });
+  expect(result.revision).toBe(6);
+  expect(result.active?.turnId).toBe("t");
+  expect(() =>
+    applyPage(base, "a", {
+      ...page,
+      items: [{ ...prompt, payload: { inputId: "i", revision: 5 } }, decision],
+    }),
+  ).toThrow();
+});

@@ -37,8 +37,8 @@ pub(crate) struct Import {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct View {
     pub user_id: String,
-    scope: String,
-    approve: bool,
+    pub(crate) scope: String,
+    pub(crate) approve: bool,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -209,7 +209,9 @@ impl Wire {
         if !(1..=MAX).contains(&list.acl_revision)
             || list.items.len() > 100
             || list.items.iter().any(|v| {
-                !member(&v.user_id) || !seen.insert(&v.user_id) || v.scope != "view" || v.approve
+                !member(&v.user_id)
+                    || !seen.insert(&v.user_id)
+                    || v.scope != "control" && (v.scope != "view" || v.approve)
             })
         {
             return Err(Error::Protocol);

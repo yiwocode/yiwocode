@@ -7,9 +7,20 @@ use super::{
 };
 use crate::{application::stream::StreamEvent, domain::authorization::SessionId};
 
+pub(crate) enum Reply {
+    Approval(bool),
+    Input(zeroize::Zeroizing<String>),
+}
+
 /// Pure, bounded, synchronous fixture only. No I/O or external dispatch here.
 pub(crate) trait Output: Iterator<Item = StreamEvent> {
     fn cancel(&mut self);
+    fn interactive(&self) -> bool {
+        false
+    }
+    fn reply(&mut self, _reply: Reply) -> bool {
+        false
+    }
 }
 pub(crate) type Open = fn(&mut MockReceiver) -> Option<Box<dyn Output>>;
 

@@ -73,6 +73,23 @@ function frame(item: Data, sid: string) {
     case "message.completed":
     case "tool.failed":
       break;
+    case "approval.requested":
+    case "approval.resolved":
+    case "approval.invalidated":
+      text(payload.approvalId);
+      if (type === "approval.requested") {
+        check(Array.isArray(payload.options) && payload.options.length > 0);
+        for (const option of payload.options) text(option);
+      }
+      sequence(payload.revision);
+      break;
+    case "input.requested":
+    case "input.resolved":
+    case "input.invalidated":
+      text(payload.inputId);
+      if (type === "input.requested") text(payload.prompt);
+      sequence(payload.revision);
+      break;
     case "queue.added":
     case "queue.updated":
     case "queue.claimed":
@@ -112,6 +129,13 @@ function project(next: Timeline, event: ReturnType<typeof frame>) {
   // through turn.accepted and the normal turn lifecycle.
   if (type.startsWith("queue.")) {
     if (type === "queue.dispatched") check(next.active?.turnId === turnId);
+    const revision = sequence(payload.revision);
+    check(revision >= next.revision);
+    next.revision = revision;
+    return;
+  }
+  if (type.startsWith("approval.") || type.startsWith("input.")) {
+    check(next.active?.turnId === turnId);
     const revision = sequence(payload.revision);
     check(revision >= next.revision);
     next.revision = revision;

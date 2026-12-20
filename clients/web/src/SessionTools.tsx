@@ -207,6 +207,13 @@ export function SessionTools({
                 {access.members.map((member) => (
                   <div key={member} className="bar">
                     <code>{member}</code>
+                    {access.controls.has(member) && (
+                      <span>
+                        {access.controls.get(member)
+                          ? t("Control + approval", "控制与审批")
+                          : t("Control", "控制")}
+                      </span>
+                    )}
                     <button
                       aria-label={t("Revoke ", "撤销 ") + member}
                       onClick={() =>
