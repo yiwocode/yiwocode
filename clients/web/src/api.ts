@@ -67,7 +67,9 @@ export async function request(
   body?: object | null,
   key?: string,
   mutation?: { editRevision: number | null; method?: "PUT" | "DELETE" },
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const headers = new Headers();
   if (session?.state === "authenticated")
     headers.set("X-Yiwo-Device", session.deviceId);
@@ -90,7 +92,9 @@ export async function request(
     mode: "same-origin",
     cache: "no-store",
     redirect: "error",
-    signal: AbortSignal.timeout(8000),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(8000)])
+      : AbortSignal.timeout(8000),
     headers,
     method: mutation ? (mutation.method ?? "PUT") : write ? "POST" : "GET",
     body: body ? JSON.stringify(body) : null,

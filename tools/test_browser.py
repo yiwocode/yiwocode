@@ -127,6 +127,7 @@ class BrowserTests(unittest.TestCase):
                 origins.append(f"http://{host}:{address[1]}")
             projects = Path(tmp) / "projects"
             (projects / "studio").mkdir(parents=True)
+            (projects / "studio" / "same.txt").write_text("project")
             self.address, _ = self.instance("--project-root", projects, "--rpi-fixture", "missing-model")
             self.admin = self.login(self.address, "admin")
             project = self.register("studio", "studio", name="Studio")
