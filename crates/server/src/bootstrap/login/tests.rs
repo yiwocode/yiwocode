@@ -421,6 +421,7 @@ mod follow_up;
 mod projections;
 mod projects;
 mod queue;
+mod races;
 mod recovery;
 mod resolution;
 mod restart;
