@@ -5,6 +5,7 @@ use super::{
     projects::{Error, ProjectResult},
     sessions::SessionStore,
 };
+use crate::domain::workspace::valid_path;
 use crate::domain::{
     attachments::Object,
     authorization::{AttachmentId, SessionId},
@@ -63,32 +64,6 @@ pub(crate) struct Preview {
     pub digest: [u8; 32],
     pub verified: bool,
     pub total: usize,
-}
-
-pub(super) fn valid_path(path: &str) -> bool {
-    super::projects::valid_root(path)
-        && path.split('/').all(|part| {
-            let stem = part
-                .split('.')
-                .next()
-                .unwrap_or_default()
-                .trim_end()
-                .to_ascii_uppercase();
-            !matches!(
-                stem.as_str(),
-                "NUL" | "CON" | "PRN" | "AUX" | "CONIN$" | "CONOUT$"
-            ) && !["COM", "LPT"].iter().any(|prefix| {
-                stem.strip_prefix(prefix).is_some_and(|s| {
-                    matches!(
-                        s,
-                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                    )
-                })
-            }) && !part.contains(['*', '?', '"', '<', '>', '|'])
-                && !part
-                    .chars()
-                    .any(|c| matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-        })
 }
 
 impl<S: SessionStore> LoginFlow<S> {

@@ -219,7 +219,7 @@ impl<S: ProjectStore> LoginFlow<S> {
             && (name.trim().is_empty()
                 || name.chars().count() > 128
                 || name.chars().any(char::is_control)
-                || !valid_root(root))
+                || !crate::domain::workspace::valid_path(root))
         {
             return Err(Error::Invalid);
         }
@@ -230,15 +230,4 @@ impl<S: ProjectStore> LoginFlow<S> {
         }
         self.store.project(actor, op, &*self.clock).await
     }
-}
-
-pub(super) fn valid_root(root: &str) -> bool {
-    root.len() <= 4096
-        && root.split('/').count() <= 64
-        && root.split('/').all(|part| {
-            !part.is_empty()
-                && !part.ends_with(['.', ' '])
-                && !part.contains(['\\', ':'])
-                && !part.chars().any(char::is_control)
-        })
 }

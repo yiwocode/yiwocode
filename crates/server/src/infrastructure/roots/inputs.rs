@@ -3,6 +3,7 @@
 use super::Parent;
 use crate::application::login::preflight::{ProjectFile, WorkspaceReader};
 use crate::domain::attachments::{MAX_BYTES, Object};
+use crate::domain::workspace::valid_path;
 use std::{
     fs::File,
     io::{self, Read},
@@ -22,14 +23,49 @@ fn invalid() -> io::Error {
 
 impl WorkspaceReader for Workspace {
     fn read(&self, path: &str) -> io::Result<ProjectFile> {
-        let (file, identity) = self.open(path)?;
+        self.open(path)?.read_input()
+    }
+}
+
+// Keep the validated handle, name and registration inseparable. The second
+// lookup only checks for substitution and never supplies the content.
+struct OpenFile<'a> {
+    workspace: &'a Workspace,
+    path: &'a str,
+    file: File,
+    identity: String,
+}
+
+impl Workspace {
+    fn open<'a>(&'a self, path: &'a str) -> io::Result<OpenFile<'a>> {
+        if !valid_path(&self.root) || !valid_path(path) {
+            return Err(invalid());
+        }
+        let (file, identity) = self.open_relative(path)?;
+        Ok(OpenFile {
+            workspace: self,
+            path,
+            file,
+            identity,
+        })
+    }
+}
+
+impl OpenFile<'_> {
+    fn read_input(self) -> io::Result<ProjectFile> {
+        let Self {
+            workspace,
+            file,
+            identity,
+            path,
+        } = self;
         let before = file.metadata()?;
         if !before.is_file() || before.len() > MAX_BYTES as u64 {
             return Err(invalid());
         }
         let mut data = Zeroizing::new(Vec::with_capacity(before.len() as usize));
         (&file).take(MAX_BYTES as u64 + 1).read_to_end(&mut data)?;
-        let (current, new_identity) = self.open(path)?;
+        let (current, new_identity) = workspace.open_relative(path)?;
         let after = current.metadata()?;
         if data.len() as u64 != before.len()
             || after.len() != before.len()
@@ -46,7 +82,7 @@ impl WorkspaceReader for Workspace {
 
 #[cfg(unix)]
 impl Workspace {
-    fn open(&self, path: &str) -> io::Result<(File, String)> {
+    fn open_relative(&self, path: &str) -> io::Result<(File, String)> {
         use rustix::fs::{Mode, OFlags};
         use std::os::unix::fs::MetadataExt;
         fn child(dir: &File, path: &str, flags: OFlags) -> io::Result<File> {
@@ -114,7 +150,7 @@ impl Workspace {
 
 #[cfg(windows)]
 impl Workspace {
-    fn open(&self, path: &str) -> io::Result<(File, String)> {
+    fn open_relative(&self, path: &str) -> io::Result<(File, String)> {
         use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
         let mut guards = Vec::new();
         let mut absolute = self.parent.directory.clone();
@@ -158,5 +194,97 @@ impl Workspace {
             guards.push(add(part, true)?.0);
         }
         Err(invalid())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    struct Fixture(PathBuf);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn setup(label: &str) -> (Fixture, Workspace) {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../build/tmp")
+            .join(format!("workspace-{label}-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let fixture = Fixture(path.clone());
+        let parent = path.join("allowed");
+        let data = path.join("data");
+        fs::create_dir(&data).unwrap();
+        fs::create_dir_all(parent.join("project/sub")).unwrap();
+        fs::write(parent.join("project/sub/file"), b"inside").unwrap();
+        let parent = Parent::open(&parent, &data).unwrap();
+        let identity = parent.identify("project").unwrap();
+        (
+            fixture,
+            Workspace {
+                parent,
+                root: "project".into(),
+                identity,
+            },
+        )
+    }
+
+    #[test]
+    fn workspace_rejects_unsafe_paths_at_open() {
+        let (_fixture, mut workspace) = setup("validation");
+        assert_eq!(
+            workspace.read("sub/file").unwrap().object.content(),
+            b"inside"
+        );
+        for path in [
+            "sub//file",
+            "sub/./file",
+            "sub/../sub/file",
+            "/sub/file",
+            "../file",
+            "C:relative",
+            "a\\b",
+            "CON.txt",
+            "bad.",
+            "sub/file:stream",
+        ] {
+            assert!(
+                matches!(workspace.open(path), Err(e) if e.kind()==io::ErrorKind::InvalidInput),
+                "{path}"
+            );
+        }
+        workspace.root = "./project".into();
+        assert!(workspace.open("sub/file").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_substitution_before_and_after_open_fails_closed() {
+        use std::os::unix::fs::symlink;
+        let (fixture, workspace) = setup("substitution");
+        let project = fixture.0.join("allowed/project");
+        let outside = fixture.0.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("file"), b"outside sentinel").unwrap();
+        let path = "sub/file";
+        let mut opened = workspace.open(path).unwrap();
+        assert!(valid_path(path));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                fs::rename(project.join("sub"), project.join("prior")).unwrap();
+                symlink(&outside, project.join("sub")).unwrap();
+            });
+        });
+        assert!(workspace.open(path).is_err());
+        let mut bytes = [0; 6];
+        opened.file.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"inside");
+        std::io::Seek::rewind(&mut opened.file).unwrap();
+        assert!(opened.read_input().is_err());
+        assert_eq!(fs::read(outside.join("file")).unwrap(), b"outside sentinel");
     }
 }
