@@ -1,4 +1,5 @@
 //! Bounded display data and identity rules, independent of wire encodings.
+pub(crate) mod usage;
 use super::handoff::eligible;
 use std::collections::HashSet;
 
@@ -71,6 +72,13 @@ pub struct Item {
 fn valid_text(s: &str, max: usize) -> bool {
     s.len() <= max * 4 && s.chars().count() <= max && eligible(s)
 }
+fn valid_turn(id: &str) -> bool {
+    id.len() <= 128
+        && eligible(id)
+        && id
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || b"._-".contains(&v))
+}
 impl Item {
     pub(crate) fn kind(&self) -> Kind {
         match &self.content {
@@ -122,15 +130,7 @@ impl Item {
                 && label.as_deref().is_none_or(|s| valid_text(s, 4096)) =>
             {
                 let turn = match scope {
-                    Scope::Turn(id)
-                        if id.len() <= 128
-                            && eligible(id)
-                            && id
-                                .bytes()
-                                .all(|v| v.is_ascii_alphanumeric() || b"._-".contains(&v)) =>
-                    {
-                        id.len()
-                    }
+                    Scope::Turn(id) if valid_turn(id) => id.len(),
                     Scope::Turn(_) => return None,
                     _ => 0,
                 };

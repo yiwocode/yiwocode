@@ -83,5 +83,6 @@ pub mod display {
     pub use crate::application::login::display::{
         Change, Channel, DisplayError, Reading, Step, Subscription, Ticket, Update,
     };
+    pub use crate::domain::display::usage::{Cost, Count, MeterError, TurnMeter, Usage, Window};
     pub use crate::domain::display::{Content, Item, Kind, Measurement, Scope};
 }
