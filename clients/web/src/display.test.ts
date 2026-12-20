@@ -1,0 +1,111 @@
+import { test, expect } from "vitest";
+import { parseDisplay, composition } from "./display";
+
+const row = {
+  key: "usage.cost",
+  kind: "metric",
+  scope: "turn",
+  turnId: "t",
+  source: "native",
+  unit: "USD",
+  value: 0,
+};
+const note = { key: "ext.review.note", kind: "widget", text: "Notes\npending" };
+const frame = {
+  version: 1,
+  kind: "display",
+  type: "display.updated",
+  serial: 1,
+  throughSeq: 42,
+  sessionId: "s",
+  bindingId: "b",
+  items: [row, note],
+};
+const parse = (changes: object) =>
+  parseDisplay({ ...frame, ...changes }, "s", "b", 42);
+
+test("bind the projection to one snapshot and reject ambiguous identities", () => {
+  expect(parse({})?.items[0]?.value).toBe(0);
+  expect(parse({ items: [] })?.items).toEqual([]);
+  expect(
+    parse({ items: [row, { ...row, turnId: "other" }] })?.items,
+  ).toHaveLength(2);
+  for (const changes of [
+    { version: 2 },
+    { throughSeq: 43 },
+    { sessionId: "x" },
+    { bindingId: "z" },
+    { serial: 0 },
+    { serial: 2 ** 53 },
+    { items: [row, { ...row, value: 1 }] },
+    { items: [note, { ...note, kind: "badge" }] },
+    {
+      items: [
+        note,
+        { ...row, key: note.key, scope: "binding", turnId: undefined },
+      ],
+    },
+    { contextCoverage: "full" },
+    { extra: true },
+  ]) {
+    expect(parse(changes)).toBeUndefined();
+  }
+});
+test("discard unsafe or malformed replacements, including labels, units and identifiers", () => {
+  for (const item of [
+    { ...row, source: "other" },
+    { ...row, value: Infinity },
+    { ...row, windowMs: -1 },
+    { ...row, text: "\u001b[31m" },
+    { ...row, unit: "\u202e" },
+    { ...row, turnId: "password" },
+    { ...note, text: "Bearer sample" },
+    { ...note, text: "x".repeat(4097) },
+    { ...note, kind: "form" },
+    { ...note, key: "usage.output" },
+    { ...note, scope: "turn" },
+  ]) {
+    expect(
+      parse({
+        items: [
+          row,
+          {
+            ...item,
+            key: item.key === "usage.cost" ? "usage.total" : item.key,
+          },
+        ],
+      }),
+    ).toBeUndefined();
+  }
+  for (const [n, size] of [
+    [129, 1],
+    [16, 4096],
+  ] as const)
+    expect(
+      parse({
+        items: Array.from({ length: n }, (_, i) => ({
+          ...note,
+          key: "ext.review." + i,
+          text: "x".repeat(size),
+        })),
+      }),
+    ).toBeUndefined();
+});
+test("coverage needs an explicit matching partition, including after local hiding", () => {
+  const count = {
+    key: "context.used",
+    kind: "metric",
+    scope: "binding",
+    source: "estimated",
+    value: 12,
+    unit: "tokens",
+  };
+  const part = { ...count, key: "context.part.tools" };
+  const state = { kind: "status", key: "context.state", text: "compressing" };
+  const items = parse({ items: [count, part] })!.items;
+  expect(composition(items, "complete")).toBe("complete");
+  expect(composition(items, undefined)).toBe("partial");
+  expect(composition(items.slice(1), "complete")).toBe("partial");
+  expect(parse({ items: [state, count] })).toBeUndefined();
+  expect(parse({ items: [state] })?.items).toHaveLength(1);
+});

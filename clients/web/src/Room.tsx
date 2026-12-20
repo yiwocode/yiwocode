@@ -1,3 +1,5 @@
+import type { Display } from "./display";
+import { DisplayPanel } from "./DisplayPanel";
 import { useEffect, useRef, useState } from "react";
 import { Handoff, type Result } from "./Handoff";
 import { SessionTools } from "./SessionTools";
@@ -63,7 +65,10 @@ function BoundRoom({
     if (draft) drafts.set(room.sid, draft);
     else drafts.delete(room.sid);
   }, [draft, room.sid, drafts]);
-  const [connected, online] = useState(false);
+  const [connection, online] = useState<
+    false | { display: Display | undefined }
+  >(false);
+  const connected = !!connection;
   const [retry, wake] = useState(0);
   const [managing, lock] = useState(false);
   const [pending, wait] = useState(false);
@@ -107,28 +112,34 @@ function BoundRoom({
     if (working) return;
     let live = true;
     let timer: number;
+    // HTTP snapshots may repeat a serial as permissions narrow. A lower
+    // serial cannot restore an item cleared during this polling generation.
+    let serial = 0;
     async function poll() {
       if (!navigator.onLine) {
         online(false);
         return;
       }
       try {
-        const next = await advance(user, latest.current);
+        const { next, display } = await advance(user, latest.current);
         if (!live) return;
         if (next.bindingId !== room.bindingId || next.epoch !== room.epoch) {
           replace(next);
           return;
         }
+        const view = display && display.serial >= serial ? display : undefined;
+        if (view) serial = view.serial;
         latest.current = next;
         if (next.archived || next.shared || next.active) show(false);
         set(next);
-        online(next.high === next.through);
+        online(next.high === next.through ? { display: view } : false);
         timer = window.setTimeout(
           poll,
           next.high > next.through ? 0 : next.active ? 110 : 600,
         );
       } catch (error) {
         if (!live) return;
+        serial = 0;
         online(false);
         if (lost(error)) {
           failure.current(error);
@@ -281,6 +292,7 @@ function BoundRoom({
           busy={working}
           wait={(flag) => {
             pause(flag);
+            if (flag) online(false);
             if (!flag) {
               online(false);
               wake((n) => n + 1);
@@ -360,6 +372,9 @@ function BoundRoom({
                 : t("View only", "仅可查看")
               : t("Read-only history", "只读历史")}
         </p>
+      )}
+      {connection && !working && !state.archived && connection.display && (
+        <DisplayPanel view={connection.display} t={t} />
       )}
       <label>
         {t("Message", "消息")}

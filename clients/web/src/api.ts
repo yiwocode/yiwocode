@@ -62,7 +62,7 @@ export function login(value: unknown): Login {
 }
 
 export async function request(
-  path: string,
+  target: string | { liveSnapshot: string },
   session?: Login,
   body?: object | null,
   key?: string,
@@ -79,6 +79,17 @@ export async function request(
     headers.set("X-Yiwo-Device", session.deviceId);
   if (key) headers.set("Idempotency-Key", key);
   const write = body !== undefined;
+  const path =
+    typeof target === "string"
+      ? target
+      : "sessions/" + id(target.liveSnapshot) + "/snapshot";
+  if (typeof target !== "string") {
+    if (write || session?.state !== "authenticated") throw new Failure(0);
+    headers.set(
+      "Yiwo-Display-Kinds",
+      "metric,status,badge,widget,panel,progress,notification",
+    );
+  }
   if (mutation) {
     if (!write || !key) throw new Failure(0);
     if (mutation.editRevision !== null)
