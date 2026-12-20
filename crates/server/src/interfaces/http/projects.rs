@@ -329,6 +329,7 @@ pub(super) fn error(error: Error) -> ErrorCode {
         Error::Forbidden => Forbidden,
         Error::Invalid | Error::Directory(_) => InvalidArgument,
         Error::Missing => NotFound,
+        Error::TransferTooLarge => PayloadTooLarge,
         Error::Unsupported => UnsupportedCapability,
         Error::Busy => SessionBusy,
         Error::Cursor => CursorExpired,

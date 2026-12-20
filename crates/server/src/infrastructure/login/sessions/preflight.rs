@@ -15,10 +15,50 @@ pub(super) async fn plan(
     query: &Query,
     clock: &Clock,
 ) -> ProjectResult<Plan> {
-    let exposure = store.exposure();
+    let context = Context::new(store);
     let mut tx = store.0.begin().await?;
-    let (server, role) = current_authority(&mut tx, actor, clock()?, exposure).await?;
-    writers::authorize(&mut tx, actor, query.session, clock, exposure, store.3).await?;
+    let (plan, _) = load(&mut tx, actor, query, clock, &context).await?;
+    tx.commit()
+        .await
+        .map_err(|e| Failure::Commit(Box::new(e)))?;
+    Ok(plan)
+}
+
+pub(super) struct Context {
+    exposure: crate::domain::login::Exposure,
+    fixture: Option<crate::domain::profiles::Fixture>,
+    parent: Option<Arc<crate::infrastructure::roots::Parent>>,
+}
+
+impl Context {
+    pub(super) fn new(store: &Store) -> Self {
+        Self {
+            exposure: store.exposure(),
+            fixture: store.3,
+            parent: store.2.clone(),
+        }
+    }
+}
+
+// The caller owns the transaction, including any additional projection.
+pub(super) async fn load(
+    tx: &mut sqlx::SqliteConnection,
+    actor: &PasswordSession,
+    query: &Query,
+    clock: &Clock,
+    context: &Context,
+) -> ProjectResult<(Plan, ProjectId)> {
+    let exposure = context.exposure;
+    let (server, role) = current_authority(&mut *tx, actor, clock()?, exposure).await?;
+    writers::authorize(
+        &mut *tx,
+        actor,
+        query.session,
+        clock,
+        exposure,
+        context.fixture,
+    )
+    .await?;
     let session = query.session.encode();
     let row=sqlx::query("SELECT s.workspace_id,s.revision,b.binding_id,b.profile_id,b.profile_revision,
         p.project_id,p.parent_identity,p.root,p.root_identity,p.revision AS project_revision,
@@ -27,7 +67,8 @@ pub(super) async fn plan(
         JOIN workspaces w ON w.workspace_id=s.workspace_id JOIN projects p ON p.project_id=w.project_id
         WHERE s.session_id=? AND NOT EXISTS(SELECT 1 FROM archived_sessions WHERE session_id=s.session_id)")
         .bind(&session).fetch_optional(&mut *tx).await?.ok_or(Error::Conflict)?;
-    let (launch, _) = parameters::resolve(&mut tx, &session, query.settings).await?;
+    let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
+    let (launch, _) = parameters::resolve(&mut *tx, &session, query.settings).await?;
     let mut scope = Sha256::new();
     scope.update(server.as_bytes());
     scope.update(session.as_bytes());
@@ -61,7 +102,7 @@ pub(super) async fn plan(
     for source in &query.sources {
         match source {
             Source::Upload(id, _) => {
-                let upload = attachments::load(&mut tx, query.session, *id).await?;
+                let upload = attachments::load(&mut *tx, query.session, *id).await?;
                 total += upload.content().len();
                 if total > crate::application::login::preflight::TOTAL {
                     return Err(Error::Invalid);
@@ -69,10 +110,8 @@ pub(super) async fn plan(
                 uploads.push(upload);
             }
             Source::Project(_) if reader.is_none() => {
-                let parent = store.2.clone().ok_or(Error::Forbidden)?;
-                let project =
-                    ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
-                let workspace = membership::workspace(&mut tx, &actor.user, role, project).await?;
+                let parent = context.parent.clone().ok_or(Error::Forbidden)?;
+                let workspace = membership::workspace(&mut *tx, &actor.user, role, project).await?;
                 if parent.identity != row.try_get::<&str, _>("parent_identity")?
                     || workspace.overlap
                 {
@@ -87,12 +126,12 @@ pub(super) async fn plan(
             Source::Project(_) => {}
         }
     }
-    tx.commit()
-        .await
-        .map_err(|e| Failure::Commit(Box::new(e)))?;
-    Ok(Plan {
-        target,
-        uploads,
-        reader,
-    })
+    Ok((
+        Plan {
+            target,
+            uploads,
+            reader,
+        },
+        project,
+    ))
 }

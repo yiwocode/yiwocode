@@ -5,6 +5,7 @@ mod assets;
 mod attachments;
 mod commands;
 mod context;
+mod handoff;
 mod native;
 mod preflight;
 mod projects;
@@ -264,6 +265,7 @@ where
                     && (path.ends_with("/commands")
                         || native::session(path).is_some()
                         || path.ends_with("/parameters")
+                        || path.ends_with("/handoffs/preview")
                         || path.ends_with("/inputs/preflight")) =>
             {
                 true
@@ -398,6 +400,30 @@ where
                         .await
                         .map(native::reply)
                         .map_err(projects::error);
+                }
+                if method == Method::POST && path.ends_with("/handoffs/preview") {
+                    let query = handoff::decode(path, &data)?;
+                    let plan = state
+                        .flow
+                        .handoff_plan(&session, &query)
+                        .await
+                        .map_err(projects::error)?;
+                    drop(state);
+                    let files = plan
+                        .inputs
+                        .inspect(&query.inputs)
+                        .await
+                        .map_err(projects::error)?;
+                    let mut state = service.lock().await;
+                    let current = state
+                        .flow
+                        .handoff_plan(&session, &query)
+                        .await
+                        .map_err(projects::error)?;
+                    return handoff::reply(
+                        plan.release(current, query, files)
+                            .map_err(projects::error)?,
+                    );
                 }
                 if method == Method::POST && path.ends_with("/inputs/preflight") {
                     let query = preflight::decode(path, &data)?;

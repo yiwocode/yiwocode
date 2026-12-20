@@ -156,6 +156,8 @@ pub(crate) enum Error {
     Directory(#[source] std::io::Error),
     #[error("project not found")]
     Missing,
+    #[error("transfer exceeds target capacity")]
+    TransferTooLarge,
     #[error("unsupported operation")]
     Unsupported,
     #[error("session already active")]
