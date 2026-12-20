@@ -3,6 +3,7 @@
 from contextlib import closing
 import os
 import sqlite3
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -15,6 +16,7 @@ sys.path.insert(0, str(boot.ROOT / "tools"))
 import test_http
 import test_projects
 import test_server
+import test_session_client
 
 
 class BrowserTests(unittest.TestCase):
@@ -124,10 +126,49 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT state FROM queue_entries JOIN outbox USING(command_id) "
                                           "ORDER BY state").fetchall(), [("blocked",), ("blocked",), ("cancelled",)])
 
+    def registration(self, folder):
+        allowed = folder / "registration"
+        (allowed / "private-plain").mkdir(parents=True)
+        (allowed / "private-lost").mkdir()
+        (folder / "outside-private").mkdir()
+        address, _ = self.instance("--project-root", allowed)
+        self.registration_address = address
+        env = {"YIWO_REGISTRATION": f"http://127.0.0.1:{address[1]}"}
+        if os.name == "posix":
+            repo = allowed / "private-repo"
+            subprocess.run(["git", "init", "--quiet", "--template=", str(repo)],
+                           env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                           timeout=5, check=True)
+            test_session_client.CLI = test_server.SERVER.with_name("yiwo")
+            actor = self.login(address, "admin")
+            server = self.request(address, "server", 200, actor)[0]["serverId"]
+            test_session_client.Device.connect_client(self, address, server, "admin")
+            def register(name, root, key, status):
+                return test_session_client.Device.call(
+                    self, "register", "--name", name, "--key", key, group="project",
+                    project_root=root, status=status)
+            register("Denied", "../outside-private", "denied", 5)
+            project = register("Repository", "private-repo", "repo", 0)
+            self.assertEqual(project, register("Repository", "private-repo", "repo", 0))
+            env["YIWO_GIT_WORKSPACE"] = project["workspaceId"]
+        return env
+
+    def verify_registration(self):
+        address = self.registration_address
+        actor = self.login(address, "admin")
+        items = self.request(address, "projects", 200, actor)[0]["items"]
+        self.assertEqual(sorted(p["name"] for p in items),
+                         ["Plain", "Recovered", "Repository"] if os.name == "posix" else ["Plain", "Recovered"])
+        if os.name == "posix":
+            result = test_session_client.Device.call(self, "list", group="project")
+            self.assertEqual(result["items"], items)
+            self.assertNotIn("private-", str(result))
+
     def test_browser(self):
         triple = boot.host()
         base = boot.environment(boot.BUILD)
         with tempfile.TemporaryDirectory(dir=boot.BUILD / "tmp") as tmp:
+            registration = self.registration(Path(tmp))
             origins = []
             for host in ("127.0.0.1", "localhost"):
                 key = Path(tmp) / host
@@ -181,6 +222,7 @@ class BrowserTests(unittest.TestCase):
             recovery = self.reconciliation(projects)
             race = self.contention(projects) if os.name == "posix" else {}
             with web.workspace(triple, base, True) as (work, env, run):
+                env.update(registration)
                 env.update(race, **handoff, YIWO_RECOVERY=recovery[0])
                 env.update(YIWO_INTERACTIVE=actions["interactive"][0], YIWO_LIVE=actions["follow-up"][0])
                 env["YIWO_EVENTS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/events-v1.json")
@@ -189,6 +231,7 @@ class BrowserTests(unittest.TestCase):
                            YIWO_HISTORY=f"http://127.0.0.1:{history[1]}",
                            YIWO_IMPORT=f"http://127.0.0.1:{import_port}")
                 web.browser_tests(triple, work, env, run, "integration")
+            self.verify_registration()
             self.verify_reconciliation(*recovery[1:])
             if race:
                 self.verify_contention(race)

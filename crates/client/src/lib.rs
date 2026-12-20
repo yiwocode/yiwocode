@@ -6,6 +6,7 @@ mod directory;
 mod display;
 mod inputs;
 mod profiles;
+mod projects;
 mod prompt;
 mod script;
 mod sessions;
@@ -31,7 +32,7 @@ pub enum Error {
     #[error("terminal restore failed")]
     Restore(#[source] std::io::Error),
     /// Interactive shell requires a terminal on both streams.
-    #[error("usage: yiwo on a terminal, or yiwo connection|login|profile|session|script")]
+    #[error("usage: yiwo on a terminal, or yiwo connection|login|project|profile|session|script")]
     TerminalUsage,
     /// Confirmed v1 cursor expiry, permitting a fresh authorized snapshot.
     #[error("cursor expired")]
@@ -65,6 +66,11 @@ pub enum Error {
     /// An upload may have persisted before verification failed.
     #[error("upload {0} may have been stored, check before retrying")]
     UploadUnconfirmed(String, #[source] Box<Error>),
+    /// Registration directory is read only at the protected terminal.
+    #[error(
+        "usage: yiwo project <list|register --name NAME --key KEY> [--server SELECTED] [--json]"
+    )]
+    ProjectUsage,
     /// Invalid profile command or unsupported parameter.
     #[error(
         "usage: yiwo profile <list PROJECT|probe PROJECT|preview SESSION [--model MODEL] [--reasoning LEVEL]|save PROJECT ALIAS --name NAME --model MODEL --environment ENV --key KEY [--revision EDIT]> [--server SELECTED] [--json]"
@@ -139,6 +145,11 @@ pub fn login(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(auth::run(args))
 }
 
+/// List authorized projects or register a directory on the selected service.
+pub fn project(args: impl Iterator<Item = OsString>) -> ExitCode {
+    report(projects::run(args))
+}
+
 /// Query or save a project profile with a single-use platform login.
 /// Never request or retain native credentials.
 pub fn profile(args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -173,6 +184,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 Error::TerminalUsage
                 | Error::Usage
                 | Error::LoginUsage
+                | Error::ProjectUsage
                 | Error::ProfileUsage
                 | Error::SessionUsage
                 | Error::ScriptUsage => 2,

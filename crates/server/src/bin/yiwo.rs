@@ -8,6 +8,7 @@ fn main() -> std::process::ExitCode {
     match args.next().and_then(|s| s.into_string().ok()).as_deref() {
         Some("connection") => yiwocode_client::connection(args),
         Some("script") => yiwocode_client::script(args),
+        Some("project") => yiwocode_client::project(args),
         Some("profile") => yiwocode_client::profile(args),
         Some("session") => yiwocode_client::session(args),
         Some("login") => yiwocode_client::login(args),

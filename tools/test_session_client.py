@@ -25,7 +25,7 @@ class Device:
                      ["use", "local", "--confirm", server + "/" + account + "@" + host]):
             subprocess.run([CLI, "connection", *args], env=self.env, timeout=4, check=True, capture_output=True)
 
-    def call(self, *args, status=0, group="session", machine=True):
+    def call(self, *args, status=0, group="session", machine=True, project_root=None):
         import fcntl
         import pty
         import select
@@ -50,6 +50,17 @@ class Device:
                         self.assertLess(len(prompt), 4096)
                 self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
                 os.write(master, b"fixture-password\n")
+                if project_root is not None:
+                    prompt = b""
+                    deadline = time.monotonic() + 6
+                    while b"Relative directory: " not in prompt:
+                        if proc.poll() is not None or time.monotonic() > deadline:
+                            self.fail("project command did not request the directory")
+                        if select.select([master], [], [], 0.05)[0]:
+                            prompt += os.read(master, 4096)
+                            self.assertLess(len(prompt), 4096)
+                    self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                    os.write(master, project_root.encode() + b"\n")
                 out, err = proc.communicate(timeout=10)
             finally:
                 if proc.poll() is None:
@@ -60,6 +71,8 @@ class Device:
             os.close(slave)
         self.assertFalse(b"fixture-password" in out + err or b"\x1b" in out + err
                          or b"accessToken" in out + err or b"refreshToken" in out + err)
+        if project_root:
+            self.assertFalse(project_root.encode() in out + err)
         self.assertEqual(proc.returncode, status, err)
         if status:
             self.assertFalse(out)
