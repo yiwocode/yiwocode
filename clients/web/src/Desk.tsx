@@ -1,3 +1,5 @@
+import { associate, histories, type Histories } from "./history";
+import { HistoryList } from "./Histories";
 import { Profiles } from "./ProfileEditor";
 import { catalog, saveProfile, type Catalog } from "./profiles";
 import { Room } from "./Room";
@@ -17,6 +19,7 @@ type View =
   | {
       catalog: Library;
       project?: string;
+      entries?: Histories;
       options?: Catalog;
       action?: "saved" | "probed";
     }
@@ -115,7 +118,7 @@ function NewSession({
 export function Desk({ user, t, busy, expired }: Props) {
   const [view, setView] = useState<View>();
   const [pending, setPending] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<false | "conflict" | "error">(false);
   const generation = useRef(0);
   const [drafts] = useState(() => new Map<string, string>());
   const panel = useRef<HTMLDivElement>(null);
@@ -150,7 +153,9 @@ export function Desk({ user, t, busy, expired }: Props) {
         expired();
         return;
       }
-      setFailed(true);
+      setFailed(
+        error instanceof Failure && error.status === 409 ? "conflict" : "error",
+      );
     } finally {
       if (ticket === generation.current) setPending(false);
     }
@@ -172,6 +177,38 @@ export function Desk({ user, t, busy, expired }: Props) {
       (host?.querySelector<HTMLElement>("[data-after-save]") ?? host)?.focus();
     }
   }, [pending]);
+  // A second tab may still be showing a revoked session title.
+  useEffect(() => {
+    if (
+      pending ||
+      !view ||
+      !("catalog" in view) ||
+      !view.catalog.sessions.some((item) => item.shared)
+    )
+      return;
+    const ticket = generation.current;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      void library(user)
+        .then((fresh) => {
+          if (!live || ticket !== generation.current) return;
+          const stillVisible = fresh.projects.some(
+            (project) => project.id === view.project,
+          );
+          setView(
+            stillVisible ? { ...view, catalog: fresh } : { catalog: fresh },
+          );
+        })
+        .catch((error: unknown) => {
+          if (live && ticket === generation.current)
+            void show(() => Promise.reject(error));
+        });
+    }, 2000);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [view, user, pending]);
   const refresh = (
     <button onClick={home}>{t("Refresh projects", "刷新项目")}</button>
   );
@@ -185,10 +222,15 @@ export function Desk({ user, t, busy, expired }: Props) {
           {failed && (
             <>
               <p role="alert">
-                {t(
-                  "Unable to confirm access or result. Refresh before trying again.",
-                  "无法确认权限或结果。请刷新后再试。",
-                )}
+                {failed === "conflict"
+                  ? t(
+                      "Conflict. Check the current state and any external use before retrying.",
+                      "发生冲突。请先核对当前状态和外部占用情况。",
+                    )
+                  : t(
+                      "Unable to confirm access or result. Refresh before trying again.",
+                      "无法确认权限或结果。请刷新后再试。",
+                    )}
               </p>
               {refresh}
             </>
@@ -263,18 +305,47 @@ export function Desk({ user, t, busy, expired }: Props) {
                 <div>
                   <h3>{t("Sessions", "会话")}</h3>
                   {!view.catalog.sessions.length && (
-                    <p>{t("No private sessions", "暂无私有会话")}</p>
+                    <p>{t("No sessions", "暂无会话")}</p>
                   )}
                   {view.catalog.sessions.map((item) => (
                     <button key={item.id} onClick={() => open(item.id)}>
                       {item.title} · {item.id.slice(0, 10)}
                       <small>
+                        {item.shared && t("View only · ", "仅可查看 · ")}
                         {item.profileId} · {item.model}
                       </small>
                     </button>
                   ))}
                   {refresh}
                 </div>
+                {view.project && view.options?.diagnostics && (
+                  <HistoryList
+                    key={"histories-" + view.project}
+                    t={t}
+                    entries={view.entries}
+                    spaces={view.options.spaces}
+                    discover={() => {
+                      const project = view.project;
+                      if (!project) return;
+                      void show(async () => ({
+                        catalog: await library(user),
+                        project,
+                        options: await catalog(user, project),
+                        entries: await histories(user, project),
+                      }));
+                    }}
+                    submit={(target, entry) => {
+                      const project = view.project;
+                      if (!project) return;
+                      void show(async () => ({
+                        room: await snapshot(
+                          user,
+                          await associate(user, project, target, entry),
+                        ),
+                      }));
+                    }}
+                  />
+                )}
                 {view.options && view.project && (
                   <Profiles
                     key={view.project}

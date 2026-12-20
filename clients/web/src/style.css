@@ -274,6 +274,7 @@ select {
   margin-bottom: 14px;
 }
 .parameters select {
+  max-width: 100%;
   min-width: 0;
 }
 .parameters small {
@@ -318,4 +319,13 @@ select {
 .turn-options label {
   margin: 0;
   min-width: 0;
+}
+.session-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.session-actions:last-child {
+  margin-bottom: 0;
 }

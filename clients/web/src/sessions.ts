@@ -57,10 +57,12 @@ export function profile(data: Data) {
   };
 }
 function card(data: Data) {
+  check(data.shared === undefined || typeof data.shared === "boolean");
   return {
     id: id(data.id),
     workspaceId: id(data.workspaceId),
     title: text(data.title),
+    shared: data.shared === true,
     profileRevision: data.profileRevision,
     profileId: data.profileId === undefined ? null : text(data.profileId),
     model: data.model === undefined ? null : text(data.model),

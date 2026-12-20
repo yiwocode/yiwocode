@@ -27,7 +27,7 @@ test("create private, reload and reopen while another member cannot enumerate", 
   try {
     await access(other, "peer");
     await expect(other.getByText(/Studio/)).toBeVisible();
-    await expect(other.getByText("No private sessions")).toBeVisible();
+    await expect(other.getByText("No sessions")).toBeVisible();
     expect(
       await other.evaluate(
         async (id) =>

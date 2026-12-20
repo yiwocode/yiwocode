@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { SessionTools } from "./SessionTools";
 import { TurnPreview, TurnSettings, useSettings } from "./TurnSettings";
 import type { Copy } from "./Access";
 import { Failure, IdentityChanged, request, text, type Identity } from "./api";
@@ -29,6 +30,7 @@ export function Room({ drafts, user, room, t, denied }: Props) {
   }, [draft, room.sid, drafts]);
   const [connected, online] = useState(false);
   const [retry, wake] = useState(0);
+  const [managing, lock] = useState(false);
   const [pending, wait] = useState(false);
   const [notice, notify] = useState("");
   const [ack, accepted] = useState(0);
@@ -94,7 +96,8 @@ export function Room({ drafts, user, room, t, denied }: Props) {
 
   const readOnly =
     state.shared || state.archived || state.profile === "rpi-history";
-  const ready = !readOnly && connected && !pending && state.revision >= ack;
+  const ready =
+    !managing && !readOnly && connected && !pending && state.revision >= ack;
   async function submit() {
     if (
       !ready ||
@@ -175,6 +178,21 @@ export function Room({ drafts, user, room, t, denied }: Props) {
           {t("Reconnect", "重新连接")}
         </button>
       </div>
+      {!state.shared && (
+        <SessionTools
+          t={t}
+          user={user}
+          room={state}
+          busy={managing}
+          lock={lock}
+          disabled={!connected || pending || state.revision < ack}
+          denied={denied}
+          refresh={() => {
+            online(false);
+            wake((n) => n + 1);
+          }}
+        />
+      )}
       <div data-testid="messages">
         {!state.messages.length && <p>{t("No messages yet", "暂无消息")}</p>}
         {state.messages.map((m) => (
