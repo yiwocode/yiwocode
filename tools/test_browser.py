@@ -58,11 +58,17 @@ class BrowserTests(unittest.TestCase):
             self.request(self.address, f"sessions/{shared['id']}/members/member", 200,
                          {**self.admin, "If-Match": '"1"', "Idempotency-Key": "show"},
                          dict(scope="view", approve=False), method="PUT")
+            history = self.address
+            self.address, _ = self.instance("--project-root", projects, "--rpi-fixture", "histories")
+            self.admin = self.login(self.address, "admin")
+            target = self.register("library", "associate", name="Research")
+            self.membership(target, "member", "view", 1, "view")
             with web.workspace(triple, base, True) as (work, env, run):
                 env["YIWO_EVENTS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/events-v1.json")
                 env.update(YIWO_A=origins[0], YIWO_B=origins[1],
                            YIWO_C=f"http://127.0.0.1:{timeline[1]}",
-                           YIWO_HISTORY=f"http://127.0.0.1:{self.address[1]}")
+                           YIWO_HISTORY=f"http://127.0.0.1:{history[1]}",
+                           YIWO_IMPORT=f"http://127.0.0.1:{self.address[1]}")
                 web.browser_tests(triple, work, env, run, "integration")
 
 

@@ -66,17 +66,17 @@ export async function request(
   session?: Login,
   body?: object | null,
   key?: string,
-  put?: { editRevision: number | null },
+  mutation?: { editRevision: number | null; method?: "PUT" | "DELETE" },
 ) {
   const headers = new Headers();
   if (session?.state === "authenticated")
     headers.set("X-Yiwo-Device", session.deviceId);
   if (key) headers.set("Idempotency-Key", key);
   const write = body !== undefined;
-  if (put) {
+  if (mutation) {
     if (!write || !key) throw new Failure(0);
-    if (put.editRevision !== null)
-      headers.set("If-Match", '"' + put.editRevision + '"');
+    if (mutation.editRevision !== null)
+      headers.set("If-Match", '"' + mutation.editRevision + '"');
   }
   if (write) {
     if (!session) throw new Failure(0);
@@ -92,10 +92,12 @@ export async function request(
     redirect: "error",
     signal: AbortSignal.timeout(8000),
     headers,
-    method: put ? "PUT" : write ? "POST" : "GET",
+    method: mutation ? (mutation.method ?? "PUT") : write ? "POST" : "GET",
     body: body ? JSON.stringify(body) : null,
   });
   if (!reply.ok) throw new Failure(reply.status);
+  if (mutation?.method === "DELETE" && reply.status !== 204)
+    throw new Failure(0);
   return reply.status === 204 ? {} : record(await reply.json());
 }
 export async function restore(): Promise<Login> {
