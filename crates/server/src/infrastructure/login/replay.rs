@@ -94,16 +94,23 @@ pub(crate) async fn read(
         snapshot(db, &session, user).await?
     };
     // A quick revoke followed by a regrant must not revive an old socket.
-    let revoked_at = sqlx::query_scalar(
-        "SELECT coalesce(max(a.acl_revision),0) FROM sessions s
+    // Display also expires across archive/reopen, native resume and loss
+    // of execution scope. Keep the durable replay cursor rules separate.
+    let (revoked_at, owner_access_loss, last_transition): (i64, i64, i64) = sqlx::query_as(
+        "SELECT coalesce(max(a.acl_revision) FILTER (WHERE a.action='project.revoke'),0),
+         coalesce(max(a.acl_revision),0),
+         (SELECT coalesce(max(revision),0) FROM session_transitions WHERE session_id=?1)
+         FROM sessions s
          JOIN workspaces w ON w.workspace_id=s.workspace_id
          JOIN membership_audit a ON a.project_id=w.project_id AND a.target_id=s.owner_id
-         WHERE s.session_id=? AND a.action='project.revoke'",
+         WHERE s.session_id=?1 AND (a.action='project.revoke' OR a.scope IN ('view','gitWrite'))",
     )
     .bind(session.id.encode())
     .fetch_one(&mut **db)
     .await?;
     Ok(Recovery {
+        last_transition,
+        owner_access_loss,
         // A new session grant has a different revision even if both
         // project memberships stayed in place during revoke and regrant.
         revoked_at: session.shared_revision.unwrap_or(revoked_at),

@@ -76,3 +76,12 @@ pub mod authorization {
 pub mod worker {
     pub use crate::infrastructure::worker::{OwnedTree, Stop, WorkerError};
 }
+
+/// In-process, server-only display projection. Grants, tickets and operation
+/// attribution come from trusted platform state, never the agent or client.
+pub mod display {
+    pub use crate::application::login::display::{
+        Change, Channel, DisplayError, Reading, Step, Subscription, Ticket, Update,
+    };
+    pub use crate::domain::display::{Content, Item, Kind, Measurement, Scope};
+}

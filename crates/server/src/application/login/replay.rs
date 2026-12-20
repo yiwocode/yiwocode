@@ -111,6 +111,8 @@ pub(crate) enum Data {
 }
 
 pub(crate) struct Recovery {
+    pub last_transition: i64,
+    pub owner_access_loss: i64,
     pub revoked_at: i64,
     pub session: SessionId,
     pub server: String,

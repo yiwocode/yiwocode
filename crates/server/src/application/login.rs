@@ -8,6 +8,7 @@ pub(crate) mod delivery;
 pub(crate) mod device;
 pub(crate) mod discovery;
 pub(crate) mod dispatch;
+pub(crate) mod display;
 pub(crate) mod follow_up;
 pub(crate) mod handoff;
 pub(crate) mod holds;
