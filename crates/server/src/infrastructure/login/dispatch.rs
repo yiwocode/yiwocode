@@ -147,7 +147,7 @@ pub(super) async fn full(
     let used: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outbox o JOIN commands c USING(command_id)
          JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
-         WHERE b.namespace='mock-local' AND c.operation<>'turn.follow_up' AND o.state IN ('claimed','attempting','dispatched')",
+         WHERE b.namespace='mock-local' AND c.operation NOT IN ('turn.follow_up','turn.steer') AND o.state IN ('claimed','attempting','dispatched')",
     )
     .fetch_one(&mut *db)
     .await?;

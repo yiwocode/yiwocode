@@ -16,12 +16,22 @@ pub(crate) enum Queue {
 }
 
 pub(crate) enum Intent {
-    FollowUp { turn: String },
-    Respond { id: String, approval: bool },
+    Live {
+        turn: String,
+        action: super::follow_up::LiveAction,
+    },
+    Respond {
+        id: String,
+        approval: bool,
+    },
     Queue(Queue),
     TextStart(Option<crate::domain::profiles::Overrides>),
-    Interrupt { turn: String },
-    CloseWithoutRetry { attempt: String },
+    Interrupt {
+        turn: String,
+    },
+    CloseWithoutRetry {
+        attempt: String,
+    },
     Unsupported,
 }
 

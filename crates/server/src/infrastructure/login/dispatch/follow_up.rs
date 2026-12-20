@@ -1,7 +1,7 @@
 //! Correlated in-process native queue. Only its original writer can submit
 //! or observe this command. No recovery transition returns it to queued.
 use super::{Exposure, Failure, ProjectResult, device_role, one};
-use crate::application::login::follow_up::{Key, NativeQueue, Observation, Submission};
+use crate::application::login::follow_up::{Key, LiveAction, NativeQueue, Observation, Submission};
 use sqlx::{Row, SqliteConnection};
 use zeroize::Zeroizing;
 
@@ -55,7 +55,7 @@ pub(super) async fn recover(
     now: i64,
 ) -> ProjectResult<()> {
     let child:Option<(String,String)>=sqlx::query_as("SELECT c.command_id,o.state FROM turns t JOIN commands c USING(session_id,turn_id)
-        JOIN outbox o ON o.command_id=c.command_id WHERE t.command_id=? AND c.operation='turn.follow_up'
+        JOIN outbox o ON o.command_id=c.command_id WHERE t.command_id=? AND c.operation IN ('turn.follow_up','turn.steer')
         AND o.state IN ('claimed','attempting','dispatched')").bind(parent).fetch_optional(&mut *db).await?;
     if let Some((id, state)) = child {
         transition(
@@ -75,7 +75,7 @@ pub(super) async fn recover(
 }
 
 pub(super) enum Action {
-    Send(Submission),
+    Send(LiveAction, Submission),
     Received,
     Continue,
 }
@@ -88,9 +88,9 @@ pub(super) async fn advance(
     now: i64,
     exposure: Exposure,
 ) -> ProjectResult<Action> {
-    let Some(row)=sqlx::query("SELECT c.command_id,c.turn_id,c.user_id,o.state,d.generation,a.attempt_id
+    let Some(row)=sqlx::query("SELECT c.command_id,c.turn_id,c.user_id,c.operation,o.state,d.generation,a.attempt_id
         FROM turns t JOIN commands p ON p.command_id=t.command_id JOIN dispatch_attempts root ON root.command_id=p.command_id
-        JOIN commands c ON c.session_id=t.session_id AND c.turn_id=t.turn_id AND c.operation='turn.follow_up'
+        JOIN commands c ON c.session_id=t.session_id AND c.turn_id=t.turn_id AND c.operation IN ('turn.follow_up','turn.steer')
         AND c.binding_id=p.binding_id AND c.user_id=p.user_id AND c.server_id=p.server_id
         JOIN outbox o ON o.command_id=c.command_id JOIN dispatch_claims d ON d.command_id=c.command_id AND d.generation=root.generation
         LEFT JOIN dispatch_attempts a ON a.command_id=d.command_id AND a.generation=d.generation
@@ -99,16 +99,23 @@ pub(super) async fn advance(
     let id: &str = row.try_get("command_id")?;
     let generation: i64 = row.try_get("generation")?;
     let turn: String = row.try_get("turn_id")?;
+    let action = match row.try_get::<&str, _>("operation")? {
+        "turn.steer" if queue.supports_steer() => LiveAction::Steer,
+        "turn.follow_up" => LiveAction::FollowUp,
+        _ => return Err(Failure::InvalidState.into()),
+    };
     if row.try_get::<&str, _>("state")? == "attempting" {
         let key = Key {
             generation,
             turn,
             attempt: row.try_get("attempt_id")?,
         };
-        if !matches!(queue.observe(),Some(Observation::Accepted(k)) if k==key) {
-            return Err(Failure::InvalidState.into());
-        }
-        transition(db, id, "attempting", "dispatched", now).await?;
+        let state = match (action, queue.observe()) {
+            (LiveAction::Steer, Some(Observation::Applied(k))) if k == key => "completed",
+            (LiveAction::FollowUp, Some(Observation::Accepted(k))) if k == key => "dispatched",
+            _ => return Err(Failure::InvalidState.into()),
+        };
+        transition(db, id, "attempting", state, now).await?;
         return Ok(Action::Received);
     }
     // Parent authorization already fenced project, owner and profile. The
@@ -132,14 +139,17 @@ pub(super) async fn advance(
     .fetch_one(&mut *db)
     .await?;
     transition(db, id, "claimed", "attempting", now).await?;
-    Ok(Action::Send(Submission {
-        key: Key {
-            generation,
-            turn,
-            attempt,
+    Ok(Action::Send(
+        action,
+        Submission {
+            key: Key {
+                generation,
+                turn,
+                attempt,
+            },
+            text,
         },
-        text,
-    }))
+    ))
 }
 
 async fn authorized_text(

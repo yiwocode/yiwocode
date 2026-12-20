@@ -272,3 +272,75 @@ test("closing a native follow-up leaves the main turn frozen", () => {
   });
   expect(main.active).toBeNull();
 });
+
+test("command controls require matching snapshot targets and explicit capabilities", () => {
+  const activeTurn = { turnId: "t", state: "waiting_approval", attribution };
+  const entry = {
+    entryId: "e",
+    bindingId: "b",
+    revision: 4,
+    state: "queued",
+    attribution,
+  };
+  const approval = {
+    turnId: "t",
+    approvalId: "a",
+    canRespond: true,
+    options: ["allow", "deny"],
+  };
+  const input = { turnId: "t", inputId: "i", prompt: "Text" };
+  const sample = {
+    ...scope,
+    activeTurn,
+    binding: { profileId: "mock", bindingId: "b", profileRevision: 1 },
+    revision: 5,
+    throughSeq: 44,
+    openItems: [],
+    recentItems: [],
+    queue: [entry],
+    approvals: [approval],
+    inputs: [input],
+  };
+  const parse = (extra: Record<string, unknown>) =>
+    parseSnapshot({ ...sample, ...extra }, "a", "s").controls;
+  expect(parse({})).toMatchObject({
+    approval: "a",
+    input: { id: "i" },
+    steer: false,
+    followUp: false,
+  });
+  for (const extra of [
+    { shared: true },
+    { queue: [entry, entry] },
+    { queue: [{ ...entry, bindingId: "bad" }] },
+    { approvals: [{ ...approval, canRespond: false }] },
+    { approvals: [{ ...approval, options: ["always"] }] },
+    { inputs: [{ ...input, turnId: "other" }] },
+    { activeTurn: { ...activeTurn, liveActions: ["turn.steer"] } },
+    { activeTurn: null },
+  ]) {
+    expect(() => parse(extra)).toThrow();
+  }
+  const blockedBy = (state: string) =>
+    parse({
+      activeTurn: null,
+      inputs: [],
+      approvals: [],
+      queue: [{ ...entry, state }],
+    }).blocksStart;
+  expect(blockedBy("queued")).toBe(true);
+  expect(blockedBy("claimed")).toBe(true);
+  expect(blockedBy("blocked")).toBe(false);
+  const live = (liveActions: string[]) =>
+    parse({
+      inputs: [],
+      approvals: [],
+      activeTurn: { ...activeTurn, state: "running", liveActions },
+    });
+  expect(live(["turn.steer"])).toMatchObject({ steer: true, followUp: false });
+  expect(live(["turn.follow_up"])).toMatchObject({
+    steer: false,
+    followUp: true,
+  });
+  expect(() => live(["turn.start"])).toThrow();
+});

@@ -25,6 +25,7 @@ enum Work {
     Approval,
     Input,
     FollowUp,
+    Steer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,12 +72,24 @@ impl Output for Worker {
         self.write()
     }
     fn native_queue(&mut self) -> Option<&mut dyn NativeQueue> {
-        (self.work == Work::FollowUp).then_some(self)
+        matches!(self.work, Work::FollowUp | Work::Steer).then_some(self)
     }
 }
 
 impl NativeQueue for Worker {
+    fn supports_steer(&self) -> bool {
+        self.work == Work::Steer
+    }
+    fn steer(&mut self, job: follow_up::Submission) -> bool {
+        assert_eq!(self.work, Work::Steer);
+        if !self.write() {
+            return false;
+        }
+        self.receipt = Some(Observation::Applied(job.key));
+        true
+    }
     fn submit(&mut self, job: follow_up::Submission) -> bool {
+        assert_eq!(self.work, Work::FollowUp);
         if !self.write() {
             return false;
         }
@@ -122,9 +135,13 @@ impl Worker {
             .advance(&claim, self, &|| Ok(1000))
             .await
             .unwrap();
-        let (operation, payload) = if self.work == Work::FollowUp {
+        let (operation, payload) = if matches!(self.work, Work::FollowUp | Work::Steer) {
             (
-                "turn.follow_up",
+                if self.work == Work::Steer {
+                    "turn.steer"
+                } else {
+                    "turn.follow_up"
+                },
                 json!({"turnId":ack.turn_id,"content":[{"type":"text","text":"next"}]}),
             )
         } else {
@@ -197,7 +214,7 @@ impl Worker {
             let trigger = match self.work {
                 Work::Queue => "CREATE TEMP TRIGGER fault AFTER INSERT ON events WHEN NEW.kind='turn.started'
                     BEGIN SELECT RAISE(ABORT,'receipt'); END",
-                Work::FollowUp => "CREATE TEMP TRIGGER fault AFTER INSERT ON dispatch_audit WHEN NEW.state='dispatched'
+                Work::FollowUp | Work::Steer => "CREATE TEMP TRIGGER fault AFTER INSERT ON dispatch_audit WHEN NEW.state IN ('dispatched','completed')
                     BEGIN SELECT RAISE(ABORT,'receipt'); END",
                 _ => "CREATE TEMP TRIGGER fault AFTER UPDATE ON interaction_requests WHEN NEW.state='completed'
                     BEGIN SELECT RAISE(ABORT,'receipt'); END",
@@ -207,6 +224,7 @@ impl Worker {
         if matches!(self.stop, AbortReceipt | AfterReceipt) {
             // Keep a duplicate acknowledgement for the stale worker.
             let delayed = match &self.receipt {
+                Some(Observation::Applied(key)) => Some(Observation::Applied(key.clone())),
                 Some(Observation::Accepted(key)) => Some(Observation::Accepted(key.clone())),
                 _ => None,
             };
@@ -335,7 +353,9 @@ async fn scenario(work: Work, stop: Stop) -> sqlx::Result<()> {
     let delivered = matches!(stop, AbortReceipt | AfterReceipt);
     let parent = work != Work::Queue;
     let unknown = usize::from(parent && stop != RevokeClaim)
-        + usize::from(!worker.interactive() && attempted);
+        + usize::from(
+            !worker.interactive() && attempted && !(work == Work::Steer && stop == AfterReceipt),
+        );
     assert!(service.flow.store.pending(None).await.unwrap().is_none());
     if let Some(old) = &claim {
         worker.stale(&mut service, old).await;
@@ -357,7 +377,7 @@ async fn scenario(work: Work, stop: Stop) -> sqlx::Result<()> {
             (SELECT count(*) FROM dispatch_attempts),
             (SELECT count(*) FROM interaction_requests WHERE attempted_at IS NOT NULL),
             (SELECT count(*) FROM interaction_requests WHERE state='completed')+
-            (SELECT count(*) FROM dispatch_audit WHERE state='dispatched')+
+            (SELECT count(*) FROM dispatch_audit WHERE state IN ('dispatched','completed'))+
             (SELECT count(*) FROM events WHERE kind='turn.started'),
             (SELECT count(*) FROM dispatch_resolutions),
             (SELECT count(*) FROM dispatch_audit WHERE state='closed'),
@@ -408,7 +428,13 @@ async fn scenario(work: Work, stop: Stop) -> sqlx::Result<()> {
 #[tokio::test(flavor = "current_thread")]
 async fn dispatch_fault_matrix() -> sqlx::Result<()> {
     use Stop::*;
-    for work in [Work::Queue, Work::Approval, Work::Input, Work::FollowUp] {
+    for work in [
+        Work::Queue,
+        Work::Approval,
+        Work::Input,
+        Work::FollowUp,
+        Work::Steer,
+    ] {
         for stop in [
             BeforeClaim,
             RevokeClaim,

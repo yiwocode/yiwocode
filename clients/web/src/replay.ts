@@ -139,7 +139,9 @@ function project(next: Timeline, event: ReturnType<typeof frame>) {
     type.startsWith("approval.") ||
     type.startsWith("input.") ||
     type === "session.updated" ||
-    (type === "dispatch.resolved" && payload.operation === "turn.follow_up")
+    (type === "dispatch.resolved" &&
+      (payload.operation === "turn.follow_up" ||
+        payload.operation === "turn.steer"))
   ) {
     check(next.active?.turnId === turnId);
     const revision = sequence(payload.revision);
@@ -294,10 +296,14 @@ export async function advance(user: Identity, state: Timeline) {
     if (visible.through === next.through && visible.revision >= next.revision)
       return {
         ...next,
+        active: visible.active,
+        controls: visible.controls,
         archived: visible.archived,
         revision: visible.revision,
       };
-    return next;
+    // Do not arm an action until its snapshot and the event cursor agree.
+    check(visible.through > next.through);
+    return { ...next, high: Math.max(next.high, visible.through) };
   } catch (error) {
     if (!(error instanceof Failure) || ![0, 410].includes(error.status))
       throw error;

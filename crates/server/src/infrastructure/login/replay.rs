@@ -251,7 +251,14 @@ fn body(
 
 async fn snapshot(db: &mut SqliteConnection, session: &Session, user: &str) -> ProjectResult<Data> {
     let row = sqlx::query(
-        "SELECT b.binding_id,b.profile_id,b.profile_revision,t.turn_id,t.state,c.client,c.user_id,c.operation,a.attempt_id,o.state AS dispatch_state
+        "SELECT b.binding_id,b.profile_id,b.profile_revision,t.turn_id,t.state,c.client,c.user_id,c.operation,a.attempt_id,o.state AS dispatch_state,
+        CASE WHEN t.state='running' AND o.state='attempting' AND NOT EXISTS(
+           SELECT 1 FROM commands child WHERE child.session_id=c.session_id AND child.turn_id=c.turn_id
+           AND child.operation IN ('turn.follow_up','turn.steer'))
+        THEN (SELECT coalesce(json_extract(e.payload,'$.steer')=1,0) FROM events e
+              WHERE e.session_id=c.session_id AND e.turn_id=c.turn_id AND e.command_id=c.command_id
+              AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1 ORDER BY e.seq DESC LIMIT 1)
+        END AS live
          FROM bindings b LEFT JOIN turns t ON t.session_id=b.session_id
          AND t.state NOT IN ('completed','interrupted','failed','closed')
          LEFT JOIN commands c ON c.command_id=t.command_id AND c.binding_id=b.binding_id
@@ -263,7 +270,10 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session, user: &str) -> P
     .fetch_one(&mut *db)
     .await?;
     let active = if let Some(turn) = row.try_get::<Option<String>, _>("turn_id")? {
+        let live = row.try_get::<Option<bool>, _>("live")?;
         Some(Box::new(Active {
+            follow_up: session.shared_revision.is_none() && live.is_some(),
+            steer: session.shared_revision.is_none() && live == Some(true),
             attempt: if session.shared_revision.is_none() {
                 super::dispatch::projection(&row)?
             } else {
@@ -346,7 +356,7 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session, user: &str) -> P
         let row=sqlx::query("SELECT c.operation,c.turn_id,c.binding_id,a.attempt_id,o.state AS dispatch_state
             FROM commands c JOIN dispatch_attempts a USING(command_id) JOIN outbox o USING(command_id)
             LEFT JOIN dispatch_resolutions r ON r.attempt_id=a.attempt_id
-            WHERE c.session_id=? AND c.turn_id=? AND c.operation='turn.follow_up' AND r.command_id IS NULL")
+            WHERE c.session_id=? AND c.turn_id=? AND c.operation IN ('turn.follow_up','turn.steer') AND r.command_id IS NULL")
             .bind(session.id.encode()).bind(&turn.turn).fetch_optional(&mut *db).await?;
         if let Some(row) = row {
             super::dispatch::projection(&row)?

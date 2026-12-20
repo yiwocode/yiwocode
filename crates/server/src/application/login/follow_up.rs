@@ -13,7 +13,23 @@ pub(crate) struct Submission {
     pub text: zeroize::Zeroizing<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum LiveAction {
+    Steer,
+    FollowUp,
+}
+
+impl LiveAction {
+    pub(crate) fn operation(self) -> &'static str {
+        match self {
+            Self::Steer => "turn.steer",
+            Self::FollowUp => "turn.follow_up",
+        }
+    }
+}
+
 pub(crate) enum Observation {
+    Applied(Key),
     Accepted(Key),
     Finished(Key, bool),
 }
@@ -21,6 +37,12 @@ pub(crate) enum Observation {
 /// The coordinator submits only after the durable attempt commits. Polling
 /// is limited to observations already in this in-memory receiver.
 pub(crate) trait NativeQueue {
+    fn supports_steer(&self) -> bool {
+        false
+    }
+    fn steer(&mut self, _input: Submission) -> bool {
+        false
+    }
     fn submit(&mut self, input: Submission) -> bool;
     fn observe(&mut self) -> Option<Observation>;
 }

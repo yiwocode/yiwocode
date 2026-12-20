@@ -46,6 +46,34 @@ class MockTests(unittest.TestCase):
     def snapshot(self, headers):
         return self.request(self.address, "sessions/" + self.session + "/snapshot", 200, headers)[0]
 
+    def test_live_guidance(self):
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "follow-up")
+        self.member = self.login(self.address, "member")
+        watch = self.follow(self.member, 0)
+        start = self.request(self.address, self.path, 202, self.member, self.command)[0]
+        self.until(watch, "turn.started")
+        active = self.snapshot(self.member)["activeTurn"]
+        self.assertEqual(active["liveActions"], ["turn.steer", "turn.follow_up"])
+        steer = dict(self.command, id="guide", type="turn.steer", expectedRevision=start["revision"],
+                     payload=dict(turnId=start["turnId"], content=[dict(type="text", text="private-guidance")]))
+        ack = self.request(self.address, self.path, 202, self.member, steer)[0]
+        self.assertEqual(self.request(self.address, self.path, 202, self.member, steer)[0], ack)
+        self.assertNotIn("liveActions", self.snapshot(self.member)["activeTurn"])
+        self.request(self.address, self.path, 409, self.member,
+                     dict(steer, id="other", type="turn.follow_up", expectedRevision=ack["revision"]))
+        self.until(watch, "turn.completed")
+        saved = self.request(self.address, self.path + "/guide", 200, self.member)[0]
+        self.assertEqual(saved["state"], "completed")
+        self.assertEqual(saved["attempt"]["operation"], "turn.steer")
+        self.assertEqual(saved["attempt"]["turnId"], start["turnId"])
+        self.assertNotIn("private-guidance", str(saved) + str(self.snapshot(self.member)))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM turns").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM queue_entries").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT d.state FROM dispatch_audit d JOIN commands c USING(command_id)"
+                                        " WHERE c.operation='turn.steer' ORDER BY d.seq").fetchall(),
+                             [("claimed",), ("attempting",), ("completed",)])
+
     def test_native_follow_up(self):
         self.address = self.restart("--project-root", self.parent, "--mock-runtime", "follow-up")
         self.member = self.login(self.address, "member")
@@ -101,6 +129,7 @@ class MockTests(unittest.TestCase):
         follow = dict(self.command, type="turn.follow_up", expectedRevision=start["revision"], id="follow",
                       payload=dict(turnId=start["turnId"], content=[dict(type="text", text="next")]))
         self.request(self.address, self.path, 422, self.member, follow)
+        self.request(self.address, self.path, 422, self.member, dict(follow, type="turn.steer"))
         snapshot = self.snapshot(self.member)
         self.assertEqual(snapshot["queue"], [])
         self.assertEqual(snapshot["revision"], start["revision"])

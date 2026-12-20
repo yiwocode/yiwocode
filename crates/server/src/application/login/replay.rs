@@ -58,6 +58,8 @@ pub(crate) struct Item {
 }
 
 pub(crate) struct Active {
+    pub follow_up: bool,
+    pub steer: bool,
     pub attempt: Option<super::dispatch::Attempt>,
     pub turn: String,
     pub state: String,

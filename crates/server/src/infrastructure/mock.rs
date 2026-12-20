@@ -212,6 +212,19 @@ struct Correlated {
 }
 
 impl NativeQueue for Correlated {
+    fn supports_steer(&self) -> bool {
+        true
+    }
+
+    // Consume guidance on the active stream. No queued continuation.
+    fn steer(&mut self, input: Submission) -> bool {
+        if self.item.is_some() || self.observation.is_some() || input.text.is_empty() {
+            return false;
+        }
+        self.observation = Some(Observation::Applied(input.key));
+        true
+    }
+
     fn submit(&mut self, item: Submission) -> bool {
         if self.item.is_some() || self.observation.is_some() {
             return false;

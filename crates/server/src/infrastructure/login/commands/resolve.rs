@@ -20,19 +20,19 @@ pub(super) async fn close(
         FROM dispatch_attempts a JOIN commands c USING(command_id)
         JOIN sessions s ON s.session_id=c.session_id
         JOIN outbox o USING(command_id) JOIN turns t ON t.session_id=c.session_id AND t.turn_id=c.turn_id
-        AND (t.command_id=c.command_id OR c.operation='turn.follow_up')
+        AND (t.command_id=c.command_id OR c.operation IN ('turn.follow_up','turn.steer'))
         JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=s.session_id
         JOIN native_leases n ON n.namespace=b.namespace AND n.native_id=b.native_id
         WHERE s.session_id=? AND s.owner_id=? AND c.user_id=s.owner_id AND c.server_id=?
-          AND a.attempt_id=? AND c.operation IN ('turn.start','queue.add','queue.update','turn.follow_up') AND b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*')
+          AND a.attempt_id=? AND c.operation IN ('turn.start','queue.add','queue.update','turn.follow_up','turn.steer') AND b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*')
           AND s.revision=? AND o.state='unknown' AND t.state='unknown' AND t.turn_id=c.turn_id
           AND t.session_id=s.session_id AND n.holder IS NULL AND n.binding_id IS NULL AND n.generation=a.generation
           AND EXISTS(SELECT 1 FROM dispatch_audit d JOIN events e ON e.command_id=d.command_id AND e.seq=d.seq
              WHERE d.command_id=c.command_id AND d.state='unknown' AND e.kind='dispatch.unknown' AND e.session_id=s.session_id)
-          AND (c.operation='turn.follow_up' OR NOT EXISTS(
+          AND (c.operation IN ('turn.follow_up','turn.steer') OR NOT EXISTS(
               SELECT 1 FROM commands child JOIN dispatch_attempts ca ON ca.command_id=child.command_id
               JOIN outbox co ON co.command_id=child.command_id LEFT JOIN dispatch_resolutions cr ON cr.attempt_id=ca.attempt_id
-              WHERE child.session_id=c.session_id AND child.turn_id=c.turn_id AND child.operation='turn.follow_up'
+              WHERE child.session_id=c.session_id AND child.turn_id=c.turn_id AND child.operation IN ('turn.follow_up','turn.steer')
               AND co.state='unknown' AND cr.command_id IS NULL))
           AND NOT EXISTS(SELECT 1 FROM dispatch_resolutions r WHERE r.attempt_id=a.attempt_id)")
         .bind(&id).bind(&actor.user).bind(server).bind(attempt).bind(input.expected_revision)
@@ -53,7 +53,10 @@ pub(super) async fn close(
         .bind(input.canonical.as_slice()).bind(revision).bind(&turn).bind(now).fetch_one(&mut **tx).await?;
     sqlx::query("INSERT INTO dispatch_resolutions(command_id,attempt_id,decision,risk_confirmed,previous_seq)
         VALUES(?,?,'closeWithoutRetry',1,?)").bind(&command).bind(attempt).bind(previous).execute(&mut **tx).await?;
-    if row.try_get::<&str, _>("operation")? != "turn.follow_up" {
+    if !matches!(
+        row.try_get::<&str, _>("operation")?,
+        "turn.follow_up" | "turn.steer"
+    ) {
         sqlx::query("UPDATE items SET complete=1 WHERE command_id=? AND complete=0")
             .bind(original)
             .execute(&mut **tx)

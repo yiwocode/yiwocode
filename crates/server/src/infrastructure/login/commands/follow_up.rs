@@ -1,4 +1,4 @@
-//! Claim at most one native continuation for a running, correlated fixture.
+//! Claim at most one live input for a running, correlated fixture.
 //! It shares its parent's writer. It never has a platform queue position.
 use super::*;
 use crate::infrastructure::login::dispatch::follow_up::audit;
@@ -10,14 +10,15 @@ pub(super) async fn claim(
     server: &str,
     input: &Submission,
     turn: &str,
+    action: crate::application::login::follow_up::LiveAction,
     now: i64,
 ) -> ProjectResult<Receipt> {
     let id = input.session.encode();
     let (binding,generation,capable,used):(String,i64,bool,bool)=sqlx::query_as(
         "SELECT c.binding_id,a.generation,
          EXISTS(SELECT 1 FROM events e WHERE e.session_id=c.session_id AND e.turn_id=c.turn_id AND e.command_id=c.command_id
-             AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1),
-         EXISTS(SELECT 1 FROM commands f WHERE f.session_id=c.session_id AND f.turn_id=c.turn_id AND f.operation='turn.follow_up')
+             AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1 AND (?='turn.follow_up' OR json_extract(e.payload,'$.steer')=1)),
+         EXISTS(SELECT 1 FROM commands f WHERE f.session_id=c.session_id AND f.turn_id=c.turn_id AND f.operation IN ('turn.follow_up','turn.steer'))
          FROM turns t JOIN commands c USING(command_id,turn_id,session_id)
          JOIN outbox o USING(command_id) JOIN dispatch_attempts a USING(command_id)
          JOIN dispatch_claims d USING(command_id,generation)
@@ -26,7 +27,7 @@ pub(super) async fn claim(
             AND n.holder=d.holder AND n.generation=a.generation
          WHERE t.session_id=? AND t.turn_id=? AND t.state='running' AND o.state='attempting'
          AND b.namespace='mock-local' AND b.native_id=t.session_id AND c.user_id=? AND c.server_id=?")
-        .bind(&id).bind(turn).bind(&actor.user).bind(server)
+        .bind(action.operation()).bind(&id).bind(turn).bind(&actor.user).bind(server)
         .fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;
     if !capable {
         return Err(Error::Unsupported);
@@ -40,9 +41,9 @@ pub(super) async fn claim(
     let command:String=sqlx::query_scalar(
         "INSERT INTO commands(command_id,server_id,user_id,session_id,request_id,device_id,device_bound,client,login_id,
          binding_id,operation,digest,canonical,revision,turn_id,recorded_at)
-         VALUES(lower(hex(randomblob(16))),?,?,?,?,?,0,?,?,?,'turn.follow_up',?,?,?,?,?) RETURNING command_id")
+         VALUES(lower(hex(randomblob(16))),?,?,?,?,?,0,?,?,?,?,?,?,?,?,?) RETURNING command_id")
         .bind(server).bind(&actor.user).bind(&id).bind(&input.request).bind(actor.binding.device.as_slice())
-        .bind(client(actor.binding)).bind(&actor.login_id).bind(binding).bind(digest.as_slice())
+        .bind(client(actor.binding)).bind(&actor.login_id).bind(binding).bind(action.operation()).bind(digest.as_slice())
         .bind(input.canonical.as_slice()).bind(revision).bind(turn).bind(now).fetch_one(&mut *db).await?;
     sqlx::query("INSERT INTO outbox(command_id,state) VALUES(?,'claimed')")
         .bind(&command)
@@ -53,7 +54,7 @@ pub(super) async fn claim(
     audit(db, &command, "claimed", now).await?;
     Ok(Receipt {
         request_id: input.request.clone(),
-        operation: "turn.follow_up".into(),
+        operation: action.operation().into(),
         revision,
         turn_id: turn.into(),
         state: "claimed".into(),

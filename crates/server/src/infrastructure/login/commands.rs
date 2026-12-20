@@ -81,6 +81,7 @@ impl CommandStore for Store {
                 "turn.start"
                     | "dispatch.resolve"
                     | "turn.interrupt"
+                    | "turn.steer"
                     | "turn.follow_up"
                     | "queue.add"
                     | "queue.update"
@@ -116,9 +117,10 @@ impl CommandStore for Store {
             {
                 return Err(Error::Conflict);
             }
-            if let Intent::FollowUp { turn } = &input.intent {
+            if let Intent::Live { turn, action } = &input.intent {
                 let receipt =
-                    follow_up::claim(&mut tx, actor, &server, input, turn, clock()?).await?;
+                    follow_up::claim(&mut tx, actor, &server, input, turn, *action, clock()?)
+                        .await?;
                 tx.commit()
                     .await
                     .map_err(|e| Failure::Commit(Box::new(e)))?;

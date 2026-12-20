@@ -161,6 +161,76 @@ function message(data: Data, open: boolean) {
     open,
   };
 }
+function controls(data: Data, active: Data | null, binding: string) {
+  const pending = (key: string) => {
+    const requests = rows(data[key] === undefined ? [] : data[key]);
+    check(requests.length <= 1);
+    for (const item of requests) {
+      check(
+        active &&
+          item.turnId === active.turnId &&
+          ["waiting_approval", "waiting_input"].includes(text(active.state)),
+      );
+    }
+    return requests[0];
+  };
+  const approval = pending("approvals");
+  const input = pending("inputs");
+  if (approval) {
+    check(
+      approval.canRespond === true &&
+        Array.isArray(approval.options) &&
+        approval.options.length === 2 &&
+        approval.options.includes("allow") &&
+        approval.options.includes("deny"),
+    );
+  }
+  const queue = rows(data.queue === undefined ? [] : data.queue).map((row) => {
+    const state = token(row.state);
+    check(
+      row.bindingId === binding &&
+        ["queued", "claimed", "attempting", "blocked", "unknown"].includes(
+          state,
+        ),
+    );
+    const revision = sequence(row.revision);
+    check(revision > 0 && revision <= sequence(data.revision));
+    return {
+      entryId: token(row.entryId),
+      revision,
+      state,
+      source: source(row.attribution),
+    };
+  });
+  check(
+    queue.length <= 64 &&
+      new Set(queue.map((q) => q.entryId)).size === queue.length,
+  );
+  const live = active?.liveActions === undefined ? [] : active.liveActions;
+  check(
+    Array.isArray(live) &&
+      live.length <= 2 &&
+      new Set(live).size === live.length &&
+      live.every(
+        (value) => value === "turn.steer" || value === "turn.follow_up",
+      ),
+  );
+  check(!live.length || active?.state === "running");
+  check(!data.shared || (!queue.length && !live.length));
+  return {
+    queue,
+    blocksStart: queue.some(
+      (entry) => entry.state === "queued" || entry.state === "claimed",
+    ),
+    steer: live.includes("turn.steer"),
+    followUp: live.includes("turn.follow_up"),
+    approval: approval ? token(approval.approvalId) : null,
+    input: input
+      ? { id: token(input.inputId), prompt: text(input.prompt) }
+      : null,
+  };
+}
+
 export function parseSnapshot(data: Data, server: string, sid: string) {
   check(data.serverId === server && data.sessionId === sid);
   check(
@@ -180,6 +250,7 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
   return {
     sid,
     archived: data.state === "archived",
+    controls: controls(data, active, text(binding.bindingId)),
     shared: data.shared === true,
     epoch: text(data.epoch),
     profile: text(binding.profileId),
