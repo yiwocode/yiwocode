@@ -4,6 +4,7 @@
 use crate::{
     Error,
     directory::Directory,
+    inputs::{Room, files, native},
     sessions::{id, key},
     turns::{
         Control, Intent, Lookup, Outcome, Submission,
@@ -44,17 +45,8 @@ struct SendRequest {
     request_id: String,
     expected_revision: u64,
     text: String,
-    #[serde(default, deserialize_with = "turn_settings")]
+    #[serde(default, deserialize_with = "crate::profiles::turn_settings")]
     overrides: crate::profiles::Overrides,
-}
-
-// Decode the nested object independently. A derived struct alone also
-// accepts positional arrays, and a JSON value would lose duplicate keys.
-fn turn_settings<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<crate::profiles::Overrides, D::Error> {
-    let raw = <&serde_json::value::RawValue>::deserialize(d)?;
-    http::decode(VERSION, raw.get().as_bytes()).map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize)]
@@ -92,6 +84,9 @@ fn present_attempt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Stri
 }
 
 enum Operation {
+    Files(Box<files::Request>, files::Selection),
+    Catalog(String),
+    Native(native::Query),
     Inspect(Inspect),
     Resolve(Resolve),
     Create(Create),
@@ -104,6 +99,35 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, Error> {
 
 fn operation(name: &str, request: &str, wait: bool) -> Result<Operation, Error> {
     Ok(match name {
+        "files" if !wait => {
+            let mut body: files::Request = parse(request)?;
+            let selection = body.selection()?;
+            Operation::Files(Box::new(body), selection)
+        }
+        "catalog" if !wait => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Catalog {
+                session_id: String,
+            }
+            let body: Catalog = parse(request)?;
+            if !id(&body.session_id) {
+                return Err(Error::ScriptUsage);
+            }
+            Operation::Catalog(body.session_id)
+        }
+        "native" if !wait => {
+            let body: native::Query = parse(request)?;
+            if body.command != "/status" || !id(&body.binding_id) {
+                return Err(Error::ScriptUsage);
+            }
+            Lookup {
+                session_id: body.session_id.clone(),
+                request_id: body.request_id.clone(),
+            }
+            .validate()?;
+            Operation::Native(body)
+        }
         "create" if !wait => {
             let body: Create = parse(request)?;
             if !id(&body.workspace_id) || !key(&body.profile_id) || !key(&body.request_id) {
@@ -280,6 +304,47 @@ async fn execute(
     wire.request("auth/target", None, None, 204).await?;
     wire.request("auth/target", None, Some(token), 204).await?;
     match op {
+        Operation::Catalog(session) => {
+            let replay = wire.snapshot(token, &session).await?;
+            let room = Room {
+                wire,
+                token,
+                state: replay.snapshot(),
+            };
+            Ok((room.catalog().await?, 0))
+        }
+        Operation::Native(query) => {
+            let replay = wire.snapshot(token, &query.session_id).await?;
+            let room = Room {
+                wire,
+                token,
+                state: replay.snapshot(),
+            };
+            Ok((room.status(&query).await?, 0))
+        }
+        Operation::Files(body, selection) => {
+            let replay = wire.snapshot(token, &body.session_id).await?;
+            let room = Room {
+                wire,
+                token,
+                state: replay.snapshot(),
+            };
+            match room
+                .files(
+                    &selection,
+                    &body.overrides,
+                    body.confirm_digest.as_deref(),
+                    std::future::ready(Ok(())),
+                )
+                .await
+            {
+                Ok(result) => Ok((result, 0)),
+                Err(Error::UploadUnconfirmed(..)) => {
+                    Ok(unknown(&body.request_id, Some(&body.session_id)))
+                }
+                Err(e) => Err(e),
+            }
+        }
         Operation::Resolve(body) => resolve(wire, token, body).await,
         Operation::Inspect(body) => {
             let replay = wire.snapshot(token, &body.session_id).await?;
@@ -349,18 +414,30 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
     if io::stdin().is_terminal()
         || !matches!(
             name.as_str(),
-            "create" | "send" | "watch" | "interrupt" | "inspect" | "resolve"
+            "create"
+                | "send"
+                | "watch"
+                | "interrupt"
+                | "inspect"
+                | "resolve"
+                | "files"
+                | "catalog"
+                | "native"
         )
     {
         return Err(Error::ScriptUsage);
     }
-    const LIMIT: usize = 32 * 1024;
-    let mut raw = Zeroizing::new(Vec::with_capacity(LIMIT + 1));
+    let limit = if name == "files" {
+        368 * 1024
+    } else {
+        32 * 1024
+    };
+    let mut raw = Zeroizing::new(Vec::with_capacity(limit + 1));
     io::stdin()
         .lock()
-        .take((LIMIT + 1) as u64)
+        .take((limit + 1) as u64)
         .read_to_end(&mut raw)?;
-    if raw.len() > LIMIT {
+    if raw.len() > limit {
         return Err(Error::ScriptUsage);
     }
     let input: Input = http::decode(VERSION, &raw).map_err(|_| Error::ScriptUsage)?;

@@ -1,6 +1,7 @@
 """Noninteractive command routing using only synthetic stdin and disposable devices."""
 
 from contextlib import closing
+import base64
 import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import threading
@@ -56,6 +57,144 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         for settings in [[], ["compact", "high"]]:
             self.pipe("send", dict(sessionId=self.session, requestId="options", expectedRevision=1,
                                    text="private-prompt", overrides=settings), status=2)
+
+    def test_input_review(self):
+        path = self.parent / "timeline" / "same.txt"
+        path.write_bytes(b"project")
+        body = dict(sessionId=self.session, requestId="review-files", projectPath="same.txt",
+                    localName="same.txt", localData=base64.b64encode(b"private-prompt").decode())
+        first = self.pipe("files", body)
+        self.assertEqual(first["state"], "preview")
+        self.assertEqual(first["model"], "deterministic")
+        self.assertEqual([(p["source"], p["name"], p["size"]) for p in first["files"]],
+                         [("local", "same.txt", 14), ("project", "same.txt", 7)])
+        confirm = dict(body, confirmDigest=first["digest"])
+        path.write_bytes(b"changed")
+        self.pipe("files", confirm, status=4)
+        self.pipe("files", dict(body, localName="../bad"), status=2)
+        self.pipe("files", dict(body, localData="AA==", overrides=dict(model="compact")), status=5)
+        self.pipe("files", dict(body, localPath="untrusted"), status=2)
+        self.pipe("files", dict(body, confirmDigest=None), status=2)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM attachments").fetchone(), (0,))
+        fresh = self.pipe("files", body)
+        confirmed = dict(body, confirmDigest=fresh["digest"])
+        self.pipe("files", dict(confirmed, localData="AA=="), status=4)
+        result = self.pipe("files", confirmed)
+        self.assertEqual(result["state"], "verified")
+        self.assertEqual(result["files"], fresh["files"])
+        self.assertEqual(result, self.pipe("files", confirmed))
+        self.assertNotIn(body["localData"], json.dumps(result))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT name,size FROM attachments").fetchall(), [("same.txt", 14)])
+            self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (0,))
+
+    def test_input_upload_limits_and_uncertain_verification(self):
+        size = 256 * 1024
+        body = dict(sessionId=self.session, requestId="large", localName="large.txt",
+                    localData=base64.b64encode(b"x" * size).decode())
+        self.pipe("files", dict(body, localData=base64.b64encode(b"x" * (size + 1)).decode()), status=2)
+        self.pipe("files", dict(body, localData="!"), status=2)
+        self.pipe("files", dict(body, overrides=[]), status=2)
+        self.pipe("files", body, wait=True, status=2)
+        first = self.pipe("files", body)
+        self.assertEqual(first["files"][0]["size"], size)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("""CREATE TRIGGER change_target AFTER INSERT ON attachments BEGIN
+                UPDATE sessions SET revision=revision+1 WHERE session_id=NEW.session_id;
+                END""")
+        result = self.pipe("files", dict(body, confirmDigest=first["digest"]), status=6)
+        self.assertEqual(result, dict(state="unknown", sessionId=self.session, requestId="large"))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT size FROM attachments").fetchall(), [(size,)])
+        self.pipe("files", dict(body, confirmDigest=first["digest"]), status=4)
+        changed = dict(body, localData="eA==")
+        fresh = self.pipe("files", changed)
+        self.pipe("files", dict(changed, confirmDigest=fresh["digest"]), status=4)
+        self.membership(self.project, "member", "view", 2, "revoke")
+        self.pipe("files", dict(changed, confirmDigest=fresh["digest"]), status=3)
+
+    def test_input_local_review_belongs_to_original_login(self):
+        body = dict(sessionId=self.session, requestId="device", localName="same.txt", localData="eA==")
+        first = self.pipe("files", body)
+        other = self.login(self.address, "member")
+        confirm = dict(body, confirmDigest=first["digest"])
+        self.pipe("files", confirm, actor=other, status=4)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM attachments").fetchone(), (0,))
+        self.assertEqual(self.pipe("files", confirm)["state"], "verified")
+
+    def test_input_reference_returns_only_the_reviewed_digest(self):
+        path = self.parent / "timeline" / "same.txt"
+        path.write_bytes(b"project")
+        prefix = "sessions/" + self.session
+        responses = {route: self.request(self.address, route, 200, self.member, body)[0]
+                     for route, body in (("server", None), (prefix + "/snapshot", None),
+                                         (prefix + "/parameters", dict(overrides={})))}
+        route = prefix + "/inputs/preflight"
+        parts = dict(parts=[dict(type="file_reference", path="same.txt")])
+        first = self.request(self.address, route, 200, self.member, parts)[0]
+        path.rename(path.with_name("previous"))
+        path.write_bytes(b"project")
+        second = self.request(self.address, route, 200, self.member, parts)[0]
+        self.assertNotEqual(first["digest"], second["digest"])
+        self.assertEqual(first["parts"], second["parts"])
+        verified = []
+
+        class Replacement(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                name = self.path.removeprefix("/api/v1/")
+                if name == "auth/target":
+                    self.send_response(204)
+                    self.end_headers()
+                    return
+                if name == route:
+                    request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    value = first if not verified else second
+                    if "expectedDigest" in request:
+                        verified.append(request["expectedDigest"])
+                        value = dict(value, state="verified")
+                else:
+                    value = responses[name]
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(value).encode())
+
+            do_POST = do_GET
+
+        with HTTPServer(("127.0.0.1", 0), Replacement) as fixture:
+            loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
+            loop.start()
+            try:
+                self.connect_client(fixture.server_address, self.server)
+                self.identity = self.server + "/member@{}:{}".format(*fixture.server_address)
+                actor = {"Authorization": "Bearer synthetic"}
+                body = dict(sessionId=self.session, requestId="review", projectPath="same.txt")
+                review = self.pipe("files", body, actor=actor)
+                result = self.pipe("files", dict(body, confirmDigest=review["digest"]), actor=actor)
+            finally:
+                fixture.shutdown()
+                loop.join(timeout=3)
+        self.assertEqual(result["selectionDigest"], first["digest"])
+        self.assertEqual(verified, [first["digest"]])
+
+    def test_input_native(self):
+        catalog = self.pipe("catalog", dict(sessionId=self.session))
+        self.assertIn("/status", [entry["name"] for entry in catalog["entries"]])
+        query = dict(sessionId=self.session, requestId="native", bindingId=catalog["bindingId"],
+                     expectedRevision=catalog["revision"], command="/status")
+        self.pipe("native", dict(query, command="/status extra"), status=2)
+        self.pipe("native", dict(query, expectedRevision=0), status=4)
+        self.pipe("native", dict(query, bindingId="0"*32), status=4)
+        result = self.pipe("native", query)
+        self.assertEqual(result["bindingId"], catalog["bindingId"])
+        self.assertEqual(result["requestId"], query["requestId"])
+        self.assertEqual(result["result"], dict(model="deterministic", reasoning="low"))
+        self.membership(self.project, "member", "view", 2, "revoke")
+        self.pipe("native", query, status=3)
 
     def test_one_turn_settings(self):
         body = dict(sessionId=self.session, requestId="options", expectedRevision=1, text="private-prompt")

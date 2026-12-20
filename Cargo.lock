@@ -1612,12 +1612,15 @@ name = "yiwocode-client"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "data-encoding",
  "getrandom",
+ "hmac",
  "hyper",
  "hyper-util",
  "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "unicode-width",
