@@ -148,6 +148,14 @@ pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<O
                 revision: revision(request)?,
             })
         }
+        (&Method::GET, path) if path.ends_with("/histories") => {
+            let id = path
+                .strip_prefix("projects/")
+                .and_then(|p| p.strip_suffix("/histories"))
+                .and_then(ProjectId::decode)
+                .ok_or(NotFound)?;
+            Ok(Operation::Histories(id))
+        }
         (&Method::GET, path) if path.contains("/profiles") => {
             let mut parts = path.strip_prefix("projects/").ok_or(NotFound)?.split('/');
             let id = parts.next().and_then(ProjectId::decode).ok_or(NotFound)?;
@@ -251,6 +259,19 @@ fn managed_view(p: crate::domain::profiles::Managed, admin: bool) -> Value {
 
 pub(super) fn reply(output: Output) -> Reply {
     let (status, body) = match output {
+        Output::Histories(items) => {
+            use crate::domain::history::State;
+            let entries = items.into_iter().map(|item| {
+                let state = match item.state {
+                    State::Available => "available",
+                    State::External => "external",
+                    State::Unsupported => "unsupported",
+                    State::Unverified => "unverified",
+                };
+                json!({"id":item.id,"source":item.source,"state":state,"fixture":true})
+            }).collect::<Vec<_>>();
+            (StatusCode::OK, json!({"items":entries}).to_string())
+        }
         Output::Managed(p,admin) => (StatusCode::OK,managed_view(p,admin).to_string()),
         Output::Profiles(catalog,managed,admin) => (StatusCode::OK,json!({"items":catalog.profiles().map(profile_view).chain(managed.into_iter().map(|p|managed_view(p,admin))).collect::<Vec<_>>(),"nextCursor":null}).to_string()),
         Output::Profile(profile) => (StatusCode::OK,profile_view(profile).to_string()),

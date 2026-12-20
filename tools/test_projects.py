@@ -208,6 +208,58 @@ class ProjectTests(unittest.TestCase):
         self.membership(project, "member", None, 3, "remove")
         self.request(self.address, path + "/mock/models/deterministic", 404, self.member)
 
+    def test_history_discovery(self):
+        (self.parent / "history").mkdir()
+        default = self.register("history", "register")
+        path = "projects/" + default["id"] + "/histories"
+        self.assertEqual(self.request(self.address, path, 200, self.admin)[0], dict(items=[]))
+
+        self.address, self.db = self.instance("--project-root", self.parent, "--rpi-fixture", "histories")
+        self.admin = self.login(self.address, "admin")
+        self.member = self.login(self.address, "member")
+        project = self.register("history", "register")
+        path = "projects/" + project["id"] + "/histories"
+        self.request(self.address, path, 401, {})
+        self.request(self.address, path, 403, self.member)
+        self.membership(project, "member", "execute", 1, "run")
+        self.request(self.address, path, 403, self.member)
+        self.request(self.address, path + "?namespace=private", 404, self.admin)
+        self.request(self.address, path + "/private", 404, self.admin)
+
+        def listing(route):
+            data = self.request(self.address, route, 200, self.admin)[0]
+            self.assertEqual(set(data), {"items"})
+            return data["items"]
+
+        items = listing(path)
+        self.assertEqual([(i["source"], i["state"]) for i in items], [
+            ("fixture-a", "available"), ("fixture-a", "external"),
+            ("fixture-b", "unsupported"), ("fixture-b", "unverified")])
+        for item in items:
+            self.assertEqual(set(item), {"id", "source", "state", "fixture"})
+            self.assertIs(item["fixture"], True)
+            self.assertRegex(item["id"], "^[0-9a-f]{64}$")
+        self.assertEqual(len({i["id"] for i in items}), len(items))
+        self.assertEqual(listing(path), items)
+        (self.parent / "other").mkdir()
+        other = self.register("other", "other")
+        other_items = listing("projects/" + other["id"] + "/histories")
+        self.assertTrue({i["id"] for i in items}.isdisjoint(i["id"] for i in other_items))
+        self.address = self.restart()
+        self.admin = self.login(self.address, "admin")
+        self.assertEqual(listing(path), items)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sessions").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM bindings").fetchone(), (0,))
+            db.execute("UPDATE users SET role='Admin' WHERE user_id='peer'")
+            db.commit()
+        peer = self.login(self.address, "peer")
+        self.request(self.address, path, 404, peer)
+        self.membership(project, "peer", "execute", 2, "allow-peer")
+        self.request(self.address, path, 403, peer)
+        self.request(self.address, "auth/logout", 204, self.admin, b"")
+        self.request(self.address, path, 401, self.admin)
+
     def test_discovery(self):
         (self.parent / "aliases").mkdir()
         project = self.register("aliases", "register")
