@@ -222,6 +222,36 @@ class SubscriptionTests(unittest.TestCase):
             for table in ("events", "commands", "outbox", "dispatch_attempts"):
                 self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))
 
+    @unittest.skipUnless(os.name == "posix", "requires Unix symlinks")
+    def test_workspace_substitution_hides_outside_metadata(self):
+        nested = self.parent / "timeline" / "nested"
+        outside = self.parent / "outside"
+        nested.mkdir()
+        outside.mkdir()
+        (nested / "note").write_bytes(b"inside")
+        (outside / "note").write_bytes(b"outside sentinel")
+        self.register("timeline/NUL.txt", "unsafe", 400)
+        (nested.parent / "CON.txt").mkdir()
+        self.register("timeline/CON.txt", "device", 400)
+
+        def inspect(status):
+            body = dict(parts=[dict(type="file_reference", path="nested/note")])
+            return self.request(self.address, f"sessions/{self.session}/inputs/preflight",
+                                status, self.member, body)[0]
+
+        self.assertEqual(inspect(200)["parts"][0]["sha256"], hashlib.sha256(b"inside").hexdigest())
+        nested.rename(nested.with_name("prior"))
+        missing = inspect(400)
+        nested.symlink_to(outside, target_is_directory=True)
+        denied = inspect(400)
+        self.assertEqual(denied["code"], "INVALID_ARGUMENT")
+        for error in (missing, denied):
+            del error["requestId"]
+        self.assertEqual(denied, missing)
+        self.assertEqual((outside / "note").read_bytes(), b"outside sentinel")
+        self.membership(self.project, "member", None, 2, "remove")
+        inspect(404)
+
     def test_preflight_containment_and_limits(self):
         root = self.parent / "timeline"
         nested = root / "nested"

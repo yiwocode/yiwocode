@@ -104,7 +104,8 @@ impl<S: SessionStore> LoginFlow<S> {
             let Source::Project(path) = source else {
                 return Err(Error::Invalid);
             };
-            if !preflight::valid_path(path) || q.inputs.sources[..i].contains(source) {
+            if !crate::domain::workspace::valid_path(path) || q.inputs.sources[..i].contains(source)
+            {
                 return Err(Error::Invalid);
             }
             if !eligible(path) {
