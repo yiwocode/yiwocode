@@ -2,6 +2,7 @@
 //! The host owns authorization, process identity, timeouts and durable dispatch.
 mod blocks;
 mod permission;
+mod readings;
 #[cfg(test)]
 mod tests;
 
@@ -72,6 +73,7 @@ pub struct Claude {
     replay: bool,
     message: Message,
     tool: Option<Tool>,
+    usage: Option<crate::domain::display::usage::Usage>,
     remaining: usize,
 }
 
@@ -108,6 +110,7 @@ impl Claude {
             replay: false,
             message: Message::default(),
             tool: None,
+            usage: None,
             remaining: MAX_TEXT,
         })
     }
@@ -256,6 +259,11 @@ impl Claude {
             || frame["result"] != self.message.text.as_str()
         {
             return Err(ClaudeError::Protocol);
+        }
+        let usage = readings::parse(&frame["usage"])?;
+        // A replacement process may only report its own fragment.
+        if !self.resume {
+            self.usage = usage;
         }
         self.phase = Phase::Complete;
         self.tool = None;

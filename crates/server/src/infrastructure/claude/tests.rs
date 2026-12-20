@@ -106,10 +106,13 @@ fn partial_blocks_resume_at_exact_prefix_only() {
     confirm_text(&mut c, "a", 1, "二!");
     stop(&mut c, "end_turn");
     assert!(!c.completed());
+    let mut end = result("one二!");
+    end["usage"] = json!({"output_tokens":1});
     assert!(matches!(
-        send(&mut c, result("one二!")).unwrap(),
+        send(&mut c, end).unwrap(),
         Some(ClaudeEvent::Stream(StreamEvent::TurnCompleted))
     ));
+    assert!(c.take_usage().is_none());
     assert!(c.completed());
 }
 
