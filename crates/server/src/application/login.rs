@@ -10,6 +10,7 @@ pub(crate) mod dispatch;
 pub(crate) mod follow_up;
 pub(crate) mod mfa;
 pub(crate) mod playback;
+pub(crate) mod preflight;
 pub(crate) mod projects;
 pub(crate) mod replay;
 pub(crate) mod revocation;

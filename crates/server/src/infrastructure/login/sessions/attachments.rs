@@ -78,30 +78,7 @@ impl Access<'_> {
             .await?
             .pop()
             .ok_or(Error::Missing)?;
-        let row = sqlx::query(
-            "SELECT name,media_type,sha256,size,content FROM attachments
-            WHERE session_id=? AND attachment_id=?",
-        )
-        .bind(session.encode())
-        .bind(id.encode())
-        .fetch_optional(db)
-        .await?
-        .ok_or(Error::Missing)?;
-        let content = Zeroizing::new(row.try_get::<Vec<u8>, _>("content")?);
-        if row.try_get::<i64, _>("size")? != content.len() as i64 {
-            return Err(Failure::InvalidState.into());
-        }
-        let digest = row
-            .try_get::<&[u8], _>("sha256")?
-            .try_into()
-            .map_err(|_| Failure::InvalidState)?;
-        let object = Object::checked(
-            row.try_get("name")?,
-            row.try_get("media_type")?,
-            content,
-            digest,
-        )
-        .ok_or(Failure::InvalidState)?;
+        let object = load(db, session, id).await?;
         object.page(offset).ok_or(Error::Invalid)?;
         Ok(Output::Attachment {
             session,
@@ -110,4 +87,36 @@ impl Access<'_> {
             offset: Some(offset),
         })
     }
+}
+
+pub(super) async fn load(
+    db: &mut SqliteConnection,
+    session: SessionId,
+    id: AttachmentId,
+) -> ProjectResult<Object> {
+    let row = sqlx::query(
+        "SELECT name,media_type,sha256,size,content FROM attachments
+            WHERE session_id=? AND attachment_id=?",
+    )
+    .bind(session.encode())
+    .bind(id.encode())
+    .fetch_optional(db)
+    .await?
+    .ok_or(Error::Missing)?;
+    let content = Zeroizing::new(row.try_get::<Vec<u8>, _>("content")?);
+    if row.try_get::<i64, _>("size")? != content.len() as i64 {
+        return Err(Failure::InvalidState.into());
+    }
+    let digest = row
+        .try_get::<&[u8], _>("sha256")?
+        .try_into()
+        .map_err(|_| Failure::InvalidState)?;
+    let object = Object::checked(
+        row.try_get("name")?,
+        row.try_get("media_type")?,
+        content,
+        digest,
+    )
+    .ok_or(Failure::InvalidState)?;
+    Ok(object)
 }

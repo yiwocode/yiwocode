@@ -228,7 +228,7 @@ impl<S: ProjectStore> LoginFlow<S> {
     }
 }
 
-fn valid_root(root: &str) -> bool {
+pub(super) fn valid_root(root: &str) -> bool {
     root.len() <= 4096
         && root.split('/').count() <= 64
         && root.split('/').all(|part| {

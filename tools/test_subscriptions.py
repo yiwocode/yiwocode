@@ -5,6 +5,7 @@ from contextlib import closing
 import base64
 import hashlib
 import json
+import os
 import threading
 import sqlite3
 from pathlib import Path
@@ -164,6 +165,104 @@ class SubscriptionTests(unittest.TestCase):
             db.execute("UPDATE attachments SET content=zeroblob(size)")
         self.request(self.address, f"{path}/{item['attachmentId']}?offset=0", 503, self.member)
         self.request(self.address, path, 503, headers, body)
+
+    def test_preflight_source_identity_and_target(self):
+        path = f"sessions/{self.session}"
+        target = path+"/inputs/preflight"
+        local = self.attachment("same.txt", b"local upload")
+        remote = self.parent / "timeline" / "same.txt"
+        remote.write_bytes(b"workspace")
+        def upload(key, body):
+            return self.request(self.address, path+"/attachments", 201,
+                                {**self.member, "Idempotency-Key": key}, body)[0]["attachmentId"]
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        parts = [dict(type="file", attachmentId=upload("one", local)),
+                 dict(type="file_reference", path="same.txt"),
+                 dict(type="image", attachmentId=upload("two", self.attachment("pixel.png", png, "image/png")))]
+        def check(status, **fields):
+            return self.request(self.address, target, status, self.member, {"parts": parts, **fields})[0]
+        first = check(200)
+        self.assertEqual(first["state"], "preview")
+        self.assertEqual(first["model"], "deterministic")
+        self.assertEqual(first["sessionId"], self.session)
+        self.assertEqual(first["totalBytes"], local["size"]+len(png)+len(b"workspace"))
+        self.assertEqual([p["name"] for p in first["parts"]], ["same.txt", "same.txt", "pixel.png"])
+        self.assertEqual([p["sha256"] for p in first["parts"]],
+                         [local["sha256"], hashlib.sha256(b"workspace").hexdigest(), hashlib.sha256(png).hexdigest()])
+        for source, item in zip(parts, first["parts"]):
+            self.assertEqual(item, dict(source, name=item["name"], mediaType=item["mediaType"],
+                                        size=item["size"], sha256=item["sha256"]))
+        self.assertEqual(check(200, expectedDigest=first["digest"]), dict(first, state="verified"))
+        check(409, parts=parts[::-1], expectedDigest=first["digest"])
+        check(422, overrides=dict(model="compact"))
+        check(400, parts=[dict(parts[-1], type="file")])
+        text = check(200, parts=parts[:2], overrides=dict(model="compact"))
+        self.assertEqual(text["model"], "compact")
+        check(409, parts=parts[:2], expectedDigest=text["digest"])
+        remote.write_bytes(b"different")
+        check(409, expectedDigest=first["digest"])
+        replacement = remote.with_name("replacement")
+        replacement.write_bytes(b"workspace")
+        replacement.replace(remote)
+        check(409, expectedDigest=first["digest"])
+        revised = check(200)
+        self.assertNotEqual(revised["digest"], first["digest"])
+        other_device = self.login(self.address, "member")
+        self.request(self.address, target, 409, other_device, dict(parts=parts, expectedDigest=revised["digest"]))
+        self.request(self.address, target, 404, self.admin, dict(parts=parts))
+        other = self.request(self.address, "sessions", 201, {**self.member, "Idempotency-Key": "other"},
+                             dict(workspaceId=self.project["workspaceId"], profileId="mock"))[0]["id"]
+        self.request(self.address, f"sessions/{other}/inputs/preflight", 404, self.member, dict(parts=parts))
+        self.membership(self.project, "member", "view", 2, "view-only")
+        check(403, expectedDigest=first["digest"])
+        self.membership(self.project, "member", "execute", 3, "restore")
+        check(409, expectedDigest=revised["digest"])
+        self.assertEqual(check(200)["parts"], revised["parts"])
+        with closing(sqlite3.connect(self.db)) as db:
+            for table in ("events", "commands", "outbox", "dispatch_attempts"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))
+
+    def test_preflight_containment_and_limits(self):
+        root = self.parent / "timeline"
+        nested = root / "nested"
+        nested.mkdir()
+        outside = self.parent / "outside.txt"
+        outside.write_bytes(b"private")
+        for name in ["a", "b"]:
+            (nested / name).write_bytes(b"r"*262144)
+        (nested / "c").write_bytes(b"s")
+        (nested / "large").write_bytes(b"x"*262145)
+        path = f"sessions/{self.session}/inputs/preflight"
+
+        def check(status, *paths):
+            data = dict(parts=[dict(type="file_reference", path=p) for p in paths])
+            return self.request(self.address, path, status, self.member, data)[0]
+
+        for invalid in ["../outside.txt", "/etc", "a//b", "nested/../x", "C:relative", "folder\\file",
+                        "x/./y", "NUL.txt", "test.", "a\n"]:
+            check(400, invalid)
+        check(400)
+        check(400, *(str(i) for i in range(9)))
+        for invalid in [dict(type=3, path="nested/a"), ["file_reference", "nested/a"],
+                        dict(type="file_reference", path="nested/a", extra=True)]:
+            self.request(self.address, path, 400, self.member, dict(parts=[invalid]))
+        check(400, "nested/a", "nested/a")
+        check(400, "nested/large")
+        check(400, "nested/a", "nested/b", "nested/c")
+        self.assertEqual(check(200, "nested/a", "nested/b")["totalBytes"], 524288)
+        if os.name == "posix":
+            (root / "link").symlink_to(outside)
+            (root / "dir").symlink_to(self.parent, target_is_directory=True)
+            os.link(outside, root / "linked")
+            os.mkfifo(root / "pipe")
+            for bad in ("link", "dir/outside.txt", "linked", "pipe", "nested"):
+                check(400, bad)
+        root.rename(self.parent / "prior")
+        root.mkdir()
+        (root / "new").write_bytes(b"unrelated")
+        check(400, "new")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (0,))
 
     def test_editable_queue(self):
         path = "sessions/" + self.session
