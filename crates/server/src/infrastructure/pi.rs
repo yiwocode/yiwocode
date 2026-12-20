@@ -80,6 +80,8 @@ enum Phase {
     Preflight,
     Agent,
     Turn,
+    FirstMessage,
+    System([u8; 32]),
     Message,
     Streaming,
     TurnEnd,

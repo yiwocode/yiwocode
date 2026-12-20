@@ -2,6 +2,23 @@
 //! Compaction observations never produce lifecycle events.
 use super::{Outcome, Phase, Pi, PiError, Result, StreamEvent, Value};
 
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+// Pi can echo a private system message at the beginning of a run. Check
+// the complete pair without projecting the prompt or retaining its body.
+fn system_digest(msg: &Value) -> Result<[u8; 32]> {
+    if msg["role"] != "system"
+        || !msg["content"].is_string()
+        || !msg["sections"].is_object()
+        || !msg["timestamp"].is_u64()
+    {
+        return Err(PiError::Protocol);
+    }
+    let data = Zeroizing::new(serde_json::to_vec(msg)?);
+    Ok(Sha256::digest(data.as_slice()).into())
+}
+
 impl Pi {
     fn matches_assistant(&self, msg: &Value) -> bool {
         self.assistant.as_ref().is_some_and(|(provider, model)| {
@@ -55,11 +72,23 @@ impl Pi {
         match (self.phase, kind) {
             (Phase::Agent, "agent_start") => self.phase = Phase::Turn,
             (Phase::Turn, "turn_start") => {
-                self.phase = Phase::Message;
+                self.phase = Phase::FirstMessage;
                 result = Some(StreamEvent::TurnStarted);
             }
-            (Phase::Message, "message_start" | "message_end") if msg["role"] == "user" => (),
-            (Phase::Message, "message_start") if msg["role"] == "assistant" => {
+            (Phase::FirstMessage, "message_start") if msg["role"] == "system" => {
+                self.phase = Phase::System(system_digest(msg)?);
+            }
+            (Phase::System(digest), "message_end") if system_digest(msg)? == digest => {
+                self.phase = Phase::Message;
+            }
+            (Phase::FirstMessage | Phase::Message, "message_start" | "message_end")
+                if msg["role"] == "user" =>
+            {
+                self.phase = Phase::Message
+            }
+            (Phase::FirstMessage | Phase::Message, "message_start")
+                if msg["role"] == "assistant" =>
+            {
                 if self.assistant.is_some() && !self.matches_assistant(msg) {
                     return Err(PiError::Protocol);
                 }

@@ -505,3 +505,66 @@ fn pi_extension_aggregate_bytes_are_released_on_clear() {
     assert!(matches!(send(&mut pi, set(16)), Err(PiError::Limit)));
     assert!(pi.extensions().is_none());
 }
+
+fn before_messages() -> Pi {
+    let mut pi = start();
+    accepted(&mut pi, "started");
+    send(&mut pi, json!({"type":"agent_start"})).unwrap();
+    send(&mut pi, json!({"type":"turn_start"})).unwrap();
+    pi
+}
+
+fn system(kind: &str) -> Value {
+    json!({"type":kind,"message":{"role":"system","content":"private","sections":{},"timestamp":1}})
+}
+
+#[test]
+fn native_system_pair_is_private_and_single_use() {
+    let mut pi = before_messages();
+    for kind in ["message_start", "message_end"] {
+        assert!(send(&mut pi, system(kind)).unwrap().is_empty());
+    }
+    let user = json!({"type":"message_start","message":{"role":"user"}});
+    assert!(send(&mut pi, user.clone()).unwrap().is_empty());
+    let assistant = json!({"type":"message_start","message":{"role":"assistant","provider":"native","model":"synthetic"}});
+    assert!(matches!(
+        send(&mut pi, assistant).unwrap().as_slice(),
+        [PiEvent::Stream(StreamEvent::MessageStarted)]
+    ));
+    for early in [
+        vec![user],
+        vec![system("message_start"), system("message_end")],
+    ] {
+        let mut pi = before_messages();
+        for frame in early {
+            send(&mut pi, frame).unwrap();
+        }
+        assert!(send(&mut pi, system("message_start")).is_err());
+    }
+}
+
+#[test]
+fn malformed_system_pair_seals_the_reader() {
+    let mut bad = system("message_start");
+    bad["message"]["content"] = json!([{"type":"toolCall"}]);
+    let mut changed = system("message_end");
+    changed["message"]["content"] = json!("other");
+    for frames in [
+        vec![bad],
+        vec![system("message_end")],
+        vec![system("message_start"), changed],
+        vec![system("message_start"), system("message_start")],
+        vec![
+            system("message_start"),
+            json!({"type":"message_start","message":{"role":"assistant","model":"m","provider":"p"}}),
+        ],
+    ] {
+        let mut pi = before_messages();
+        let bytes = frames.iter().map(|v| format!("{v}\n")).collect::<String>();
+        let Err(error) = pi.feed(7, bytes.as_bytes()) else {
+            panic!("accepted invalid system message")
+        };
+        assert!(!format!("{error:?}").contains("private"));
+        assert!(send(&mut pi, system("message_end")).is_err());
+    }
+}
