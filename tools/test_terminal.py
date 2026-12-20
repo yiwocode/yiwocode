@@ -435,6 +435,152 @@ class TerminalTests(unittest.TestCase):
         self.expect("Esc home   q disconnect", b"\x1b")
         self.stop()
 
+    def test_m3_keyboard_journey(self):
+        import fcntl
+        import struct
+        import termios
+
+        timeline = "Esc home   q disconnect"
+
+        def widen():
+            fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 64, 260, 0, 0))
+            self.expect("\x1b[64;2H\x1b[7m")
+
+        def snapshot(sid):
+            return self.request(self.address, f"sessions/{sid}/snapshot", 200, self.admin)[0]
+
+        def send(message):
+            self.expect("Ctrl-S send", b"e")
+            self.expect("turn.start accepted", message + b"\x13")
+            self.expect("waiting_approval")
+
+        first = self.handoff_target("--mock-runtime", "interactive")
+        widen()
+        local = self.root / "sample.txt"
+        local.write_bytes(b"fixture-only")
+        self.expect("Files and native commands", b"f")
+        self.expect("Local path", b"l")
+        self.expect("Local file", str(local).encode() + b"\r")
+        review = self.expect("y upload and verify", b"v")
+        self.assertTrue(first.encode() in review and local.name.encode() in review, "Wrong attachment preview")
+        self.expect("Files verified", b"y")
+        self.expect(timeline, b"\x1b")
+        send(b"begin")
+        self.expect("Work controls", b"w")
+        self.expect("Requested input", b"p")
+        self.expect("y confirm input.respond", b"reply\r")
+        self.expect("input.respond verified", b"y")
+        self.expect("Allow fixture tool once", b"a")
+        self.expect("approval.respond verified", b"y")
+        self.expect(timeline, b"\x1b")
+        self.expect("turn.completed")
+        self.expect("84 tokens", b"u")
+        self.expect("Esc back")
+        self.expect(timeline, b"\x1b")
+        old = snapshot(first)
+
+        def usage():
+            path = f"sessions/{first}/events?epoch={old['epoch']}&afterSeq=0&limit=100"
+            page = self.request(self.address, path, 200, {**self.admin, "Yiwo-Display-Kinds": "metric"})[0]
+            completed, = [e["payload"]["usage"] for e in page["items"] if e["type"] == "turn.completed"]
+            return completed
+
+        prior = usage()
+        self.assertTrue(prior["bindingId"] == old["binding"]["bindingId"])
+        self.assertTrue(any(i["key"] == "usage.output" and i["scope"] == "turn" and i["value"] == 84
+                            for i in prior["items"]))
+        self.expect("Mode  Summary", b"b")
+        self.expect("Target profile", b"p")
+        self.expect("Target  mock-alt", b"mock-alt\r")
+        transfer = self.expect("y confirm switch", b"v")
+        self.assertTrue(b"Mock / mock-alt@" in transfer and b"Exact transfer" in transfer)
+        self.assertFalse(any(v in transfer for v in (local.name.encode(), local.read_bytes(), b"Private turn note")))
+        self.expect("Transfer received", b"y")
+        self.expect(timeline)
+
+        def prepare(sid, draft):
+            send(b"next")
+            self.expect("Work controls", b"w")
+            for n in range(2):
+                self.expect("Queue text", b"n")
+                self.expect("y confirm queue.add", f"queued-{n}\r".encode())
+                self.expect("queue.add verified", b"y")
+            self.expect("> 2   ")
+            if sid != first:
+                self.expect("> 1   ", b"k")
+            self.expect("Replacement text", b"e")
+            review = self.expect("y confirm queue.update", b"changed\r")
+            selected = snapshot(sid)["queue"][1 if sid == first else 0]
+            self.assertTrue(selected["entryId"].encode() in review, "Wrong replacement target")
+            self.expect("queue.update verified", b"y")
+            self.expect(timeline, b"\x1b")
+            self.expect("Ctrl-S send", b"e")
+            self.expect("> " + draft, draft.encode())
+            self.expect(timeline, b"\x1b")
+            state = snapshot(sid)
+            self.assertEqual(len(state["queue"]), 2)
+            self.assertTrue(state["activeTurn"]["state"] == "waiting_approval")
+            self.expect("Reading from " + state["recentItems"][-1]["itemId"], b"\x1b[5~")
+            self.expect("s switch", b"\x1b")
+            return state
+
+        a = prepare(first, "draft-a")
+        self.assertTrue(a["binding"]["profileId"] == "mock-alt" and a["binding"] != old["binding"])
+        self.assertTrue(a["handoff"] is None)
+        self.profiles()
+        self.expect("y create private", b"\r")
+        self.expect(timeline, b"y")
+        second, = [s["id"] for s in self.sessions() if s["id"] != first]
+        b = prepare(second, "draft-b")
+
+        def reopen(sid, other, state, draft=None):
+            menu = self.expect("Enter reopen", b"l")
+            if menu.index(sid.encode()) > menu.index(other.encode()):
+                self.expect("Enter reopen", b"j")
+            screen = self.expect(timeline, b"\r")
+            self.assertTrue(sid.encode() in screen and state["activeTurn"]["turnId"].encode() in screen)
+            if draft:
+                self.assertTrue(("Reading from " + state["recentItems"][-1]["itemId"]).encode() in screen)
+                edit = self.expect("Ctrl-S send", b"e")
+                self.assertTrue(("> " + draft).encode() in edit and edit.count(b"draft-") == 1)
+                self.expect(timeline, b"\x1b")
+            elif sid == first:
+                self.assertTrue(b"mock-alt" in screen and b"output turn 84 tokens" in screen
+                                and prior["bindingId"].encode() in screen, "Lost handoff or usage")
+            self.expect("Work controls", b"w")
+            work = self.expect("Esc back to timeline")
+            for item in (state["approvals"][0]["approvalId"], state["inputs"][0]["inputId"]):
+                self.assertTrue(item.encode() in work, "Wrong pending request")
+            focus = 2 if draft and sid == first else 1
+            for index, row in enumerate(state["queue"], 1):
+                mark = ">" if index == focus else " "
+                self.assertTrue(f"{mark} {index}   {row['entryId']}   queued".encode() in work, "Wrong queue focus")
+            self.expect(timeline, b"\x1b")
+            self.expect("s switch", b"\x1b")
+
+        reopen(first, second, a, "draft-a")
+        reopen(second, first, b, "draft-b")
+        self.stop()
+
+        def unchanged():
+            self.assertTrue(snapshot(first) == a and snapshot(second) == b, "Pending sessions changed")
+            self.assertTrue(usage() == prior, "Historical usage changed")
+            with closing(sqlite3.connect(self.db)) as db:
+                for table, count in (("attachments", 1), ("handoff_outcomes", 1), ("dispatch_attempts", 3)):
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone(), (count,))
+                self.assertEqual(dict(db.execute("SELECT operation,count(*) FROM commands GROUP BY operation")),
+                                 {"turn.start": 3, "handoff.confirm": 1, "queue.add": 4, "queue.update": 2,
+                                  "approval.respond": 1, "input.respond": 1})
+
+        unchanged()
+        self.start()
+        self.choose()
+        widen()
+        reopen(first, second, a)
+        reopen(second, first, b)
+        self.stop()
+        unchanged()
+
     def test_shared_approval_resize_and_revocation(self):
         import fcntl
         import struct
