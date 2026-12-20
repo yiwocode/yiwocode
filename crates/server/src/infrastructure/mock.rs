@@ -52,6 +52,9 @@ impl Pump {
 }
 
 pub struct MockTurn {
+    interactive: bool,
+    answered: bool,
+    decided: bool,
     pump: Option<Pump>,
     phase: Phase,
     terminal: Option<StreamEvent>,
@@ -74,6 +77,11 @@ enum Phase {
 }
 
 impl MockReceiver {
+    pub(crate) fn take_interactive_stream(&mut self) -> Option<MockTurn> {
+        let mut turn = self.take_stream()?;
+        turn.interactive = true;
+        Some(turn)
+    }
     /// Take exactly one fixed stream after a fenced Mock delivery.
     pub fn take_stream(&mut self) -> Option<MockTurn> {
         std::mem::take(&mut self.pending).then(|| {
@@ -88,6 +96,9 @@ impl MockTurn {
     fn new(source: &'static [Frame]) -> Self {
         let (tx, rx) = mpsc::sync_channel(CAPACITY);
         Self {
+            interactive: false,
+            answered: false,
+            decided: false,
             pump: Some(Pump {
                 source,
                 tx,
@@ -185,6 +196,29 @@ impl Iterator for MockTurn {
 mod tests;
 
 impl crate::application::login::playback::Output for MockTurn {
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
+    fn reply(&mut self, reply: crate::application::login::playback::Reply) -> bool {
+        use crate::application::login::playback::Reply;
+        if !self.interactive || self.pump.is_none() {
+            return false;
+        }
+        match reply {
+            Reply::Approval(allow) if !self.decided => {
+                self.decided = true;
+                if !allow {
+                    self.cancel();
+                }
+            }
+            Reply::Input(value) if !self.answered => {
+                drop(value);
+                self.answered = true;
+            }
+            _ => return false,
+        }
+        true
+    }
     fn cancel(&mut self) {
         MockTurn::cancel(self)
     }

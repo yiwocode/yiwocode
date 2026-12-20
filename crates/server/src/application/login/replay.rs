@@ -30,6 +30,7 @@ pub(crate) struct Event {
 }
 
 pub(crate) enum Activity {
+    Interaction(String),
     ToolName(String),
     Exit(i32),
     Child { id: String, state: Option<String> },
@@ -71,8 +72,15 @@ pub(crate) struct Queued {
     pub origin: Origin,
 }
 
+pub(crate) struct Prompt {
+    pub id: String,
+    pub turn: String,
+    pub approval: bool,
+}
+
 pub(crate) enum Data {
     Snapshot {
+        prompts: Vec<Prompt>,
         queue: Vec<Queued>,
         archived: bool,
         shared: bool,

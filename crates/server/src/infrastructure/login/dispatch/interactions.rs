@@ -1,0 +1,152 @@
+//! Persist the attempt before calling the in-memory adapter. Only the same
+//! live stream can confirm it on its next tick. Recovery never retries it.
+use super::{Exposure, Failure, ProjectResult, device_role, one};
+use crate::application::login::playback::Reply;
+use sqlx::{Row, SqliteConnection};
+
+pub(super) enum Action {
+    Wait,
+    Resume,
+    Cancel,
+    Send(Reply),
+}
+
+async fn event(
+    db: &mut SqliteConnection,
+    command: &str,
+    id: &str,
+    kind: &str,
+    now: i64,
+) -> ProjectResult<()> {
+    let (seq,revision):(i64,i64)=sqlx::query_as(
+        "UPDATE sessions SET last_seq=last_seq+1 WHERE session_id=(SELECT session_id FROM turns WHERE command_id=?)
+        AND last_seq<9007199254740991 RETURNING last_seq,revision").bind(command).fetch_one(&mut *db).await?;
+    one(sqlx::query("INSERT INTO events(session_id,seq,command_id,turn_id,recorded_at,kind,revision,payload)
+        SELECT session_id,?,command_id,turn_id,?,?,?,json_object('revision',?,'promptId',?) FROM turns WHERE command_id=?")
+        .bind(seq).bind(now).bind(kind).bind(revision).bind(revision).bind(id).bind(command).execute(db).await?.rows_affected())?;
+    Ok(())
+}
+
+pub(super) async fn issue(
+    db: &mut SqliteConnection,
+    command: &str,
+    generation: i64,
+    now: i64,
+) -> ProjectResult<()> {
+    for kind in ["approval", "input"] {
+        let id: String = sqlx::query_scalar(
+            "INSERT INTO interaction_requests(request_id,command_id,generation,kind,state)
+            VALUES(lower(hex(randomblob(16))),?,?,?,'pending') RETURNING request_id",
+        )
+        .bind(command)
+        .bind(generation)
+        .bind(kind)
+        .fetch_one(&mut *db)
+        .await?;
+        event(db, command, &id, &format!("{kind}.requested"), now).await?;
+    }
+    one(sqlx::query(
+        "UPDATE turns SET state='waiting_approval' WHERE command_id=? AND state='running'",
+    )
+    .bind(command)
+    .execute(db)
+    .await?
+    .rows_affected())?;
+    Ok(())
+}
+
+pub(in crate::infrastructure::login) async fn invalidate(
+    db: &mut SqliteConnection,
+    command: &str,
+    now: i64,
+) -> ProjectResult<()> {
+    let pending:Vec<(String,String)>=sqlx::query_as(
+        "UPDATE interaction_requests SET state='cancelled' WHERE command_id=? AND state='pending' RETURNING request_id,kind")
+        .bind(command).fetch_all(&mut *db).await?;
+    for (id, kind) in pending {
+        event(db, command, &id, &format!("{kind}.invalidated"), now).await?;
+    }
+    sqlx::query("UPDATE interaction_requests SET state=CASE WHEN state='attempting' THEN 'unknown' ELSE 'cancelled' END
+        WHERE command_id=? AND state IN ('attempting','accepted')").bind(command).execute(db).await?;
+    Ok(())
+}
+
+pub(super) async fn confirm(db: &mut SqliteConnection, command: &str) -> ProjectResult<()> {
+    sqlx::query("UPDATE interaction_requests SET state='completed' WHERE command_id=? AND state='attempting'")
+        .bind(command).execute(db).await?;
+    Ok(())
+}
+
+pub(super) async fn prepare(
+    db: &mut SqliteConnection,
+    command: &str,
+    now: i64,
+    exposure: Exposure,
+) -> ProjectResult<Action> {
+    let response:Option<String>=sqlx::query_scalar(
+        "SELECT response_id FROM interaction_requests r JOIN commands c ON c.command_id=r.response_id
+         WHERE r.command_id=? AND r.state='accepted' ORDER BY c.revision LIMIT 1")
+        .bind(command).fetch_optional(&mut *db).await?;
+    let Some(response) = response else {
+        let kind:Option<String>=sqlx::query_scalar(
+            "SELECT kind FROM interaction_requests WHERE command_id=? AND state='pending' ORDER BY kind LIMIT 1")
+            .bind(command).fetch_optional(&mut *db).await?;
+        let state = match kind.as_deref() {
+            Some("approval") => "waiting_approval",
+            Some("input") => "waiting_input",
+            _ => "running",
+        };
+        sqlx::query("UPDATE turns SET state=? WHERE command_id=? AND state<>?")
+            .bind(state)
+            .bind(command)
+            .bind(state)
+            .execute(db)
+            .await?;
+        return Ok(if kind.is_some() {
+            Action::Wait
+        } else {
+            Action::Resume
+        });
+    };
+    let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,r.kind,
+            json_extract(CAST(c.canonical AS TEXT),'$.payload.decision') AS decision,
+            json_extract(CAST(c.canonical AS TEXT),'$.payload.value') AS answer
+        FROM interaction_requests r JOIN commands c ON c.command_id=r.response_id
+        JOIN current_responders g ON g.session_id=c.session_id AND g.target_id=c.user_id AND g.acl_revision=r.grant_revision
+        JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
+            AND f.device_id=c.device_id AND f.client=c.client
+        WHERE c.command_id=? AND (r.kind='input' OR g.approve=1) AND c.operation=r.kind||'.respond'
+        AND c.server_id=(SELECT server_id FROM server_meta WHERE singleton=1)
+        AND f.revoked_at IS NULL AND f.created_at<=? AND f.expires_at>? AND c.recorded_at<=?")
+        .bind(&response).bind(now).bind(now).bind(now).fetch_optional(&mut *db).await?
+        else{return Ok(Action::Cancel)};
+    if device_role(db, &row, now, exposure).await?.is_none() {
+        return Ok(Action::Cancel);
+    }
+    let reply = match row.try_get::<&str, _>("kind")? {
+        "input" => Reply::Input(zeroize::Zeroizing::new(row.try_get("answer")?)),
+        "approval" => match row.try_get::<&str, _>("decision")? {
+            "allow" => Reply::Approval(true),
+            "deny" => Reply::Approval(false),
+            _ => return Err(Failure::InvalidState.into()),
+        },
+        _ => return Err(Failure::InvalidState.into()),
+    };
+    if matches!(reply, Reply::Approval(false)) {
+        // Fence new replies until the next tick drains the interrupted stream.
+        sqlx::query("UPDATE turns SET state='cancelling' WHERE command_id=?")
+            .bind(command)
+            .execute(&mut *db)
+            .await?;
+    }
+    one(sqlx::query(
+        "UPDATE interaction_requests SET state='attempting',attempted_at=?
+        WHERE response_id=? AND state='accepted'",
+    )
+    .bind(now)
+    .bind(response)
+    .execute(db)
+    .await?
+    .rows_affected())?;
+    Ok(Action::Send(reply))
+}

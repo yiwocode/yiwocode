@@ -59,7 +59,7 @@ impl PlaybackStore for Store {
              AND n.binding_id=b.binding_id AND n.generation=a.generation AND n.holder=d.holder
              WHERE c.session_id=? AND c.command_id=? AND c.login_id=? AND t.session_id=c.session_id
              AND t.turn_id=c.turn_id AND n.generation=? AND n.holder=? AND ((b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*')) OR (b.profile_id='rpi-probe' AND b.namespace='rpi-isolated'))
-             AND o.state='attempting' AND t.state IN ('accepted','running','cancelling')",
+             AND o.state='attempting' AND t.state IN ('accepted','running','waiting_approval','waiting_input','cancelling')",
         )
         .bind(&session)
         .bind(&claim.command)
@@ -69,10 +69,37 @@ impl PlaybackStore for Store {
         .fetch_one(&mut *tx)
         .await?;
         let now = clock()?;
-        if state == "cancelling"
-            || authorized(&mut tx, &job, now, exposure, self.3).await? != Some(claim.launch)
-        {
+        let waiting = matches!(state.as_str(), "waiting_approval" | "waiting_input");
+        if waiting || state == "cancelling" {
+            super::interactions::confirm(&mut tx, &claim.command).await?;
+        }
+        let cancelled = state == "cancelling"
+            || authorized(&mut tx, &job, now, exposure, self.3).await? != Some(claim.launch);
+        if cancelled {
+            if waiting || state == "cancelling" {
+                super::interactions::invalidate(&mut tx, &claim.command, now).await?;
+            }
             stream.cancel();
+        } else if waiting {
+            use super::interactions::{self, Action};
+            match interactions::prepare(&mut tx, &claim.command, now, exposure).await? {
+                Action::Wait => {
+                    commit(tx).await?;
+                    return Ok(false);
+                }
+                Action::Cancel => {
+                    interactions::invalidate(&mut tx, &claim.command, now).await?;
+                    stream.cancel();
+                }
+                Action::Send(reply) => {
+                    commit(tx).await?;
+                    if !stream.reply(reply) {
+                        return Err(Failure::InvalidState.into());
+                    }
+                    return Ok(false);
+                }
+                Action::Resume => {}
+            }
         }
         let Some(event) = stream.next() else {
             if namespace != "rpi-isolated" {
@@ -87,7 +114,11 @@ impl PlaybackStore for Store {
             command: &claim.command,
             now,
         };
+        let issue = stream.interactive() && !cancelled && matches!(event, StreamEvent::TurnStarted);
         let done = context.project(&mut tx, event).await?;
+        if issue {
+            super::interactions::issue(&mut tx, &claim.command, lease.generation, now).await?;
+        }
         if done {
             one(sqlx::query(
                 "UPDATE native_leases SET binding_id=NULL,holder=NULL

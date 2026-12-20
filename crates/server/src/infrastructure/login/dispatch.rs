@@ -1,6 +1,7 @@
 //! Only commands with an original grant can enter the dispatcher. Normal
 //! access-token rotation does not revoke a live background device family.
 
+pub(super) mod interactions;
 mod playback;
 #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
 pub(super) mod probe;
@@ -77,17 +78,9 @@ async fn authorized(
         .bind(&job.command).bind(job.session.encode()).bind(&job.login).bind(now).bind(now).bind(now)
         .fetch_optional(&mut *db).await? else {return Ok(None)};
     let user: &str = row.try_get("user_id")?;
-    let Some(identity) = account(&mut *db, None, Some(user)).await? else {
+    let Some(role) = device_role(db, &row, now, exposure).await? else {
         return Ok(None);
     };
-    let role = identity.policy.role;
-    if identity.version != row.try_get::<i64, _>("credential_version")?
-        || role.is_admin() != row.try_get::<bool, _>("admin")?
-        || identity.policy.has_factor != row.try_get::<bool, _>("has_factor")?
-        || !identity.policy.permits_device(now, exposure)
-    {
-        return Ok(None);
-    }
     let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
     let workspace = match membership::workspace(db, user, role, project).await {
         Ok(workspace) => workspace,
@@ -203,6 +196,7 @@ async fn transition(
     }
     let changed = matches!(step, Step::Cancel | Step::Unknown);
     if matches!(step, Step::Unknown) {
+        interactions::invalidate(tx, &job.command, now).await?;
         one(sqlx::query("UPDATE turns SET state='unknown' WHERE command_id=? AND state IN ('accepted','running','waiting_approval','waiting_input','cancelling')")
         .bind(&job.command).execute(&mut **tx).await?.rows_affected())?;
     }
@@ -343,4 +337,25 @@ impl DispatchStore for Store {
         transition(&mut tx, &job, Step::Attempt, now).await?;
         commit(tx).await
     }
+}
+
+async fn device_role(
+    db: &mut SqliteConnection,
+    row: &sqlx::sqlite::SqliteRow,
+    now: i64,
+    exposure: Exposure,
+) -> ProjectResult<Option<crate::domain::authorization::Role>> {
+    let user: &str = row.try_get("user_id")?;
+    let Some(identity) = account(&mut *db, None, Some(user)).await? else {
+        return Ok(None);
+    };
+    let role = identity.policy.role;
+    if identity.version != row.try_get::<i64, _>("credential_version")?
+        || role.is_admin() != row.try_get::<bool, _>("admin")?
+        || identity.policy.has_factor != row.try_get::<bool, _>("has_factor")?
+        || !identity.policy.permits_device(now, exposure)
+    {
+        return Ok(None);
+    }
+    Ok(Some(role))
 }

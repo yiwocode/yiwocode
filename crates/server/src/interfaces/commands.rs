@@ -53,6 +53,22 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
         Operation::QueueCancel { entry_id } => Intent::Queue(Queue::Cancel {
             entry: entry_id.as_str().into(),
         }),
+        Operation::ApprovalRespond {
+            approval_id,
+            decision,
+        } => {
+            if !matches!(decision.as_str(), "allow" | "deny") {
+                return Err(InvalidArgument);
+            }
+            Intent::Respond {
+                id: approval_id.as_str().into(),
+                approval: true,
+            }
+        }
+        Operation::InputRespond { input_id, .. } => Intent::Respond {
+            id: input_id.as_str().into(),
+            approval: false,
+        },
         Operation::Interrupt { turn_id } => Intent::Interrupt {
             turn: turn_id.as_str().into(),
         },

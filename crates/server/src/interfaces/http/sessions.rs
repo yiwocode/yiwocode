@@ -48,7 +48,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
         {
             return Err(InvalidArgument);
         }
-        let grant = match *request.method() {
+        let (grant, control) = match *request.method() {
             Method::PUT => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
@@ -57,18 +57,20 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
                     approve: bool,
                 }
                 let view: View = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
-                if view.scope != "view" || view.approve {
-                    return Err(InvalidArgument);
+                match view.scope.as_str() {
+                    "view" if !view.approve => (true, None),
+                    "control" => (true, Some(view.approve)),
+                    _ => return Err(InvalidArgument),
                 }
-                true
             }
-            Method::DELETE => false,
+            Method::DELETE => (false, None),
             _ => return Err(NotFound),
         };
         return Ok(Operation::Share(Share {
             session: SessionId::decode(id).ok_or(NotFound)?,
             target: target.into(),
             grant,
+            control,
             key: key(request)?,
             revision: super::projects::revision(request)?,
         }));
@@ -217,7 +219,7 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
         Output::Members(revision, ids) => (
             StatusCode::OK,
             json!({"aclRevision":revision,
-            "items":ids.into_iter().map(|id|json!({"userId":id,"scope":"view","approve":false})).collect::<Vec<_>>() }),
+            "items":ids.into_iter().map(|(id,control)|json!({"userId":id,"scope":if control.is_some() {"control"} else {"view"},"approve":control.unwrap_or(false)})).collect::<Vec<_>>() }),
         ),
         Output::Granted(revision) => (StatusCode::OK, json!({"aclRevision":revision})),
         Output::Revoked => {

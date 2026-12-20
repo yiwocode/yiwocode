@@ -64,7 +64,7 @@ impl SessionStore for Store {
                     .pop()
                     .ok_or(Error::Missing)?;
                 Output::Recovery(Box::new(
-                    super::replay::read(&mut tx, server, session, page).await?,
+                    super::replay::read(&mut tx, server, session, page, &actor.user).await?,
                 ))
             }
             Operation::Detail(id) => {

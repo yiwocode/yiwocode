@@ -111,7 +111,14 @@ impl Settings {
                         .take(available)
                     {
                         let mark = if i == self.index { ">" } else { " " };
-                        frame.rows.push(format!("{mark} {}   View only", v.user_id));
+                        let scope = if v.approve {
+                            "Control + approval"
+                        } else if v.scope == "control" {
+                            "Control"
+                        } else {
+                            "View only"
+                        };
+                        frame.rows.push(format!("{mark} {}   {scope}", v.user_id));
                     }
                 }
                 frame.keys = " Esc back ".into();

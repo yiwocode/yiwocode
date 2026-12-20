@@ -414,6 +414,7 @@ mod accounts;
 mod audit;
 mod authorization;
 mod budgets;
+mod decisions;
 mod device;
 mod dispatch;
 mod projections;
