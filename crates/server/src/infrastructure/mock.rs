@@ -2,6 +2,7 @@
 //! The consumer also pumps the bounded producer, so dropping the stream
 //! drops all work without an independent task or process to join.
 pub(crate) mod native;
+pub(crate) mod transfer;
 
 use crate::application::login::follow_up::{NativeQueue, Observation, Submission};
 use crate::application::{login::dispatch::MockReceiver, stream::StreamEvent};

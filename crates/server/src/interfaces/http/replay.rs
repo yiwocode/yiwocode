@@ -205,8 +205,16 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                     .ok_or(StorageUnavailable)?
                     .push(value);
             }
-            result["handoff"] = if let Some((profile, mode, expiry)) = handoff.as_deref() {
-                json!({"state":"previewed","targetProfileId":profile,"mode":mode,"expiresAt":super::response::timestamp(*expiry)?})
+            use crate::application::login::replay::HoldState;
+            result["handoff"] = if let Some(h) = handoff {
+                match h.state {
+                    HoldState::Previewed(expiry) => {
+                        json!({"targetProfileId":h.target,"mode":h.mode,"state":"previewed","expiresAt":super::response::timestamp(expiry)?})
+                    }
+                    HoldState::Unknown(id) => {
+                        json!({"targetProfileId":h.target,"mode":h.mode,"state":"unknown","attemptId":id})
+                    }
+                }
             } else {
                 Value::Null
             };

@@ -18,12 +18,12 @@ impl Access<'_> {
         if self.role == Role::Viewer || session.execution.is_none() {
             return Err(Error::Forbidden);
         }
-        Ok(sqlx::query_scalar(
-            "SELECT coalesce(max(acl_revision),1) FROM session_shares WHERE session_id=?",
+        Ok(
+            sqlx::query_scalar("SELECT revision FROM session_access_versions WHERE session_id=?")
+                .bind(id.encode())
+                .fetch_one(db)
+                .await?,
         )
-        .bind(id.encode())
-        .fetch_one(db)
-        .await?)
     }
 
     pub(super) async fn members(

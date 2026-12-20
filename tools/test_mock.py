@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
+import hashlib
 import json
 import socket
 from pathlib import Path
@@ -57,6 +58,288 @@ class MockTests(unittest.TestCase):
     def hold_request(self, route, revision, status=200, body=None, actor=None, method="POST"):
         headers = {**(actor or self.member), "If-Match": f'"{revision}"'}
         return self.request(self.address, route, status, headers, body, method=method)[0]
+
+    def pending_transfer(self, outcome="accept"):
+        route = self.handoff_targets().removesuffix("/preview")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused",
+                                    "--mock-handoff", outcome)
+        self.member = self.login(self.address, "member")
+        binding = self.snapshot(self.member)["binding"]["bindingId"]
+        queue = dict(self.command, type="queue.add", payload=dict(bindingId=binding,
+                     content=[dict(type="text", text="source-only")]))
+        ack = self.request(self.address, self.path, 202, self.member, queue)[0]
+        held = self.hold_request(route, ack["revision"], body=dict(targetProfileId="mock-wide",
+                                 summary="reviewed text", firstMessage="第一条消息"))
+        confirm = dict(self.command, type="handoff.confirm", id="accept", expectedRevision=held["revision"],
+                       payload=dict(previewId=held["previewId"]))
+        return held, confirm
+
+    def test_handoff_delivery_race(self):
+        held, confirm = self.pending_transfer()
+        other = self.login(self.address, "member")
+        self.request(self.address, self.path, 404, other, confirm)
+        self.request(self.address, self.path, 409, self.member, dict(confirm, expectedRevision=1))
+        sock = self.connect(self.member)
+        def post():
+            with closing(HTTPConnection(*self.address, timeout=5)) as conn:
+                conn.request("POST", "/api/v1/"+self.path, json.dumps(confirm),
+                             {**self.member, "Content-Type":"application/json"})
+                return json.loads(conn.getresponse().read())
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            http = pool.submit(post)
+            sock.send(dict(confirm, id="websocket"))
+            replies = [http.result(), sock.read()]
+        ack, = [v for v in replies if v["kind"] == "ack"]
+        rejected, = [v for v in replies if v["kind"] == "error"]
+        self.assertEqual(rejected["code"], "PREVIEW_EXPIRED")
+        winner = dict(confirm, id=ack["requestId"])
+        self.assertEqual(self.request(self.address, self.path, 202, self.member, winner)[0], ack)
+        self.request(self.address, self.path, 409, self.member, dict(winner, payload=dict(previewId="0"*64)))
+        receipt = self.request(self.address, self.path+"/"+winner["id"], 200, self.member)[0]
+        self.assertEqual(receipt["state"], "completed")
+        self.assertEqual(receipt["ack"], ack)
+        self.assertEqual(receipt["attempt"], dict(attemptId=ack["handoffAttemptId"], operation="handoff.confirm",
+                         bindingId=held["sourceBindingId"], state="completed"))
+        self.assertNotIn("turnId", ack)
+        self.request(self.address, self.path+"/"+winner["id"], 404, other)
+        current = self.snapshot(self.member)
+        self.assertIsNone(current["handoff"])
+        self.assertEqual(current["sessionId"], self.session)
+        self.assertEqual(current["binding"]["profileId"], "mock-wide")
+        self.assertNotEqual(current["binding"]["bindingId"], held["sourceBindingId"])
+        self.assertEqual(current["queue"][0]["state"], "blocked")
+        self.assertEqual(current["queue"][0]["bindingId"], held["sourceBindingId"])
+        expected = json.dumps(held["transfer"], sort_keys=True, ensure_ascii=False, separators=(",",":")).encode()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT received_hash, received_bytes FROM handoff_outcomes").fetchall(),
+                             [(hashlib.sha256(expected).digest(), len(expected))])
+            self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(DISTINCT native_id) FROM bindings").fetchone(), (2,))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        for private in (held["previewId"], "reviewed text", "第一条消息"):
+            self.assertNotIn(private, json.dumps(receipt, ensure_ascii=False))
+            self.assertNotIn(private.encode(), self.db.read_bytes())
+        cancel = dict(self.command, type="queue.cancel", id="drop", expectedRevision=current["revision"],
+                      payload=dict(entryId=held["heldEntryIds"][0]))
+        self.request(self.address, self.path, 202, self.member, cancel)
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "auto")
+        self.assertEqual(self.snapshot(self.member)["binding"], current["binding"])
+        self.assertEqual(self.request(self.address, self.path, 202, self.member, winner)[0], ack)
+        watch = self.follow(self.member, self.snapshot(self.member)["throughSeq"])
+        start = dict(self.command, id="new", expectedRevision=self.snapshot(self.member)["revision"])
+        self.request(self.address, self.path, 202, self.member, start)
+        self.until(watch, "turn.completed")
+        self.assertEqual(len(self.snapshot(self.member)["recentItems"]), 2)
+
+    def test_handoff_delivery_rejection(self):
+        held, confirm = self.pending_transfer("reject")
+        self.request(self.address, self.path, 202, self.member, confirm)
+        self.assertEqual(self.request(self.address, self.path+"/accept", 200, self.member)[0]["state"], "failed")
+        state = self.snapshot(self.member)
+        self.assertEqual(state["binding"]["bindingId"], held["sourceBindingId"])
+        self.assertIsNone(state["handoff"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM available_dispatch").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT received_hash FROM handoff_outcomes").fetchall(), [(None,)])
+            self.assertEqual(db.execute("SELECT count(*) FROM bindings").fetchone(), (1,))
+
+    def test_handoff_delivery_lost(self):
+        held, confirm = self.pending_transfer("lose-reply")
+        ack = self.request(self.address, self.path, 202, self.member, confirm)[0]
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "auto")
+        self.assertEqual(self.request(self.address, self.path, 202, self.member, confirm)[0], ack)
+        state = self.snapshot(self.member)
+        self.assertEqual(state["handoff"]["state"], "unknown")
+        self.assertEqual(state["handoff"]["attemptId"], ack["handoffAttemptId"])
+        self.assertEqual(state["binding"]["bindingId"], held["sourceBindingId"])
+        pending = self.request(self.address, self.path+"/accept", 200, self.member)[0]
+        self.assertEqual(pending["state"], "unknown")
+        self.assertEqual(pending["attempt"], dict(attemptId=ack["handoffAttemptId"], operation="handoff.confirm",
+                         bindingId=held["sourceBindingId"], state="unknown"))
+        self.hold_request(f"sessions/{self.session}/handoffs", state["revision"], 409, dict(targetProfileId="mock-alt"))
+        self.request(self.address, self.path, 409, self.member,
+                     dict(self.command, id="another", expectedRevision=state["revision"]))
+        resolve = dict(self.command, id="close", type="dispatch.resolve", expectedRevision=state["revision"],
+                       payload=dict(decision="closeWithoutRetry", acknowledgeRisk=True, attemptId=ack["handoffAttemptId"]))
+        closed = self.request(self.address, self.path, 202, self.member, resolve)[0]
+        self.assertEqual(self.request(self.address, self.path, 202, self.member, resolve)[0], closed)
+        receipt = self.request(self.address, self.path+"/accept", 200, self.member)[0]
+        self.assertEqual(receipt["state"], "closed")
+        resolution = self.request(self.address, self.path+"/close", 200, self.member)[0]
+        self.assertEqual(receipt["attempt"], dict(attemptId=ack["handoffAttemptId"], operation="handoff.confirm",
+                         bindingId=held["sourceBindingId"], state="closed"))
+        self.assertEqual(receipt["attempt"], resolution["attempt"])
+        self.assertNotIn("turnId", resolution["ack"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT decision,risk_confirmed,previous_seq FROM handoff_closures").fetchall(),
+                             [("closeWithoutRetry", 1, state["throughSeq"])])
+        recovered = self.snapshot(self.member)
+        self.assertIsNone(recovered["handoff"])
+        self.assertEqual(recovered["queue"][0]["state"], "blocked")
+        self.assertEqual(recovered["binding"], state["binding"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(received_hash) FROM handoff_outcomes").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (0,))
+
+    def test_handoff_delivery_write_failure(self):
+        held, confirm = self.pending_transfer()
+        def trigger(table):
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute("DROP TRIGGER IF EXISTS stop_transfer")
+                if table:
+                    db.execute(f"CREATE TRIGGER stop_transfer BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'test'); END")
+        trigger("handoff_attempts")
+        self.request(self.address, self.path, 503, self.member, confirm)
+        self.assertEqual(self.snapshot(self.member)["revision"], held["revision"])
+        trigger("bindings")
+        self.request(self.address, self.path, 504, self.member, confirm)
+        trigger(None)
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "auto")
+        state = self.snapshot(self.member)
+        self.assertEqual(state["handoff"]["state"], "unknown")
+        self.assertEqual(state["binding"]["bindingId"], held["sourceBindingId"])
+        self.request(self.address, self.path, 202, self.member, confirm)
+        self.request(self.address, self.path, 409, self.member,
+                     dict(self.command, id="blocked", type="queue.cancel", expectedRevision=state["revision"],
+                          payload=dict(entryId=held["heldEntryIds"][0])))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM handoff_outcomes").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM available_dispatch").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (0,))
+
+    def test_handoff_delivery_control(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        self.membership(self.project, "peer", "execute", 2, "permit")
+        path = f"sessions/{self.session}/members"
+        def share(rev, status=200):
+            self.request(self.address, path+"/peer", status,
+                         {**self.member, "If-Match": f'"{rev}"', "Idempotency-Key": f"grant-{rev}"},
+                         dict(scope="control", approve=True), method="PUT")
+        share(1)
+        held = self.hold_request(route, 1, body=dict(targetProfileId="mock-alt", mode="Empty"))
+        confirm = dict(self.command, id="accept", type="handoff.confirm", expectedRevision=held["revision"],
+                       payload=dict(previewId=held["previewId"]))
+        self.request(self.address, self.path, 202, self.member, confirm)
+        self.assertEqual(self.request(self.address, path, 200, self.member)[0]["items"],
+                         [dict(userId="peer", scope="view", approve=False)])
+        share(2, 409)
+        self.assertEqual(self.request(self.address, path, 200, self.member)[0]["aclRevision"], 3)
+        second = self.hold_request(route, self.snapshot(self.member)["revision"], body=dict(targetProfileId="mock-wide"))
+        self.request(self.address, self.path, 202, self.member, dict(confirm, id="next", expectedRevision=second["revision"],
+                     payload=dict(previewId=second["previewId"])))
+        share(3, 409)
+        self.assertEqual(self.request(self.address, path, 200, self.member)[0]["aclRevision"], 4)
+        share(4)
+        self.assertEqual(self.request(self.address, path, 200, self.member)[0]["items"],
+                         [dict(userId="peer", scope="control", approve=True)])
+
+    def test_handoff_delivery_full_history(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        watch = self.follow(self.member, 0)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        self.until(watch, "turn.completed")
+        before = self.snapshot(self.member)
+        timeline = f"sessions/{self.session}/events?epoch=initial&afterSeq=0"
+        events = self.request(self.address, timeline, 200, self.member)[0]
+        ids = [item["itemId"] for item in reversed(before["recentItems"])]
+        held = self.hold_request(route, before["revision"], body=dict(targetProfileId="mock-alt", mode="Full",
+                                 selection=ids, firstMessage="explicit-only"))
+        confirm = dict(self.command, id="accept", type="handoff.confirm", expectedRevision=held["revision"],
+                       payload=dict(previewId=held["previewId"]))
+        self.request(self.address, self.path, 202, self.member, confirm)
+        after = self.snapshot(self.member)
+        self.assertEqual(after["binding"]["profileId"], "mock-alt")
+        self.assertEqual(after["recentItems"], before["recentItems"])
+        self.assertEqual(self.request(self.address, timeline, 200, self.member)[0]["items"], events["items"])
+        expected = json.dumps(held["transfer"], sort_keys=True, ensure_ascii=False, separators=(",",":")).encode()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT received_hash,received_bytes FROM handoff_outcomes").fetchall(),
+                             [(hashlib.sha256(expected).digest(), len(expected))])
+
+    def test_handoff_delivery_creation_replay(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        held = self.hold_request(route, 1, body=dict(targetProfileId="mock-alt"))
+        confirm = dict(self.command, id="switch", type="handoff.confirm", expectedRevision=held["revision"],
+                       payload=dict(previewId=held["previewId"]))
+        self.request(self.address, self.path, 202, self.member, confirm)
+        current = self.request(self.address, "sessions/"+self.session, 200, self.member)[0]
+        headers = {**self.member, "Idempotency-Key":"new"}
+        creation = dict(workspaceId=self.project["workspaceId"], profileId="mock")
+        repeated = self.request(self.address, "sessions", 201, headers, creation)[0]
+        self.assertEqual(repeated, current)
+        self.request(self.address, "sessions", 409, headers, dict(creation, profileId="mock-alt"))
+
+    def start_on_destination(self, runtime):
+        route = self.handoff_targets().removesuffix("/preview")
+        held = self.hold_request(route, 1, body=dict(targetProfileId="mock-wide"))
+        confirm = dict(self.command, id="switch", type="handoff.confirm", expectedRevision=held["revision"],
+                       payload=dict(previewId=held["previewId"]))
+        self.request(self.address, self.path, 202, self.member, confirm)
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", runtime)
+        state = self.snapshot(self.member)
+        self.assertEqual(state["binding"]["profileId"], "mock-wide")
+        watch = self.follow(self.member, state["throughSeq"])
+        ack = self.request(self.address, self.path, 202, self.member,
+                           dict(self.command, expectedRevision=state["revision"]))[0]
+        self.until(watch, "turn.started")
+        return watch, ack
+
+    def test_handoff_delivery_interactive(self):
+        watch, _ = self.start_on_destination("interactive")
+        self.until(watch, "input.requested")
+        state = self.snapshot(self.member)
+        self.assertTrue(state["inputs"] and state["approvals"])
+        for kind, payload in [("input.respond", dict(inputId=state["inputs"][0]["inputId"], value="synthetic")),
+                              ("approval.respond", dict(approvalId=state["approvals"][0]["approvalId"], decision="allow"))]:
+            command = dict(self.command, id=kind, type=kind, expectedRevision=self.snapshot(self.member)["revision"],
+                           payload=payload)
+            self.request(self.address, self.path, 202, self.member, command)
+        self.until(watch, "turn.completed")
+        for kind in ("input.respond", "approval.respond"):
+            self.assertEqual(self.request(self.address, self.path+"/"+kind, 200, self.member)[0]["state"], "completed")
+
+    def test_handoff_delivery_steer(self):
+        watch, ack = self.start_on_destination("follow-up")
+        steer = dict(self.command, id="guide", type="turn.steer", expectedRevision=ack["revision"],
+                     payload=dict(turnId=ack["turnId"], content=[dict(type="text", text="synthetic")]))
+        self.request(self.address, self.path, 202, self.member, steer)
+        self.until(watch, "turn.completed")
+        self.assertEqual(self.request(self.address, self.path+"/guide", 200, self.member)[0]["state"], "completed")
+
+    def test_handoff_delivery_follow_up(self):
+        watch, ack = self.start_on_destination("follow-up")
+        follow = dict(self.command, id="follow", type="turn.follow_up", expectedRevision=ack["revision"],
+                      payload=dict(turnId=ack["turnId"], content=[dict(type="text", text="synthetic")]))
+        self.request(self.address, self.path, 202, self.member, follow)
+        deadline = time.monotonic()+4
+        while time.monotonic() < deadline:
+            saved = self.request(self.address, self.path+"/follow", 200, self.member)[0]
+            if saved["state"] == "dispatched":
+                break
+            time.sleep(.04)
+        self.assertEqual(saved["state"], "dispatched")
+        stop = dict(self.command, id="stop", type="turn.interrupt", expectedRevision=self.snapshot(self.member)["revision"],
+                    payload=dict(turnId=ack["turnId"]))
+        self.request(self.address, self.path, 202, self.member, stop)
+        self.until(watch, "turn.interrupted")
+        self.assertEqual(self.request(self.address, self.path+"/follow", 200, self.member)[0]["state"], "completed")
+
+    def test_handoff_delivery_stale(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        ref = self.parent/"timeline"/"note"
+        ref.write_text("before")
+        held = self.hold_request(route, 1, body=dict(targetProfileId="mock-wide", references=["note"]))
+        ref.write_text("after")
+        confirm = dict(self.command, type="handoff.confirm", id="approve", expectedRevision=held["revision"],
+                       payload=dict(previewId=held["previewId"]))
+        self.request(self.address, self.path, 410, self.member, confirm)
+        self.assertIsNone(self.snapshot(self.member)["handoff"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (0,))
 
     def test_preview_hold_cancel_and_restart(self):
         route = self.handoff_targets().removesuffix("/preview")

@@ -124,7 +124,7 @@ pub(crate) fn run_server() -> StartupResult<()> {
     if args.len() == 1 {
         let message = match args.peek().and_then(|arg| arg.to_str()) {
             Some("--help") => Some(
-                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|interactive|follow-up|paused] [--mock-turns N] [--mock-residents N] [--mfa-key-file PATH]",
+                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|interactive|follow-up|paused] [--mock-handoff accept|reject|lose-reply] [--mock-turns N] [--mock-residents N] [--mfa-key-file PATH]",
             ),
             Some("--version") => Some(crate::VERSION),
             _ => None,
@@ -189,6 +189,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                         Ok(()) => interfaces::serve(
                             config.listen,
                             config.auto_mock,
+                            config.handoff,
                             if config.interactive {
                                 |receiver| Some(Box::new(receiver.take_interactive_stream()?))
                             } else if config.follow_up {

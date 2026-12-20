@@ -52,6 +52,8 @@ pub(crate) enum ConfigError {
     KeyPath,
     #[error("mock_runtime: expected auto, interactive, follow-up or paused")]
     MockRuntime,
+    #[error("mock_handoff: expected accept, reject or lose-reply")]
+    MockHandoff,
     #[error("mock_limits: expected 1 to 8 turns and 1 to 32 residents")]
     MockLimits,
     #[error("argument: unknown option")]
@@ -83,6 +85,7 @@ pub(super) struct Config {
     pub data_dir: PathBuf,
     pub mfa_key_file: Option<PathBuf>,
     pub auto_mock: bool,
+    pub handoff: crate::application::login::delivery::Receive,
     pub interactive: bool,
     pub follow_up: bool,
     pub limits: crate::MockLimits,
@@ -192,6 +195,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             Some("--mfa-key-file") => ("mfa_key_file", ConfigError::KeyPath),
             Some("--mock-turns") => ("mock_turns", ConfigError::MockLimits),
             Some("--mock-residents") => ("mock_residents", ConfigError::MockLimits),
+            Some("--mock-handoff") => ("mock_handoff", ConfigError::MockHandoff),
             Some("--mock-runtime") => ("mock_runtime", ConfigError::MockRuntime),
             Some("--rpi-fixture") => ("rpi_fixture", ConfigError::Fixture),
             Some("--project-root") => ("project_root", ConfigError::ProjectRoot),
@@ -261,6 +265,12 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         limits,
         mfa_key_file: settings.get("mfa_key_file").map(PathBuf::from),
         auto_mock,
+        handoff: match settings.get("mock_handoff").map(String::as_str) {
+            None | Some("accept") => crate::infrastructure::mock::transfer::accept,
+            Some("reject") => crate::infrastructure::mock::transfer::reject,
+            Some("lose-reply") => crate::infrastructure::mock::transfer::lose_reply,
+            _ => return Err(ConfigError::MockHandoff),
+        },
         follow_up: settings
             .get("mock_runtime")
             .is_some_and(|s| s == "follow-up"),

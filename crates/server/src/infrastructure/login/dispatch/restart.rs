@@ -11,7 +11,7 @@ pub(super) async fn recover(db: &mut SqliteConnection, clock: &Clock) -> Project
     loop {
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         let Some(row)=sqlx::query(
-            "SELECT o.command_id,o.state,c.session_id,c.login_id,c.binding_id,b.namespace,b.profile_id,
+            "SELECT o.command_id,o.state,c.session_id,c.login_id,c.binding_id,b.namespace,b.profile_id,b.native_id,
                 d.generation,d.holder,a.generation AS attempted,coalesce(t.state,CASE WHEN q.entry_id IS NOT NULL THEN 'queued' END) AS turn_state
              FROM outbox o JOIN commands c USING(command_id) JOIN bindings b USING(binding_id)
              LEFT JOIN turns t ON t.command_id=c.command_id
@@ -51,7 +51,7 @@ pub(super) async fn recover(db: &mut SqliteConnection, clock: &Clock) -> Project
         // Release exactly the old claim. A different holder is not ours.
         one(sqlx::query("UPDATE native_leases SET holder=NULL,binding_id=NULL
             WHERE namespace='mock-local' AND native_id=? AND binding_id=? AND generation=? AND holder=?")
-            .bind(job.session.encode()).bind(row.try_get::<&str,_>("binding_id")?).bind(generation)
+            .bind(row.try_get::<&str,_>("native_id")?).bind(row.try_get::<&str,_>("binding_id")?).bind(generation)
             .bind(row.try_get::<&[u8],_>("holder")?).execute(&mut *tx).await?.rows_affected())?;
         transition(&mut tx, &job, step, clock()?).await?;
         commit(tx).await?;

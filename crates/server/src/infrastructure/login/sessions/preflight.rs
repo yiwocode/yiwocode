@@ -63,7 +63,7 @@ pub(super) async fn load(
     let row=sqlx::query("SELECT s.workspace_id,s.revision,b.binding_id,b.profile_id,b.profile_revision,
         p.project_id,p.parent_identity,p.root,p.root_identity,p.revision AS project_revision,
         coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl
-        FROM sessions s JOIN bindings b USING(session_id)
+        FROM sessions s JOIN active_bindings b USING(session_id)
         JOIN workspaces w ON w.workspace_id=s.workspace_id JOIN projects p ON p.project_id=w.project_id
         WHERE s.session_id=? AND NOT EXISTS(SELECT 1 FROM archived_sessions WHERE session_id=s.session_id)")
         .bind(&session).fetch_optional(&mut *tx).await?.ok_or(Error::Conflict)?;

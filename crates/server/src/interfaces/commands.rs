@@ -85,6 +85,9 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
             id: input_id.as_str().into(),
             approval: false,
         },
+        Operation::HandoffConfirm { preview_id } => Intent::Confirm {
+            preview: preview_id.as_str().into(),
+        },
         Operation::Interrupt { turn_id } => Intent::Interrupt {
             turn: turn_id.as_str().into(),
         },

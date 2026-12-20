@@ -274,6 +274,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const DELIVERY_SCHEMA: &str = include_str!("database/029_delivery.sql");
 const HANDOFF_SCHEMA: &str = include_str!("database/028_handoff.sql");
 const ATTACHMENTS_SCHEMA: &str = include_str!("database/027_attachments.sql");
 const INTERACTIONS_SCHEMA: &str = include_str!("database/026_interactions.sql");
@@ -344,20 +345,30 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
             INTERACTIONS_SCHEMA,
             ATTACHMENTS_SCHEMA,
             HANDOFF_SCHEMA,
+            DELIVERY_SCHEMA,
         ]
         .into_iter()
         .flat_map(|schema| {
             schema.trim().split("\n\n").filter(move |ddl| {
-                !ddl.starts_with("DROP TRIGGER ")
+                ddl.starts_with("CREATE ")
+                    && !(schema == INTERACTIONS_SCHEMA
+                        && (ddl.starts_with("CREATE VIEW current_responders ")
+                            || ddl.starts_with("CREATE VIEW live_requests ")))
+                    && !ddl.starts_with("CREATE TABLE binding_copy ")
+                    && !ddl.starts_with("CREATE TABLE import_copy ")
+                    && !(schema == HISTORY_SCHEMA
+                        && (ddl.starts_with("CREATE TABLE history_imports ")
+                            || ddl.starts_with("CREATE TRIGGER history_import_")))
+                    && !(schema == BINDING_SCHEMA
+                        && (ddl.starts_with("CREATE TABLE bindings ")
+                            || ddl.starts_with("CREATE TRIGGER binding_")))
+                    && !(schema == HANDOFF_SCHEMA
+                        && ddl.starts_with("CREATE VIEW available_dispatch "))
                     && !((schema == BINDING_SCHEMA
                         || schema == PROBE_SCHEMA
                         || schema == PROFILE_SCHEMA)
                         && ddl.starts_with("CREATE TRIGGER session_initial_binding "))
             })
-        })
-        .filter(|ddl| {
-            !ddl.starts_with("INSERT INTO bindings(")
-                && !ddl.starts_with("INSERT INTO turn_parameters(")
         })
         .map(|ddl| ddl.trim_end_matches(';')),
     );
@@ -369,7 +380,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
              'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items',
-             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch')
+             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -493,6 +504,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 28,
         sql: HANDOFF_SCHEMA,
+    },
+    migrations::Migration {
+        version: 29,
+        sql: DELIVERY_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

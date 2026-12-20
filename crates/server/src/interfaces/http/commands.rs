@@ -1,10 +1,12 @@
 //! Decode command intent after device authentication. Return only the public
 //! acknowledgement or receipt projection, never the saved payload or digest.
 
-use super::{Result, projects::error, request::single, response, response::Reply};
+use super::{Result, State, holds, projects::error, request::single, response, response::Reply};
 use crate::application::login::{
-    LoginFlow, PasswordSession,
+    PasswordSession,
+    commands::Intent,
     commands::{CommandStore, Receipt, valid_request_id},
+    projects::Error,
 };
 use crate::domain::authorization::SessionId;
 use hyper::{Method, Request, Response, StatusCode};
@@ -12,13 +14,26 @@ use serde_json::{Value, json};
 use yiwocode_protocol::{VERSION, command::Route, error::ErrorCode::NotFound};
 
 pub(super) fn attempt(a: &crate::application::login::dispatch::Attempt) -> Value {
-    json!({"attemptId":a.id,"operation":a.operation,"bindingId":a.binding,"state":a.state,"turnId":a.turn})
+    let mut value =
+        json!({"attemptId":a.id,"operation":a.operation,"bindingId":a.binding,"state":a.state});
+    if a.operation != "handoff.confirm" {
+        value["turnId"] = json!(a.turn);
+    }
+    value
 }
 
 pub(super) fn ack(receipt: &Receipt) -> Value {
     let mut ack = json!({"version":VERSION,"kind":"ack","requestId":receipt.request_id,"revision":receipt.revision,
         "status":"accepted"});
-    if receipt.operation.starts_with("queue.") {
+    if receipt.operation == "handoff.confirm"
+        || (receipt.operation == "dispatch.resolve"
+            && receipt
+                .attempt
+                .as_ref()
+                .is_none_or(|a| a.operation == "handoff.confirm"))
+    {
+        ack["handoffAttemptId"] = json!(receipt.turn_id);
+    } else if receipt.operation.starts_with("queue.") {
         ack["entryId"] = json!(receipt.turn_id);
     } else {
         ack["turnId"] = json!(receipt.turn_id);
@@ -27,7 +42,7 @@ pub(super) fn ack(receipt: &Receipt) -> Value {
 }
 
 pub(super) async fn handle<S: CommandStore>(
-    flow: &mut LoginFlow<S>,
+    service: &tokio::sync::Mutex<State<'_, S>>,
     actor: &PasswordSession,
     req: &Request<()>,
     path: &str,
@@ -44,7 +59,7 @@ pub(super) async fn handle<S: CommandStore>(
                 session_id: id,
                 idempotency_key: single(req.headers(), "idempotency-key")?,
             };
-            Ok(submit(flow, actor, route, data).await)
+            Ok(submit(service, actor, route, data).await)
         }
         Method::GET => {
             let session = SessionId::decode(id).ok_or(NotFound)?;
@@ -52,7 +67,13 @@ pub(super) async fn handle<S: CommandStore>(
                 .strip_prefix('/')
                 .filter(|s| !s.contains('/'))
                 .ok_or(NotFound)?;
-            let receipt = flow.lookup(actor, session, key).await.map_err(error)?;
+            let receipt = service
+                .lock()
+                .await
+                .flow
+                .lookup(actor, session, key)
+                .await
+                .map_err(error)?;
             let mut value =
                 json!({"ack":ack(&receipt),"operation":receipt.operation,"state":receipt.state});
             if let Some(dispatch) = receipt.attempt.as_ref() {
@@ -82,7 +103,7 @@ fn rejection(code: yiwocode_protocol::error::ErrorCode, data: &[u8]) -> Reply {
 }
 
 pub(super) async fn submit<S: CommandStore>(
-    flow: &mut LoginFlow<S>,
+    service: &tokio::sync::Mutex<State<'_, S>>,
     actor: &PasswordSession,
     route: Route<'_>,
     data: &[u8],
@@ -91,12 +112,31 @@ pub(super) async fn submit<S: CommandStore>(
         Ok(command) => command,
         Err(code) => return rejection(code, data),
     };
-    match flow.submit(actor, &command).await {
-        Ok(receipt) => {
-            let mut reply = Response::new(ack(&receipt).to_string());
-            *reply.status_mut() = StatusCode::ACCEPTED;
-            reply
+    // Authenticate and look up the original receipt before consulting a
+    // single-use handle. Another request can win while we inspect files.
+    let previous = service.lock().await.flow.submit(actor, &command).await;
+    if let Intent::Confirm { preview } = &command.intent
+        && matches!(previous, Err(Error::Expired))
+    {
+        match holds::confirm(service, actor, &command, preview).await {
+            Ok(reply) => return reply,
+            Err(yiwocode_protocol::error::ErrorCode::PreviewExpired) => {
+                return match service.lock().await.flow.submit(actor, &command).await {
+                    Ok(receipt) => accepted(&receipt),
+                    Err(e) => rejection(error(e), data),
+                };
+            }
+            Err(code) => return rejection(code, data),
         }
+    }
+    match previous {
+        Ok(receipt) => accepted(&receipt),
         Err(failure) => rejection(error(failure), data),
     }
+}
+
+pub(super) fn accepted(receipt: &Receipt) -> Reply {
+    let mut reply = Response::new(ack(receipt).to_string());
+    *reply.status_mut() = StatusCode::ACCEPTED;
+    reply
 }

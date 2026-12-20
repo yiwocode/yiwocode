@@ -17,7 +17,7 @@ use sqlx::{Connection, Row, SqliteConnection};
 
 pub(super) async fn require_free(db: &mut SqliteConnection, id: &str) -> ProjectResult<()> {
     if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM handoff_holds WHERE session_id=?)",
+        "SELECT EXISTS(SELECT 1 FROM handoff_holds WHERE session_id=?1) OR EXISTS(SELECT 1 FROM unresolved_handoffs WHERE session_id=?1)",
     )
     .bind(id)
     .fetch_one(&mut *db)
@@ -35,7 +35,7 @@ async fn record(db: &mut SqliteConnection, id: &str, action: &str, now: i64) -> 
     Ok(())
 }
 
-async fn release(
+pub(super) async fn release(
     db: &mut SqliteConnection,
     id: &str,
     action: &str,
@@ -111,7 +111,7 @@ impl HoldStore for Store {
             source_binding,project_id,project_revision,acl_revision,share_revision,target_profile,target_revision,mode,created_at,expires_at)
             SELECT s.session_id,s.revision,?,?,s.owner_id,?,?,b.binding_id,p.project_id,p.revision,
             coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1),?,?,?,?,?,?
-            FROM sessions s JOIN bindings b USING(session_id) JOIN workspaces w ON w.workspace_id=s.workspace_id
+            FROM sessions s JOIN active_bindings b USING(session_id) JOIN workspaces w ON w.workspace_id=s.workspace_id
             JOIN projects p ON p.project_id=w.project_id WHERE s.session_id=? AND s.owner_id=?")
             .bind(request.token.as_slice()).bind(request.digest.as_slice()).bind(actor.binding.device.as_slice()).bind(&actor.login_id)
             .bind(fresh.history.share_revision).bind(&target.profile).bind(target.revision).bind(mode).bind(now).bind(end).bind(&id).bind(&actor.user)
@@ -169,13 +169,13 @@ impl HoldStore for Store {
             (s.revision=h.revision AND s.owner_id=h.user_id AND b.binding_id=h.source_binding
             AND p.revision=h.project_revision AND p.removed=0
             AND h.acl_revision=coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1)
-            AND h.share_revision=coalesce((SELECT max(acl_revision) FROM session_shares WHERE session_id=h.session_id),1)
+            AND h.share_revision=(SELECT revision FROM session_access_versions WHERE session_id=h.session_id)
             AND (h.target_profile='mock' OR EXISTS(SELECT 1 FROM current_profiles c WHERE c.project_id=h.project_id
                 AND c.profile_id=h.target_profile AND c.revision=h.target_revision))
             AND EXISTS(SELECT 1 FROM device_families f JOIN users u USING(user_id)
                 WHERE f.user_id=h.user_id AND f.login_id=h.login_id AND f.device_id=h.device_id
                 AND f.revoked_at IS NULL AND f.expires_at>? AND f.credential_version=u.credential_version)) AS valid
-            FROM handoff_holds h JOIN sessions s USING(session_id) JOIN bindings b USING(session_id)
+            FROM handoff_holds h JOIN sessions s USING(session_id) JOIN active_bindings b USING(session_id)
             JOIN projects p ON p.project_id=h.project_id")
             .bind(now).fetch_all(&mut *tx).await?;
         let mut live = Vec::new();

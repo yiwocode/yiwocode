@@ -48,12 +48,18 @@ impl CommandStore for Store {
         let id = session.encode();
         let prior = sqlx::query(
             "SELECT c.operation AS receipt_operation,c.device_bound,c.device_id,c.login_id,c.digest,c.revision,c.turn_id,
-             c.binding_id,a.attempt_id,original.operation,
+             c.binding_id,a.attempt_id,original.operation,coalesce(ha.attempt_id,hc2.attempt_id) AS handoff_id,
              CASE WHEN closed.command_id IS NOT NULL THEN 'closed' ELSE o.state END AS dispatch_state,
-             CASE WHEN closed.command_id IS NOT NULL THEN 'closed'
+             CASE WHEN hc.command_id IS NOT NULL OR hc2.command_id IS NOT NULL THEN 'closed'
+                  WHEN ha.command_id IS NOT NULL THEN coalesce(ho.state,'unknown')
+                  WHEN closed.command_id IS NOT NULL THEN 'closed'
                   WHEN c.operation='queue.cancel' THEN 'cancelled' WHEN c.operation='turn.interrupt' THEN target.state WHEN g.command_id IS NULL THEN 'blocked' ELSE o.state END AS state
              FROM commands c LEFT JOIN outbox o USING(command_id)
              LEFT JOIN dispatch_grants g USING(command_id)
+             LEFT JOIN handoff_attempts ha ON ha.command_id=c.command_id
+             LEFT JOIN handoff_outcomes ho ON ho.attempt_id=ha.attempt_id
+             LEFT JOIN handoff_closures hc ON hc.attempt_id=ha.attempt_id
+             LEFT JOIN handoff_closures hc2 ON hc2.command_id=c.command_id
              LEFT JOIN turns target ON target.turn_id=c.turn_id AND target.session_id=c.session_id
              LEFT JOIN dispatch_resolutions r ON r.command_id=c.command_id
              LEFT JOIN dispatch_attempts a ON a.command_id=c.command_id OR a.attempt_id=r.attempt_id
@@ -79,6 +85,7 @@ impl CommandStore for Store {
             if !matches!(
                 operation,
                 "turn.start"
+                    | "handoff.confirm"
                     | "dispatch.resolve"
                     | "turn.interrupt"
                     | "turn.steer"
@@ -103,11 +110,34 @@ impl CommandStore for Store {
                 operation: operation.into(),
                 revision: row.try_get("revision")?,
                 turn_id: row.try_get("turn_id")?,
-                attempt: super::dispatch::projection(&row)?,
+                attempt: if let Some(id) = row.try_get::<Option<String>, _>("handoff_id")? {
+                    Some(crate::application::login::dispatch::Attempt {
+                        id,
+                        binding: row.try_get("binding_id")?,
+                        operation: "handoff.confirm".into(),
+                        state: row.try_get("state")?,
+                        turn: row.try_get("turn_id")?,
+                    })
+                } else {
+                    super::dispatch::projection(&row)?
+                },
                 state: row.try_get("state")?,
             }
         } else {
             let input = submission.ok_or(Error::Missing)?;
+            // A new confirmation must go through private preview verification.
+            if matches!(input.intent, Intent::Confirm { .. }) {
+                return Err(Error::Expired);
+            }
+            if let Intent::CloseWithoutRetry { attempt } = &input.intent
+                && let Some(receipt) =
+                    super::delivery::close(&mut tx, actor, input, attempt, clock()?).await?
+            {
+                tx.commit()
+                    .await
+                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                return Ok(receipt);
+            }
             super::holds::require_free(&mut tx, &id).await?;
             if sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM archived_sessions WHERE session_id=?)",
@@ -163,7 +193,7 @@ impl CommandStore for Store {
             let body = &input.canonical;
             let digest = Sha256::digest(body.as_slice());
             let (binding, profile): (String, String) = sqlx::query_as(
-                "SELECT binding_id,profile_id FROM bindings
+                "SELECT binding_id,profile_id FROM active_bindings
                 WHERE session_id=? AND (profile_id IN ('mock','rpi-probe') OR (profile_id GLOB 'mock-*' AND namespace='mock-local'))",
             )
             .bind(&id)

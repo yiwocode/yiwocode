@@ -162,6 +162,9 @@ pub struct Handoff {
     pub mode: Text,
     /// Current handoff state.
     pub state: Text,
+    /// Owner-visible delivery identifier for resolving an uncertain handoff.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub attempt_id: Option<Id>,
     /// Expiry when available.
     #[serde(default, deserialize_with = "crate::value::present")]
     pub expires_at: Option<Timestamp>,
@@ -266,6 +269,10 @@ impl Snapshot {
         let snapshot: Self = serde_json::from_value(value).map_err(|_| ReplayError::Invalid)?;
         check(matches!(snapshot.state.as_str(), "active" | "archived"))?;
         if let Some(handoff) = &snapshot.handoff {
+            check(
+                !snapshot.shared
+                    && (handoff.attempt_id.is_none() || handoff.state.as_str() == "unknown"),
+            )?;
             check(
                 matches!(
                     handoff.state.as_str(),

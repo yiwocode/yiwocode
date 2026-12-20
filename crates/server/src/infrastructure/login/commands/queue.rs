@@ -71,8 +71,8 @@ pub(super) async fn change(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(Error::Conflict)?;
-    let binding: String = sqlx::query_scalar(
-        "SELECT binding_id FROM bindings WHERE session_id=? AND namespace='mock-local'
+    let mut binding: String = sqlx::query_scalar(
+        "SELECT binding_id FROM active_bindings WHERE session_id=? AND namespace='mock-local'
         AND (profile_id='mock' OR profile_id GLOB 'mock-*')",
     )
     .bind(&id)
@@ -96,12 +96,18 @@ pub(super) async fn change(
             (entry, "queue.add", "queue.added")
         }
         Queue::Update { entry } | Queue::Cancel { entry } => {
-            let (prior,state):(String,String)=sqlx::query_as("SELECT c.command_id,o.state FROM queue_entries q JOIN commands c USING(command_id,session_id)
+            let (prior,state,original):(String,String,String)=sqlx::query_as("SELECT c.command_id,o.state,c.binding_id FROM queue_entries q JOIN commands c USING(command_id,session_id)
                 JOIN outbox o USING(command_id) WHERE q.session_id=? AND q.entry_id=? AND c.turn_id=q.entry_id AND c.user_id=?
-                AND c.binding_id=? AND c.server_id=? AND c.operation IN ('queue.add','queue.update')")
-                .bind(&id).bind(entry).bind(&actor.user).bind(&binding).bind(server)
+                AND c.server_id=? AND c.operation IN ('queue.add','queue.update')")
+                .bind(&id).bind(entry).bind(&actor.user).bind(server)
                 .fetch_optional(&mut **tx).await?.ok_or(Error::Conflict)?;
             let update = matches!(action, Queue::Update { .. });
+            if original != binding {
+                if update || state != "blocked" {
+                    return Err(Error::Conflict);
+                }
+                binding = original;
+            }
             if state != "queued" && (update || !matches!(state.as_str(), "blocked" | "claimed")) {
                 return Err(Error::Conflict);
             }

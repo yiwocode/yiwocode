@@ -43,8 +43,8 @@ impl SessionStore for Store {
         let id = session.encode();
         let row = sqlx::query(
             "SELECT b.binding_id,b.profile_id,b.profile_revision,s.revision
-             FROM sessions s JOIN bindings b USING(session_id)
-             WHERE s.session_id=? AND b.namespace='mock-local' AND b.native_id=s.session_id
+             FROM sessions s JOIN active_bindings b USING(session_id)
+             WHERE s.session_id=? AND b.namespace='mock-local' AND b.native_id=CASE b.since_revision WHEN 1 THEN s.session_id ELSE b.binding_id END
              AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)",
         )
         .bind(&id)
@@ -215,14 +215,14 @@ impl Access<'_> {
         }
         let settings = input.overrides.unwrap_or_default();
         let key = Sha256::digest(input.key.as_bytes());
-        if let Some(previous) =
-            sqlx::query("SELECT session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq,NULL AS shared_revision,
-                EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=sessions.session_id) AS archived
-                FROM sessions WHERE owner_id=? AND create_key=?")
-                .bind(&self.actor.user)
-                .bind(key.as_slice())
-                .fetch_optional(&mut *db)
-                .await?
+        if let Some(previous) = sqlx::query(
+            "SELECT session_id,workspace_id,title,profile_id,profile_revision,model
+                FROM sessions WHERE owner_id=? AND create_key=?",
+        )
+        .bind(&self.actor.user)
+        .bind(key.as_slice())
+        .fetch_optional(&mut *db)
+        .await?
         {
             if previous.try_get::<&str, _>("workspace_id")? != workspace_id
                 || previous.try_get::<&str, _>("title")? != input.title
@@ -233,7 +233,13 @@ impl Access<'_> {
             {
                 return Err(Error::Key);
             }
-            return project_row(&previous, true);
+            let id =
+                SessionId::decode(previous.try_get("session_id")?).ok_or(Failure::InvalidState)?;
+            return self
+                .read(db, Some(id), None, None, 1)
+                .await?
+                .pop()
+                .ok_or(Error::Missing);
         }
         if selected == "rpi-probe"
             && sqlx::query_scalar::<_, bool>(
@@ -365,12 +371,12 @@ impl Access<'_> {
                 .push_bind(&self.actor.user);
         }
         query.push(")
-            SELECT s.session_id,s.workspace_id,s.title,s.profile_id,s.profile_revision,
-             s.model,s.revision,s.last_seq,p.owner_id AS creator,m.scope,permitted.shared_revision,
+            SELECT s.session_id,s.workspace_id,s.title,b.profile_id,b.profile_revision,
+             b.model,s.revision,s.last_seq,p.owner_id AS creator,m.scope,permitted.shared_revision,
              EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id) AS archived,
-             EXISTS(SELECT 1 FROM profile_versions v WHERE v.project_id=w.project_id AND v.profile_id=s.profile_id
-                 AND v.revision=s.profile_revision AND v.model=s.model AND v.executable='mock') AS managed
-             FROM permitted JOIN sessions s USING(session_id)
+             EXISTS(SELECT 1 FROM profile_versions v WHERE v.project_id=w.project_id AND v.profile_id=b.profile_id
+                 AND v.revision=b.profile_revision AND v.model=b.model AND v.executable='mock') AS managed
+             FROM permitted JOIN sessions s USING(session_id) JOIN active_bindings b USING(session_id)
             JOIN workspaces w ON w.workspace_id=s.workspace_id
             JOIN projects p ON p.project_id=w.project_id AND p.removed=0
             LEFT JOIN project_members m ON m.project_id=p.project_id AND m.user_id=",

@@ -312,3 +312,30 @@ fn display_activity_never_infers_an_actor_or_binding() {
     event["attribution"]["actor"]["clientKind"] = json!("other");
     assert!(activity_attribution(&event).is_err());
 }
+
+#[test]
+fn handoff_attempts_only_identify_uncertain_owner_snapshots() {
+    let parse = |v: &Value| Replay::from_snapshot(1, SOURCE, &bytes(v), 4096);
+    let mut snapshot = fixtures()["snapshot"].take();
+    snapshot["handoff"] = json!({"targetProfileId":"p","mode":"Empty","state":"unknown"});
+    assert!(parse(&snapshot).is_ok());
+    snapshot["handoff"]["attemptId"] = json!("a");
+    let state = parse(&snapshot).unwrap();
+    assert_eq!(
+        state
+            .snapshot()
+            .handoff
+            .as_ref()
+            .unwrap()
+            .attempt_id
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "a"
+    );
+    snapshot["shared"] = json!(true);
+    assert!(parse(&snapshot).is_err());
+    snapshot["shared"] = json!(false);
+    snapshot["handoff"]["state"] = json!("previewed");
+    assert!(parse(&snapshot).is_err());
+}

@@ -4,6 +4,7 @@ pub(crate) mod accounts;
 pub(crate) mod audit;
 pub(crate) mod authorization;
 pub(crate) mod commands;
+pub(crate) mod delivery;
 pub(crate) mod device;
 pub(crate) mod discovery;
 pub(crate) mod dispatch;
