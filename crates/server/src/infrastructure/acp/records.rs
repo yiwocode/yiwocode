@@ -1,0 +1,218 @@
+//! Response correlation and staged, text-only history projection.
+use super::*;
+
+fn flag(v: &Value, key: &str) -> Result<bool> {
+    match v.get(key) {
+        None => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        _ => Err(AcpError::Protocol),
+    }
+}
+
+// ACP permits absent or null annotations. An explicit audience must
+// contain the user and consist entirely of understood roles.
+fn visible(content: &Value) -> Result<bool> {
+    let annotations = &content["annotations"];
+    if !annotations.is_null() && !annotations.is_object() {
+        return Err(AcpError::Protocol);
+    }
+    match &annotations["audience"] {
+        Value::Null => Ok(true),
+        Value::Array(roles)
+            if roles
+                .iter()
+                .all(|role| role == "user" || role == "assistant") =>
+        {
+            Ok(roles.iter().any(|role| role == "user"))
+        }
+        _ => Err(AcpError::Protocol),
+    }
+}
+
+impl Acp {
+    /// Receive one bounded LF-terminated stdout record with fresh server
+    /// authorization. The host caps its reader and stops the peer on error.
+    pub fn receive(
+        &mut self,
+        generation: u64,
+        access: AcpAccess<'_>,
+        bytes: &[u8],
+    ) -> Result<Option<AcpEvent>> {
+        let result = self.record(generation, access, bytes);
+        if result.is_err() {
+            self.close()
+        }
+        result
+    }
+
+    fn record(
+        &mut self,
+        generation: u64,
+        access: AcpAccess<'_>,
+        bytes: &[u8],
+    ) -> Result<Option<AcpEvent>> {
+        if generation != self.generation.get()
+            || matches!(self.phase, Phase::Fresh | Phase::Settled | Phase::Closed)
+        {
+            return Err(AcpError::State);
+        }
+        let rights = self.rights(access)?;
+        if (self.phase == Phase::Loading && !rights.history)
+            || (self.phase == Phase::Creating && access.session.is_some())
+        {
+            return Err(AcpError::Denied);
+        }
+        self.records += 1;
+        if self.records > 4096 || bytes.len() > MAX_FRAME {
+            return Err(AcpError::Limit);
+        }
+        let body = bytes
+            .strip_suffix(b"\n")
+            .filter(|b| !b.contains(&b'\n'))
+            .ok_or(AcpError::Protocol)?;
+        let v = yiwocode_protocol::checked_json(body)?;
+        if v["jsonrpc"] != "2.0" {
+            return Err(AcpError::Protocol);
+        }
+        if let Some(error) = v.get("error") {
+            if matches!(self.phase, Phase::Creating | Phase::Loading)
+                && v["id"].as_u64() == Some(2)
+                && ["method", "result", "params"]
+                    .iter()
+                    .all(|k| v.get(*k).is_none())
+                && error["code"].as_i64() == Some(-32000)
+                && error["message"].is_string()
+            {
+                return Err(AcpError::Login);
+            }
+            return Err(AcpError::Protocol);
+        }
+        if let Some(method) = v.get("method") {
+            if v.get("result").is_some() {
+                return Err(AcpError::Protocol);
+            }
+            let method = id(method)?;
+            if let Some(key) = v.get("id") {
+                return self.callback(rights, key, method, &v["params"]).map(Some);
+            }
+            return match method {
+                "session/update" => self.update(&v["params"]),
+                _ => Ok(None),
+            };
+        }
+        let request = v["id"].as_u64().ok_or(AcpError::Protocol)?;
+        if !v["result"].is_object() || v.get("params").is_some() {
+            return Err(AcpError::Protocol);
+        }
+        let result = &v["result"];
+        match (self.phase, request) {
+            (Phase::Initializing, 1) => {
+                if result["protocolVersion"].as_u64() != Some(1) {
+                    return Err(AcpError::Unsupported);
+                }
+                let caps = &result["agentCapabilities"];
+                let prompt = &caps["promptCapabilities"];
+                if (!caps.is_null() && !caps.is_object())
+                    || (!prompt.is_null() && !prompt.is_object())
+                {
+                    return Err(AcpError::Protocol);
+                }
+                // Cancellation and permission requests are v1 core interactions.
+                // Only history and embedded context need extra peer declarations.
+                self.features = rights.intersect(AcpFeatures {
+                    history: flag(caps, "loadSession")?,
+                    embedded: flag(prompt, "embeddedContext")?,
+                    cancel: true,
+                    permission: true,
+                });
+                self.phase = Phase::Connected;
+                Ok(Some(AcpEvent::Negotiated(self.features)))
+            }
+            (Phase::Creating | Phase::Loading, 2) => {
+                if self.phase == Phase::Creating {
+                    self.session = Some(id(&result["sessionId"])?.into());
+                }
+                let session = self.session.clone().ok_or(AcpError::State)?;
+                if result.get("sessionId").is_some_and(|s| *s != session) {
+                    return Err(AcpError::Protocol);
+                }
+                self.phase = Phase::Ready;
+                Ok(Some(AcpEvent::Ready {
+                    session,
+                    history: std::mem::take(&mut self.history),
+                }))
+            }
+            (Phase::Prompt | Phase::Cancel, 3) if self.pending.is_none() => {
+                let event = match (self.phase, result["stopReason"].as_str()) {
+                    (_, Some("cancelled")) => AcpEvent::Interrupted,
+                    (Phase::Prompt, Some("end_turn")) => AcpEvent::Completed,
+                    (Phase::Prompt, Some("refusal" | "max_tokens" | "max_turn_requests")) => {
+                        AcpEvent::Failed
+                    }
+                    _ => return Err(AcpError::Protocol),
+                };
+                self.phase = Phase::Settled;
+                Ok(Some(event))
+            }
+            _ => Err(AcpError::Protocol),
+        }
+    }
+
+    fn update(&mut self, p: &Value) -> Result<Option<AcpEvent>> {
+        if Some(id(&p["sessionId"])?) != self.session.as_deref() {
+            return Err(AcpError::Protocol);
+        }
+        let u = &p["update"];
+        let user = match id(&u["sessionUpdate"])? {
+            "agent_message_chunk" => false,
+            "user_message_chunk" if self.phase == Phase::Loading => true,
+            "agent_thought_chunk"
+            | "available_commands_update"
+            | "current_mode_update"
+            | "config_option_update"
+            | "usage_update"
+            | "session_info_update" => return Ok(None),
+            _ => return Err(AcpError::Unsupported),
+        };
+        if matches!(self.phase, Phase::Ready | Phase::Cancel) {
+            return Ok(None);
+        }
+        if u["content"]["type"] != "text" {
+            return Err(AcpError::Unsupported);
+        }
+        let text = u["content"]["text"].as_str().ok_or(AcpError::Protocol)?;
+        self.remaining = self
+            .remaining
+            .checked_sub(text.len())
+            .ok_or(AcpError::Limit)?;
+        if !visible(&u["content"])? {
+            return Ok(None);
+        }
+        if self.phase == Phase::Prompt {
+            return Ok(Some(AcpEvent::Text(text.into())));
+        }
+        if self.phase != Phase::Loading {
+            return Err(AcpError::Protocol);
+        }
+        let key = id(&u["messageId"])?;
+        if let Some(last) = self.history.last_mut().filter(|last| last.id == key) {
+            if last.user != user {
+                return Err(AcpError::Protocol);
+            }
+            last.text.push_str(text);
+        } else {
+            if self.history.len() >= 128 {
+                return Err(AcpError::Limit);
+            }
+            if self.history.iter().any(|h| h.id == key) {
+                return Err(AcpError::Protocol);
+            }
+            self.history.push(AcpHistory {
+                id: key.into(),
+                user,
+                text: text.into(),
+            });
+        }
+        Ok(None)
+    }
+}
