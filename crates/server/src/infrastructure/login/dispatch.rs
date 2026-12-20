@@ -143,6 +143,34 @@ pub(super) async fn revalidate_edit(
     Ok(())
 }
 
+// Within the same writer transaction, reserve room for accepted immediate
+// turns and eligible queue heads before admitting another immediate request.
+pub(super) async fn full(
+    db: &mut SqliteConnection,
+    limits: crate::MockLimits,
+    admission: bool,
+) -> ProjectResult<bool> {
+    let used: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outbox o JOIN commands c USING(command_id)
+         JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
+         WHERE b.namespace='mock-local' AND o.state IN ('claimed','attempting','dispatched')",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    let capacity = i64::from(limits.capacity());
+    if !admission || used >= capacity {
+        return Ok(used >= capacity);
+    }
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT 1 FROM dispatch_candidates
+        WHERE namespace='mock-local' LIMIT ?)",
+    )
+    .bind(capacity - used)
+    .fetch_one(db)
+    .await?;
+    Ok(used + pending >= capacity)
+}
+
 enum Step {
     Claim,
     Attempt,
@@ -223,12 +251,13 @@ impl DispatchStore for Store {
     async fn claim_turn(
         &mut self,
         session: SessionId,
+        limits: crate::MockLimits,
         clock: &Clock,
     ) -> ProjectResult<DispatchClaim> {
         let exposure = self.exposure();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
-        let (command, login) = sqlx::query_as(
-            "SELECT command_id,login_id FROM dispatch_candidates WHERE session_id=? LIMIT 1",
+        let (command, login,namespace):(String,Vec<u8>,String) = sqlx::query_as(
+            "SELECT command_id,login_id,namespace FROM dispatch_candidates WHERE session_id=? LIMIT 1",
         )
         .bind(session.encode())
         .fetch_optional(&mut *tx)
@@ -245,6 +274,9 @@ impl DispatchStore for Store {
             commit(tx).await?;
             return Err(Error::Forbidden);
         };
+        if namespace == "mock-local" && full(&mut tx, limits, false).await? {
+            return Err(Error::Busy);
+        }
         let writer = writers::reserve(&mut tx, session, job.login.clone()).await?;
         sqlx::query(
             "INSERT INTO dispatch_claims(command_id,generation,holder,claimed_at) VALUES(?,?,?,?)",

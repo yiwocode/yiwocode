@@ -44,6 +44,54 @@ class MockTests(unittest.TestCase):
     def snapshot(self, headers):
         return self.request(self.address, "sessions/" + self.session + "/snapshot", 200, headers)[0]
 
+    def test_turn_budget(self):
+        self.address = self.restart("--project-root", self.parent, "--mock-turns", "1")
+        self.member = self.login(self.address, "member")
+        other = self.request(self.address, "sessions", 201,
+                             {**self.member, "Idempotency-Key": "other"},
+                             dict(workspaceId=self.project["workspaceId"], profileId="mock"))[0]["id"]
+        path = "sessions/" + other
+        target = self.request(self.address, path + "/snapshot", 200, self.member)[0]["binding"]["bindingId"]
+        first = self.request(self.address, self.path, 202, self.member, self.command)[0]
+        busy = dict(self.command, sessionId=other)
+        self.assertEqual(self.request(self.address, path + "/commands", 409, self.member, busy)[0]["code"],
+                         "SESSION_BUSY")
+        self.assertEqual(self.request(self.address, self.path, 202, self.member, self.command)[0], first)
+        waiting = dict(busy, type="queue.add", payload=dict(busy["payload"], bindingId=target))
+        self.request(self.address, path + "/commands", 202, self.member, waiting)
+        deadline = time.monotonic() + 7
+        while time.monotonic() < deadline:
+            receipt = self.request(self.address, path + "/commands/send", 200, self.member)[0]
+            if receipt["state"] == "completed":
+                break
+            time.sleep(0.08)
+        self.assertEqual(receipt["state"], "completed")
+        self.assertEqual(self.request(self.address, self.path + "/send", 200, self.member)[0]["state"],
+                         "completed")
+
+    def test_two_slots_with_a_resident_ceiling(self):
+        settings = self.parent / "limits.toml"
+        settings.write_text('[server]\nmock_turns = "2"\nmock_residents = "1"\n', encoding="utf-8")
+        self.address = self.restart("--project-root", self.parent, "--config", settings,
+                                    "--mock-residents", "2")
+        member = self.login(self.address, "member")
+        paths = [self.path]
+        for n in range(2):
+            sid = self.request(self.address, "sessions", 201,
+                               {**member, "Idempotency-Key": f"extra-{n}"},
+                               dict(workspaceId=self.project["workspaceId"], profileId="mock"))[0]["id"]
+            paths.append("sessions/" + sid + "/commands")
+        for i, path in enumerate(paths):
+            self.request(self.address, path, 202 if i < 2 else 409, member,
+                         dict(self.command, sessionId=path.split("/")[1]))
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            with closing(sqlite3.connect(self.db)) as db:
+                if db.execute("SELECT count(*) FROM turns WHERE state='running'").fetchone() == (2,):
+                    return
+            time.sleep(0.04)
+        self.fail("Expected two simultaneous active turns")
+
     def test_duplicate_parameters(self):
         from http.client import HTTPConnection
         import json

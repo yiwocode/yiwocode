@@ -40,6 +40,7 @@ pub(crate) trait DispatchStore: LoginStore {
     async fn claim_turn(
         &mut self,
         session: SessionId,
+        limits: crate::MockLimits,
         clock: &Clock,
     ) -> ProjectResult<DispatchClaim>;
     async fn attempt(&mut self, claim: &DispatchClaim, clock: &Clock) -> ProjectResult<()>;
@@ -52,7 +53,9 @@ impl<S: DispatchStore> LoginFlow<S> {
     }
 
     pub(crate) async fn claim_mock(&mut self, session: SessionId) -> ProjectResult<MockClaim> {
-        self.store.claim_turn(session, &*self.clock).await
+        self.store
+            .claim_turn(session, self.limits, &*self.clock)
+            .await
     }
     pub(crate) async fn deliver_mock(
         &mut self,

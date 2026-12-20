@@ -52,6 +52,8 @@ pub(crate) enum ConfigError {
     KeyPath,
     #[error("mock_runtime: expected auto or paused")]
     MockRuntime,
+    #[error("mock_limits: expected 1 to 8 turns and 1 to 32 residents")]
+    MockLimits,
     #[error("argument: unknown option")]
     UnknownOption,
     #[error("argument: duplicate option")]
@@ -81,6 +83,7 @@ pub(super) struct Config {
     pub data_dir: PathBuf,
     pub mfa_key_file: Option<PathBuf>,
     pub auto_mock: bool,
+    pub limits: crate::MockLimits,
     pub fixture: Option<crate::domain::profiles::Fixture>,
     pub project_root: Option<PathBuf>,
 }
@@ -120,6 +123,8 @@ fn file_settings(path: &Path) -> ConfigResult<Settings> {
         let fields = value.as_table().ok_or(ConfigError::ExpectedTable)?;
         for (key, value) in fields {
             let field = match (section.as_str(), key.as_str()) {
+                ("server", "mock_turns") => "mock_turns",
+                ("server", "mock_residents") => "mock_residents",
                 ("server", "mock_runtime") => "mock_runtime",
                 ("server", "mode") => "mode",
                 ("server", "listen") => "listen",
@@ -163,6 +168,8 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             "CONFIG" => "config",
             "MODE" => "mode",
             "LISTEN" => "listen",
+            "MOCK_TURNS" => "mock_turns",
+            "MOCK_RESIDENTS" => "mock_residents",
             "MOCK_RUNTIME" => "mock_runtime",
             "RPI_FIXTURE" => "rpi_fixture",
             "PROJECT_ROOT" => "project_root",
@@ -181,6 +188,8 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             Some("--mode") => ("mode", ConfigError::MissingMode),
             Some("--listen") => ("listen", ConfigError::MissingListen),
             Some("--mfa-key-file") => ("mfa_key_file", ConfigError::KeyPath),
+            Some("--mock-turns") => ("mock_turns", ConfigError::MockLimits),
+            Some("--mock-residents") => ("mock_residents", ConfigError::MockLimits),
             Some("--mock-runtime") => ("mock_runtime", ConfigError::MockRuntime),
             Some("--rpi-fixture") => ("rpi_fixture", ConfigError::Fixture),
             Some("--project-root") => ("project_root", ConfigError::ProjectRoot),
@@ -232,7 +241,22 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         Some("paused") => false,
         _ => return Err(ConfigError::MockRuntime),
     };
+    let bound = |field: &str, default| {
+        settings.get(field).map_or(Ok(default), |n| {
+            n.parse::<u8>()
+                .ok()
+                .filter(|v| v.to_string() == *n)
+                .ok_or(ConfigError::MockLimits)
+        })
+    };
+    let defaults = crate::MockLimits::default();
+    let limits = crate::MockLimits::new(
+        bound("mock_turns", defaults.turns())?,
+        bound("mock_residents", defaults.residents())?,
+    )
+    .ok_or(ConfigError::MockLimits)?;
     Ok(Config {
+        limits,
         mfa_key_file: settings.get("mfa_key_file").map(PathBuf::from),
         auto_mock,
         fixture,

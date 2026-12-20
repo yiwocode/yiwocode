@@ -413,6 +413,7 @@ mod mfa;
 mod accounts;
 mod audit;
 mod authorization;
+mod budgets;
 mod device;
 mod dispatch;
 mod projections;

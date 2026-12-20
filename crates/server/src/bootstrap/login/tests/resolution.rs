@@ -88,7 +88,14 @@ async fn resolution_requires_fencing_confirmation_and_one_winner() -> sqlx::Resu
     let mut rival = Store(db, None, None, None);
     let (left, right) = tokio::join!(
         service.flow.submit(&a, &first),
-        rival.receipt(&b, id, "two", Some(&second), &|| Ok(1000))
+        rival.receipt(
+            &b,
+            id,
+            "two",
+            Some(&second),
+            crate::MockLimits::default(),
+            &|| Ok(1000)
+        )
     );
     rival.0.close().await?;
     let (winner, command) = match (left, right) {

@@ -70,7 +70,14 @@ async fn queue_race_restart_cancel_and_revoke() -> sqlx::Result<()> {
     let mut rival = Store(db, None, None, None);
     let (edited, cancelled) = tokio::join!(
         service.flow.submit(&second, &edit),
-        rival.receipt(&first, id, "cancel", Some(&cancel), &|| Ok(1000))
+        rival.receipt(
+            &first,
+            id,
+            "cancel",
+            Some(&cancel),
+            crate::MockLimits::default(),
+            &|| Ok(1000)
+        )
     );
     rival.0.close().await?;
     let target = match (edited, cancelled) {
@@ -147,7 +154,7 @@ async fn queue_edit_keeps_position_and_uses_editing_device() -> sqlx::Result<()>
     service.flow.submit(&editor, &edit).await.unwrap();
     service.close().await.unwrap();
     let mut service = root.open().await;
-    let mut active = None;
+    let mut active = crate::application::login::playback::Pool::default();
     let open: crate::application::login::playback::Open =
         |receiver| Some(Box::new(receiver.take_stream()?));
     for _ in 0..50 {

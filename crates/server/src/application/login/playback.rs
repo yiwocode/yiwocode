@@ -1,4 +1,4 @@
-//! Single-slot local coordinator. A connection never owns a turn. Storage
+//! Bounded local coordinator. A connection never owns a turn. Storage
 //! failures stop scheduling and leave durable evidence for startup recovery.
 use super::{
     Clock, Failure, LoginFlow,
@@ -20,7 +20,7 @@ pub(crate) trait PlaybackStore: DispatchStore {
     async fn connect_probe(&mut self) -> ProjectResult<Option<Self::Probe>>;
     #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
     async fn poll_probe(&mut self, peer: &mut Self::Probe, clock: &Clock) -> ProjectResult<bool>;
-    async fn pending(&mut self) -> ProjectResult<Option<SessionId>>;
+    async fn pending(&mut self, after: Option<SessionId>) -> ProjectResult<Option<SessionId>>;
     async fn advance(
         &mut self,
         claim: &MockClaim,
@@ -29,42 +29,95 @@ pub(crate) trait PlaybackStore: DispatchStore {
     ) -> ProjectResult<bool>;
 }
 
-pub(crate) struct Active {
+use std::collections::VecDeque;
+
+struct Active {
     claim: MockClaim,
     stream: Box<dyn Output>,
+    receiver: MockReceiver,
+}
+
+/// Only in-process Mock receivers can be suspended by dropping them. A
+/// native instance would require independent idle and recovery evidence.
+#[derive(Default)]
+pub(crate) struct Pool {
+    running: VecDeque<Active>,
+    idle: VecDeque<(SessionId, MockReceiver)>,
+    previous: Option<SessionId>,
+}
+
+impl Pool {
+    pub(crate) fn running(&self) -> usize {
+        self.running.len()
+    }
+
+    pub(crate) fn residents(&self) -> usize {
+        self.running() + self.idle.len()
+    }
+
+    fn trim(&mut self, limit: usize) {
+        while self.residents() > limit && !self.idle.is_empty() {
+            self.idle.pop_front();
+        }
+    }
+
+    fn acquire(&mut self, id: SessionId, limit: usize) -> MockReceiver {
+        if let Some(index) = self.idle.iter().position(|(session, _)| *session == id)
+            && let Some((_, receiver)) = self.idle.remove(index)
+        {
+            return receiver;
+        }
+        self.trim(limit - 1);
+        MockReceiver::default()
+    }
 }
 
 impl<S: PlaybackStore> LoginFlow<S> {
-    pub(crate) async fn tick(
-        &mut self,
-        active: &mut Option<Active>,
-        open: Open,
-    ) -> ProjectResult<bool> {
-        if let Some(mut job) = active.take() {
-            if !self
+    pub(crate) async fn tick(&mut self, pool: &mut Pool, open: Open) -> ProjectResult<bool> {
+        // At most one observation per running turn per tick. Do not release
+        // a slot on an interrupt request until the terminal write commits.
+        let started = pool.running();
+        for _ in 0..started {
+            let mut job = pool.running.pop_front().ok_or(Failure::InvalidState)?;
+            if self
                 .store
                 .advance(&job.claim, &mut *job.stream, &*self.clock)
                 .await?
             {
-                *active = Some(job);
+                pool.idle
+                    .push_back((job.claim.writer.session, job.receiver));
+            } else {
+                pool.running.push_back(job);
             }
+        }
+        let limits = self.limits;
+        pool.trim(usize::from(limits.residents()));
+        if pool.running() >= usize::from(limits.capacity()) {
             return Ok(true);
         }
-        let Some(id) = self.store.pending().await? else {
-            return Ok(false);
+        // One admission per tick bounds write transactions and gives
+        // connected clients a chance to cancel other pending work.
+        let Some(id) = self.store.pending(pool.previous).await? else {
+            return Ok(started > 0);
         };
         let claim = match self.claim_mock(id).await {
-            Err(Error::Forbidden) => return Ok(true),
+            Err(Error::Forbidden) => {
+                pool.previous = Some(id);
+                return Ok(true);
+            }
+            Err(Error::Busy) => return Ok(started > 0),
             other => other?,
         };
-        let mut receiver = MockReceiver::default();
+        pool.previous = Some(id);
+        let mut receiver = pool.acquire(id, usize::from(limits.residents()));
         match self.deliver_mock(&claim, &mut receiver).await {
             Err(Error::Forbidden) => return Ok(true),
             other => other?,
         }
-        *active = Some(Active {
+        pool.running.push_back(Active {
             claim,
             stream: open(&mut receiver).ok_or(Failure::InvalidState)?,
+            receiver,
         });
         Ok(true)
     }
