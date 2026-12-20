@@ -37,6 +37,7 @@ fn output(replay: Replay) -> Value {
         .as_ref()
         .map(|t| json!({"turnId":t.turn_id,"state":t.state}));
     json!({"serverId":state.server_id,"epoch":state.epoch,"sessionId":state.session_id,
+        "shared":state.shared,"state":state.state,"readOnly":state.shared||state.state.as_str()=="archived"||state.binding.profile_id.as_str()=="rpi-history",
         "revision":state.revision,"throughSeq":state.through_seq,"activeTurn":active,"items":items})
 }
 

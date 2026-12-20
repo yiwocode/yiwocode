@@ -91,6 +91,42 @@ class LiveTests(Device, unittest.TestCase):
         self.assertIn("Sign in on the host", report["guidance"])
         self.assertNotIn("account", report)
 
+    def test_history_commands(self):
+        self.address, _ = self.instance("--project-root", self.parent, "--rpi-fixture", "histories")
+        self.admin = self.login(self.address, "admin")
+        server = self.request(self.address, "server", 200, self.admin)[0]["serverId"]
+        self.connect_client(self.address, server, "admin")
+        project = self.register("timeline", "target")
+        self.membership(project, "member", "view", 1, "see")
+        rows = self.call("histories", project["id"])["items"]
+        self.assertEqual([r["state"] for r in rows], ["available", "external", "unsupported", "unverified"])
+        self.assertTrue(all(set(r) == {"id", "state", "source", "fixture"} for r in rows))
+        args = ("import", project["id"], rows[0]["id"], "--workspace", project["workspaceId"], "--key")
+        first = self.call(*args, "pick")
+        self.assertEqual(first["itemCount"], 2)
+        self.address = self.restart()
+        self.connect_client(self.address, server, "admin")
+        self.assertEqual(self.call(*args, "again"), first)
+        sid = first["sessionId"]
+        self.assertEqual(self.call("archive", sid, "--revision", "1", "--key", "a")["state"], "archived")
+        self.assertEqual(self.call("reopen", sid, "--revision", "2", "--key", "b")["state"], "active")
+        self.assertEqual(self.call("resume", sid, "--revision", "3", "--key", "c")["revision"], 4)
+        self.assertEqual(self.call("share", sid, "member", "--revision", "1", "--key", "d")["aclRevision"], 2)
+        self.assertEqual(self.call("members", sid)["items"], [dict(userId="member", scope="view", approve=False)])
+        self.connect_client(self.address, server)
+        shared = self.call("attach", sid)
+        self.assertTrue(shared["shared"] and shared["readOnly"])
+        self.assertEqual(len(shared["items"]), 2)
+        self.call("histories", project["id"], status=3)
+        self.address = self.restart("--project-root", self.parent, "--rpi-fixture", "histories-busy")
+        self.connect_client(self.address, server, "admin")
+        self.call("resume", sid, "--revision", "4", "--key", "e", status=4)
+        self.assertTrue(self.call("attach", sid)["readOnly"])
+        self.assertEqual(self.call("revoke", sid, "member", "--revision", "2", "--key", "f"), {"revoked": True})
+        self.connect_client(self.address, server)
+        self.call("attach", sid, status=3)
+        self.assertEqual(self.call("list")["items"], [])
+
     def test_profile_commands(self):
         project = self.project["id"]
         server = self.request(self.address, "server", 200, self.admin)[0]["serverId"]

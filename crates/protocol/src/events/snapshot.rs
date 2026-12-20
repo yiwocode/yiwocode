@@ -178,6 +178,9 @@ pub struct Snapshot {
     pub through_seq: u64,
     /// Control revision independent of sequence.
     pub revision: u64,
+    /// Explicit read-only recipient. Sharing cannot grant execution.
+    #[serde(default)]
+    pub shared: bool,
     /// Session lifecycle state.
     pub state: Text,
     /// Current binding, independent of historical items.

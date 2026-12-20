@@ -123,6 +123,94 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(b"mock", screen)
         return session["id"]
 
+    def test_history_keys(self):
+        import test_projects
+
+        project = self.project("--rpi-fixture", "histories")
+        test_projects.ProjectTests.membership(self, project, "member", "view", 1, "grant")
+        self.start()
+        self.choose()
+        self.expect("Enter project", b"p")
+        self.expect("Enter workspace", b"\r")
+        self.assertIn(b"external", self.expect("Enter history", b"h"))
+        preview = self.expect("y import", b"\r")
+        self.assertIn(project["workspaceId"].encode(), preview)
+        self.assertFalse(self.sessions())
+        screen = self.expect("Esc home", b"y")
+        self.assertIn(b"Imported reply", screen)
+        self.assertIn(b"Read only", screen)
+        self.assertNotIn(b"Ctrl-S", self.expect("Esc home", b"e"))
+        sid = self.sessions()[0]["id"]
+        self.expect("Session settings", b"a")
+        self.expect("y confirm archive", b"a")
+        self.assertIn(b"Archived", self.expect("Esc home", b"y"))
+        self.expect("Session settings", b"a")
+        self.expect("y confirm reopen", b"o")
+        self.expect("Esc home", b"y")
+        self.expect("Session settings", b"a")
+        self.expect("y confirm resume", b"u")
+        self.expect("Esc home", b"y")
+        self.assertEqual(self.sessions()[0]["revision"], 4)
+        self.expect("Session settings", b"a")
+        self.expect("Project member ID", b"g")
+        self.expect("y confirm share", b"member\r")
+        self.expect("Esc home", b"y")
+        path = "sessions/" + sid + "/members"
+        self.assertEqual(self.request(self.address, path, 200, self.admin)[0]["items"][0]["userId"], "member")
+        self.expect("Session settings", b"a")
+        self.expect("y confirm revoke", b"x")
+        self.expect("Esc home", b"y")
+        self.assertFalse(self.request(self.address, path, 200, self.admin)[0]["items"])
+        self.stop()
+
+    def test_share_input_survives_refresh(self):
+        self.project()
+        self.start()
+        self.choose()
+        self.profiles()
+        sid = self.create()
+        self.expect("Session settings", b"a")
+        self.expect("Project member ID  al", b"gal")
+        self.expect("Enter review")
+        path = f"sessions/{sid}"
+        command = dict(version=1, kind="command", sessionId=sid, id="concurrent",
+                       type="turn.start", expectedRevision=1,
+                       payload={"content": [{"type": "text", "text": "synthetic"}]})
+        self.request(self.address, path + "/commands", 202, self.admin, command)
+        # Wait for a redraw after the other device submitted its message.
+        self.expect("YIWO   /")
+        self.expect("Project member ID  ali", b"i")
+        self.expect("y confirm share", b"ce\r")
+        current = self.request(self.address, path + "/snapshot", 200, self.admin)[0]
+        self.assertEqual(current["revision"], 2)
+        self.assertIsNotNone(current["activeTurn"])
+        self.stop()
+
+    def test_shared_view_revoked(self):
+        import test_projects
+
+        project = self.project()
+        self.register("member", self.address, self.db, "member")
+        test_projects.ProjectTests.membership(self, project, "member", "execute", 1, "allow")
+        sid = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "new"},
+                           dict(workspaceId=project["workspaceId"], profileId="mock"))[0]["id"]
+        path = "sessions/" + sid + "/members/member"
+        self.request(self.address, path, 200, {**self.admin, "Idempotency-Key": "show", "If-Match": '"1"'},
+                     dict(scope="view", approve=False), method="PUT")
+        self.start()
+        self.choose(b"j")
+        self.assertIn(b"Shared view", self.expect("Enter reopen", b"l"))
+        for key in (b"\r", b"e", b"a"):
+            screen = self.expect("Esc home   q disconnect", key)
+            self.assertIn(b"Read only", screen)
+            self.assertNotIn(b"settings", screen)
+        self.request(self.address, path, 204, {**self.admin, "Idempotency-Key": "hide", "If-Match": '"2"'},
+                     method="DELETE")
+        self.expect("Enter choose")
+        self.choose(cached=True)
+        self.assertIn(b"No sessions", self.expect("Enter reopen", b"l"))
+        self.stop()
+
     def test_edit_profile_with_keys(self):
         project = self.project()
         path = "projects/" + project["id"] + "/profiles"
