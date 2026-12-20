@@ -1,6 +1,7 @@
 //! Recovery data is scoped to a single authorized read and its commit point.
 
-use crate::domain::authorization::SessionId;
+pub(crate) mod display;
+use crate::domain::{authorization::SessionId, display::Kind};
 
 pub(crate) const EPOCH: &str = "initial";
 
@@ -37,6 +38,7 @@ pub(crate) enum Activity {
 }
 
 pub(crate) struct EventBody {
+    pub usage: Option<display::Totals>,
     pub activity: Option<Activity>,
     pub dispatch: Option<(String, String)>,
     pub kind: String,
@@ -111,6 +113,9 @@ pub(crate) enum Data {
 }
 
 pub(crate) struct Recovery {
+    pub kinds: Vec<Kind>,
+    pub display: Option<display::Frame>,
+    pub revision: i64,
     pub last_transition: i64,
     pub owner_access_loss: i64,
     pub revoked_at: i64,

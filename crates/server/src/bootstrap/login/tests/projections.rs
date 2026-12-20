@@ -193,6 +193,8 @@ async fn recovery_pins_high_before_concurrent_append() -> sqlx::Result<()> {
         session,
         Some(page(44, 100)),
         &actor.user,
+        Vec::new(),
+        1000,
     )
     .await
     .unwrap();

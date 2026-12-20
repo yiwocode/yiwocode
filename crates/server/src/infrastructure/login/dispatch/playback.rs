@@ -142,6 +142,7 @@ impl PlaybackStore for Store {
             super::follow_up::finish(&mut tx, &claim.command, queue, now).await?;
         }
         let context = Context {
+            mock: namespace == "mock-local",
             correlated: stream.native_queue().is_some(),
             steer: stream.native_queue().is_some_and(|q| q.supports_steer()),
             session: &session,
@@ -173,6 +174,7 @@ impl PlaybackStore for Store {
 }
 
 struct Context<'a> {
+    mock: bool,
     correlated: bool,
     steer: bool,
     session: &'a str,
@@ -369,8 +371,13 @@ impl Context<'_> {
             .bind(self.command)
             .execute(&mut **tx)
             .await?;
+        let payload = if self.mock && state == "completed" {
+            super::super::replay::display::completion(tx, self.session, self.command).await?
+        } else {
+            json!({})
+        };
         let seq = self
-            .append(tx, &format!("turn.{state}"), None, json!({}), true)
+            .append(tx, &format!("turn.{state}"), None, payload, true)
             .await?;
         sqlx::query("INSERT INTO dispatch_audit(command_id,seq,state,recorded_at) VALUES(?,?,?,?)")
             .bind(self.command)

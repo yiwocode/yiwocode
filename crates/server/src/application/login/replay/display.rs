@@ -1,0 +1,207 @@
+//! Project only the deterministic Mock facts authorized by this recovery
+//! transaction. No provider text, account IDs or dispatch details are copied.
+use super::{Data, Recovery};
+use crate::domain::display::{
+    Content, Item, Kind, MAX,
+    Measurement::{Calculated, Estimated, Native},
+    Scope,
+    context::{Category, ContextAccess, ContextReading, ContextUpdate, ContextView, Coverage},
+    project,
+    usage::{Cost, Count, TurnMeter, Usage},
+};
+
+/// A completed Mock turn reports a fixed count and zero cost. Binding
+/// totals remain unknown when earlier completed turns lack a reading.
+pub(crate) const MOCK_OUTPUT: u64 = 84;
+pub(crate) struct Totals {
+    pub turn: String,
+    pub output: u64,
+    pub cumulative: Option<u64>,
+}
+
+impl Totals {
+    pub fn metrics(&self) -> Option<Vec<Item>> {
+        if self.output != MOCK_OUTPUT || self.cumulative.is_some_and(|n| n < self.output || n > MAX)
+        {
+            return None;
+        }
+        let mut meter = TurnMeter::dispatch(&self.turn, 0).ok()?;
+        meter
+            .report(
+                1,
+                Usage {
+                    output: Some(Count {
+                        tokens: self.output,
+                        source: Native,
+                    }),
+                    cost: Some(Cost {
+                        value: 0.,
+                        currency: "USD".into(),
+                        scope: Scope::Turn(self.turn.clone()),
+                        source: Native,
+                    }),
+                    ..Usage::default()
+                },
+                None,
+            )
+            .ok()?;
+        let mut items = meter.items();
+        if let Some(n) = self.cumulative {
+            items.push(Item {
+                key: "usage.output".into(),
+                content: Content::Metric {
+                    value: n as f64,
+                    scope: Scope::Binding,
+                    source: Calculated,
+                    unit: "tokens".into(),
+                    label: None,
+                    window_ms: None,
+                },
+            });
+        }
+        project(items.iter())
+    }
+}
+
+pub(crate) struct Frame {
+    progress_command: Option<String>,
+    pub serial: u64,
+    pub binding: String,
+    pub coverage: Option<Coverage>,
+    pub items: Vec<Item>,
+}
+
+impl Frame {
+    /// Join only to the exact authorized live command. A historical binding
+    /// or another process cannot supply a sample for this turn.
+    pub fn progress(&mut self, samples: &super::super::playback::Samples) -> Option<()> {
+        if let Some(command) = self.progress_command.take()
+            && let Some(sample) = samples.current(&command)
+        {
+            self.serial = self
+                .serial
+                .checked_add(u64::from(sample))
+                .filter(|s| *s <= MAX)?;
+            self.items.push(Item {
+                key: "ext.mock.progress".into(),
+                content: Content::Text {
+                    kind: Kind::Progress,
+                    text: format!("Mock sample {sample}"),
+                },
+            });
+            self.items = project(self.items.iter())?;
+        }
+        Some(())
+    }
+}
+
+impl Recovery {
+    pub fn display_serial(&self) -> Option<u64> {
+        let serial = self.high.checked_add(self.revision)?.checked_mul(1025)?;
+        u64::try_from(serial).ok().filter(|n| (1..=MAX).contains(n))
+    }
+
+    /// All observers may see Mock activity. Only the owner sees measurements.
+    /// A private widget additionally requires an authenticated active operation.
+    pub fn mock_frame(&self, totals: Option<Totals>, initiator: Option<String>) -> Option<Frame> {
+        let Data::Snapshot {
+            binding,
+            archived,
+            active,
+            shared,
+            ..
+        } = &self.data
+        else {
+            return None;
+        };
+        if binding.provider != "mock" {
+            return None;
+        }
+        let mut items = Vec::new();
+        let mut coverage = None;
+        let mut progress_command = None;
+        let allowed = |k| self.kinds.contains(&k);
+        if !archived
+            && !shared
+            && allowed(Kind::Metric)
+            && let Some(totals) = totals
+        {
+            items.extend(totals.metrics()?);
+        }
+        if !archived
+            && active.as_ref().is_some_and(|a| {
+                matches!(
+                    a.state.as_str(),
+                    "running" | "waiting_input" | "waiting_approval"
+                )
+            })
+        {
+            if allowed(Kind::Status) {
+                items.push(Item {
+                    key: "ext.mock.phase".into(),
+                    content: Content::Text {
+                        kind: Kind::Status,
+                        text: "Active".into(),
+                    },
+                });
+            }
+            if !shared && let Some(command) = initiator {
+                if allowed(Kind::Progress) {
+                    progress_command = Some(command)
+                }
+                if allowed(Kind::Widget) {
+                    items.push(Item {
+                        key: "ext.mock.note".into(),
+                        content: Content::Text {
+                            kind: Kind::Widget,
+                            text: "Mock workspace\nPrivate turn note".into(),
+                        },
+                    });
+                }
+                if allowed(Kind::Metric) {
+                    let mut context = ContextView::default();
+                    context
+                        .apply(
+                            1,
+                            ContextUpdate::Reading(ContextReading {
+                                used: Some(Count {
+                                    tokens: 60000,
+                                    source: Estimated,
+                                }),
+                                limit: Some(Count {
+                                    tokens: 200000,
+                                    source: Native,
+                                }),
+                                aligned: true,
+                                complete_partition: false,
+                                parts: &[(
+                                    Category::Tools,
+                                    Count {
+                                        tokens: 8000,
+                                        source: Estimated,
+                                    },
+                                )],
+                            }),
+                            ContextAccess {
+                                used: true,
+                                limit: true,
+                                derived: true,
+                                parts: &[Category::Tools],
+                                ..ContextAccess::default()
+                            },
+                        )
+                        .ok()?;
+                    coverage = context.coverage();
+                    items.extend_from_slice(context.items());
+                }
+            }
+        }
+        Some(Frame {
+            progress_command,
+            serial: self.display_serial()?,
+            binding: binding.binding.clone(),
+            coverage,
+            items: project(items.iter())?,
+        })
+    }
+}

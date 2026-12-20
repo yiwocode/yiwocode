@@ -1,6 +1,7 @@
 //! Read only within the transaction that authorized the session and pinned
 //! its revision and high sequence. Project origin groups independently.
 
+pub(super) mod display;
 use crate::application::login::{
     Failure,
     projects::{Error, ProjectResult},
@@ -10,6 +11,7 @@ use crate::application::login::{
     },
     sessions::Session,
 };
+use crate::domain::display::Kind;
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -33,7 +35,19 @@ pub(crate) async fn read(
     session: Session,
     page: Option<Page>,
     user: &str,
+    mut kinds: Vec<Kind>,
+    now: i64,
 ) -> ProjectResult<Recovery> {
+    if !session
+        .execution
+        .as_ref()
+        .is_some_and(|(profile, _, _)| profile == "mock" || profile.starts_with("mock-"))
+    {
+        kinds.clear();
+    }
+    if session.shared_revision.is_some() {
+        kinds.retain(|kind| *kind == Kind::Status);
+    }
     let high = session.last_seq;
     let data = if let Some(page) = page {
         if page.epoch != EPOCH
@@ -44,6 +58,7 @@ pub(crate) async fn read(
         }
         let rows=sqlx::query(
             "SELECT e.seq,e.recorded_at,e.kind,e.revision,coalesce(e.turn_id,c.turn_id) AS turn_id,e.item_id,
+             json_extract(e.payload,'$.mockOutput') AS output,json_extract(e.payload,'$.mockCumulative') AS cumulative,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
              json_extract(e.payload,'$.name') AS name,json_extract(e.payload,'$.exitCode') AS exit_code,
              json_extract(e.payload,'$.promptId') AS prompt_id,
@@ -83,7 +98,7 @@ pub(crate) async fn read(
             items.push(Event {
                 seq,
                 timestamp: row.try_get("recorded_at")?,
-                body: body(&session, row, control)?,
+                body: body(&session, row, control, kinds.contains(&Kind::Metric))?,
             });
         }
         Data::Events {
@@ -108,7 +123,10 @@ pub(crate) async fn read(
     .bind(session.id.encode())
     .fetch_one(&mut **db)
     .await?;
-    Ok(Recovery {
+    let mut result = Recovery {
+        revision: session.revision,
+        kinds,
+        display: None,
         last_transition,
         owner_access_loss,
         // A new session grant has a different revision even if both
@@ -118,7 +136,11 @@ pub(crate) async fn read(
         session: session.id,
         high,
         data,
-    })
+    };
+    if !result.kinds.is_empty() {
+        display::prepare(db, &mut result, user, now).await?;
+    }
+    Ok(result)
 }
 
 fn execution(session: &Session, row: &SqliteRow) -> ProjectResult<Option<Execution>> {
@@ -188,6 +210,7 @@ fn body(
     session: &Session,
     row: &SqliteRow,
     control: Option<bool>,
+    metrics: bool,
 ) -> ProjectResult<Option<EventBody>> {
     let kind: &str = row.try_get("kind")?;
     let mut activity = None;
@@ -258,6 +281,14 @@ fn body(
         _ => return Ok(None),
     }
     Ok(Some(EventBody {
+        usage: if metrics
+            && kind == "turn.completed"
+            && execution(session, row)?.is_some_and(|e| e.provider == "mock")
+        {
+            display::totals(row)?
+        } else {
+            None
+        },
         activity,
         dispatch,
         kind: kind.into(),

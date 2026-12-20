@@ -89,7 +89,10 @@ impl SessionStore for Store {
         clock: &Clock,
     ) -> ProjectResult<Output> {
         let exposure = self.exposure();
-        let mut tx = if matches!(op, Operation::Recovery(..) | Operation::Download(..)) {
+        let mut tx = if matches!(
+            op,
+            Operation::Recovery(..) | Operation::Display(..) | Operation::Download(..)
+        ) {
             self.0.begin().await?
         } else {
             self.0.begin_with("BEGIN IMMEDIATE").await?
@@ -122,14 +125,20 @@ impl SessionStore for Store {
                 let (effective, restart) = parameters::resolve(&mut tx, &id.encode(), turn).await?;
                 Output::Preview(effective, restart)
             }
-            Operation::Recovery(id, page) => {
+            Operation::Recovery(id, _) | Operation::Display(id, _, _) => {
+                let (page, kinds) = match op {
+                    Operation::Recovery(_, page) => (page, Vec::new()),
+                    Operation::Display(_, page, kinds) => (page, kinds),
+                    _ => return Err(Error::Invalid),
+                };
                 let session = access
                     .read(&mut tx, Some(id), None, None, 1)
                     .await?
                     .pop()
                     .ok_or(Error::Missing)?;
                 Output::Recovery(Box::new(
-                    super::replay::read(&mut tx, server, session, page, &actor.user).await?,
+                    super::replay::read(&mut tx, server, session, page, &actor.user, kinds, now)
+                        .await?,
                 ))
             }
             Operation::Detail(id) => {

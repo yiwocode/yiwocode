@@ -9,8 +9,8 @@ use crate::{
         replay::{Data, EPOCH, Page, Recovery},
         sessions::{Operation, Output, SessionStore},
     },
-    domain::authorization::SessionId,
-    interfaces::http::{projects, replay, response},
+    domain::{authorization::SessionId, display::Kind},
+    interfaces::http::{display, projects, replay, response},
 };
 use futures_util::SinkExt;
 use serde::Deserialize;
@@ -31,6 +31,12 @@ struct Subscribe {
     session_id: String,
     after_seq: i64,
     epoch: String,
+    #[serde(default, deserialize_with = "requested")]
+    display_kinds: Option<Vec<String>>,
+}
+
+fn requested<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::<String>::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -42,7 +48,7 @@ struct Unsubscribe {
 }
 
 enum Request {
-    Subscribe(SessionId, Page),
+    Subscribe(SessionId, Page, Option<Vec<Kind>>),
     Unsubscribe(SessionId),
 }
 
@@ -69,6 +75,11 @@ fn decode(bytes: &[u8]) -> Result<Request, ErrorCode> {
                     after: input.after_seq,
                     limit: 1,
                 },
+                input
+                    .display_kinds
+                    .as_deref()
+                    .map(display::kinds)
+                    .transpose()?,
             ))
         }
         "session.unsubscribe" => {
@@ -87,6 +98,10 @@ struct Cursor {
     after: i64,
     high: i64,
     revoked_at: i64,
+    owner_access_loss: i64,
+    last_transition: i64,
+    kinds: Vec<Kind>,
+    sent: Option<(u64, bool)>,
     ready: bool,
 }
 
@@ -109,11 +124,14 @@ async fn read<S: SessionStore>(
     actor: &PasswordSession,
     id: SessionId,
     page: Page,
+    kinds: &[Kind],
 ) -> Result<Box<Recovery>, Error> {
-    let Output::Recovery(view) = flow
-        .sessions(actor, Operation::Recovery(id, Some(page)))
-        .await?
-    else {
+    let op = if kinds.is_empty() {
+        Operation::Recovery(id, Some(page))
+    } else {
+        Operation::Display(id, Some(page), kinds.to_vec())
+    };
+    let Output::Recovery(view) = flow.sessions(actor, op).await? else {
         return Err(Error::Invalid);
     };
     Ok(view)
@@ -141,7 +159,7 @@ impl Subscriptions {
             Ok(request) => request,
             Err(code) => return reject(ws, code).await,
         };
-        let (id, page) = match request {
+        let (id, page, requested) = match request {
             Request::Unsubscribe(id) => {
                 self.0.retain(|c| c.id != id);
                 return send(
@@ -150,32 +168,43 @@ impl Subscriptions {
                 )
                 .await;
             }
-            Request::Subscribe(id, page) => (id, page),
+            Request::Subscribe(id, page, kinds) => (id, page, kinds),
         };
         self.0.retain(|c| c.id != id);
         if self.0.len() >= 16 {
             return reject(ws, CapacityExceeded).await;
         }
         let after = page.after;
-        let view = match read(flow, actor, id, page).await {
+        let view = match read(
+            flow,
+            actor,
+            id,
+            page,
+            requested.as_deref().unwrap_or_default(),
+        )
+        .await
+        {
             Ok(view) => view,
             Err(Error::Login(error)) => return Err(error.into()),
             Err(error) => return reject(ws, projects::error(error)).await,
         };
+        let mut ack = json!({"type":"session.subscribed","sessionId":id.encode(),"serverId":view.server,
+            "epoch":EPOCH,"highSeq":view.high});
+        if requested.is_some() {
+            ack["displayKinds"] = json!(display::names(&view.kinds))
+        }
         self.0.push_back(Cursor {
             id,
             after,
             high: view.high,
             revoked_at: view.revoked_at,
+            owner_access_loss: view.owner_access_loss,
+            last_transition: view.last_transition,
+            kinds: view.kinds,
+            sent: None,
             ready: true,
         });
-        send(
-            ws,
-            json!({"type":"session.subscribed","sessionId":id.encode(),"serverId":view.server,
-            "epoch":EPOCH,"highSeq":view.high})
-            .to_string(),
-        )
-        .await
+        send(ws, ack.to_string()).await
     }
 
     pub async fn deliver<S: SessionStore>(
@@ -193,13 +222,13 @@ impl Subscriptions {
             after: cursor.after,
             limit: 1,
         };
-        let view = match read(flow, actor, cursor.id, page).await {
+        let view = match read(flow, actor, cursor.id, page, &cursor.kinds).await {
             Ok(view) => view,
             Err(Error::Login(error)) => return Err(error.into()),
             Err(Error::Cursor) => return reject(ws, CursorExpired).await,
             Err(_) => return Err(End::Rejected),
         };
-        if view.revoked_at != cursor.revoked_at || view.high < cursor.high {
+        if !cursor.current(&view) {
             return Err(End::Rejected);
         }
         // Keep the first high fixed through replay. At the boundary read
@@ -216,8 +245,60 @@ impl Subscriptions {
             cursor.after = event.seq;
         } else {
             cursor.ready = false;
+            if !cursor.kinds.is_empty() {
+                cursor.latest(flow, actor, ws).await?;
+            }
         }
         self.0.push_back(cursor);
+        Ok(())
+    }
+}
+
+impl Cursor {
+    fn current(&self, r: &Recovery) -> bool {
+        r.revoked_at == self.revoked_at
+            && r.high >= self.high
+            && (self.kinds.is_empty()
+                || (r.owner_access_loss == self.owner_access_loss
+                    && r.last_transition == self.last_transition
+                    && r.kinds == self.kinds))
+    }
+
+    // No task or frame queue survives replacement. Only project after
+    // delivery catches up, under the same lock as the bounded socket write.
+    async fn latest<S: SessionStore>(
+        &mut self,
+        flow: &mut LoginFlow<S>,
+        actor: &PasswordSession,
+        ws: &mut Socket,
+    ) -> SocketResult<()> {
+        let op = Operation::Display(self.id, None, self.kinds.clone());
+        let Output::Recovery(r) = flow.sessions(actor, op).await.map_err(|_| End::Rejected)? else {
+            return Err(End::Rejected);
+        };
+        if !self.current(&r) {
+            return Err(End::Rejected);
+        }
+        if r.high > self.after {
+            self.ready = true;
+            return Ok(());
+        }
+        let f = r.display.as_ref().ok_or(End::Rejected)?;
+        let private = f.coverage.is_some()
+            || f.items
+                .iter()
+                .any(|item| matches!(item.kind(), Kind::Widget | Kind::Progress));
+        if let Some((last, prior)) = self.sent {
+            if f.serial < last || (f.serial == last && private != prior) {
+                return Err(End::Rejected);
+            }
+            if f.serial == last {
+                return Ok(());
+            }
+        }
+        let value = display::frame(&r).map_err(|_| End::Rejected)?;
+        send(ws, value.to_string()).await?;
+        self.sent = Some((f.serial, private));
         Ok(())
     }
 }

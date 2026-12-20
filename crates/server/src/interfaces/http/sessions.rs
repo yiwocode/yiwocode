@@ -189,10 +189,16 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
                 "events" => Some(super::replay::decode(request.uri().query())?),
                 _ => return Err(NotFound),
             };
-            Ok(Operation::Recovery(
-                SessionId::decode(id).ok_or(NotFound)?,
-                page,
-            ))
+            let id = SessionId::decode(id).ok_or(NotFound)?;
+            if let Some(header) = super::request::single(request.headers(), "yiwo-display-kinds")? {
+                if header.len() > 512 {
+                    return Err(InvalidArgument);
+                }
+                let names: Vec<_> = header.split(',').map(|v| v.trim().to_string()).collect();
+                Ok(Operation::Display(id, page, super::display::kinds(&names)?))
+            } else {
+                Ok(Operation::Recovery(id, page))
+            }
         }
         (&Method::GET, path) => Ok(Operation::Detail(
             path.strip_prefix("sessions/")
