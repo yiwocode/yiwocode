@@ -24,6 +24,7 @@ pub(super) struct Room {
     activity: Activity,
     tools: Option<Settings>,
     editing: bool,
+    inputs: Option<super::inputs::Inputs>,
     actions: Option<Actions>,
     position: Position,
     notice: String,
@@ -106,6 +107,7 @@ impl Room {
             activity: Self::recent(wire, token, state).await?,
             replay,
             tools: None,
+            inputs: None,
             actions: None,
             position: Position::default(),
             editing: false,
@@ -144,12 +146,21 @@ impl Room {
         }
         // Never route a partially typed member ID to room shortcuts on a
         // background update. Keep the original confirmation revisions.
-        if (self.tools.is_some() || self.actions.is_some())
+        if (self.tools.is_some() || self.actions.is_some() || self.inputs.is_some())
             && (state.shared != previous.shared
                 || state.epoch != previous.epoch
                 || state.binding.binding_id != previous.binding.binding_id)
         {
             return Err(Error::Conflict);
+        }
+        if let Some(panel) = &mut self.inputs {
+            if state.state.as_str() != "active" {
+                return Err(Error::Conflict);
+            }
+            if state.revision != previous.revision || !crate::inputs::same_binding(state, previous)
+            {
+                panel.stale();
+            }
         }
         let mut changed = force
             || previous.shared != state.shared
@@ -190,6 +201,9 @@ impl Room {
     }
 
     pub(super) fn render(&self, frame: &mut Frame) -> bool {
+        if let Some(inputs) = &self.inputs {
+            return inputs.render(frame, self.replay.snapshot());
+        }
         if let Some(actions) = &self.actions {
             return actions.render(
                 frame,
@@ -236,7 +250,12 @@ impl Room {
             } else {
                 ""
             };
-            footer.push(format!("{actions}PgUp/PgDn messages   End latest"));
+            let files = if self.configurable() && !self.read_only() {
+                "f files   "
+            } else {
+                ""
+            };
+            footer.push(format!("{actions}{files}PgUp/PgDn messages   End latest"));
             if !state.inputs.is_empty() || !state.approvals.is_empty() || !state.queue.is_empty() {
                 footer.push(format!(
                     "Queue {}   Inputs {}   Approvals {}",
@@ -522,6 +541,26 @@ impl Room {
         confirmed: bool,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
+        if let Some(panel) = &mut self.inputs {
+            if panel.leave() && matches!(event,Event::Key(k) if k.code==Key::Esc) {
+                self.inputs = None;
+            } else {
+                panel
+                    .input(
+                        event,
+                        confirmed,
+                        crate::inputs::Room {
+                            wire,
+                            token,
+                            state: self.replay.snapshot(),
+                        },
+                        &self.settings,
+                        prompts,
+                    )
+                    .await?;
+            }
+            return Ok(());
+        }
         if let Some(actions) = &mut self.actions {
             if actions.list() && matches!(event,Event::Key(k) if k.code==Key::Esc) {
                 self.actions = None;
@@ -585,6 +624,9 @@ impl Room {
                     self.tools = Some(Settings::new(access, self.replay.snapshot()));
                 }
                 _ if self.read_only() && key.code != Key::Char('r') => (),
+                Key::Char('f') if self.configurable() => {
+                    self.inputs = Some(super::inputs::Inputs::default())
+                }
                 Key::Char(c @ ('m' | 'h' | '0')) if self.configurable() => {
                     self.configure(wire, token, c).await?
                 }
@@ -624,6 +666,7 @@ impl Desk {
             None => room.refresh(&wire, token, false).await,
             Some(Event::Key(k))
                 if !room.editing
+                    && room.inputs.is_none()
                     && room.actions.is_none()
                     && room.tools.is_none()
                     && k.code == Key::Esc =>
@@ -653,6 +696,6 @@ impl Desk {
     }
 
     pub(super) fn quitting(&self) -> bool {
-        matches!(&self.panel,Panel::Room(room) if !room.editing && room.actions.is_none() && !room.tools.as_ref().is_some_and(Settings::typing))
+        matches!(&self.panel,Panel::Room(room) if !room.editing && room.inputs.is_none() && room.actions.is_none() && !room.tools.as_ref().is_some_and(Settings::typing))
     }
 }

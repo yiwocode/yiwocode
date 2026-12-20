@@ -11,6 +11,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use yiwocode_protocol::{VERSION, http};
 
+// Decode the nested object independently. A derived struct alone also
+// accepts positional arrays, and a JSON value would lose duplicate keys.
+pub(crate) fn turn_settings<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<crate::profiles::Overrides, D::Error> {
+    let raw = <&serde_json::value::RawValue>::deserialize(d)?;
+    http::decode(VERSION, raw.get().as_bytes()).map_err(serde::de::Error::custom)
+}
+
 const MAX: u64 = 9_007_199_254_740_991;
 
 fn alias(value: &str) -> bool {

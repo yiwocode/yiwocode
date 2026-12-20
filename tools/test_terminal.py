@@ -596,6 +596,92 @@ class TerminalTests(unittest.TestCase):
                 fixture.shutdown()
                 loop.join(timeout=3)
 
+    def test_input_rejects_special_files(self):
+        self.project()
+        link = self.root / "qlink"
+        link.symlink_to(self.db)
+        fifo = self.root / "qpipe"
+        os.mkfifo(fifo)
+        self.start()
+        self.choose()
+        self.profiles()
+        self.create()
+        self.expect("Files and native commands", b"f")
+        self.expect("Local path", b"l")
+        self.expect("Invalid path or paste", b"\x1b[200~path\nfile\x1b[201~")
+        self.expect("Esc discard selection", b"\x1b")
+        for path in (link, fifo):
+            self.expect("Local path", b"l")
+            self.expect("Esc discard selection", str(path).encode() + b"\r")
+            self.expect("Invalid file", b"v")
+        self.expect("Esc home", b"\x1b")
+        self.stop()
+
+    def test_input_files_and_native_status(self):
+        import fcntl
+        import struct
+        import termios
+
+        self.project()
+        remote = self.root / "projects" / "demo" / "same.txt"
+        remote.write_bytes(b"project")
+        local = self.root / "same.txt"
+        local.write_bytes(b"\0private")
+        self.register("second", *self.instance())
+        self.start()
+        self.choose()
+        self.profiles()
+        sid = self.create()
+        self.expect("Ctrl-S send", b"e")
+        self.expect("kept-draft", b"kept-draft")
+        self.expect("Esc home", b"\x1b")
+        self.expect("Only this turn: compact", b"m")
+        self.expect("Files and native commands", b"f")
+        self.expect("Local path", b"l")
+        self.expect("Local file", str(local).encode() + b"\r")
+        self.expect("Unsupported selection", b"v")
+        self.expect("Esc home", b"\x1b")
+        self.expect("kept-draft", b"e")
+        self.expect("Esc home", b"\x1b")
+        self.expect("Session defaults", b"0")
+        self.expect("Files and native commands", b"f")
+        self.expect("Local path", b"l")
+        self.expect("Local file", str(local).encode() + b"\r")
+        self.expect("Project path", b"p")
+        self.expect("Project file", b"same.txt\r")
+        review = self.expect("y upload and verify", b"v")
+        for part in (b"Local file", b"Project file", b"deterministic", sid.encode()):
+            self.assertIn(part, review)
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 10, 34, 0, 0))
+        self.expect("Enlarge terminal")
+        self.expect("Enlarge terminal", b"y")
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 114, 0, 0))
+        self.expect("y upload and verify")
+        local.write_bytes(b"modified")
+        self.expect("Review changed", b"y")
+        self.expect("y upload and verify", b"v")
+        remote.write_bytes(b"changed")
+        self.expect("Review changed", b"y")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM attachments").fetchone(), (0,))
+        self.expect("y upload and verify", b"v")
+        self.expect("Files verified", b"y")
+        local.write_bytes(b"edited")
+        self.expect("y upload and verify", b"v")
+        self.expect("Files verified", b"y")
+        self.expect("command /status", b"c")
+        self.expect("/status deterministic / low", b"s")
+        self.expect("Esc home", b"\x1b")
+        self.expect("s switch", b"\x1b")
+        self.expect("Enter choose", b"s")
+        second = self.choose(b"j")
+        for part in (b"kept-draft", b"same.txt", sid.encode(), b"private"):
+            self.assertNotIn(part, second)
+        self.stop()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT name,size FROM attachments ORDER BY size").fetchall(),
+                             [("same.txt", 6), ("same.txt", 8)])
+            self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (0,))
 
     def test_queue_keys(self):
         sid = self.start_controls("interactive")

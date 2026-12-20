@@ -3,6 +3,7 @@
 mod auth;
 mod connections;
 mod directory;
+mod inputs;
 mod profiles;
 mod prompt;
 mod script;
@@ -45,9 +46,15 @@ pub enum Error {
     Logout(#[source] Box<Error>),
     /// Invalid arguments or redirected input.
     #[error(
-        "usage: yiwo script <create|send|watch|interrupt|inspect|resolve> [--wait] with a scoped JSON request on stdin"
+        "usage: yiwo script <create|send|watch|interrupt|inspect|resolve|files|catalog|native> [--wait] with a scoped JSON request on stdin"
     )]
     ScriptUsage,
+    /// Local file reader failed.
+    #[error("local file reader failed")]
+    LocalWorker(#[source] tokio::task::JoinError),
+    /// An upload may have persisted before verification failed.
+    #[error("upload {0} may have been stored, check before retrying")]
+    UploadUnconfirmed(String, #[source] Box<Error>),
     /// Invalid profile command or unsupported parameter.
     #[error(
         "usage: yiwo profile <list PROJECT|probe PROJECT|preview SESSION [--model MODEL] [--reasoning LEVEL]|save PROJECT ALIAS --name NAME --model MODEL --environment ENV --key KEY [--revision EDIT]> [--server SELECTED] [--json]"
