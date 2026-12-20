@@ -6,6 +6,7 @@ pub(crate) mod inputs;
 use std::{fs, io, path::Path, sync::Arc};
 
 pub(crate) struct Parent {
+    scratch: std::path::PathBuf,
     #[cfg(unix)]
     directory: fs::File,
     #[cfg(windows)]
@@ -29,6 +30,7 @@ impl Parent {
         #[cfg(windows)]
         let identity = windows_identity(&directory)?;
         Ok(Arc::new(Self {
+            scratch: data,
             directory,
             identity,
         }))
