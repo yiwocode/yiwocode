@@ -66,6 +66,10 @@ pub(crate) enum ConfigError {
     UnsupportedMode,
     #[error("listen: loopback required")]
     NonLoopback,
+    #[error(
+        "tls: require explicit --listen, --tls-host, --tls-cert-file, --tls-key-file, --tls-ca-file and --mfa-key-file"
+    )]
+    TlsOptions,
     #[error("data_dir: invalid path or missing home")]
     DataPath,
     #[error("config: invalid TOML")]
@@ -82,6 +86,7 @@ impl std::fmt::Debug for ConfigError {
 
 pub(super) struct Config {
     pub listen: SocketAddr,
+    pub tls: Option<super::tls::Files>,
     pub data_dir: PathBuf,
     pub mfa_key_file: Option<PathBuf>,
     pub auto_mock: bool,
@@ -187,8 +192,20 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         );
     }
     let mut flags = Settings::new();
+    let mut allow_network = false;
     while let Some(arg) = args.next() {
+        if arg == "--allow-non-loopback" {
+            if allow_network {
+                return Err(ConfigError::DuplicateOption);
+            }
+            allow_network = true;
+            continue;
+        }
         let (field, missing) = match arg.to_str() {
+            Some("--tls-host") => ("tls_host", ConfigError::TlsOptions),
+            Some("--tls-cert-file") => ("tls_cert", ConfigError::TlsOptions),
+            Some("--tls-key-file") => ("tls_key", ConfigError::TlsOptions),
+            Some("--tls-ca-file") => ("tls_ca", ConfigError::TlsOptions),
             Some("--config") => ("config", ConfigError::MissingConfig),
             Some("--mode") => ("mode", ConfigError::MissingMode),
             Some("--listen") => ("listen", ConfigError::MissingListen),
@@ -211,6 +228,28 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             return Err(ConfigError::DuplicateOption);
         }
     }
+    // No inherited setting can grant permission or choose the exposed interface.
+    let tls = if allow_network {
+        let required = |key: &str| {
+            flags
+                .get(key)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or(ConfigError::TlsOptions)
+        };
+        required("listen")?;
+        required("mfa_key_file")?;
+        Some(super::tls::Files {
+            host: required("tls_host")?.clone(),
+            cert: required("tls_cert")?.into(),
+            key: required("tls_key")?.into(),
+            ca: required("tls_ca")?.into(),
+        })
+    } else {
+        if flags.keys().any(|field| field.starts_with("tls_")) {
+            return Err(ConfigError::NonLoopback);
+        }
+        None
+    };
     overrides.extend(flags);
     let mut settings = match overrides.remove("config") {
         Some(path) => file_settings(&expand(&path, ConfigError::ConfigPath)?)?,
@@ -225,7 +264,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         .map_or("127.0.0.1:8443", String::as_str)
         .parse::<SocketAddr>()
         .map_err(ConfigError::Address)?;
-    if !listen.ip().is_loopback() {
+    if !listen.ip().is_loopback() && tls.is_none() {
         return Err(ConfigError::NonLoopback);
     }
     let data_dir = expand(
@@ -262,6 +301,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
     )
     .ok_or(ConfigError::MockLimits)?;
     Ok(Config {
+        tls,
         limits,
         mfa_key_file: settings.get("mfa_key_file").map(PathBuf::from),
         auto_mock,

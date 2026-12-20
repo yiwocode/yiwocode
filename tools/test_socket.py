@@ -17,8 +17,10 @@ import test_server
 
 
 class Socket:
-    def __init__(self, test, address, headers=None, status=101, path="ws"):
+    def __init__(self, test, address, headers=None, status=101, path="ws", tls=None):
         self.conn = socket.create_connection(address, timeout=7)
+        if tls is not None:
+            self.conn = tls.wrap_socket(self.conn, server_hostname=address[0])
         test.addCleanup(self.conn.close)
         self.stream = self.conn.makefile("rb")
         test.addCleanup(self.stream.close)

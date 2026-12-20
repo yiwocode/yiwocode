@@ -1,10 +1,10 @@
 //! Validate request provenance before selecting a credential transport.
 
+use super::super::Endpoint;
 use super::Result;
 use hyper::body::{Body, Incoming};
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, HOST, ORIGIN};
 use hyper::{HeaderMap, Method, Request};
-use std::net::SocketAddr;
 use std::pin::Pin;
 use yiwocode_protocol::error::ErrorCode::*;
 use zeroize::Zeroizing;
@@ -26,14 +26,25 @@ pub(super) struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    pub fn check(req: &'a Request<()>, address: SocketAddr) -> Result<Self> {
+    pub fn check(req: &'a Request<()>, endpoint: Endpoint<'_>) -> Result<Self> {
         let headers = req.headers();
         let host = single(headers, HOST.as_str())?.ok_or(Forbidden)?;
-        if host != address.to_string() && host != format!("localhost:{}", address.port()) {
-            return Err(Forbidden);
-        }
+        let scheme = match endpoint {
+            Endpoint::Local(address)
+                if host == address.to_string()
+                    || host == format!("localhost:{}", address.port()) =>
+            {
+                "http"
+            }
+            Endpoint::Secure(name, port)
+                if (port == 443 && host == name) || host == format!("{name}:{port}") =>
+            {
+                "https"
+            }
+            _ => return Err(Forbidden),
+        };
         let origin = single(headers, ORIGIN.as_str())?;
-        if origin.is_some_and(|v| v != format!("http://{host}")) {
+        if origin.is_some_and(|v| v != format!("{scheme}://{host}")) {
             return Err(Forbidden);
         }
         if req.uri().authority().is_some()

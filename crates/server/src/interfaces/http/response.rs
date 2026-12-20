@@ -38,6 +38,18 @@ pub(super) fn correlated(code: ErrorCode, id: String) -> Reply {
     reply
 }
 
+pub(super) fn secure_cookies(reply: &mut Reply) -> Result<()> {
+    for (name, header) in reply.headers_mut() {
+        if name == SET_COOKIE {
+            let mut bytes = zeroize::Zeroizing::new(header.as_bytes().to_vec());
+            bytes.extend_from_slice(b"; Secure");
+            *header = HeaderValue::from_bytes(&bytes).map_err(|_| StorageUnavailable)?;
+            header.set_sensitive(true);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn cookie(reply: &mut Reply, name: &str, value: &str) -> Result<()> {
     let path = if name == "yiwo_session" {
         "/api/v1"

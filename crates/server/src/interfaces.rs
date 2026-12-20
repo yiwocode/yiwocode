@@ -1,4 +1,4 @@
-//! Serve bounded loopback HTTP requests until a shutdown signal arrives.
+//! Serve bounded loopback HTTP or authenticated HTTPS requests until a shutdown signal arrives.
 
 pub(crate) mod commands;
 mod http;
@@ -55,6 +55,17 @@ impl std::fmt::Debug for ListenerError {
     }
 }
 
+pub(crate) struct Tls {
+    pub host: String,
+    pub acceptor: tokio_rustls::TlsAcceptor,
+}
+
+#[derive(Clone, Copy)]
+enum Endpoint<'a> {
+    Local(std::net::SocketAddr),
+    Secure(&'a str, u16),
+}
+
 pub(crate) async fn serve<
     S: DeviceStore
         + AuthorizationStore
@@ -64,6 +75,7 @@ pub(crate) async fn serve<
         + crate::application::login::SetupStore,
 >(
     listen: std::net::SocketAddr,
+    tls: Option<Tls>,
     auto_mock: bool,
     handoff: crate::application::login::delivery::Receive,
     open: Open,
@@ -104,12 +116,20 @@ pub(crate) async fn serve<
     } else {
         None
     };
+    if tls.is_none() && !listen.ip().is_loopback() {
+        return Err(ListenerError::Bind(io::ErrorKind::PermissionDenied.into()));
+    }
     let listener = TcpListener::bind(listen)
         .await
         .map_err(ListenerError::Bind)?;
     let address = listener.local_addr().map_err(ListenerError::Address)?;
-    writeln!(io::stdout(), r#"{{"event":"ready","listen":"{address}"}}"#)
-        .map_err(ListenerError::Ready)?;
+    let ready = match &tls {
+        Some(tls) => {
+            serde_json::json!({"event":"ready", "listen":address, "scheme":"https", "host":tls.host})
+        }
+        None => serde_json::json!({"event":"ready", "listen":address}),
+    };
+    writeln!(io::stdout(), "{ready}").map_err(ListenerError::Ready)?;
 
     // Borrow the one service for the lifetime of this listener. Dropping the
     // set cancels every remaining connection before bootstrap closes SQLite.
@@ -136,8 +156,8 @@ pub(crate) async fn serve<
                 Some(()) = clients.next(), if !clients.is_empty() => {}
                 accepted = listener.accept(), if clients.len() < MAX_CONNECTIONS => {
                     match accepted {
-                        Ok((stream, peer)) if peer.ip().is_loopback() => {
-                            clients.push(api.serve(stream, address, peer.ip(), stopping.clone()));
+                        Ok((stream, peer)) if tls.is_some() || peer.ip().is_loopback() => {
+                            clients.push(api.serve(stream, address, tls.as_ref(), peer.ip(), stopping.clone()));
                         }
                         Ok(_) => {}
                         Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => continue,

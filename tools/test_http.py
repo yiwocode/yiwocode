@@ -1,7 +1,11 @@
 """Two independent loopback instances with disposable users and devices."""
 
 from contextlib import closing
-from http.client import HTTPConnection
+from http.client import BadStatusLine, HTTPConnection, HTTPSConnection
+import os
+import shutil
+import ssl
+import subprocess
 import json
 from pathlib import Path
 import sqlite3
@@ -9,6 +13,30 @@ import sys
 import unittest
 
 import test_server
+
+
+def tls_fixture(root, ip="127.0.0.1", host=None):
+    """Create a private test CA and an unrelated service identity in disposable storage."""
+    def openssl(*args):
+        subprocess.run(["openssl", *args], cwd=root, check=True, timeout=10,
+                       stdin=subprocess.DEVNULL, capture_output=True)
+
+    create = ("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes")
+    openssl(*create, "-x509", "-keyout", "ca.key", "-out", "ca.pem", "-days", "1",
+            "-subj", "/CN=Test CA", "-addext", "basicConstraints=critical,CA:true",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+    openssl(*create, "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=Test")
+    (root / "extensions").write_text(
+        f"subjectAltName=IP:{ip},DNS:service.test\nextendedKeyUsage=serverAuth\n"
+        "basicConstraints=critical,CA:false\n")
+    openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+            "-set_serial", "2", "-days", "1", "-extfile", "extensions", "-out", "server.pem")
+    (root / "factor").write_bytes(os.urandom(32))
+    for name in ("ca.pem", "server.pem", "server.key", "factor"):
+        (root / name).chmod(0o600)
+    return ["--allow-non-loopback", "--listen", f"{ip}:0", "--tls-host", host or ip,
+            "--tls-cert-file", root / "server.pem", "--tls-key-file", root / "server.key",
+            "--tls-ca-file", root / "ca.pem", "--mfa-key-file", root / "factor"]
 
 
 class HttpTests(unittest.TestCase):
@@ -54,7 +82,10 @@ class HttpTests(unittest.TestCase):
     def request(self, address, path, status, headers=None, body=None, version=1, method=None):
         method = method or ("GET" if body is None else "POST")
         payload = body if body in (None, b"") else json.dumps(body)
-        with closing(HTTPConnection(*address, timeout=8)) as conn:
+        tls = getattr(self, "test_tls", None)
+        connection = (HTTPSConnection(*address, timeout=8, context=tls) if tls is not None
+                      else HTTPConnection(*address, timeout=8))
+        with closing(connection) as conn:
             conn.request(method, f"/api/v{version}/" + path, payload,
                          {"Content-Type": "application/json", **(headers or {})})
             response = conn.getresponse()
@@ -72,11 +103,61 @@ class HttpTests(unittest.TestCase):
                 if field.lower() == "set-cookie":
                     self.assertTrue("HttpOnly" in value and "SameSite=Strict" in value)
                     self.assertFalse("Domain=" in value)
+                    if tls is not None:
+                        self.assertIn("Secure", value.split("; "))
                     name, token = value.split(";", 1)[0].split("=", 1)
                     if token:
                         self.assertFalse(token.encode() in data)
                         cookies[name] = token
             return obj, cookies
+
+    @unittest.skipUnless(shutil.which("openssl"), "TLS fixture requires OpenSSL")
+    def test_network_tls(self):
+        import test_socket
+
+        harness = test_server.ServerTests()
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        args = tls_fixture(harness.root)
+        harness.stop(harness.start()[0])
+        harness.reject(*args, reason="initialize")
+        for option, bad in (("--tls-host", "other.test"), ("--tls-cert-file", harness.root / "secret"),
+                            ("--tls-ca-file", harness.root / "server.pem"),
+                            ("--tls-key-file", harness.root / "ca.key")):
+            invalid = args.copy()
+            invalid[args.index(option) + 1] = bad
+            harness.reject(*invalid, reason="tls")
+        address, _ = self.instance(*args)
+        with closing(HTTPConnection(*address, timeout=3)) as plain:
+            with self.assertRaises((ConnectionError, BadStatusLine)):
+                plain.request("GET", "/api/v1/health")
+                plain.getresponse()
+        self.test_tls = ssl.create_default_context(cafile=str(harness.root / "ca.pem"))
+        self.request(address, "health", 200)
+        self.request(address, "server", 401)
+        host = f"{address[0]}:{address[1]}"
+        for bad in ({"Host": f"localhost:{address[1]}"}, {"Origin": f"http://{host}"},
+                    {"Origin": "https://other.test", "X-Forwarded-Host": host}):
+            self.request(address, "health", 403, bad)
+        origin = {"Origin": f"https://{host}"}
+        csrf, jar = self.request(address, "auth/csrf", 200, origin)
+        login = {**origin, "Cookie": "yiwo_pre=" + jar["yiwo_pre"], "X-CSRF-Token": csrf["csrfToken"]}
+        body = dict(username="member", password="fixture-password", clientKind="web")
+        _, cookies = self.request(address, "auth/login", 200, login, body)
+        self.assertEqual(set(cookies), {"yiwo_session", "yiwo_refresh"})
+        browser = {**origin, "Cookie": "yiwo_session=" + cookies["yiwo_session"]}
+        self.request(address, "server", 200, browser)
+        cli = dict(body, clientKind="cli")
+        setup, _ = self.request(address, "auth/login", 200, {}, dict(cli, username="admin"))
+        self.assertNotIn("accessToken", setup)
+        self.request(address, "server", 401, {"Authorization": "Bearer " + setup["setupToken"]})
+        result, _ = self.request(address, "auth/login", 200, {}, cli)
+        bearer = {"Authorization": "Bearer " + result["accessToken"]}
+        ticket, _ = self.request(address, "auth/ws-ticket", 200, bearer, b"")
+        ws = test_socket.Socket(self, address, tls=self.test_tls)
+        self.assertEqual(ws.auth(ticket["ticket"])["type"], "auth.authenticated")
+        self.request(address, "auth/logout", 204, bearer, b"")
+        self.request(address, "server", 401, bearer)
 
     def test_uninitialized_is_health_only(self):
         harness = test_server.ServerTests()

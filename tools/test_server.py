@@ -67,6 +67,21 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, errors)
         self.assertEqual(json.loads(output), {"event": "stopped"})
 
+    def test_network_requires_explicit_process_consent(self):
+        self.env["YIWO_LISTEN"] = "192.0.2.1:0"
+        self.reject(reason="listen")
+        self.env["YIWO_ALLOW_NON_LOOPBACK"] = "true"
+        self.reject(reason="environment")
+        del self.env["YIWO_ALLOW_NON_LOOPBACK"]
+        path = self.root / "server.toml"
+        path.write_text('[server]\nallow_non_loopback = "true"\n')
+        self.reject("--config", path, reason="unknown field")
+        flag = "--allow-non-loopback"
+        self.reject(flag, flag, reason="duplicate")
+        self.reject(flag, reason="tls")
+        self.reject("--tls-host", "example.test", reason="listen")
+        self.assertFalse(self.data.exists())
+
     def test_factor_key_storage_boundaries(self):
         key = self.root / "outside"
         key.write_bytes(os.urandom(31))

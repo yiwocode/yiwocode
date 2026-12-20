@@ -40,7 +40,7 @@ pub use infrastructure::pi::{
 };
 pub use infrastructure::rpi::{Rpi, RpiError, RpiQuery, RpiResume};
 
-/// Run the loopback service until shutdown. Report only sanitized startup failures.
+/// Run the service until shutdown. The default listener is loopback only. Report only sanitized startup failures.
 pub fn serve() -> ExitCode {
     bootstrap::exit(bootstrap::run_server())
 }
