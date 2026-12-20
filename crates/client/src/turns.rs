@@ -2,6 +2,7 @@
 //! can establish a terminal state. Never re-submit after transport loss.
 
 mod control;
+pub(crate) mod reconcile;
 pub(crate) use control::Control;
 
 use crate::{

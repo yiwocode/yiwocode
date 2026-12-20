@@ -5,7 +5,10 @@ use crate::{
     Error,
     directory::Directory,
     sessions::{id, key},
-    turns::{Intent, Lookup, Outcome, Submission},
+    turns::{
+        Control, Intent, Lookup, Outcome, Submission,
+        reconcile::{Frozen, RISK, evidence},
+    },
     wire::Wire,
 };
 use serde::Deserialize;
@@ -63,7 +66,34 @@ struct Interrupt {
     turn_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Inspect {
+    session_id: String,
+    #[serde(default, deserialize_with = "present_attempt")]
+    attempt_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Resolve {
+    session_id: String,
+    request_id: String,
+    expected_revision: u64,
+    epoch: String,
+    through_seq: u64,
+    attempt_id: String,
+    decision: String,
+    acknowledge_risk: bool,
+}
+
+fn present_attempt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 enum Operation {
+    Inspect(Inspect),
+    Resolve(Resolve),
     Create(Create),
     Turn(Lookup, Option<Submission>),
 }
@@ -101,6 +131,29 @@ fn operation(name: &str, request: &str, wait: bool) -> Result<Operation, Error> 
             };
             let cmd = lookup.command(body.expected_revision, Intent::Interrupt(&body.turn_id))?;
             Operation::Turn(lookup, Some(cmd))
+        }
+        "inspect" if !wait => {
+            let body: Inspect = parse(request)?;
+            if !id(&body.session_id) || body.attempt_id.as_deref().is_some_and(|v| !id(v)) {
+                return Err(Error::ScriptUsage);
+            }
+            Operation::Inspect(body)
+        }
+        "resolve" if !wait => {
+            let body: Resolve = parse(request)?;
+            if !id(&body.attempt_id)
+                || !body.acknowledge_risk
+                || body.decision != "closeWithoutRetry"
+                || !key(&body.epoch)
+            {
+                return Err(Error::ScriptUsage);
+            }
+            Lookup {
+                session_id: body.session_id.clone(),
+                request_id: body.request_id.clone(),
+            }
+            .validate()?;
+            Operation::Resolve(body)
         }
         "watch" => {
             let lookup: Lookup = parse(request)?;
@@ -174,6 +227,50 @@ async fn watch(
     }
 }
 
+async fn resolve(wire: &Wire, token: &str, body: Resolve) -> Result<(Value, u8), Error> {
+    let lookup = Lookup {
+        session_id: body.session_id,
+        request_id: body.request_id,
+    };
+    let replay = wire.snapshot(token, &lookup.session_id).await?;
+    let state = replay.snapshot();
+    let target = Frozen::current(state).ok_or(Error::Conflict)?;
+    if state.epoch.as_str() != body.epoch
+        || state.revision != body.expected_revision
+        || target.through != body.through_seq
+        || target.attempt != body.attempt_id
+    {
+        return Err(Error::Conflict);
+    }
+    wire.recent_events(token, state).await?;
+    let action = Control::Resolve(target);
+    let command = lookup.command(state.revision, Intent::Control(&action, &body.attempt_id))?;
+    let lost = || unknown(&lookup.request_id, Some(&lookup.session_id));
+    let accepted = match wire.submit_turn(token, &lookup, command).await {
+        Ok(result) => result,
+        Err(e) if uncertain(&e) => return Ok(lost()),
+        Err(e) => return Err(e),
+    };
+    if wire
+        .verify_control(
+            token,
+            &lookup,
+            &accepted,
+            state.binding.binding_id.as_str(),
+            &action,
+        )
+        .await
+        .is_err()
+    {
+        return Ok(lost());
+    }
+    Ok((
+        json!({"state":"closed","originalOutcome":"unknown","sessionId":lookup.session_id,
+        "requestId":lookup.request_id,"attemptId":body.attempt_id,"revision":accepted.revision,"turnId":accepted.turn}),
+        0,
+    ))
+}
+
 async fn execute(
     wire: &Wire,
     token: &str,
@@ -183,6 +280,26 @@ async fn execute(
     wire.request("auth/target", None, None, 204).await?;
     wire.request("auth/target", None, Some(token), 204).await?;
     match op {
+        Operation::Resolve(body) => resolve(wire, token, body).await,
+        Operation::Inspect(body) => {
+            let replay = wire.snapshot(token, &body.session_id).await?;
+            let state = replay.snapshot();
+            let target = Frozen::current(state).ok_or(Error::Conflict)?;
+            if body
+                .attempt_id
+                .is_some_and(|attempt| attempt != target.attempt)
+            {
+                return Err(Error::Conflict);
+            }
+            let events = wire.recent_events(token, state).await?;
+            Ok((
+                json!({"state":"unknown","sessionId":body.session_id,"attemptId":target.attempt,
+                "turnId":target.turn,"operation":target.operation,"bindingId":target.binding,
+                "epoch":state.epoch,"throughSeq":target.through,"revision":state.revision,
+                "events":evidence(&events),"risk":RISK}),
+                6,
+            ))
+        }
         Operation::Create(body) => {
             match wire
                 .create(
@@ -230,7 +347,10 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
         _ => return Err(Error::ScriptUsage),
     };
     if io::stdin().is_terminal()
-        || !matches!(name.as_str(), "create" | "send" | "watch" | "interrupt")
+        || !matches!(
+            name.as_str(),
+            "create" | "send" | "watch" | "interrupt" | "inspect" | "resolve"
+        )
     {
         return Err(Error::ScriptUsage);
     }

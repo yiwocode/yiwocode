@@ -45,7 +45,7 @@ pub enum Error {
     Logout(#[source] Box<Error>),
     /// Invalid arguments or redirected input.
     #[error(
-        "usage: yiwo script <create|send|watch|interrupt> [--wait] with a scoped JSON request on stdin"
+        "usage: yiwo script <create|send|watch|interrupt|inspect|resolve> [--wait] with a scoped JSON request on stdin"
     )]
     ScriptUsage,
     /// Invalid profile command or unsupported parameter.

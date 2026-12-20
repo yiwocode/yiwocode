@@ -1,5 +1,7 @@
 """Noninteractive command routing using only synthetic stdin and disposable devices."""
 
+from contextlib import closing
+import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import threading
 import json
@@ -164,6 +166,46 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         unknown = self.pipe("watch", key, status=6, wait=True)
         self.assertEqual(unknown["state"], "unknown")
         self.assertEqual(unknown["attemptId"], view["dispatches"][0]["attemptId"])
+
+        target = dict(sessionId=self.session, attemptId=unknown["attemptId"])
+        review = self.pipe("inspect", target, status=6)
+        self.assertEqual(review, self.pipe("inspect", dict(sessionId=self.session), status=6))
+        self.assertEqual(review["operation"], "turn.start")
+        self.assertEqual(review["attemptId"], target["attemptId"])
+        self.assertEqual(review["turnId"], unknown["turnId"])
+        self.assertIn("may have run", review["risk"])
+        self.assertEqual(review["events"][-1], dict(seq=review["throughSeq"], type="dispatch.unknown"))
+        close = dict(target, requestId="close", expectedRevision=review["revision"],
+                     epoch=review["epoch"], throughSeq=review["throughSeq"],
+                     decision="closeWithoutRetry", acknowledgeRisk=True)
+        for change in [dict(yes=True), dict(acknowledgeRisk=False), dict(decision="retry")]:
+            self.pipe("resolve", dict(close, **change), status=2)
+        self.pipe("resolve", dict(target, yes=True), status=2)
+        for change in [dict(attemptId="0"*32), dict(expectedRevision=1), dict(epoch="old"),
+                       dict(throughSeq=0)]:
+            self.pipe("resolve", dict(close, **change), status=4)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE native_leases SET holder=randomblob(16),binding_id=(SELECT binding_id FROM bindings)")
+        self.pipe("resolve", close, status=4)
+        self.assertEqual(review, self.pipe("inspect", target, status=6))
+        with closing(sqlite3.connect(self.db)) as db, db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_resolutions").fetchone(), (0,))
+            db.execute("UPDATE native_leases SET holder=NULL,binding_id=NULL")
+        self.membership(self.project, "member", "view", 2, "downgrade")
+        self.pipe("inspect", target, status=3)
+        self.pipe("resolve", close, status=3)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_resolutions").fetchone(), (0,))
+        self.membership(self.project, "member", "execute", 3, "restore")
+        result = self.pipe("resolve", close)
+        self.assertEqual(result["state"], "closed")
+        self.assertEqual(result["originalOutcome"], "unknown")
+        self.assertEqual(result["attemptId"], unknown["attemptId"])
+        self.assertEqual(self.pipe("watch", key, status=6)["state"], "unknown")
+        self.pipe("resolve", dict(close, requestId="other"), status=4)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT risk_confirmed FROM dispatch_resolutions").fetchall(), [(1,)])
 
 
 if __name__ == "__main__":

@@ -327,6 +327,55 @@ class TerminalTests(unittest.TestCase):
         self.expect("turn.start accepted", b"begin\x13")
         return sid
 
+    def test_review_unknown(self):
+        sid = self.start_controls("interactive")
+        self.expect("waiting_approval")
+        path = f"sessions/{sid}"
+        snapshot = self.request(self.address, path + "/snapshot", 200, self.admin)[0]
+        entry = self.request(self.address, path + "/commands", 202, self.admin,
+                             dict(kind="command", version=1, id="queued", sessionId=sid, type="queue.add",
+                                  expectedRevision=snapshot["revision"],
+                                  payload=dict(bindingId=snapshot["binding"]["bindingId"],
+                                               content=[dict(type="text", text="pending")])))[0]["entryId"]
+        self.stop()
+        self.assertEqual(self.address, self.restart())
+        with closing(sqlite3.connect(self.db)) as db:
+            attempt, = db.execute("SELECT attempt_id FROM dispatch_attempts").fetchone()
+            revision, = db.execute("SELECT revision FROM sessions").fetchone()
+        self.start()
+        self.choose()
+        self.assertIn(sid.encode(), self.expect("Enter reopen", b"l"))
+        self.expect("Esc home   q disconnect", b"\r")
+        self.expect("r review unknown", b"w")
+        screen = self.expect("Enter close tracking", b"r")
+        for marker in [sid, attempt, f"revision {revision}", "turn.start", "dispatch.unknown",
+                       "may have run", "No retry"]:
+            self.assertIn(marker.encode(), screen)
+        self.expect("ID mismatch", b"y\r")
+        self.expect("ID mismatch", b"0"*32 + b"\r")
+        self.expect("ID mismatch", attempt.encode() + b"0\r")
+        self.expect("ID mismatch", attempt.encode() + b"A\r")
+        self.expect("ID mismatch", b"Z" + attempt.encode() + b"\r")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_resolutions").fetchone(), (0,))
+        self.expect("> " + attempt, attempt.encode())
+        self.request(self.address, path + "/commands", 202, self.admin,
+                     dict(kind="command", version=1, id="cancel", sessionId=sid, type="queue.cancel",
+                          expectedRevision=revision, payload=dict(entryId=entry)))
+        self.expect("Request changed. Nothing sent.")
+        self.expect("Request changed. Nothing sent.", b"\r")
+        self.expect("r review unknown", b"\x1b")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_resolutions").fetchone(), (0,))
+        self.expect("Enter close tracking", b"r")
+        self.expect("Tracking closed. Original outcome unknown.", attempt.encode() + b"\r")
+        self.expect("Esc home   q disconnect", b"\x1b")
+        self.stop()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT attempt_id, risk_confirmed FROM dispatch_resolutions").fetchall(),
+                             [(attempt, 1)])
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (1,))
+
     def test_switch_pending_sessions(self):
         first = self.start_controls("interactive")
         self.expect("waiting_approval")
