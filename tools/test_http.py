@@ -11,6 +11,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import unittest
+from unittest.mock import patch
 
 import test_server
 
@@ -40,7 +41,7 @@ def tls_fixture(root, ip="127.0.0.1", host=None):
 
 
 class HttpTests(unittest.TestCase):
-    def instance(self, *args):
+    def instance(self, *args, working_dir=None):
         harness = test_server.ServerTests()
         harness.setUp()
         if not getattr(self, "run_mock", False):
@@ -63,6 +64,7 @@ class HttpTests(unittest.TestCase):
                 db.execute("INSERT INTO password_policy(user_id, enroll_required) VALUES (?, ?)",
                            (name, int(name == "setup")))
             db.execute("UPDATE password_policy SET temporary_until=4102444800 WHERE user_id='temporary'")
+        harness.working_dir = working_dir
         harness.service_input = getattr(self, "service_input", None)
         harness.env.update(getattr(self, "service_settings", {}))
         proc, address = harness.start(*args)
@@ -158,6 +160,32 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(ws.auth(ticket["ticket"])["type"], "auth.authenticated")
         self.request(address, "auth/logout", 204, bearer, b"")
         self.request(address, "server", 401, bearer)
+
+    def test_standalone_web(self):
+        harness = test_server.ServerTests()
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        clean = harness.root / "isolated"
+        clean.mkdir()
+        binary = clean / test_server.SERVER.name
+        shutil.copy2(test_server.SERVER, binary)
+        with patch.object(test_server, "SERVER", binary):
+            address, _ = self.instance(working_dir=clean)
+        self.assertEqual(list(clean.iterdir()), [binary])
+        version = subprocess.check_output([binary, "--version"], cwd=clean, timeout=5).decode().strip()
+        assets = Path(__file__).resolve().parents[1] / "build/web/dist"
+        for path, name in (("/", "index.html"), ("/app/sessions", "index.html"),
+                           ("/app.js", "app.js"), ("/app.css", "app.css")):
+            with closing(HTTPConnection(*address, timeout=5)) as conn:
+                conn.request("GET", path)
+                response = conn.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("X-Yiwo-Web-Version"), version)
+                self.assertEqual(response.read(), (assets / name).read_bytes())
+        for path in ("/app.js.map", "/.env", "/inventory.txt", "/app/missing", "/api/v1/missing"):
+            with closing(HTTPConnection(*address, timeout=5)) as conn:
+                conn.request("GET", path)
+                self.assertEqual(conn.getresponse().status, 404)
 
     def test_uninitialized_is_health_only(self):
         harness = test_server.ServerTests()

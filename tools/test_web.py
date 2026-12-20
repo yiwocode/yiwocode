@@ -45,6 +45,11 @@ class WebBuild(unittest.TestCase):
             for path in ("tools", "clients/web"):
                 shutil.copytree(boot.ROOT / path, root / path)
 
+            # Vitest reads the protocol's shared adapter snapshots during a clean build.
+            fixture = Path("crates/protocol/tests/fixtures/adapter-views-v1.json")
+            (root / fixture).parent.mkdir(parents=True)
+            shutil.copyfile(boot.ROOT / fixture, root / fixture)
+
             def git(*args):
                 return subprocess.check_output(["git", *args], cwd=root, env=env, timeout=30)
 
@@ -59,8 +64,13 @@ class WebBuild(unittest.TestCase):
             for _ in range(2):
                 subprocess.run(cmd, cwd=root, env=env, check=True, timeout=1200)
                 files = inventory(dist)
-                self.assertIn("index.html", files)
-                self.assertTrue(any(name.endswith(".js") for name in files))
+                self.assertEqual(set(files), {"index.html", "app.js", "app.css", "inventory.txt"})
+                version = json.loads((root / "clients/web/package.json").read_text(encoding="utf-8"))["version"]
+                expected_lines = [f"yiwocode-web {version}"] + [
+                    f"{name} {(dist / name).stat().st_size} {files[name]}"
+                    for name in ("index.html", "app.js", "app.css")]
+                self.assertEqual((dist / "inventory.txt").read_text(encoding="ascii").splitlines(),
+                                 expected_lines)
                 if expected is not None:
                     self.assertEqual(files, expected)
                 expected = files

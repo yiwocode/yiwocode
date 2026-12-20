@@ -16,6 +16,10 @@ workspace = true
 name = "yiwocoded"
 path = "src/main.rs"
 
+[build-dependencies]
+data-encoding.workspace = true
+sha2.workspace = true
+
 [dependencies]
 yiwocode-client.workspace = true
 futures-util = { workspace = true, features = ["sink"] }
