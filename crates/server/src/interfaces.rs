@@ -55,7 +55,14 @@ impl std::fmt::Debug for ListenerError {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Proxy {
+    pub peer: std::net::IpAddr,
+    pub port: u16,
+}
+
 pub(crate) struct Tls {
+    pub proxy: Option<Proxy>,
     pub host: String,
     pub acceptor: tokio_rustls::TlsAcceptor,
 }
@@ -64,6 +71,7 @@ pub(crate) struct Tls {
 enum Endpoint<'a> {
     Local(std::net::SocketAddr),
     Secure(&'a str, u16),
+    Proxy(&'a str, u16),
 }
 
 pub(crate) async fn serve<
@@ -116,7 +124,8 @@ pub(crate) async fn serve<
     } else {
         None
     };
-    if tls.is_none() && !listen.ip().is_loopback() {
+    let proxy = tls.as_ref().and_then(|t| t.proxy);
+    if (tls.is_none() || proxy.is_some()) && !listen.ip().is_loopback() {
         return Err(ListenerError::Bind(io::ErrorKind::PermissionDenied.into()));
     }
     let listener = TcpListener::bind(listen)
@@ -124,6 +133,9 @@ pub(crate) async fn serve<
         .map_err(ListenerError::Bind)?;
     let address = listener.local_addr().map_err(ListenerError::Address)?;
     let ready = match &tls {
+        Some(tls) if let Some(proxy) = proxy => {
+            serde_json::json!({"event":"ready", "listen":address, "scheme":"https", "host":tls.host, "proxyPort":proxy.port})
+        }
         Some(tls) => {
             serde_json::json!({"event":"ready", "listen":address, "scheme":"https", "host":tls.host})
         }
@@ -156,7 +168,10 @@ pub(crate) async fn serve<
                 Some(()) = clients.next(), if !clients.is_empty() => {}
                 accepted = listener.accept(), if clients.len() < MAX_CONNECTIONS => {
                     match accepted {
-                        Ok((stream, peer)) if tls.is_some() || peer.ip().is_loopback() => {
+                        Ok((stream, peer)) if proxy.map_or_else(
+                            || tls.is_some() || peer.ip().is_loopback(),
+                            |proxy| peer.ip() == proxy.peer
+                        ) => {
                             clients.push(api.serve(stream, address, tls.as_ref(), peer.ip(), stopping.clone()));
                         }
                         Ok(_) => {}

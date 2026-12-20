@@ -172,7 +172,10 @@ where
                 // Handshakes share the connection budget. Never retry as plaintext.
                 if let Ok(Ok(stream)) = timeout(CONNECTION_LIMIT, tls.acceptor.accept(stream)).await
                 {
-                    let endpoint = super::Endpoint::Secure(&tls.host, address.port());
+                    let endpoint = match tls.proxy {
+                        Some(proxy) => super::Endpoint::Proxy(&tls.host, proxy.port),
+                        None => super::Endpoint::Secure(&tls.host, address.port()),
+                    };
                     self.connection(stream, endpoint, peer, stopping).await;
                 }
             }
@@ -197,7 +200,7 @@ where
                 .route(request, endpoint, peer, &upgrade)
                 .await
                 .unwrap_or_else(response::error);
-            if matches!(endpoint, super::Endpoint::Secure(..))
+            if !matches!(endpoint, super::Endpoint::Local(..))
                 && let Err(error) = response::secure_cookies(&mut reply)
             {
                 reply = response::error(error);
@@ -242,7 +245,7 @@ where
     ) -> Result<Reply> {
         let (parts, body) = request.into_parts();
         let mut request = Request::from_parts(parts, ());
-        let source = Source::check(&request, endpoint)?;
+        let (source, peer) = Source::check(&request, endpoint, peer)?;
         if self.state.is_some()
             && request.method() == Method::GET
             && let Some(reply) = assets::get(request.uri().path())

@@ -16,7 +16,7 @@ from unittest.mock import patch
 import test_server
 
 
-def tls_fixture(root, ip="127.0.0.1", host=None):
+def tls_fixture(root, ip="127.0.0.1", host=None, *, purpose="serverAuth"):
     """Create a private test CA and an unrelated service identity in disposable storage."""
     def openssl(*args):
         subprocess.run(["openssl", *args], cwd=root, check=True, timeout=10,
@@ -28,7 +28,7 @@ def tls_fixture(root, ip="127.0.0.1", host=None):
             "-addext", "keyUsage=critical,keyCertSign,cRLSign")
     openssl(*create, "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=Test")
     (root / "extensions").write_text(
-        f"subjectAltName=IP:{ip},DNS:service.test\nextendedKeyUsage=serverAuth\n"
+        f"subjectAltName=IP:{ip},DNS:service.test\nextendedKeyUsage={purpose}\n"
         "basicConstraints=critical,CA:false\n")
     openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
             "-set_serial", "2", "-days", "1", "-extfile", "extensions", "-out", "server.pem")
@@ -186,6 +186,92 @@ class HttpTests(unittest.TestCase):
             with closing(HTTPConnection(*address, timeout=5)) as conn:
                 conn.request("GET", path)
                 self.assertEqual(conn.getresponse().status, 404)
+
+    @unittest.skipUnless(shutil.which("openssl"), "Proxy fixture requires OpenSSL")
+    def test_proxy_boundary(self):
+        import socket
+        import test_proxy
+        import test_socket
+
+        harness = test_server.ServerTests()
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        root = harness.root
+        args = tls_fixture(root)
+        proxy = root / "proxy"
+        proxy.mkdir(mode=0o700)
+        tls_fixture(proxy, purpose="clientAuth")
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        address = listener.getsockname()
+        host = f"{address[0]}:{address[1]}"
+        options = ["--trusted-proxy", "127.0.0.1", "--proxy-port", str(address[1]),
+                   "--proxy-ca-file", proxy / "ca.pem"]
+        harness.reject(*options, reason="proxy")
+        harness.reject(*args, *options[:-2], reason="proxy")
+        harness.reject(*args, *options[:-1], root / "ca.pem", reason="proxy")
+        harness.reject(*args, "--trusted-proxy", "192.0.2.1", *options[2:], reason="proxy")
+        harness.reject(*args[:2], "0.0.0.0:0", *args[3:], *options, reason="proxy")
+        backend, _ = self.instance(*args, *options)
+        public = ssl.create_default_context(cafile=str(root / "ca.pem"))
+        identity = ssl.create_default_context(cafile=str(root / "ca.pem"))
+        identity.load_cert_chain(proxy / "server.pem", proxy / "server.key")
+        test_proxy.start(self, listener, backend, root, identity)
+
+        forwarded = {"Host": host, "X-Forwarded-Host": host, "X-Forwarded-Proto": "https",
+                     "X-Forwarded-For": "127.0.0.1"}
+        other = root / "other"
+        other.mkdir(mode=0o700)
+        tls_fixture(other, purpose="clientAuth")
+        unrelated = ssl.create_default_context(cafile=str(root / "ca.pem"))
+        unrelated.load_cert_chain(other / "server.pem", other / "server.key")
+        rejected = [(public, None), (unrelated, None)]
+        if sys.platform.startswith("linux"):
+            rejected.append((identity, ("127.0.0.2", 0)))
+        for context, source in rejected:
+            with closing(HTTPSConnection(*backend, timeout=5, context=context, source_address=source)) as conn:
+                with self.assertRaises((ssl.SSLError, ConnectionError)):
+                    conn.request("GET", "/api/v1/health", headers=forwarded)
+                    conn.getresponse()
+        self.test_tls = identity
+        self.request(backend, "health", 200, forwarded)
+        for field in ("X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-For"):
+            self.request(backend, "health", 403, {k: v for k, v in forwarded.items() if k != field})
+        for field, value in (("X-Forwarded-Host", "other.test"), ("X-Forwarded-Proto", "http"),
+                             ("X-Forwarded-For", "127.0.0.1, 127.0.0.2"), ("Forwarded", "conflict"),
+                             ("X-Forwarded-For", "0.0.0.0"), ("X-Real-IP", "127.0.0.1")):
+            self.request(backend, "health", 403, {**forwarded, field: value})
+        test_socket.Socket(self, backend, {**forwarded, "X-Forwarded-Proto": "http"}, status=403, tls=identity)
+
+        self.test_tls = public
+        origin = {"Origin": "https://" + host}
+        self.request(address, "health", 200, {**origin, "X-Forwarded-Host": "ignored.test"})
+        self.request(address, "server", 401)
+        self.request(address, "health", 403, {"Origin": "http://" + host})
+        test_socket.Socket(self, address, {"Origin": "https://other.test"}, status=403, tls=public)
+        _, cookies = self.request(address, "auth/csrf", 200, origin)
+        self.assertIn("yiwo_pre", cookies)
+        result, _ = self.request(address, "auth/login", 200, {}, dict(
+            username="member", password="fixture-password", clientKind="cli"))
+        bearer = {"Authorization": "Bearer " + result["accessToken"]}
+        self.request(address, "server", 200, bearer)
+        ticket, _ = self.request(address, "auth/ws-ticket", 200, bearer, b"")
+        other_source = {**forwarded, "X-Forwarded-For": "192.0.2.2"}
+        wrong = test_socket.Socket(self, backend, other_source, tls=identity)
+        self.assertIsNone(wrong.auth(ticket["ticket"]))
+        ticket, _ = self.request(address, "auth/ws-ticket", 200, bearer, b"")
+        ws = test_socket.Socket(self, address, tls=public)
+        self.assertEqual(ws.auth(ticket["ticket"])["type"], "auth.authenticated")
+        self.request(address, "auth/logout", 204, bearer, b"")
+        self.request(address, "server", 401, bearer)
+        self.assertFalse(harness.stop(self.server_process), "Unexpected proxy diagnostics")
+
+    def test_direct_listener_rejects_forwarding(self):
+        address, _ = self.instance()
+        for field in ("Forwarded", "X-Forwarded-For", "X-Real-IP", "X-Forwarded-Host",
+                      "X-Forwarded-Proto", "X-Forwarded-User"):
+            self.request(address, "health", 403, {field: "untrusted"})
 
     def test_uninitialized_is_health_only(self):
         harness = test_server.ServerTests()

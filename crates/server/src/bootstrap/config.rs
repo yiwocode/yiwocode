@@ -70,6 +70,14 @@ pub(crate) enum ConfigError {
         "tls: require explicit --listen, --tls-host, --tls-cert-file, --tls-key-file, --tls-ca-file and --mfa-key-file"
     )]
     TlsOptions,
+    #[error(
+        "proxy: require loopback TLS, --trusted-proxy IP, --proxy-port PORT and --proxy-ca-file PATH"
+    )]
+    Proxy,
+    #[error("proxy: expected a numeric peer IP")]
+    ProxyAddress(#[source] std::net::AddrParseError),
+    #[error("proxy: expected a nonzero port")]
+    ProxyPort(#[source] std::num::ParseIntError),
     #[error("data_dir: invalid path or missing home")]
     DataPath,
     #[error("config: invalid TOML")]
@@ -202,6 +210,9 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             continue;
         }
         let (field, missing) = match arg.to_str() {
+            Some("--trusted-proxy") => ("proxy_ip", ConfigError::Proxy),
+            Some("--proxy-port") => ("proxy_port", ConfigError::Proxy),
+            Some("--proxy-ca-file") => ("proxy_ca", ConfigError::Proxy),
             Some("--tls-host") => ("tls_host", ConfigError::TlsOptions),
             Some("--tls-cert-file") => ("tls_cert", ConfigError::TlsOptions),
             Some("--tls-key-file") => ("tls_key", ConfigError::TlsOptions),
@@ -229,6 +240,27 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         }
     }
     // No inherited setting can grant permission or choose the exposed interface.
+    let proxy = if flags.keys().any(|key| key.starts_with("proxy_")) {
+        let field = |key: &str| flags.get(key).ok_or(ConfigError::Proxy);
+        let peer = field("proxy_ip")?
+            .parse::<std::net::IpAddr>()
+            .map_err(ConfigError::ProxyAddress)?;
+        let port = field("proxy_port")?
+            .parse::<std::num::NonZeroU16>()
+            .map_err(ConfigError::ProxyPort)?;
+        if !allow_network || !peer.is_loopback() {
+            return Err(ConfigError::Proxy);
+        }
+        Some((
+            crate::interfaces::Proxy {
+                peer,
+                port: port.get(),
+            },
+            PathBuf::from(field("proxy_ca")?),
+        ))
+    } else {
+        None
+    };
     let tls = if allow_network {
         let required = |key: &str| {
             flags
@@ -239,6 +271,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         required("listen")?;
         required("mfa_key_file")?;
         Some(super::tls::Files {
+            proxy,
             host: required("tls_host")?.clone(),
             cert: required("tls_cert")?.into(),
             key: required("tls_key")?.into(),
@@ -264,6 +297,11 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         .map_or("127.0.0.1:8443", String::as_str)
         .parse::<SocketAddr>()
         .map_err(ConfigError::Address)?;
+    if let Some((proxy, _)) = tls.as_ref().and_then(|t| t.proxy.as_ref())
+        && (!listen.ip().is_loopback() || listen.is_ipv4() != proxy.peer.is_ipv4())
+    {
+        return Err(ConfigError::Proxy);
+    }
     if !listen.ip().is_loopback() && tls.is_none() {
         return Err(ConfigError::NonLoopback);
     }
@@ -328,6 +366,32 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
 mod tests {
     use super::*;
     use std::error::Error;
+
+    #[test]
+    fn proxy_parse_errors_keep_private_typed_sources() {
+        for (ip, port, address) in [
+            ("secret-ip", "443", true),
+            ("127.0.0.1", "secret-port", false),
+        ] {
+            let args = [
+                "--allow-non-loopback",
+                "--trusted-proxy",
+                ip,
+                "--proxy-port",
+                port,
+            ];
+            let Err(error) = load(args.into_iter().map(OsString::from)) else {
+                panic!("invalid test arguments accepted");
+            };
+            let source = error.source().expect("typed parse error");
+            if address {
+                assert!(source.is::<std::net::AddrParseError>());
+            } else {
+                assert!(source.is::<std::num::ParseIntError>());
+            }
+            assert!(!format!("{error:?} {error}").contains("secret"));
+        }
+    }
 
     #[test]
     fn startup_invalid_toml_has_a_private_source() {
