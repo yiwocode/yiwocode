@@ -226,6 +226,12 @@ impl Access<'_> {
             WHERE (p.owner_id=s.owner_id OR m.user_id IS NOT NULL) AND s.owner_id=",
         );
         query.push_bind(&self.actor.user);
+        // This synthetic source grants its archived content only to the
+        // administrator who owns the project while the grant is installed.
+        query
+            .push(" AND (s.profile_id<>'rpi-history' OR (p.owner_id=s.owner_id AND ")
+            .push_bind(self.role.is_admin() && self.fixture.is_some_and(Fixture::has_history))
+            .push("))");
         if let Some(id) = id {
             query.push(" AND s.session_id=").push_bind(id.encode());
         } else {
@@ -260,6 +266,10 @@ impl Access<'_> {
                 )
                 .is_ok_and(|catalog| {
                     managed
+                        || (profile == "rpi-history"
+                            && model == "model-a"
+                            && revision == 1
+                            && catalog.fixture.is_some_and(Fixture::has_history))
                         || (catalog.find(profile, model).is_some() && revision == Profile::REVISION)
                 });
                 project_row(row, visible)

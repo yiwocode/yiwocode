@@ -40,10 +40,10 @@ class HttpTests(unittest.TestCase):
         proc, address = harness.start(*args)
         self.server_process = proc
 
-        def restart():
+        def restart(*replacement):
             nonlocal proc
             harness.stop(proc)
-            proc, new_address = harness.start(*args)
+            proc, new_address = harness.start(*(replacement or args))
             self.server_process = proc
             return new_address
 

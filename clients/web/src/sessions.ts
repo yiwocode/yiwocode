@@ -154,7 +154,8 @@ function message(data: Data, open: boolean) {
     turnId: text(data.turnId),
     role: text(data.role),
     text: data.text,
-    source: source(data.attribution),
+    source:
+      !open && data.attribution === undefined ? null : source(data.attribution),
     open,
   };
 }

@@ -6,6 +6,7 @@ pub(crate) enum Fixture {
     Isolated,
     Ready,
     Histories,
+    TruncatedHistory,
     MissingExecutable,
     Incompatible,
     Unresponsive,
@@ -15,12 +16,17 @@ pub(crate) enum Fixture {
 }
 
 impl Fixture {
+    pub(crate) fn has_history(self) -> bool {
+        matches!(self, Self::Histories | Self::TruncatedHistory)
+    }
+
     pub(crate) fn parse(name: &str) -> Option<Self> {
         match name {
             #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
             "isolated-rpc" => Some(Self::Isolated),
             "ready" => Some(Self::Ready),
             "histories" => Some(Self::Histories),
+            "histories-truncated" => Some(Self::TruncatedHistory),
             "incompatible" => Some(Self::Incompatible),
             "unresponsive" => Some(Self::Unresponsive),
             "missing-executable" => Some(Self::MissingExecutable),
@@ -73,7 +79,10 @@ impl Profile {
         match self {
             #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
             Self::RpiFixture(Fixture::Isolated) => Ok(self),
-            Self::Mock | Self::RpiFixture(Fixture::Ready | Fixture::Histories) => Ok(self),
+            Self::Mock
+            | Self::RpiFixture(Fixture::Ready | Fixture::Histories | Fixture::TruncatedHistory) => {
+                Ok(self)
+            }
             Self::RpiFixture(Fixture::Incompatible) => Err(Blocked::Version),
             Self::RpiFixture(Fixture::Unresponsive) => Err(Blocked::Timeout),
             Self::RpiFixture(Fixture::MissingExecutable) => Err(Blocked::Executable),

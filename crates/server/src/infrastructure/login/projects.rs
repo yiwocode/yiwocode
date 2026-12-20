@@ -196,6 +196,18 @@ impl ProjectStore for Store {
                 }
                 super::profiles::save(&mut tx, actor, &server, now, input).await?
             }
+            Operation::Import(input) => {
+                let access =
+                    membership::workspace(&mut tx, &actor.user, role, input.project).await?;
+                if !access.owner {
+                    return Err(Error::Forbidden);
+                }
+                if access.id != input.workspace.encode() {
+                    return Err(Error::Missing);
+                }
+                let catalog = access.catalog(role, self.3)?;
+                super::imports::associate(&mut tx, actor, &server, now, input, &catalog).await?
+            }
             Operation::Histories(id) => {
                 let access = membership::workspace(&mut tx, &actor.user, role, id).await?;
                 if !access.owner {

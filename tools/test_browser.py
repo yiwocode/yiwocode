@@ -43,10 +43,19 @@ class BrowserTests(unittest.TestCase):
             (projects / "library").mkdir()
             library = self.register("library", "library", name="Library")
             self.membership(library, "peer", "view", 1, "view")
+            timeline = self.address
+            self.address, _ = self.instance("--project-root", projects, "--rpi-fixture", "histories")
+            self.admin = self.login(self.address, "admin")
+            project = self.register("studio", "import-target")
+            route = "projects/" + project["id"] + "/histories"
+            selected = self.request(self.address, route, 200, self.admin)[0]["items"][0]["id"]
+            self.request(self.address, route + "/" + selected, 200, {**self.admin, "Idempotency-Key": "pick"},
+                         dict(workspaceId=project["workspaceId"]), method="PUT")
             with web.workspace(triple, base, True) as (work, env, run):
                 env["YIWO_EVENTS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/events-v1.json")
                 env.update(YIWO_A=origins[0], YIWO_B=origins[1],
-                           YIWO_C=f"http://127.0.0.1:{self.address[1]}")
+                           YIWO_C=f"http://127.0.0.1:{timeline[1]}",
+                           YIWO_HISTORY=f"http://127.0.0.1:{self.address[1]}")
                 web.browser_tests(triple, work, env, run, "integration")
 
 

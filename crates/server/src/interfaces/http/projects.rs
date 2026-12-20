@@ -37,6 +37,33 @@ pub(super) fn revision(request: &Request<()>) -> Result<i64> {
 
 pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<Operation> {
     if request.method() == Method::PUT
+        && let Some((project, selector)) = path
+            .strip_prefix("projects/")
+            .and_then(|s| s.split_once("/histories/"))
+    {
+        use crate::application::login::projects::Import;
+        use crate::domain::authorization::WorkspaceId;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct Target {
+            workspace_id: String,
+        }
+        if selector.len() != 64
+            || !selector
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Err(NotFound);
+        }
+        let input: Target = http::decode(http::VERSION, body).map_err(|_| InvalidArgument)?;
+        return Ok(Operation::Import(Import {
+            project: ProjectId::decode(project).ok_or(NotFound)?,
+            workspace: WorkspaceId::decode(&input.workspace_id).ok_or(InvalidArgument)?,
+            selector: selector.into(),
+            key: key(request)?,
+        }));
+    }
+    if request.method() == Method::PUT
         && let Some((project, alias)) = path
             .strip_prefix("projects/")
             .and_then(|p| p.split_once("/profiles/"))
@@ -259,6 +286,7 @@ fn managed_view(p: crate::domain::profiles::Managed, admin: bool) -> Value {
 
 pub(super) fn reply(output: Output) -> Reply {
     let (status, body) = match output {
+        Output::Imported(session, count) => (StatusCode::OK,json!({"sessionId": session.encode(),"itemCount":count}).to_string()),
         Output::Histories(items) => {
             use crate::domain::history::State;
             let entries = items.into_iter().map(|item| {

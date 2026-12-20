@@ -92,7 +92,8 @@ export function Room({ drafts, user, room, t, denied }: Props) {
     };
   }, [user, retry]);
 
-  const ready = connected && !pending && state.revision >= ack;
+  const readOnly = state.profile === "rpi-history";
+  const ready = !readOnly && connected && !pending && state.revision >= ack;
   async function submit() {
     if (
       !ready ||
@@ -176,7 +177,7 @@ export function Room({ drafts, user, room, t, denied }: Props) {
         {!state.messages.length && <p>{t("No messages yet", "暂无消息")}</p>}
         {state.messages.map((m) => (
           <section className="bubble" key={m.itemId} data-item={m.itemId}>
-            <strong>{m.role}</strong> <small>{m.source}</small>
+            <strong>{m.role}</strong> {m.source && <small>{m.source}</small>}
             <pre>{m.text}</pre>
           </section>
         ))}
@@ -207,10 +208,12 @@ export function Room({ drafts, user, room, t, denied }: Props) {
           <code>{notice}</code>
         </p>
       )}
+      {readOnly && <p>{t("Read-only history", "只读历史")}</p>}
       <label>
         {t("Message", "消息")}
         <textarea
           rows={3}
+          disabled={readOnly}
           maxLength={8192}
           value={draft}
           onChange={(e) => edit(e.target.value)}

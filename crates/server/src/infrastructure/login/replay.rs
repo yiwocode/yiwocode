@@ -93,7 +93,7 @@ fn execution(session: &Session, row: &SqliteRow) -> ProjectResult<Option<Executi
     let provider = match profile.as_str() {
         "mock" => "mock",
         id if id.starts_with("mock-") => "mock",
-        "rpi-test" | "rpi-probe" => "rpi",
+        "rpi-test" | "rpi-probe" | "rpi-history" => "rpi",
         _ => return Ok(None),
     };
     Ok(Some(Execution {
@@ -230,9 +230,15 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session) -> ProjectResult
                 id: row.try_get("item_id")?,
                 role: row.try_get("role")?,
                 text: row.try_get("body")?,
-                origin: origin(session, row)?,
+                origin: Some(origin(session, row)?),
             });
         }
+    }
+    if binding.profile == "rpi-history" {
+        let mut older = super::imports::recent(db, session.id).await?;
+        older.append(&mut recent);
+        older.drain(..older.len().saturating_sub(20));
+        recent = older;
     }
     Ok(Data::Snapshot {
         revision: session.revision,
