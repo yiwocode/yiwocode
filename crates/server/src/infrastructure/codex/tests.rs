@@ -306,3 +306,74 @@ fn strict_framing_limits_and_redacted_failures() {
         assert_eq!(receive(&mut rpc, v).is_ok(), i < 32);
     }
 }
+
+fn answered() -> (Codex, Value, Value) {
+    let mut rpc = active("first");
+    let user =
+        json!({"type":"userMessage","id":"u","content":[{"type":"text","text":"synthetic"}]});
+    let mut msg = json!({"type":"agentMessage","id":"a","text":""});
+    receive(&mut rpc, item("item/started", "first", user.clone())).unwrap();
+    receive(&mut rpc, item("item/completed", "first", user.clone())).unwrap();
+    receive(&mut rpc, item("item/started", "first", msg.clone())).unwrap();
+    let delta = json!({"method":"item/agentMessage/delta","params":{"threadId":"first","turnId":"turn","itemId":"a","delta":"ok"}});
+    assert!(
+        matches!(receive(&mut rpc,delta).unwrap(),Some(CodexEvent::Stream(StreamEvent::Text(t))) if t=="ok")
+    );
+    msg["text"] = json!("ok");
+    receive(&mut rpc, item("item/completed", "first", msg.clone())).unwrap();
+    (rpc, user, msg)
+}
+
+fn terminal(view: &str, items: Value) -> Value {
+    let mut end = finish("completed");
+    end["params"]["turn"]["itemsView"] = json!(view);
+    end["params"]["turn"]["items"] = items;
+    end
+}
+
+#[test]
+fn terminal_views_reconcile_once() {
+    for view in ["summary", "full", "notLoaded"] {
+        let (mut rpc, user, msg) = answered();
+        let items = match view {
+            "summary" => json!([{"text":"ok","type":"agentMessage","id":"a"}]),
+            "full" => json!([user, msg]),
+            _ => json!([]),
+        };
+        let end = terminal(view, items);
+        assert!(matches!(
+            receive(&mut rpc, end.clone()).unwrap(),
+            Some(CodexEvent::Stream(StreamEvent::TurnCompleted))
+        ));
+        assert!(receive(&mut rpc, end).is_err());
+    }
+}
+
+#[test]
+fn terminal_views_cannot_invent_or_hide_effects() {
+    let (_, user, msg) = answered();
+    for end in [
+        terminal(
+            "summary",
+            json!([{"id":"a","type":"agentMessage","text":"different"}]),
+        ),
+        terminal(
+            "summary",
+            json!([{"id":"other","type":"agentMessage","text":"ok"}]),
+        ),
+        terminal("summary", json!([msg, msg])),
+        terminal("full", json!([user])),
+        terminal("full", json!([user, user])),
+        terminal("full", json!([msg, user])),
+        terminal("notLoaded", json!([msg])),
+        terminal("unknown", json!([])),
+    ] {
+        let (mut rpc, _, _) = answered();
+        assert!(receive(&mut rpc, end).is_err());
+        assert!(receive(&mut rpc, finish("completed")).is_err());
+    }
+    let (mut rpc, _, _) = answered();
+    let ticket = pending(&mut rpc, "first");
+    assert!(receive(&mut rpc, terminal("summary", json!([msg]))).is_err());
+    assert!(rpc.decline(&ticket).is_err());
+}

@@ -1,5 +1,6 @@
 //! Correlation for the supported projection of v2 items and server requests.
 use super::*;
+use sha2::{Digest, Sha256};
 
 #[derive(PartialEq, Eq)]
 pub(super) enum Kind {
@@ -20,9 +21,17 @@ enum Decision {
 }
 
 pub(super) struct Item {
+    position: usize,
     kind: Kind,
     text: Zeroizing<String>,
     decision: Decision,
+}
+
+// The parsed object's keys are sorted by serde_json. Include the item ID and
+// all fields, without retaining a second copy of text, tool inputs or history.
+fn fingerprint(value: &Value) -> Result<Zeroizing<[u8; 32]>> {
+    let bytes = Zeroizing::new(serde_json::to_vec(value).map_err(CodexError::Encode)?);
+    Ok(Zeroizing::new(Sha256::digest(bytes.as_slice()).into()))
 }
 
 fn id(value: &Value) -> Result<&str> {
@@ -260,9 +269,12 @@ impl Codex {
             }
             _ => None,
         };
+        let position = self.completed.len();
+        self.completed.push(None);
         self.items.insert(
             name.into(),
             Item {
+                position,
                 kind,
                 text: Zeroizing::default(),
                 decision: Decision::None,
@@ -279,7 +291,7 @@ impl Codex {
         if item.kind != kind(value)? {
             return Err(CodexError::Protocol);
         }
-        match item.kind {
+        let event = match item.kind {
             Kind::Message if value["text"] == item.text.as_str() => {
                 Ok(Some(CodexEvent::Stream(StreamEvent::MessageCompleted)))
             }
@@ -291,13 +303,37 @@ impl Codex {
                 Ok(Some(CodexEvent::Declined(ticket)))
             }
             _ => Err(CodexError::Protocol),
+        }?;
+        self.completed[item.position] = Some(fingerprint(value)?);
+        Ok(event)
+    }
+
+    // Terminal items only corroborate notifications. Never dispatch their
+    // text or tool decisions again. A summary can omit intermediate items.
+    fn reconcile(&self, turn: &Value) -> Result<()> {
+        let items = turn["items"].as_array().ok_or(CodexError::Protocol)?;
+        match turn.get("itemsView") {
+            None if items.is_empty() => return Ok(()),
+            Some(v) if v == "notLoaded" && items.is_empty() => return Ok(()),
+            Some(v) if v == "summary" => {}
+            view if view.is_none_or(|v| v == "full") && items.len() == self.completed.len() => {}
+            _ => return Err(CodexError::Protocol),
         }
+        let mut seen = self.completed.iter().flatten();
+        for value in items {
+            let expected = fingerprint(value)?;
+            if !seen.any(|record| record == &expected) {
+                return Err(CodexError::Protocol);
+            }
+        }
+        Ok(())
     }
 
     fn finish(&mut self, turn: &Value) -> Result<Option<CodexEvent>> {
-        if turn["id"] != self.turn || !turn["items"].as_array().is_some_and(Vec::is_empty) {
+        if turn["id"] != self.turn {
             return Err(CodexError::Protocol);
         }
+        self.reconcile(turn)?;
         let event = match turn["status"].as_str() {
             Some("completed")
                 if self.pending.is_empty() && self.items.is_empty() && turn["error"].is_null() =>

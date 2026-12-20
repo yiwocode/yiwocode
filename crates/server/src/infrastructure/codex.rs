@@ -98,6 +98,7 @@ pub struct Codex {
     responded: bool,
     items: HashMap<String, items::Item>,
     seen: HashSet<String>,
+    completed: Vec<Option<Zeroizing<[u8; 32]>>>,
     requests: HashSet<String>,
     pending: HashMap<String, Arc<Request>>,
     history: HashMap<String, HashSet<String>>,
@@ -132,6 +133,7 @@ impl Codex {
             responded: false,
             items: HashMap::new(),
             seen: HashSet::new(),
+            completed: Vec::new(),
             requests: HashSet::new(),
             pending: HashMap::new(),
             history: HashMap::new(),
@@ -194,6 +196,7 @@ impl Codex {
         self.phase = Phase::Closed;
         self.pending.clear();
         self.items.clear();
+        self.completed.clear();
         self.history.clear();
         self.usage.clear();
     }
