@@ -1,4 +1,4 @@
-//! Loopback HTTP v1. Parse bounded input before acquiring the service, then
+//! Direct HTTP v1. Parse bounded input before acquiring the service, then
 //! authenticate every protected request against the live device record.
 
 mod assets;
@@ -163,6 +163,30 @@ where
         &self,
         stream: TcpStream,
         address: SocketAddr,
+        tls: Option<&super::Tls>,
+        peer: IpAddr,
+        stopping: tokio::sync::watch::Receiver<()>,
+    ) {
+        match tls {
+            Some(tls) => {
+                // Handshakes share the connection budget. Never retry as plaintext.
+                if let Ok(Ok(stream)) = timeout(CONNECTION_LIMIT, tls.acceptor.accept(stream)).await
+                {
+                    let endpoint = super::Endpoint::Secure(&tls.host, address.port());
+                    self.connection(stream, endpoint, peer, stopping).await;
+                }
+            }
+            None => {
+                self.connection(stream, super::Endpoint::Local(address), peer, stopping)
+                    .await
+            }
+        }
+    }
+
+    async fn connection(
+        &self,
+        stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        endpoint: super::Endpoint<'_>,
         peer: IpAddr,
         stopping: tokio::sync::watch::Receiver<()>,
     ) {
@@ -170,9 +194,14 @@ where
         let service = service_fn(|request: Request<Incoming>| async {
             let write = request.method() != Method::GET;
             let mut reply = self
-                .route(request, address, peer, &upgrade)
+                .route(request, endpoint, peer, &upgrade)
                 .await
                 .unwrap_or_else(response::error);
+            if matches!(endpoint, super::Endpoint::Secure(..))
+                && let Err(error) = response::secure_cookies(&mut reply)
+            {
+                reply = response::error(error);
+            }
             if write && reply.status().is_success() {
                 self.changes.send_replace(());
             }
@@ -207,13 +236,13 @@ where
     async fn route(
         &self,
         request: Request<Incoming>,
-        address: SocketAddr,
+        endpoint: super::Endpoint<'_>,
         peer: IpAddr,
         upgrade: &std::cell::Cell<Option<socket::Upgrade>>,
     ) -> Result<Reply> {
         let (parts, body) = request.into_parts();
         let mut request = Request::from_parts(parts, ());
-        let source = Source::check(&request, address)?;
+        let source = Source::check(&request, endpoint)?;
         if self.state.is_some()
             && request.method() == Method::GET
             && let Some(reply) = assets::get(request.uri().path())

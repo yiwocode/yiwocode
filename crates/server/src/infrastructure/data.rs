@@ -128,14 +128,14 @@ pub(crate) fn verify_owner(path: &Path) -> DirectoryResult<()> {
     Ok(())
 }
 
-/// Read an operator-provisioned factor key outside data and managed projects.
+/// Open operator-provisioned key material outside data and managed projects.
 /// The host must keep all ancestors and (on Windows) inherited ACLs trusted.
-pub(crate) fn factor_key(
+pub(crate) fn private_file(
     path: &Path,
     root: &Path,
     projects: Option<&Path>,
-) -> std::io::Result<zeroize::Zeroizing<[u8; 32]>> {
-    use std::io::{Error, ErrorKind, Read};
+) -> std::io::Result<fs::File> {
+    use std::io::{Error, ErrorKind};
     let invalid = || Error::from(ErrorKind::PermissionDenied);
     let parent = path.parent().ok_or_else(invalid)?;
     if !path.is_absolute() || verify_owner(parent).is_err() {
@@ -162,9 +162,9 @@ pub(crate) fn factor_key(
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
     }
-    let mut file = options.open(path)?;
+    let file = options.open(path)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() != 32 || redirected(&meta) {
+    if !meta.is_file() || redirected(&meta) {
         return Err(invalid());
     }
     #[cfg(unix)]
@@ -175,6 +175,19 @@ pub(crate) fn factor_key(
         {
             return Err(invalid());
         }
+    }
+    Ok(file)
+}
+
+pub(crate) fn factor_key(
+    path: &Path,
+    root: &Path,
+    projects: Option<&Path>,
+) -> std::io::Result<zeroize::Zeroizing<[u8; 32]>> {
+    use std::io::Read;
+    let mut file = private_file(path, root, projects)?;
+    if file.metadata()?.len() != 32 {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
     }
     let mut key = zeroize::Zeroizing::new([0; 32]);
     file.read_exact(key.as_mut())?;

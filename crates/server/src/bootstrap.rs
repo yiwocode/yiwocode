@@ -1,7 +1,8 @@
-//! Assemble the local instance and project failures into safe process diagnostics.
+//! Assemble the service instance and project failures into safe process diagnostics.
 pub(crate) mod login;
 
 mod config;
+mod tls;
 
 use crate::application::{self, AdminError};
 use crate::infrastructure::{admin, data, database, login::replacement};
@@ -15,6 +16,10 @@ type StartupResult<T> = Result<T, StartupError>;
 pub(crate) enum StartupError {
     #[error("{0}")]
     Config(#[from] config::ConfigError),
+    #[error("{0}")]
+    Tls(#[from] tls::Error),
+    #[error("listen: initialize the administrator locally first")]
+    Uninitialized,
     #[error("{0}")]
     Directory(#[from] data::DirectoryError),
     #[error("{0}")]
@@ -109,6 +114,9 @@ pub(crate) fn run_admin() -> StartupResult<()> {
         _ => return Err(StartupError::Usage),
     };
     let config = config::load(args)?;
+    if config.tls.is_some() {
+        return Err(StartupError::Usage);
+    }
     interfaces::local::require_terminal()?;
     run(config, command)
 }
@@ -124,7 +132,7 @@ pub(crate) fn run_server() -> StartupResult<()> {
     if args.len() == 1 {
         let message = match args.peek().and_then(|arg| arg.to_str()) {
             Some("--help") => Some(
-                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|interactive|follow-up|paused] [--mock-handoff accept|reject|lose-reply] [--mock-turns N] [--mock-residents N] [--mfa-key-file PATH]",
+                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|interactive|follow-up|paused] [--mock-handoff accept|reject|lose-reply] [--mock-turns N] [--mock-residents N] [--mfa-key-file PATH]\nNetwork TLS requires --allow-non-loopback --listen IP:PORT --tls-host HOST --tls-cert-file PATH --tls-key-file PATH --tls-ca-file PATH --mfa-key-file PATH",
             ),
             Some("--version") => Some(crate::VERSION),
             _ => None,
@@ -151,6 +159,10 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
     } else {
         None
     };
+    let tls = config
+        .tls
+        .map(|files| files.load(&config.data_dir, config.project_root.as_deref()))
+        .transpose()?;
     let protection = if matches!(command, Command::Serve) {
         config
             .mfa_key_file
@@ -159,7 +171,11 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                 data::factor_key(path, &config.data_dir, config.project_root.as_deref())
                     .map(|key| crate::infrastructure::login::Protection {
                         key,
-                        exposure: crate::Exposure::Local,
+                        exposure: if tls.is_some() {
+                            crate::Exposure::Public
+                        } else {
+                            crate::Exposure::Local
+                        },
                     })
                     .map_err(StartupError::FactorKey)
             })
@@ -172,6 +188,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
         .build()
         .map_err(StartupError::Runtime)?;
     let path = match command {
+        Command::Serve if tls.is_some() => database::existing(&config.data_dir)?,
         Command::Recover => database::existing(&config.data_dir)?,
         _ => database::prepare(&config.data_dir)?,
     };
@@ -179,6 +196,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
         let mut database = database::open(path).await?;
         let result = match command {
             Command::Serve => match admin::initialized(&mut database).await {
+                Ok(false) if tls.is_some() => Err(StartupError::Uninitialized),
                 Ok(initialized) => {
                     let mut flow = login::flow(database);
                     flow.store.1 = protection;
@@ -188,6 +206,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                     let result = match flow.recover_mock().await {
                         Ok(()) => interfaces::serve(
                             config.listen,
+                            tls,
                             config.auto_mock,
                             config.handoff,
                             if config.interactive {
