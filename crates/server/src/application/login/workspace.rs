@@ -22,6 +22,12 @@ pub(crate) struct Scope {
 }
 
 pub(crate) enum Query {
+    Search {
+        path: String,
+        needle: String,
+        after: Option<String>,
+        limit: usize,
+    },
     Tree {
         path: String,
         after: Option<String>,
@@ -35,6 +41,10 @@ pub(crate) enum Query {
 }
 
 pub(crate) enum Page {
+    Matches {
+        hits: Vec<(String, usize)>,
+        next: Option<String>,
+    },
     Tree {
         entries: Vec<(String, bool)>,
         next: Option<String>,
@@ -50,7 +60,7 @@ pub(crate) enum Page {
 }
 
 pub(crate) trait Reader: Send + Sync {
-    fn page(&self, query: Query) -> io::Result<Page>;
+    fn page(&self, query: Query, cancelled: &dyn Fn() -> bool) -> io::Result<Page>;
 }
 
 pub(crate) struct Plan {
@@ -75,9 +85,14 @@ impl Plan {
     pub(crate) async fn inspect(&self, query: Query) -> ProjectResult<Page> {
         let permit = READERS.try_acquire().map_err(|_| Failure::Busy)?;
         let reader = self.reader.clone();
+        // Dropping the request closes the receiver. The worker keeps its
+        // permit until it observes cancellation and actually exits.
+        let (signal, _owner) = tokio::sync::oneshot::channel::<()>();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            reader.page(query).map_err(Error::Directory)
+            reader
+                .page(query, &|| signal.is_closed())
+                .map_err(Error::Directory)
         })
         .await
         .map_err(|e| Failure::Storage(Box::new(e)))?
@@ -98,7 +113,7 @@ mod tests {
     struct Fixture;
 
     impl Reader for Fixture {
-        fn page(&self, _: Query) -> io::Result<Page> {
+        fn page(&self, _: Query, _: &dyn Fn() -> bool) -> io::Result<Page> {
             Ok(Page::Binary { size: 42 })
         }
     }
@@ -121,11 +136,14 @@ mod tests {
         let plan = grant(2);
         let page = plan
             .reader
-            .page(Query::File {
-                path: "text".into(),
-                offset: 0,
-                limit: 4,
-            })
+            .page(
+                Query::File {
+                    path: "text".into(),
+                    offset: 0,
+                    limit: 4,
+                },
+                &|| false,
+            )
             .map_err(Error::Directory);
         assert!(matches!(plan.release(grant(4), page), Err(Error::Conflict)));
     }
