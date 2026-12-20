@@ -2,7 +2,7 @@
 //! project file inspection. Do not join native events, tools or credentials.
 use super::{Clock, Error, Failure, PasswordSession, ProjectResult, Store, preflight};
 use crate::{
-    application::login::handoff::{Destination, History, Plan, Query},
+    application::login::handoff::{Coverage, Destination, History, Plan, Query},
     domain::{
         handoff::{Message, Mode},
         profiles::{Launch, Profile},
@@ -140,10 +140,53 @@ pub(in crate::infrastructure::login) async fn load(
         inputs,
         history: History {
             destination,
+            coverage: coverage(db, &session, &q.target, through).await?,
             share_revision: row.try_get("shares")?,
             through,
             queue,
             messages,
         },
     })
+}
+
+// A departure is a timeline coordinate, never permission to resume its
+// native context. Match the profile across edits, within this session only.
+async fn coverage(
+    db: &mut SqliteConnection,
+    session: &str,
+    profile: &str,
+    through: i64,
+) -> ProjectResult<Coverage> {
+    let previous: Option<i64> = sqlx::query_scalar(
+        "SELECT a.through_seq FROM handoff_attempts a
+        JOIN handoff_outcomes o USING(attempt_id)
+        JOIN bindings b ON b.session_id=a.session_id AND b.binding_id=a.source_binding
+        WHERE a.session_id=? AND b.profile_id=? AND o.state='completed'
+        ORDER BY o.revision DESC LIMIT 1",
+    )
+    .bind(session)
+    .bind(profile)
+    .fetch_optional(&mut *db)
+    .await?;
+    let missing = if let Some(start) = previous {
+        // turn.accepted covers direct and promoted queue entries exactly once.
+        // Bound the manifest without silently shortening the interval.
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT turn_id FROM events
+            WHERE session_id=? AND seq>? AND seq<=? AND kind='turn.accepted'
+            ORDER BY seq LIMIT 4097",
+        )
+        .bind(session)
+        .bind(start)
+        .bind(through)
+        .fetch_all(db)
+        .await?;
+        if ids.len() > 4096 {
+            return Err(Error::TransferTooLarge);
+        }
+        ids
+    } else {
+        Vec::new()
+    };
+    Ok(Coverage { previous, missing })
 }

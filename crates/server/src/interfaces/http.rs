@@ -6,6 +6,8 @@ mod attachments;
 mod commands;
 mod context;
 mod handoff;
+#[cfg(test)]
+pub(crate) use handoff::project as project_handoff;
 mod holds;
 mod native;
 mod preflight;

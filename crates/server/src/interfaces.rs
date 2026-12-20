@@ -2,6 +2,8 @@
 
 pub(crate) mod commands;
 mod http;
+#[cfg(test)]
+pub(crate) use http::project_handoff;
 pub(crate) mod local;
 
 use crate::application::login::{

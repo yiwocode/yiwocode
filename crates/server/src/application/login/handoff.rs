@@ -38,11 +38,18 @@ impl Destination {
 }
 
 #[derive(PartialEq, Eq)]
+pub(crate) struct Coverage {
+    pub previous: Option<i64>,
+    pub missing: Vec<String>,
+}
+
+#[derive(PartialEq, Eq)]
 pub(crate) struct History {
     pub destination: Destination,
     pub messages: Vec<Message>,
     pub share_revision: i64,
     pub through: i64,
+    pub coverage: Coverage,
     pub queue: Vec<String>,
 }
 
@@ -72,6 +79,7 @@ pub(crate) struct Preview {
     pub inputs: preflight::Preview,
     pub destination: Destination,
     pub through: i64,
+    pub coverage: Coverage,
     pub queue: Vec<String>,
     pub content: Content,
     pub first: Option<String>,
@@ -138,6 +146,7 @@ impl Plan {
             inputs,
             destination: self.history.destination,
             through: self.history.through,
+            coverage: self.history.coverage,
             queue: self.history.queue,
             content,
             first: q.first,

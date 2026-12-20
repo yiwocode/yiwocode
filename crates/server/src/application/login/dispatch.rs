@@ -16,6 +16,7 @@ pub(crate) struct Attempt {
 pub type MockClaim = DispatchClaim;
 
 pub struct DispatchClaim {
+    pub(crate) binding: String,
     pub(crate) launch: Launch,
     pub(crate) writer: WriterLease,
     pub(crate) command: String,

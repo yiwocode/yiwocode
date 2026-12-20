@@ -17,7 +17,13 @@ use serde_json::{Value, json};
 use yiwocode_protocol::command::Route;
 const OPEN: Open = |receiver| Some(Box::new(receiver.take_stream()?));
 
-fn input(id: SessionId, key: &str, revision: i64, kind: &str, payload: Value) -> Submission {
+pub(super) fn input(
+    id: SessionId,
+    key: &str,
+    revision: i64,
+    kind: &str,
+    payload: Value,
+) -> Submission {
     let body = json!({"kind":"command","version":1,"id":key,"sessionId":id.encode(),"expectedRevision":revision,
         "type":kind,"payload":payload});
     crate::interfaces::commands::decode(
