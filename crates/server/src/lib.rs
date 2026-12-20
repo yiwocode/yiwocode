@@ -24,6 +24,7 @@ pub use application::stream::StreamEvent;
 pub use bootstrap::login::PasswordService;
 pub use domain::authorization::Role;
 pub use domain::login::{Action, Binding, Client, Exposure, Next, Purpose};
+pub use infrastructure::agy::{Agy, AgyError, AgyResume};
 pub use infrastructure::claude::{Claude, ClaudeError, ClaudeEvent, ClaudePermission};
 pub use infrastructure::codex::{Codex, CodexApproval, CodexError, CodexEvent};
 pub use infrastructure::mock::MockTurn;

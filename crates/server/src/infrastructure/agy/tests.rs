@@ -1,0 +1,231 @@
+//! Synthetic AGY stream-json projections. No account, model or process.
+use super::*;
+use serde_json::{Value, json};
+const ID: &str = "12345678-1234-4123-8123-123456789abc";
+
+fn local() -> Agy {
+    Agy::local(NonZeroU64::MIN, "binding", "/work").unwrap()
+}
+fn init() -> Value {
+    json!({"event":"init","conversation_id":ID,"init":{"cwd":"/work","tools":[],"permission_mode":"request-review"}})
+}
+fn step(index: u32, kind: &str, state: &str) -> Value {
+    json!({"event":"step_update","step_update":{"conversation_id":ID,"step_index":index,"state":state,"step_type":kind}})
+}
+fn result(text: &str) -> Value {
+    json!({"event":"result","result":{"conversation_id":ID,"status":"SUCCESS","response":text}})
+}
+fn lines(frames: &[Value]) -> Vec<u8> {
+    frames
+        .iter()
+        .flat_map(|v| format!("{v}\n").into_bytes())
+        .collect()
+}
+fn round(index: u32) -> Vec<u8> {
+    let mut first = step(index + 1, "agent_response", "ACTIVE");
+    first["step_update"]["text_delta"] = json!("一");
+    let mut last = step(index + 1, "agent_response", "DONE");
+    last["step_update"]["text_delta"] = json!("two");
+    lines(&[
+        step(index, "user_input", "DONE"),
+        first,
+        last,
+        step(index + 2, "checkpoint", "DONE"),
+        result("一two"),
+    ])
+}
+fn twice() -> Agy {
+    let mut a = local();
+    assert!(!a.proven_reuse());
+    assert!(
+        !a.args()
+            .iter()
+            .any(|s| s.starts_with("--remote") || *s == "--continue")
+    );
+    for i in [0, 3] {
+        let prompt = format!("synthetic\n{i}");
+        let bytes = a.prompt(&prompt).unwrap();
+        assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 1);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"event":"user","message":{"content":prompt}})
+        );
+        assert!(a.prompt("duplicate").is_err());
+        if i == 0 {
+            a.feed(1, &lines(&[init()])).unwrap();
+        }
+        let mut events = vec![];
+        for chunk in round(i).chunks(3) {
+            events.extend(a.feed(1, chunk).unwrap());
+        }
+        assert_eq!(
+            events,
+            vec![
+                StreamEvent::TurnStarted,
+                StreamEvent::MessageStarted,
+                StreamEvent::Text("一".into()),
+                StreamEvent::Text("two".into()),
+                StreamEvent::MessageCompleted,
+                StreamEvent::TurnCompleted
+            ]
+        );
+        assert_eq!(a.proven_reuse(), i == 3);
+    }
+    a
+}
+#[test]
+fn two_inputs_then_consume_only_confirmed_local_identity() {
+    let token = twice().finish(true).unwrap();
+    let mut resumed = token
+        .resume(NonZeroU64::new(2).unwrap(), "binding", "/work")
+        .unwrap();
+    assert!(resumed.args().ends_with(&["--conversation", ID]));
+    assert!(!resumed.proven_reuse());
+    resumed.feed(2, &lines(&[init()])).unwrap();
+    resumed.prompt("next").unwrap();
+    let events = resumed.feed(2, &round(6)).unwrap();
+    assert_eq!(events.last(), Some(&StreamEvent::TurnCompleted));
+    for (g, b, cwd) in [
+        (1, "binding", "/work"),
+        (2, "other", "/work"),
+        (2, "binding", "/other"),
+    ] {
+        let token = twice().finish(true).unwrap();
+        assert!(token.resume(NonZeroU64::new(g).unwrap(), b, cwd).is_err());
+    }
+}
+#[test]
+fn partial_result_malformed_tail_and_timeout_have_no_resume() {
+    let mut a = twice();
+    a.prompt("uncertain").unwrap();
+    let bytes = round(6);
+    let events = a.feed(1, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(!events.contains(&StreamEvent::TurnCompleted));
+    assert!(!a.proven_reuse());
+    assert!(a.finish(true).is_err());
+    let mut a = twice();
+    a.prompt("uncertain").unwrap();
+    a.close();
+    assert!(a.prompt("automatic retry").is_err());
+    assert!(a.feed(1, &round(6)).is_err());
+    assert!(a.finish(true).is_err());
+    let mut a = twice();
+    a.prompt("third").unwrap();
+    let mut bytes = round(6);
+    bytes.extend_from_slice(b"{\"event\":");
+    assert!(a.feed(1, &bytes).is_err());
+    assert!(!a.proven_reuse());
+    assert!(a.finish(true).is_err());
+    assert!(twice().finish(false).is_err());
+}
+
+#[test]
+fn reject_cross_binding_invalid_mode_and_duplicate_round() {
+    let mut a = twice();
+    a.prompt("third").unwrap();
+    assert!(a.feed(1, &round(3)).is_err());
+    for field in ["cwd", "permission_mode"] {
+        let mut a = local();
+        let mut msg = init();
+        msg["init"][field] = json!("mismatch");
+        assert!(a.feed(1, &lines(&[msg])).is_err());
+        assert!(a.prompt("test").is_err());
+    }
+    let mut a = twice()
+        .finish(true)
+        .unwrap()
+        .resume(NonZeroU64::new(2).unwrap(), "binding", "/work")
+        .unwrap();
+    let mut v = init();
+    v["conversation_id"] = json!("92345678-1234-4123-8123-123456789abc");
+    assert!(a.feed(2, &lines(&[v])).is_err());
+}
+
+#[test]
+fn conflicting_or_unbound_terminal_never_allows_continuation() {
+    for field in ["response", "conversation_id", "finished_reason", "error"] {
+        let mut a = local();
+        a.prompt("first").unwrap();
+        let mut reply = step(2, "agent_response", "DONE");
+        reply["step_update"]["text_delta"] = json!("ok");
+        let mut end = result("ok");
+        end["result"][field] = json!("cancelled");
+        let records = lines(&[init(), step(1, "user_input", "DONE"), reply, end]);
+        assert!(a.feed(1, &records).is_err(), "{field}");
+        assert!(a.prompt("second").is_err());
+        assert!(a.finish(true).is_err());
+    }
+}
+
+#[test]
+fn fail_on_malformed_json_unknown_tools_and_limits() {
+    let mut a = local();
+    assert!(a.prompt(&"x".repeat(MAX_TEXT + 1)).is_err());
+    a.prompt("first").unwrap();
+    let mut tool = step(2, "tool", "DONE");
+    tool["step_update"]["tool_info"] = json!({"content":"private"});
+    let err = a
+        .feed(1, &lines(&[init(), step(1, "user_input", "DONE"), tool]))
+        .unwrap_err();
+    assert!(!format!("{err:?}").contains("private"));
+    for bad in [
+        vec![0; MAX_FRAME + 1],
+        b"{\"event\":\"result\",\"\\u0065vent\":\"result\"}\n".to_vec(),
+        vec![255, b'\n'],
+    ] {
+        let mut a = twice();
+        a.prompt("new").unwrap();
+        assert!(a.feed(1, &bad).is_err());
+        assert!(a.finish(true).is_err());
+    }
+}
+
+#[test]
+fn resume_waits_for_matching_init_and_honors_generation() {
+    let mut a = twice()
+        .finish(true)
+        .unwrap()
+        .resume(NonZeroU64::new(2).unwrap(), "binding", "/work")
+        .unwrap();
+    assert!(a.prompt("early").is_err());
+    assert!(a.feed(1, &lines(&[init()])).is_err());
+    assert!(a.prompt("late").is_err());
+    let mut a = twice();
+    a.prompt("third").unwrap();
+    let failure = json!({"event":"result","result":{"status":"ERROR","conversation_id":ID,"error":"private","response":""}});
+    assert_eq!(
+        a.feed(1, &lines(&[failure])).unwrap(),
+        [StreamEvent::TurnFailed]
+    );
+    assert!(a.prompt("again").is_err());
+    assert!(a.finish(true).is_err());
+}
+
+#[test]
+fn contradictory_envelope_and_payload_ids_seal_the_peer() {
+    for kind in ["init", "step_update", "result"] {
+        let mut a = local();
+        let mut records = vec![init()];
+        if kind != "init" {
+            a.prompt("first").unwrap();
+            records.push(step(0, "user_input", "DONE"));
+            let mut reply = step(1, "agent_response", "DONE");
+            reply["step_update"]["text_delta"] = json!("ok");
+            records.push(reply);
+            if kind == "result" {
+                records.push(result("ok"))
+            }
+        }
+        let frame = records.last_mut().unwrap();
+        let other = json!("92345678-1234-4123-8123-123456789abc");
+        if kind == "init" {
+            frame["init"]["conversation_id"] = other
+        } else {
+            frame["conversation_id"] = other
+        }
+        assert!(a.feed(1, &lines(&records)).is_err(), "{kind}");
+        assert!(!a.proven_reuse());
+        assert!(a.prompt("second").is_err());
+        assert!(a.finish(true).is_err());
+    }
+}
