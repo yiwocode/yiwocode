@@ -191,3 +191,53 @@ export function composition(items: Reading[], coverage: Display["coverage"]) {
     ? "complete"
     : "partial";
 }
+
+// Only authorized completion counters may become activity text. Never
+// infer an execution profile from the current binding after a switch.
+export function historicalUsage(raw: unknown, origin: unknown, turn: string) {
+  if (raw === undefined) return "";
+  try {
+    const data = record(raw);
+    fields(data, ["bindingId", "items"]);
+    const binding = record(record(origin).execution).bindingId;
+    valid(
+      typeof binding === "string" &&
+        binding.length > 0 &&
+        data.bindingId === binding,
+    );
+    valid(Array.isArray(data.items) && data.items.length <= 32);
+    const items = data.items.map(parseItem);
+    valid(new Set(items.map(identity)).size === items.length);
+    return items
+      .map((item) => {
+        valid(
+          item.kind === "metric" &&
+            item.key.startsWith("usage.") &&
+            !item.text &&
+            item.windowMs === undefined &&
+            item.value !== undefined &&
+            item.value >= 0,
+        );
+        valid(
+          item.scope === "binding" ||
+            (item.scope === "turn" && item.turnId === turn),
+        );
+        valid(
+          item.key === "usage.cost"
+            ? /^[A-Z]{3}$/.test(item.unit ?? "")
+            : item.unit === "tokens" && Number.isSafeInteger(item.value),
+        );
+        return [
+          item.key.slice(6),
+          item.scope,
+          item.value,
+          item.unit,
+          item.source,
+        ].join(" ");
+      })
+      .join(" · ");
+  } catch (error) {
+    if (!(error instanceof Failure)) throw error;
+    return "";
+  }
+}

@@ -68,13 +68,24 @@ fn activity(events: &[Value]) -> Result<Activity, Error> {
         let kind = event["type"].as_str().ok_or(Error::Protocol)?;
         let body = &event["payload"];
         let detail = match kind {
-            "turn.accepted" | "queue.added" | "queue.updated" | "queue.cancelled"
-            | "approval.resolved" | "input.resolved" => {
+            "turn.completed" | "turn.accepted" | "queue.added" | "queue.updated"
+            | "queue.cancelled" | "approval.resolved" | "input.resolved" => {
                 let origin = activity_attribution(event).map_err(|_| Error::Protocol)?;
                 let mut label = source(origin.as_ref());
                 if let Some(exec) = origin.as_ref().and_then(|o| o.execution.as_ref()) {
                     label.push_str("  ");
                     label.push_str(exec.binding_id.as_str());
+                    if kind == "turn.completed"
+                        && let Some(turn) = event["turnId"].as_str()
+                        && let Some(usage) = crate::display::historical_usage(
+                            &body["usage"],
+                            exec.binding_id.as_str(),
+                            turn,
+                        )
+                    {
+                        label.push_str("  ");
+                        label.push_str(&usage);
+                    }
                 }
                 activity.decisions |= matches!(kind, "approval.resolved" | "input.resolved");
                 activity.rows.push(format!("#{seq} {kind} {label}"));
@@ -84,8 +95,8 @@ fn activity(events: &[Value]) -> Result<Activity, Error> {
             "tool.delta" => body["text"].as_str().ok_or(Error::Protocol)?,
             "agent.spawned" => body["agentId"].as_str().ok_or(Error::Protocol)?,
             "agent.completed" => body["state"].as_str().ok_or(Error::Protocol)?,
-            "turn.completed" | "turn.interrupted" | "turn.failed" | "turn.cancelling"
-            | "tool.completed" | "tool.failed" | "dispatch.unknown" => "",
+            "turn.interrupted" | "turn.failed" | "turn.cancelling" | "tool.completed"
+            | "tool.failed" | "dispatch.unknown" => "",
             _ => continue,
         };
         activity.rows.push(format!("#{seq} {kind} {detail}"));
@@ -133,7 +144,7 @@ impl Room {
     }
 
     async fn recent(wire: &Wire, token: &str, state: &Snapshot) -> Result<Activity, Error> {
-        activity(&wire.recent_events(token, state).await?)
+        activity(&wire.event_window(token, state, true).await?)
     }
 
     fn schedule(&mut self) {

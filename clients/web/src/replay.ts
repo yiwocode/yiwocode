@@ -1,3 +1,4 @@
+import { historicalUsage } from "./display";
 import { parseDisplay, type Display } from "./display";
 import { Failure, record, request, text, type Identity } from "./api";
 import {
@@ -100,13 +101,16 @@ function frame(item: Data, sid: string) {
       text(payload.entryId);
       sequence(payload.revision);
       break;
+    case "turn.completed":
+      sequence(payload.revision);
+      detail = historicalUsage(payload.usage, item.attribution, turnId);
+      break;
     case "session.updated":
     case "turn.accepted":
     case "turn.started":
     case "turn.cancelling":
     case "turn.failed":
     case "turn.interrupted":
-    case "turn.completed":
     case "dispatch.unknown":
     case "dispatch.resolved":
       sequence(payload.revision);
@@ -299,7 +303,7 @@ export async function advance(
       );
     const history =
       state.through > 0 &&
-      ((!state.events.length && !state.active) ||
+      (!state.events.length ||
         (state.active?.state === "unknown" && !hasEvidence(state)) ||
         recheck);
     let next = history

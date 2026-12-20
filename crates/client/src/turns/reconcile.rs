@@ -147,6 +147,15 @@ impl Wire {
         token: &str,
         state: &Snapshot,
     ) -> Result<Vec<Value>, Error> {
+        self.event_window(token, state, false).await
+    }
+
+    pub(crate) async fn event_window(
+        &self,
+        token: &str,
+        state: &Snapshot,
+        with_usage: bool,
+    ) -> Result<Vec<Value>, Error> {
         const WINDOW: u64 = 64;
         if state.through_seq == 0 {
             return Ok(Vec::new());
@@ -158,7 +167,11 @@ impl Wire {
             state.epoch.as_str(),
             state.through_seq - after
         );
-        let raw = self.request(&path, None, Some(token), 200).await?;
+        let raw = if with_usage {
+            self.usage_page(&path, token).await?
+        } else {
+            self.request(&path, None, Some(token), 200).await?
+        };
         let mut page: Value = yiwocode_protocol::http::decode(1, &raw)?;
 
         let Value::Array(events) = page["items"].take() else {
