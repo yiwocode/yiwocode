@@ -8,7 +8,7 @@ pub(super) struct Import {
     pub selector: String,
 }
 
-fn confirm(frame: &mut Frame, keys: String) -> bool {
+pub(super) fn confirm(frame: &mut Frame, keys: String) -> bool {
     let fits = frame.rows.len() <= frame.height
         && frame.rows.iter().all(|s| s.len() <= frame.width)
         && keys.len() <= frame.width;

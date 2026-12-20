@@ -244,7 +244,8 @@ impl Desk {
         let token = session.token().ok_or(Error::Denied)?;
         self.panel = wire.open_panel(action, token, prompts).await?;
         if let Panel::Room(room) = &mut self.panel {
-            room.resume(&session.view("", room.id()).draft);
+            let position = session.position(room.id()).clone();
+            room.resume(&session.view("", room.id()).draft, position);
         }
         Ok(())
     }

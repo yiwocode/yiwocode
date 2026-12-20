@@ -23,6 +23,13 @@ pub struct Target {
 struct SessionState {
     token: Option<Zeroizing<String>>,
     views: BTreeMap<(String, String), View>,
+    positions: BTreeMap<String, Position>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Position {
+    pub anchor: Option<String>,
+    pub selected: Option<String>,
 }
 
 #[derive(Default)]
@@ -112,6 +119,14 @@ impl Session<'_> {
             .state
             .views
             .entry((project.into(), session.into()))
+            .or_default()
+    }
+
+    pub(crate) fn position(&mut self, session: &str) -> &mut Position {
+        self.0
+            .state
+            .positions
+            .entry(session.to_owned())
             .or_default()
     }
 

@@ -276,3 +276,24 @@ fn a_validated_page_ahead_of_the_cursor_reports_the_gap_and_watermark() {
     assert_eq!(replay.snapshot().revision, 6);
     assert!(replay.snapshot().recent_items[0].text == "Review complete.");
 }
+
+#[test]
+fn live_controls_are_scoped_to_the_running_owner_turn() {
+    let mut snap = fixtures()["snapshot"].clone();
+    let parse = |v: &Value| Replay::from_snapshot(1, SOURCE, &bytes(v), 4096);
+    for actions in [
+        json!(["unsupported"]),
+        json!(["turn.steer", "turn.steer"]),
+        json!(null),
+    ] {
+        snap["activeTurn"]["liveActions"] = actions;
+        assert!(parse(&snap).is_err());
+    }
+    snap["activeTurn"]["liveActions"] = json!(["turn.steer", "turn.follow_up"]);
+    assert!(parse(&snap).is_ok());
+    snap["shared"] = json!(true);
+    assert!(parse(&snap).is_err());
+    snap["shared"] = json!(false);
+    snap["activeTurn"]["state"] = json!("waiting_input");
+    assert!(parse(&snap).is_err());
+}

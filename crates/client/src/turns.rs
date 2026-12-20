@@ -1,6 +1,9 @@
 //! Correlate command acknowledgements and receipt reads. Only a receipt
 //! can establish a terminal state. Never re-submit after transport loss.
 
+mod control;
+pub(crate) use control::Control;
+
 use crate::{
     Error,
     sessions::{id, key},
@@ -49,6 +52,7 @@ impl Lookup {
                 }
                 ("turn.start", payload)
             }
+            Intent::Control(action, value) => (action.operation(), action.payload(value)?),
             Intent::Interrupt(turn) if id(turn) => ("turn.interrupt", json!({"turnId":turn})),
             _ => return Err(Error::ScriptUsage),
         };
@@ -67,6 +71,7 @@ impl Lookup {
         let target = match intent {
             Intent::Interrupt(id) => Some(id.to_owned()),
             Intent::Send(..) => None,
+            Intent::Control(action, _) => action.target(),
         };
         Ok(Submission {
             body,
@@ -80,6 +85,7 @@ impl Lookup {
 pub(crate) enum Intent<'a> {
     Send(&'a str, &'a crate::profiles::Overrides),
     Interrupt(&'a str),
+    Control(&'a Control, &'a str),
 }
 
 #[derive(Deserialize)]
@@ -90,7 +96,8 @@ struct Ack {
     request_id: String,
     revision: u64,
     status: String,
-    turn_id: String,
+    turn_id: Option<String>,
+    entry_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -121,11 +128,16 @@ pub(crate) struct Outcome {
 
 impl Ack {
     fn validate(self, lookup: &Lookup, operation: String) -> Result<Outcome, Error> {
+        let target = match (self.turn_id, self.entry_id, operation.starts_with("queue.")) {
+            (Some(turn), None, false) => turn,
+            (None, Some(entry), true) => entry,
+            _ => return Err(Error::Protocol),
+        };
         if self.version != VERSION
             || self.kind != "ack"
             || self.request_id != lookup.request_id
             || self.status != "accepted"
-            || !id(&self.turn_id)
+            || !id(&target)
             || self.revision > 9_007_199_254_740_991
         {
             return Err(Error::Protocol);
@@ -133,7 +145,7 @@ impl Ack {
         Ok(Outcome {
             operation,
             state: "accepted",
-            turn: self.turn_id,
+            turn: target,
             revision: self.revision,
             attempt: None,
         })
