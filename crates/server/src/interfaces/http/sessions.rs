@@ -1,7 +1,7 @@
 //! Private session metadata only. Never accept a caller-supplied owner.
 
 use super::{Result, projects::key, response::Reply};
-use crate::application::login::sessions::{Create, Operation, Output, Session};
+use crate::application::login::sessions::{Action, Create, Operation, Output, Session, Transition};
 use crate::domain::authorization::{SessionId, WorkspaceId};
 use crate::interfaces::commands::overrides;
 use hyper::{Method, Request, Response, StatusCode};
@@ -36,6 +36,31 @@ fn default_title() -> String {
 
 pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<Operation> {
     match (request.method(), path) {
+        (&Method::PUT, path) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Change {
+                action: String,
+            }
+            let session = path
+                .strip_prefix("sessions/")
+                .and_then(|s| s.strip_suffix("/state"))
+                .and_then(SessionId::decode)
+                .ok_or(NotFound)?;
+            let input: Change = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
+            let action = match input.action.as_str() {
+                "archive" => Action::Archive,
+                "reopen" => Action::Reopen,
+                "resume" => Action::Resume,
+                _ => return Err(InvalidArgument),
+            };
+            Ok(Operation::Transition(Transition {
+                session,
+                action,
+                key: key(request)?,
+                expected: super::projects::revision(request)?,
+            }))
+        }
         (&Method::POST, "sessions") => {
             let input: Input = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
             if input.profile_id.is_empty()
@@ -131,6 +156,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
 
 fn view(item: Session) -> Value {
     let mut value = json!({"id":item.id.encode(),"workspaceId":item.workspace.encode(),"title":item.title,"revision":item.revision,"lastSeq":item.last_seq});
+    value["state"] = json!(if item.archived { "archived" } else { "active" });
     if let Some((profile, revision, model)) = item.execution {
         value["profileId"] = json!(profile);
         value["profileRevision"] = json!(revision);
@@ -141,6 +167,11 @@ fn view(item: Session) -> Value {
 
 pub(super) fn reply(output: Output) -> Result<Reply> {
     let (status, data) = match output {
+        Output::Changed(action, revision) => (
+            StatusCode::OK,
+            json!({"revision":revision,
+            "state": if action == Action::Archive { "archived" } else { "active" }}),
+        ),
         Output::Recovery(recovery) => (StatusCode::OK, super::replay::view(*recovery)?),
         Output::Preview(launch, restart) => (
             StatusCode::OK,

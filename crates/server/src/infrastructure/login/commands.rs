@@ -75,6 +75,15 @@ impl CommandStore for Store {
             }
         } else {
             let input = submission.ok_or(Error::Missing)?;
+            if sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM archived_sessions WHERE session_id=?)",
+            )
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await?
+            {
+                return Err(Error::Conflict);
+            }
             if let Intent::CloseWithoutRetry { attempt } = &input.intent {
                 let receipt =
                     resolve::close(&mut tx, actor, &server, input, attempt, clock()?).await?;

@@ -69,6 +69,7 @@ async fn authorized(
         AND ((b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*')) OR
             (b.profile_id='rpi-probe' AND b.namespace='rpi-isolated'))
         AND b.native_id=c.session_id
+        AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)
         AND NOT EXISTS(SELECT 1 FROM membership_audit a WHERE a.project_id=w.project_id
           AND a.target_id=c.user_id AND a.acl_revision>g.acl_revision
           AND (a.action='project.revoke' OR a.scope IN ('view','gitWrite')))")

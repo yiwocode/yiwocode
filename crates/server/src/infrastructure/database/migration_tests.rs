@@ -621,6 +621,11 @@ async fn history_import_preserves_existing_bindings_and_recovery_point() -> sqlx
     assert_preserved_bindings("history-import", 21).await
 }
 
+#[tokio::test]
+async fn archive_preserves_bindings_and_recovery_point() -> sqlx::Result<()> {
+    assert_preserved_bindings("archive", 22).await
+}
+
 async fn assert_preserved_bindings(label: &str, version: usize) -> sqlx::Result<()> {
     let fixture = Fixture::new(label);
     let previous = &super::PLAN[..version];

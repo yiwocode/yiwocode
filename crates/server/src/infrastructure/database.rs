@@ -274,6 +274,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const ARCHIVE_SCHEMA: &str = include_str!("database/023_archive.sql");
 const HISTORY_SCHEMA: &str = include_str!("database/022_history.sql");
 const PARAMETERS_SCHEMA: &str = include_str!("database/021_parameters.sql");
 const PROFILE_SCHEMA: &str = include_str!("database/020_profiles.sql");
@@ -332,6 +333,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
             PROFILE_SCHEMA,
             PARAMETERS_SCHEMA,
             HISTORY_SCHEMA,
+            ARCHIVE_SCHEMA,
         ]
         .into_iter()
         .flat_map(|schema| {
@@ -357,7 +359,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
              'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items',
-             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items')
+             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -457,6 +459,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 22,
         sql: HISTORY_SCHEMA,
+    },
+    migrations::Migration {
+        version: 23,
+        sql: ARCHIVE_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

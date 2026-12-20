@@ -133,6 +133,7 @@ pub(super) async fn reserve(
     let row = sqlx::query(
         "INSERT INTO native_leases(namespace,native_id,binding_id,generation,holder)
              SELECT namespace,native_id,binding_id,1,randomblob(16) FROM bindings WHERE session_id=?
+             AND NOT EXISTS (SELECT 1 FROM archived_sessions a WHERE a.session_id=bindings.session_id)
              AND NOT EXISTS (SELECT 1 FROM turns t JOIN bindings other ON other.session_id=t.session_id
                  WHERE other.namespace=bindings.namespace AND other.native_id=bindings.native_id
                  AND t.state='unknown')

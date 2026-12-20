@@ -1,6 +1,8 @@
 //! Check the caller, workspace and current profile policy in one transaction.
 //! Creation never launches a process or submits conversation content.
 
+mod archive;
+
 use super::{
     Store, authorization::current_authority, membership, parameters, step_up::one, writers,
 };
@@ -43,6 +45,7 @@ impl SessionStore for Store {
             fixture: self.3,
         };
         let result = match op {
+            Operation::Transition(input) => access.transition(&mut tx, &server, now, input).await?,
             Operation::Create(input) => {
                 Output::Created(access.create(&mut tx, &server, now, input).await?)
             }
@@ -145,7 +148,8 @@ impl Access<'_> {
         let settings = input.overrides.unwrap_or_default();
         let key = Sha256::digest(input.key.as_bytes());
         if let Some(previous) =
-            sqlx::query("SELECT session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq
+            sqlx::query("SELECT session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq,
+                EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=sessions.session_id) AS archived
                 FROM sessions WHERE owner_id=? AND create_key=?")
                 .bind(&self.actor.user)
                 .bind(key.as_slice())
@@ -176,7 +180,7 @@ impl Access<'_> {
             "INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,
              profile_revision,model,created_at,create_key)
             VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?,?,?) RETURNING
-             session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq",
+             session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq,0 AS archived",
         )
         .bind(&self.actor.user)
         .bind(workspace_id)
@@ -217,6 +221,7 @@ impl Access<'_> {
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT s.session_id,s.workspace_id,s.title,s.profile_id,s.profile_revision,
              s.model,s.revision,s.last_seq,p.owner_id AS creator,m.scope,
+             EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id) AS archived,
              EXISTS(SELECT 1 FROM profile_versions v WHERE v.project_id=w.project_id AND v.profile_id=s.profile_id
                  AND v.revision=s.profile_revision AND v.model=s.model AND v.executable='mock') AS managed
              FROM sessions s
@@ -286,6 +291,7 @@ fn project_row(row: &SqliteRow, visible: bool) -> ProjectResult<Session> {
         title: row.try_get("title")?,
         revision: row.try_get("revision")?,
         last_seq: row.try_get("last_seq")?,
+        archived: row.try_get("archived")?,
         execution: if visible {
             Some((
                 row.try_get("profile_id")?,

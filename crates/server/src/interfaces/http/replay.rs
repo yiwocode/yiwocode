@@ -124,6 +124,7 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                 Value::Array(items.iter().map(|e| event(&id, e)).collect::<Result<_>>()?);
         }
         Data::Snapshot {
+            archived,
             revision,
             binding: execution,
             active,
@@ -131,7 +132,7 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
             recent,
         } => {
             result["revision"] = json!(revision);
-            result["state"] = json!("active");
+            result["state"] = json!(if archived { "archived" } else { "active" });
             result["binding"] = binding(&execution);
             result["dispatches"] = Value::Array(
                 active
