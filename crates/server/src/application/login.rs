@@ -9,6 +9,7 @@ pub(crate) mod discovery;
 pub(crate) mod dispatch;
 pub(crate) mod follow_up;
 pub(crate) mod mfa;
+pub(crate) mod native;
 pub(crate) mod playback;
 pub(crate) mod preflight;
 pub(crate) mod projects;
