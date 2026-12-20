@@ -196,6 +196,15 @@ impl ProjectStore for Store {
                 }
                 super::profiles::save(&mut tx, actor, &server, now, input).await?
             }
+            Operation::Histories(id) => {
+                let access = membership::workspace(&mut tx, &actor.user, role, id).await?;
+                if !access.owner {
+                    return Err(Error::Forbidden);
+                }
+                let catalog = access.catalog(role, self.3)?;
+                // Only immutable in-memory indexes may be read in this transaction.
+                Output::Histories(super::history::list(id, &catalog)?)
+            }
             Operation::Profiles(id, selection) => {
                 let access = membership::workspace(&mut tx, &actor.user, role, id).await?;
                 let catalog = access.catalog(role, self.3)?;

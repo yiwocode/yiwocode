@@ -31,6 +31,7 @@ pub(crate) enum Operation {
         after: Option<ProjectId>,
         limit: u8,
     },
+    Histories(ProjectId),
     Workspaces(ProjectId),
     GitWriteCheck(ProjectId, String),
     Membership(Change),
@@ -124,6 +125,7 @@ pub(crate) enum Output {
     Registered(Project),
     Removed,
     Listed(Vec<Project>, Option<ProjectId>),
+    Histories(Vec<crate::domain::history::Metadata>),
     Default(Workspace),
     WriteCheck(bool),
     Granted(i64),
@@ -180,6 +182,7 @@ impl Operation {
             self,
             Self::Register { .. }
                 | Self::Remove { .. }
+                | Self::Histories(_)
                 | Self::Membership(_)
                 | Self::SaveProfile(_)
         ) && !role.is_admin()

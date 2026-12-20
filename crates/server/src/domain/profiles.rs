@@ -5,6 +5,7 @@ pub(crate) enum Fixture {
     #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
     Isolated,
     Ready,
+    Histories,
     MissingExecutable,
     Incompatible,
     Unresponsive,
@@ -19,6 +20,7 @@ impl Fixture {
             #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
             "isolated-rpc" => Some(Self::Isolated),
             "ready" => Some(Self::Ready),
+            "histories" => Some(Self::Histories),
             "incompatible" => Some(Self::Incompatible),
             "unresponsive" => Some(Self::Unresponsive),
             "missing-executable" => Some(Self::MissingExecutable),
@@ -71,7 +73,7 @@ impl Profile {
         match self {
             #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
             Self::RpiFixture(Fixture::Isolated) => Ok(self),
-            Self::Mock | Self::RpiFixture(Fixture::Ready) => Ok(self),
+            Self::Mock | Self::RpiFixture(Fixture::Ready | Fixture::Histories) => Ok(self),
             Self::RpiFixture(Fixture::Incompatible) => Err(Blocked::Version),
             Self::RpiFixture(Fixture::Unresponsive) => Err(Blocked::Timeout),
             Self::RpiFixture(Fixture::MissingExecutable) => Err(Blocked::Executable),
