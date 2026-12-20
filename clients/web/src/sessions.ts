@@ -23,10 +23,12 @@ function workspace(data: Data) {
 function profile(data: Data) {
   const models = data.models;
   check(typeof data.available === "boolean" && Array.isArray(models));
-  // M2 profiles bind one server-selected model.
+  const revision = sequence(data.revision);
+  check(revision > 0);
   check(!data.available || models.length === 1);
   return {
     id: text(data.id),
+    revision,
     model: data.available ? text(models[0]) : null,
     remedy: data.available ? null : text(data.remedy),
   };
@@ -36,6 +38,7 @@ function card(data: Data) {
     id: id(data.id),
     workspaceId: id(data.workspaceId),
     title: text(data.title),
+    profileRevision: data.profileRevision,
     profileId: data.profileId === undefined ? null : text(data.profileId),
     model: data.model === undefined ? null : text(data.model),
   };
@@ -83,17 +86,24 @@ export async function choices(user: Identity, projectId: string) {
 export async function create(
   user: Identity,
   workspaceId: string,
-  profileId: string,
+  selected: ReturnType<typeof profile>,
 ) {
+  const { id: profileId, model, revision: profileRevision } = selected;
+  check(model);
   const result = card(
     await request(
       "sessions",
       user,
-      { workspaceId, profileId },
+      { workspaceId, profileId, model, profileRevision },
       crypto.randomUUID(),
     ),
   );
-  check(result.workspaceId === workspaceId && result.profileId === profileId);
+  check(
+    result.workspaceId === workspaceId &&
+      result.profileId === profileId &&
+      result.model === model &&
+      result.profileRevision === profileRevision,
+  );
   return result.id;
 }
 function token(value: unknown) {

@@ -55,6 +55,7 @@ pub struct MockTurn {
     pump: Option<Pump>,
     phase: Phase,
     terminal: Option<StreamEvent>,
+    launch: crate::domain::profiles::Launch,
 }
 
 #[derive(Clone, Copy)]
@@ -75,7 +76,11 @@ enum Phase {
 impl MockReceiver {
     /// Take exactly one fixed stream after a fenced Mock delivery.
     pub fn take_stream(&mut self) -> Option<MockTurn> {
-        std::mem::take(&mut self.pending).then(|| MockTurn::new(FRAMES))
+        std::mem::take(&mut self.pending).then(|| {
+            let mut turn = MockTurn::new(FRAMES);
+            turn.launch = self.launch;
+            turn
+        })
     }
 }
 
@@ -91,6 +96,7 @@ impl MockTurn {
             }),
             phase: Phase::Start,
             terminal: None,
+            launch: Default::default(),
         }
     }
 
@@ -128,7 +134,13 @@ impl MockTurn {
             {
                 (
                     Phase::Text,
-                    Text(std::str::from_utf8(text).ok()?.to_owned()),
+                    Text(
+                        match (self.phase, self.launch.environment(), self.launch.model()) {
+                            (Phase::FirstText, "alternate", _) => "Alt ".into(),
+                            (Phase::Text, _, "compact") => "OK.".into(),
+                            _ => std::str::from_utf8(text).ok()?.to_owned(),
+                        },
+                    ),
                 )
             }
             (Phase::Text, b"message-end") => (Phase::Tool, MessageCompleted),

@@ -3,7 +3,7 @@
 //! reusable delivery permit or enqueue a later, unchecked invocation.
 
 use super::{Clock, LoginFlow, LoginStore, projects::ProjectResult, writers::WriterLease};
-use crate::domain::authorization::SessionId;
+use crate::domain::{authorization::SessionId, profiles::Launch};
 
 pub(crate) struct Attempt {
     pub id: String,
@@ -16,6 +16,7 @@ pub(crate) struct Attempt {
 pub type MockClaim = DispatchClaim;
 
 pub struct DispatchClaim {
+    pub(crate) launch: Launch,
     pub(crate) writer: WriterLease,
     pub(crate) command: String,
 }
@@ -24,6 +25,7 @@ pub struct DispatchClaim {
 #[derive(Default)]
 pub struct MockReceiver {
     calls: u64,
+    pub(crate) launch: Launch,
     pub(crate) pending: bool,
 }
 
@@ -62,6 +64,7 @@ impl<S: DispatchStore> LoginFlow<S> {
         }
         self.store.attempt(claim, &*self.clock).await?;
         receiver.calls = receiver.calls.saturating_add(1);
+        receiver.launch = claim.launch;
         receiver.pending = true;
         Ok(())
     }

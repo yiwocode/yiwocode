@@ -35,6 +35,36 @@ pub(super) fn revision(request: &Request<()>) -> Result<i64> {
 }
 
 pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<Operation> {
+    if request.method() == Method::PUT
+        && let Some((project, alias)) = path
+            .strip_prefix("projects/")
+            .and_then(|p| p.split_once("/profiles/"))
+    {
+        use crate::application::login::projects::SaveProfile;
+        use crate::domain::profiles::{Alias, Launch};
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Settings {
+            name: String,
+            executable: String,
+            model: String,
+            environment: String,
+        }
+        let input: Settings = http::decode(http::VERSION, body).map_err(|_| InvalidArgument)?;
+        return Ok(Operation::SaveProfile(SaveProfile {
+            project: ProjectId::decode(project).ok_or(NotFound)?,
+            alias: Alias::parse(alias.to_owned()).ok_or(InvalidArgument)?,
+            name: input.name,
+            launch: Launch::resolve(&input.executable, &input.model, &input.environment)
+                .ok_or(InvalidArgument)?,
+            expected_edit: request
+                .headers()
+                .contains_key("if-match")
+                .then(|| revision(request))
+                .transpose()?,
+            key: key(request)?,
+        }));
+    }
     if let Some((project, user)) = path
         .strip_prefix("projects/")
         .and_then(|p| p.split_once("/members/"))
@@ -180,9 +210,21 @@ fn profile_view(profile: crate::domain::profiles::Profile) -> Value {
         "available":remedy.is_none(),"remedy":remedy,"fixture":matches!(profile,Profile::RpiFixture(_))})
 }
 
+fn managed_view(p: crate::domain::profiles::Managed, admin: bool) -> Value {
+    let mut view = json!({"id":p.alias.id(),"adapter":"mock","revision":p.revision,"name":p.name,
+        "models":[p.launch.model()],"available":true,"remedy":null,"fixture":true});
+    if admin {
+        view["editRevision"] = json!(p.edit);
+        view["executable"] = json!("mock");
+        view["environment"] = json!(p.launch.environment());
+    }
+    view
+}
+
 pub(super) fn reply(output: Output) -> Reply {
     let (status, body) = match output {
-        Output::Profiles(catalog) => (StatusCode::OK,json!({"items":catalog.profiles().map(profile_view).collect::<Vec<_>>(),"nextCursor":null}).to_string()),
+        Output::Managed(p,admin) => (StatusCode::OK,managed_view(p,admin).to_string()),
+        Output::Profiles(catalog,managed,admin) => (StatusCode::OK,json!({"items":catalog.profiles().map(profile_view).chain(managed.into_iter().map(|p|managed_view(p,admin))).collect::<Vec<_>>(),"nextCursor":null}).to_string()),
         Output::Profile(profile) => (StatusCode::OK,profile_view(profile).to_string()),
         Output::Registered(project) => (StatusCode::CREATED, view(project).to_string()),
         Output::Listed(page, next) => (

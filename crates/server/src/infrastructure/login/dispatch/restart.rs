@@ -23,8 +23,9 @@ pub(super) async fn recover(db: &mut SqliteConnection, clock: &Clock) -> Project
                 tx.rollback().await?;
                 return Ok(());
             };
+        let profile: &str = row.try_get("profile_id")?;
         if row.try_get::<&str, _>("namespace")? != "mock-local"
-            || row.try_get::<&str, _>("profile_id")? != "mock"
+            || (profile != "mock" && !profile.starts_with("mock-"))
         {
             return Err(Failure::InvalidState.into());
         }

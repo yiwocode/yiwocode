@@ -15,14 +15,16 @@ struct Input {
     profile_id: String,
     #[serde(default, deserialize_with = "present")]
     model: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    profile_revision: Option<i64>,
     #[serde(default = "default_title")]
     title: String,
 }
 
-fn present<'de, D: serde::Deserializer<'de>>(
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     d: D,
-) -> std::result::Result<Option<String>, D::Error> {
-    String::deserialize(d).map(Some)
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 fn default_title() -> String {
@@ -33,13 +35,19 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
     match (request.method(), path) {
         (&Method::POST, "sessions") => {
             let input: Input = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
-            if input.profile_id.is_empty() || input.model.as_ref().is_some_and(String::is_empty) {
+            if input.profile_id.is_empty()
+                || input
+                    .profile_revision
+                    .is_some_and(|v| !(1..=9_007_199_254_740_991).contains(&v))
+                || input.model.as_ref().is_some_and(String::is_empty)
+            {
                 return Err(InvalidArgument);
             }
             Ok(Operation::Create(Create {
                 workspace: WorkspaceId::decode(&input.workspace_id).ok_or(InvalidArgument)?,
                 profile: input.profile_id,
                 model: input.model,
+                profile_revision: input.profile_revision,
                 title: input.title,
                 key: key(request)?,
             }))

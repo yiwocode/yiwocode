@@ -110,9 +110,14 @@ impl Wire {
         token: &str,
         workspace: &str,
         profile: &str,
+        selected: Option<(&str, u64)>,
         key: &str,
     ) -> Result<Value, Error> {
-        let body = json!({"workspaceId":workspace,"profileId":profile});
+        let mut body = json!({"workspaceId":workspace,"profileId":profile});
+        if let Some((model, revision)) = selected {
+            body["model"] = json!(model);
+            body["profileRevision"] = json!(revision);
+        }
         let raw = self
             .exchange(
                 "sessions",
@@ -126,6 +131,11 @@ impl Wire {
         item.check()?;
         if item.workspace_id != workspace || item.profile_id.as_deref() != Some(profile) {
             return Err(Error::Protocol);
+        }
+        if let Some((model, revision)) = selected
+            && (item.model.as_deref() != Some(model) || item.profile_revision != Some(revision))
+        {
+            return Err(Error::Conflict);
         }
         Ok(serde_json::to_value(item)?)
     }
@@ -166,7 +176,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
             workspace,
             profile,
             key,
-        } => wire.create(token, workspace, profile, key).await,
+        } => wire.create(token, workspace, profile, None, key).await,
         Request::Attach(session) => wire.attach(token, session, prompts).await,
     })?;
     let mut out = std::io::stdout().lock();

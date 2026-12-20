@@ -55,6 +55,11 @@ test("blocked profile and uncertain creation", async ({ page }) => {
   let writes = 0;
   await page.route("**/api/v1/sessions", async (route) => {
     if (route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toMatchObject({
+        profileId: "mock",
+        model: "deterministic",
+        profileRevision: 1,
+      });
       writes++;
       return route.abort();
     }

@@ -142,6 +142,22 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual([s["id"] for s in self.sessions()], [session])
         self.stop()
 
+    def test_profile_environment_changed_before_confirmation(self):
+        project = self.project()
+        path = "projects/" + project["id"] + "/profiles/mock-a"
+        settings = dict(name="First", executable="mock", model="deterministic", environment="standard")
+        self.request(self.address, path, 200, {**self.admin, "Idempotency-Key": "first"}, settings, method="PUT")
+        self.start()
+        self.choose()
+        self.profiles()
+        self.expect("Enter profile", b"j")
+        self.assertIn(b"mock-a", self.expect("y create private", b"\r"))
+        self.request(self.address, path, 200, {**self.admin, "Idempotency-Key": "edit", "If-Match": '"1"'},
+                     dict(settings, environment="alternate"), method="PUT")
+        self.assertIn(b"Check sessions", self.expect("Enter choose", b"y"))
+        self.assertEqual(self.sessions(), [])
+        self.stop()
+
     def test_revoke_before_confirmation(self):
         import test_projects
 

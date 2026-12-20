@@ -47,10 +47,11 @@ function NewSession({
 }: {
   options: Choices;
   t: Copy;
-  submit: (space: string, profile: string) => void;
+  submit: (space: string, profile: Choices["profiles"][number]) => void;
 }) {
   const [space, setSpace] = useState("");
   const [profile, setProfile] = useState("");
+  const selected = options.profiles.find((p) => p.id === profile);
   if (!options.spaces.some((s) => s.execute))
     return <p>{t("Read-only project", "项目仅可读取")}</p>;
   return (
@@ -96,8 +97,8 @@ function NewSession({
       )}
       <button
         className="primary"
-        disabled={!space || !profile}
-        onClick={() => submit(space, profile)}
+        disabled={!space || !selected?.model}
+        onClick={() => selected && submit(space, selected)}
       >
         {t("Create private session", "创建私有会话")}
       </button>

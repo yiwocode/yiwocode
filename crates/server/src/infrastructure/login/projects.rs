@@ -188,14 +188,34 @@ impl ProjectStore for Store {
                 };
                 Output::Listed(page, next)
             }
+            Operation::SaveProfile(input) => {
+                let access =
+                    membership::workspace(&mut tx, &actor.user, role, input.project).await?;
+                if !access.owner || !access.execute {
+                    return Err(Error::Forbidden);
+                }
+                super::profiles::save(&mut tx, actor, &server, now, input).await?
+            }
             Operation::Profiles(id, selection) => {
                 let access = membership::workspace(&mut tx, &actor.user, role, id).await?;
                 let catalog = access.catalog(role, self.3)?;
+                let admin = access.owner && role.is_admin();
+                let managed = super::profiles::list(&mut tx, id).await?;
                 match selection {
                     Some((id, model)) => {
-                        Output::Profile(catalog.find(&id, &model).ok_or(Error::Missing)?)
+                        if let Some(profile) = catalog.find(&id, &model) {
+                            Output::Profile(profile)
+                        } else {
+                            Output::Managed(
+                                managed
+                                    .into_iter()
+                                    .find(|p| p.alias.id() == id && p.launch.model() == model)
+                                    .ok_or(Error::Missing)?,
+                                admin,
+                            )
+                        }
                     }
-                    None => Output::Profiles(catalog),
+                    None => Output::Profiles(catalog, managed, admin),
                 }
             }
             Operation::Workspaces(id) => {

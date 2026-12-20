@@ -88,6 +88,81 @@ impl Catalog {
     }
 }
 
+/// A project alias cannot shadow a host profile or specify a program path.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Alias(String);
+
+impl Alias {
+    pub(crate) fn parse(value: String) -> Option<Self> {
+        let suffix = value.strip_prefix("mock-")?;
+        ((1..=24).contains(&suffix.len())
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
+        .then_some(Self(value))
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Closed host presets. Neither a process environment nor a credential is
+/// accepted from a client. The in-process receiver is the only allowed target.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Launch {
+    compact: bool,
+    alternate: bool,
+}
+
+impl Launch {
+    pub(crate) fn resolve(executable: &str, model: &str, environment: &str) -> Option<Self> {
+        if executable != "mock" {
+            return None;
+        }
+        Some(Self {
+            compact: match model {
+                "deterministic" => false,
+                "compact" => true,
+                _ => return None,
+            },
+            alternate: match environment {
+                "standard" => false,
+                "alternate" => true,
+                _ => return None,
+            },
+        })
+    }
+
+    pub(crate) fn model(self) -> &'static str {
+        if self.compact {
+            "compact"
+        } else {
+            "deterministic"
+        }
+    }
+
+    pub(crate) fn environment(self) -> &'static str {
+        if self.alternate {
+            "alternate"
+        } else {
+            "standard"
+        }
+    }
+}
+
+pub(crate) struct Managed {
+    pub alias: Alias,
+    pub name: String,
+    pub launch: Launch,
+    pub revision: i64,
+    pub edit: i64,
+}
+
+pub(crate) fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

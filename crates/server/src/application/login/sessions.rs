@@ -11,6 +11,7 @@ pub(crate) struct Create {
     pub workspace: WorkspaceId,
     pub profile: String,
     pub model: Option<String>,
+    pub profile_revision: Option<i64>,
     pub title: String,
     pub key: String,
 }

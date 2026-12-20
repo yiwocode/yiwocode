@@ -29,6 +29,7 @@ struct Workspace {
 #[derive(Deserialize)]
 struct Profile {
     id: String,
+    revision: u64,
     available: bool,
     models: Vec<String>,
     remedy: Option<String>,
@@ -38,6 +39,7 @@ struct Profile {
 pub(super) struct Choice {
     project: Project,
     profile: String,
+    revision: u64,
     model: String,
     fixture: bool,
 }
@@ -272,7 +274,7 @@ impl Wire {
                     "Ask an administrator to configure a model.",
                 );
                 for p in page.items {
-                    if !key(&p.id) {
+                    if !key(&p.id) || !(1..=9_007_199_254_740_991).contains(&p.revision) {
                         return Err(Error::Protocol);
                     }
                     if !p.available || p.models.is_empty() {
@@ -304,6 +306,7 @@ impl Wire {
                         Action::Check(Choice {
                             project: project.clone(),
                             profile: p.id,
+                            revision: p.revision,
                             model: model.clone(),
                             fixture: p.fixture,
                         }),
@@ -318,12 +321,10 @@ impl Wire {
                         token,
                         &choice.project.workspace_id,
                         &choice.profile,
+                        Some((&choice.model, choice.revision)),
                         &command_id()?,
                     )
                     .await?;
-                if result["model"] != choice.model {
-                    return Err(Error::Conflict);
-                }
                 let session = result["id"].as_str().ok_or(Error::Protocol)?;
                 return Ok(Panel::Room(Room::open(self, token, session).await?));
             }
