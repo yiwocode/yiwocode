@@ -1,3 +1,4 @@
+import { RegisterProject } from "./RegisterProject";
 import { associate, histories, type Histories } from "./history";
 import { HistoryList } from "./Histories";
 import { Profiles } from "./ProfileEditor";
@@ -8,6 +9,7 @@ import type { Copy } from "./Access";
 import { id, type Identity, Failure, IdentityChanged, current } from "./api";
 import {
   library,
+  registerProject,
   create,
   snapshot,
   type Library,
@@ -18,6 +20,7 @@ type Props = { expired: () => void; user: Identity; t: Copy; busy: boolean };
 type View =
   | {
       catalog: Library;
+      registered?: string;
       project?: string;
       entries?: Histories;
       options?: Catalog;
@@ -263,6 +266,23 @@ export function Desk({ user, t, busy, expired }: Props) {
               <div className="catalog">
                 <div>
                   <h3>{t("Projects", "项目")}</h3>
+                  <RegisterProject
+                    t={t}
+                    submit={(name, root) =>
+                      void show(() => registerProject(user, name, root))
+                    }
+                  />
+                  {view.registered && (
+                    <p role="status" tabIndex={-1} data-after-save>
+                      {t(
+                        "Project registered. Default workspace",
+                        "项目已登记，默认工作区",
+                      )}{" "}
+                      <code data-testid="registered-workspace">
+                        {view.registered}
+                      </code>
+                    </p>
+                  )}
                   {!view.catalog.projects.length && (
                     <p>
                       {t(
@@ -284,6 +304,10 @@ export function Desk({ user, t, busy, expired }: Props) {
                       }
                     >
                       {project.name} · {project.id.slice(0, 10)}
+                      <small>
+                        {t("Default workspace", "默认工作区")} ·{" "}
+                        {project.workspaceId}
+                      </small>
                     </button>
                   ))}
                   {view.options && view.project && (

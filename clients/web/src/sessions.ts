@@ -14,7 +14,11 @@ export function rows(items: unknown) {
 }
 
 function project(data: Data) {
-  return { id: id(data.id), name: text(data.name) };
+  return {
+    id: id(data.id),
+    name: text(data.name),
+    workspaceId: id(data.workspaceId),
+  };
 }
 function workspace(data: Data) {
   check(typeof data.execute === "boolean");
@@ -104,6 +108,34 @@ export async function library(user: Identity) {
     list(user, "sessions", card),
   ]);
   return { projects, sessions: sessions.filter((s) => s.profileId && s.model) };
+}
+export async function registerProject(
+  user: Identity,
+  name: string,
+  root: string,
+) {
+  const result = await request(
+    "projects",
+    user,
+    { name, root },
+    crypto.randomUUID(),
+  );
+  const created = project(result);
+  check(
+    created.name === name &&
+      sequence(result.revision) > 0 &&
+      sequence(result.aclRevision) > 0,
+  );
+  const catalog = await library(user);
+  check(
+    catalog.projects.some(
+      (item) =>
+        item.id === created.id &&
+        item.workspaceId === created.workspaceId &&
+        item.name === name,
+    ),
+  );
+  return { catalog, registered: created.workspaceId };
 }
 export async function choices(user: Identity, projectId: string) {
   const path = "projects/" + id(projectId);
