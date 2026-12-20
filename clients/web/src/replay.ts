@@ -238,6 +238,13 @@ export async function advance(user: Identity, state: Timeline) {
         visible.active.source !== next.active.source)
     )
       return initial(visible);
+    // Archive transitions advance the revision without a new message.
+    if (visible.through === next.through && visible.revision >= next.revision)
+      return {
+        ...next,
+        archived: visible.archived,
+        revision: visible.revision,
+      };
     return next;
   } catch (error) {
     if (!(error instanceof Failure) || ![0, 410].includes(error.status))

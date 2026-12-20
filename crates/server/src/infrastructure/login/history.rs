@@ -66,6 +66,17 @@ pub(super) fn list(project: ProjectId, catalog: &Catalog) -> ProjectResult<Vec<M
             items.extend(read(project, scope, data)?);
         }
     }
+    // Only the known, supported source changes occupancy in these scenarios.
+    for item in &mut items {
+        use crate::domain::history::State;
+        if item.state == State::Available {
+            match catalog.fixture {
+                Some(Fixture::BusyHistory) => item.state = State::External,
+                Some(Fixture::UnverifiedHistory) => item.state = State::Unverified,
+                _ => {}
+            }
+        }
+    }
     Ok(items)
 }
 

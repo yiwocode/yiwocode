@@ -197,6 +197,65 @@ pub(super) async fn associate(
     Ok(Output::Imported(session_id(&session)?, count))
 }
 
+/// This synchronous in-memory peer supports exactly one explicit history.
+/// Verify its source again and restore its cursor under the native lease.
+/// No process is started and no authority survives the operation.
+pub(super) async fn resume(
+    db: &mut SqliteConnection,
+    actor: &PasswordSession,
+    session: &crate::application::login::sessions::Session,
+    fixture: Option<Fixture>,
+) -> ProjectResult<i64> {
+    use crate::domain::authorization::ProjectId;
+    let row = sqlx::query(
+        "SELECT h.project_id,h.selector,h.source_digest,h.item_count,b.namespace,b.native_id,
+         b.profile_id,b.profile_revision,b.model FROM history_imports h JOIN bindings b USING(session_id)
+         JOIN workspaces w ON w.project_id=h.project_id
+         WHERE h.session_id=? AND h.user_id=? AND w.workspace_id=?",
+    ).bind(session.id.encode()).bind(&actor.user).bind(session.workspace.encode())
+      .fetch_one(&mut *db).await?;
+    let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
+    let selector = row.try_get::<&str, _>("selector")?;
+    let scope = history::content_source(project, selector, "shared").ok_or(Error::Conflict)?;
+    if row.try_get::<&str, _>("namespace")? != format!("rpi-fixture-{}-{scope}", project.encode())
+        || row.try_get::<&str, _>("native_id")? != "shared"
+        || row.try_get::<&str, _>("profile_id")? != "rpi-history"
+        || row.try_get::<i64, _>("profile_revision")? != 1
+        || row.try_get::<&str, _>("model")? != "model-a"
+    {
+        return Err(Error::Conflict);
+    }
+    let selected = history::list(project, &Catalog { fixture })?
+        .into_iter()
+        .find(|m| m.id == selector)
+        .ok_or(Error::Missing)?;
+    if selected.state != State::Available || fixture != Some(Fixture::Histories) {
+        return Err(Error::Conflict);
+    }
+    let lease = super::writers::reserve(db, session.id, actor.login_id.clone()).await?;
+    let restored = parse(RECORDS)?;
+    let position = restored.messages.len() as i64;
+    if row.try_get::<&[u8], _>("source_digest")? != restored.digest
+        || row.try_get::<i64, _>("item_count")? != position
+    {
+        return Err(Error::Conflict);
+    }
+    one(sqlx::query(
+        "UPDATE native_leases SET position=?,holder=NULL,binding_id=NULL
+         WHERE namespace=? AND native_id=? AND generation=? AND holder=? AND position<=?",
+    )
+    .bind(position)
+    .bind(row.try_get::<&str, _>("namespace")?)
+    .bind("shared")
+    .bind(lease.generation)
+    .bind(lease.holder.as_slice())
+    .bind(position)
+    .execute(db)
+    .await?
+    .rows_affected())?;
+    Ok(lease.generation)
+}
+
 pub(super) async fn recent(db: &mut SqliteConnection, id: SessionId) -> ProjectResult<Vec<Item>> {
     let rows = sqlx::query(
         "SELECT i.turn_id,i.item_id,i.role,i.body,h.item_count FROM history_items i

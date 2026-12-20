@@ -18,7 +18,32 @@ pub(crate) struct Create {
     pub key: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    Archive,
+    Reopen,
+    Resume,
+}
+
+impl Action {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Archive => "archive",
+            Self::Reopen => "reopen",
+            Self::Resume => "resume",
+        }
+    }
+}
+
+pub(crate) struct Transition {
+    pub session: SessionId,
+    pub action: Action,
+    pub expected: i64,
+    pub key: String,
+}
+
 pub(crate) enum Operation {
+    Transition(Transition),
     Create(Create),
     Preview(SessionId, Overrides),
     List {
@@ -37,9 +62,11 @@ pub(crate) struct Session {
     pub execution: Option<(String, i64, String)>,
     pub revision: i64,
     pub last_seq: i64,
+    pub archived: bool,
 }
 
 pub(crate) enum Output {
+    Changed(Action, i64),
     Created(Session),
     Preview(Launch, bool),
     Detail(Session),

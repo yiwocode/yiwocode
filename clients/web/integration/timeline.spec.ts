@@ -168,3 +168,25 @@ test("release of Interrupt cannot send the next draft", async ({ page }) => {
   expect(calls).toBe(1);
   await expect(input).toHaveValue("second");
 });
+
+test("archive changes without new messages refresh the composer", async ({
+  page,
+}) => {
+  const response = page.waitForResponse((r) => r.url().endsWith("/snapshot"));
+  await room(page);
+  const original = await (await response).json();
+  const input = page.getByRole("textbox", { name: "Message", exact: true });
+  await expect(input).toBeEnabled();
+  let archived = true;
+  await page.route("**/sessions/*/snapshot", async (route) => {
+    const json = {
+      ...original,
+      revision: original.revision + (archived ? 1 : 2),
+      state: archived ? "archived" : "active",
+    };
+    await route.fulfill({ json });
+  });
+  await expect(input).toBeDisabled();
+  archived = false;
+  await expect(input).toBeEnabled();
+});

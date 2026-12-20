@@ -225,6 +225,86 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(imported, self.request(self.address, route + "/" + selector, 200,
                                                 headers, target, method="PUT")[0])
 
+    def test_archive(self):
+        (self.parent / "history").mkdir()
+        self.address, self.db = self.instance("--project-root", self.parent, "--rpi-fixture", "histories")
+        self.admin = self.login(self.address, "admin")
+        project = self.register("history", "register")
+        route = "projects/" + project["id"] + "/histories"
+        selected = self.request(self.address, route, 200, self.admin)[0]["items"][0]["id"]
+        receipt = self.request(self.address, route + "/" + selected, 200,
+                               {**self.admin, "Idempotency-Key": "import"},
+                               dict(workspaceId=project["workspaceId"]), method="PUT")[0]
+        path = "sessions/" + receipt["sessionId"]
+
+        def change(action, rev, key, status=200, actor=None, target=path):
+            headers = {**(actor or self.admin), "Idempotency-Key": key, "If-Match": f'"{rev}"'}
+            return self.request(self.address, target + "/state", status, headers,
+                                dict(action=action), method="PUT")[0]
+
+        def snapshot():
+            return self.request(self.address, path + "/snapshot", 200, self.admin)[0]
+
+        archive = change("archive", 1, "hide")
+        self.assertEqual(archive, dict(state="archived", revision=2))
+        self.assertEqual(snapshot()["state"], "archived")
+        self.assertEqual(change("archive", 1, "hide"), archive)
+        change("reopen", 2, "hide", 409)
+        change("reopen", 2, "not-owner", 404, actor=self.login(self.address, "member"))
+        self.address = self.restart()
+        self.admin = self.login(self.address, "admin")
+        self.assertEqual(snapshot()["state"], "archived")
+        change("reopen", 1, "stale", 409)
+        self.assertEqual(change("reopen", 2, "restore"), dict(state="active", revision=3))
+        self.assertEqual(snapshot()["state"], "active")
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("INSERT INTO native_leases(namespace,native_id,binding_id,generation,holder) "
+                       "SELECT namespace,native_id,binding_id,1,randomblob(16) FROM bindings")
+            db.commit()
+            change("resume", 3, "continue", 409)
+            change("archive", 3, "occupied", 409)
+            db.execute("UPDATE native_leases SET holder=NULL,binding_id=NULL")
+            db.commit()
+            db.execute("CREATE TRIGGER block_resume BEFORE INSERT ON session_transitions "
+                       "BEGIN SELECT RAISE(ABORT,'private-detail'); END")
+            self.assertNotIn("private-detail", str(change("resume", 3, "continue", 503)))
+            self.assertEqual(db.execute("SELECT generation,holder FROM native_leases").fetchone(), (1, None))
+            self.assertEqual(snapshot()["revision"], 3)
+            db.execute("DROP TRIGGER block_resume")
+        result = change("resume", 3, "continue")
+        self.assertEqual(result, dict(state="active", revision=4))
+        self.assertEqual(change("resume", 3, "continue"), result)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT native_id,generation,holder,position FROM native_leases").fetchall(),
+                             [("shared", 2, None, 2)])
+            self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (0,))
+        for fixture in ("histories-busy", "histories-unverified", "histories-truncated"):
+            self.address = self.restart("--project-root", self.parent, "--rpi-fixture", fixture)
+            self.admin = self.login(self.address, "admin")
+            change("resume", 4, "next", 409)
+            self.assertEqual(len(snapshot()["recentItems"]), 2)
+            self.assertEqual(snapshot()["revision"], 4)
+
+        mock = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "create"},
+                            dict(workspaceId=project["workspaceId"], profileId="mock"))[0]
+        other = "sessions/" + mock["id"]
+        change("resume", 1, "unsupported", 422, target=other)
+        change("archive", 1, "close", target=other)
+        command = dict(version=1, kind="command", sessionId=mock["id"], id="pending",
+                       type="turn.start", expectedRevision=2,
+                       payload={"content": [{"type": "text", "text": "synthetic"}]})
+        self.request(self.address, other + "/commands", 409, self.admin, command)
+        change("reopen", 2, "open", target=other)
+        command["expectedRevision"] = 3
+        self.request(self.address, other + "/commands", 202, self.admin, command)
+        change("archive", 4, "pending", 409, target=other)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE turns SET state='unknown'")
+            db.execute("UPDATE outbox SET state='unknown'")
+            db.commit()
+            change("archive", 4, "unknown", 409, target=other)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_history_import(self):
         (self.parent / "history").mkdir()
         self.address, self.db = self.instance("--project-root", self.parent, "--rpi-fixture", "histories")

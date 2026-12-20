@@ -161,6 +161,11 @@ function message(data: Data, open: boolean) {
 }
 export function parseSnapshot(data: Data, server: string, sid: string) {
   check(data.serverId === server && data.sessionId === sid);
+  check(
+    data.state === undefined ||
+      data.state === "active" ||
+      data.state === "archived",
+  );
   const binding = record(data.binding);
   const active = data.activeTurn === null ? null : record(data.activeTurn);
   const messages = [
@@ -171,6 +176,7 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
   check(messages.every((m) => !m.open || m.turnId === active?.turnId));
   return {
     sid,
+    archived: data.state === "archived",
     epoch: text(data.epoch),
     profile: text(binding.profileId),
     bindingId: text(binding.bindingId),

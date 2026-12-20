@@ -241,6 +241,7 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session) -> ProjectResult
         recent = older;
     }
     Ok(Data::Snapshot {
+        archived: session.archived,
         revision: session.revision,
         binding,
         active,

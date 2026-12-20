@@ -92,7 +92,7 @@ export function Room({ drafts, user, room, t, denied }: Props) {
     };
   }, [user, retry]);
 
-  const readOnly = state.profile === "rpi-history";
+  const readOnly = state.archived || state.profile === "rpi-history";
   const ready = !readOnly && connected && !pending && state.revision >= ack;
   async function submit() {
     if (
@@ -208,7 +208,13 @@ export function Room({ drafts, user, room, t, denied }: Props) {
           <code>{notice}</code>
         </p>
       )}
-      {readOnly && <p>{t("Read-only history", "只读历史")}</p>}
+      {readOnly && (
+        <p>
+          {state.archived
+            ? t("Archived session", "已归档会话")
+            : t("Read-only history", "只读历史")}
+        </p>
+      )}
       <label>
         {t("Message", "消息")}
         <textarea

@@ -65,6 +65,7 @@ pub(crate) struct Active {
 
 pub(crate) enum Data {
     Snapshot {
+        archived: bool,
         revision: i64,
         binding: Execution,
         active: Option<Box<Active>>,
