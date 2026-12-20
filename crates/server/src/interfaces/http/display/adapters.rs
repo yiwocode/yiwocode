@@ -5,6 +5,7 @@ use crate::{StreamEvent, display::Item};
 use serde_json::{Value, json};
 use yiwocode_protocol::capabilities::{Decision, Offer, Reason, Sources};
 
+mod claude;
 mod codex;
 mod pi;
 mod rpi;

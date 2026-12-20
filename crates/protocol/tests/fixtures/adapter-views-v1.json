@@ -84,5 +84,44 @@
     "flags": {"stream":"unknown","approval":"unknown","display":"unknown","usage":"unknown"},
     "events": ["turn.started","turn.completed"],
     "items": []
+  },
+  "claude-2.1.353-pending": {
+    "flags": {"stream":"available","approval":"available","history":"unsupported","interrupt":"unsupported","resume":"unknown","subagents":"unsupported","usage":"unknown","display":"unknown","cost":"unknown"},
+    "events": ["turn.started","message.started","message.completed"],
+    "items": []
+  },
+  "claude-2.1.353-sent": {
+    "flags": {"stream":"available","approval":"unknown","history":"unsupported","interrupt":"unsupported","resume":"unknown","subagents":"unsupported","usage":"unknown","display":"unknown","cost":"unknown"},
+    "events": ["turn.started","message.started","message.completed"],
+    "items": []
+  },
+  "claude-2.1.353-full": {
+    "flags": {"stream":"unknown","approval":"unknown","history":"unsupported","interrupt":"unsupported","resume":"unknown","subagents":"unsupported","usage":"available","display":"available","cost":"unknown"},
+    "events": ["turn.started","message.started","message.completed","message.started","message.delta","message.delta","message.completed","turn.completed"],
+    "items": [
+      {"key":"usage.input","kind":"metric","scope":"turn","turnId":"turn_1","value":12.0,"source":"native","unit":"tokens"},
+      {"key":"usage.output","kind":"metric","scope":"turn","turnId":"turn_1","value":7.0,"source":"native","unit":"tokens"},
+      {"key":"usage.cache_read","kind":"metric","scope":"turn","turnId":"turn_1","value":0.0,"source":"native","unit":"tokens"},
+      {"key":"usage.cache_write","kind":"metric","scope":"turn","turnId":"turn_1","value":2.0,"source":"native","unit":"tokens"}
+    ]
+  },
+  "claude-2.1.353-reduced": {
+    "flags": {"stream":"unknown","approval":"unknown","history":"unsupported","interrupt":"unsupported","resume":"unknown","subagents":"unsupported","usage":"available","display":"available","cost":"unknown"},
+    "events": ["turn.started","message.started","message.completed","message.started","message.delta","message.delta","message.completed","turn.completed"],
+    "items": [
+      {"key":"usage.input","kind":"metric","scope":"turn","turnId":"turn_1","value":12.0,"source":"native","unit":"tokens"},
+      {"key":"usage.cache_read","kind":"metric","scope":"turn","turnId":"turn_1","value":0.0,"source":"native","unit":"tokens"},
+      {"key":"usage.cache_write","kind":"metric","scope":"turn","turnId":"turn_1","value":2.0,"source":"native","unit":"tokens"}
+    ]
+  },
+  "claude-2.1.353-missing": {
+    "flags": {"stream":"unknown","approval":"unknown","history":"unsupported","interrupt":"unsupported","resume":"unknown","subagents":"unsupported","usage":"unknown","display":"unknown","cost":"unknown"},
+    "events": ["turn.started","message.started","message.completed","message.started","message.delta","message.delta","message.completed","turn.completed"],
+    "items": []
+  },
+  "claude-2.1.353-failed": {
+    "flags": {"stream":"unknown","approval":"unknown","usage":"unknown","display":"unknown"},
+    "events": ["turn.started","message.started","message.completed","message.started","message.delta","message.delta","message.completed"],
+    "items": []
   }
 }
