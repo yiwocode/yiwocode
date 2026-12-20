@@ -6,6 +6,8 @@ pub(crate) enum Fixture {
     Isolated,
     Ready,
     MissingExecutable,
+    Incompatible,
+    Unresponsive,
     MissingLogin,
     UnknownLogin,
     MissingModel,
@@ -17,6 +19,8 @@ impl Fixture {
             #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
             "isolated-rpc" => Some(Self::Isolated),
             "ready" => Some(Self::Ready),
+            "incompatible" => Some(Self::Incompatible),
+            "unresponsive" => Some(Self::Unresponsive),
             "missing-executable" => Some(Self::MissingExecutable),
             "missing-login" => Some(Self::MissingLogin),
             "unknown-login" => Some(Self::UnknownLogin),
@@ -32,8 +36,11 @@ pub(crate) enum Profile {
     RpiFixture(Fixture),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Blocked {
     Executable,
+    Version,
+    Timeout,
     Login,
     VerifyLogin,
     Model,
@@ -65,6 +72,8 @@ impl Profile {
             #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
             Self::RpiFixture(Fixture::Isolated) => Ok(self),
             Self::Mock | Self::RpiFixture(Fixture::Ready) => Ok(self),
+            Self::RpiFixture(Fixture::Incompatible) => Err(Blocked::Version),
+            Self::RpiFixture(Fixture::Unresponsive) => Err(Blocked::Timeout),
             Self::RpiFixture(Fixture::MissingExecutable) => Err(Blocked::Executable),
             Self::RpiFixture(Fixture::MissingLogin) => Err(Blocked::Login),
             Self::RpiFixture(Fixture::UnknownLogin) => Err(Blocked::VerifyLogin),
