@@ -25,6 +25,36 @@ class BrowserTests(unittest.TestCase):
     membership = test_projects.ProjectTests.membership
     run_mock = True
 
+    def contention(self, projects):
+        self.address, db = self.instance("--project-root", projects, "--mock-runtime", "interactive")
+        self.admin = self.login(self.address, "admin")
+        project = self.register("studio", "contention")
+        self.membership(project, "member", "execute", 1, "grant")
+        sid = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "race"},
+                           dict(workspaceId=project["workspaceId"], profileId="mock", title="Contended"))[0]["id"]
+        path = f"sessions/{sid}"
+        self.request(self.address, path + "/members/member", 200,
+                     {**self.admin, "If-Match": '"1"', "Idempotency-Key": "decision"},
+                     dict(scope="control", approve=True), method="PUT")
+        state = self.request(self.address, path + "/snapshot", 200, self.admin)[0]
+        return dict(YIWO_RACE_SESSION=sid, YIWO_RACE_BINDING=state["binding"]["bindingId"],
+                    YIWO_RACE_DB=str(db), YIWO_RACE_PORT=str(self.address[1]),
+                    YIWO_RACE_PYTHON=sys.executable, YIWO_RACE_CLI=str(test_server.SERVER.with_name("yiwo")),
+                    YIWO_RACE_DRIVER=str(boot.ROOT / "tools/contention.py"))
+
+    def verify_contention(self, race):
+        with closing(sqlite3.connect(race["YIWO_RACE_DB"])) as db:
+            rows = db.execute("SELECT operation,client,user_id FROM commands ORDER BY revision").fetchall()
+            self.assertEqual(rows, [("turn.start", "cli", "first"), ("queue.add", "web", "first"),
+                                    ("queue.update", "cli", "first"), ("queue.cancel", "web", "first"),
+                                    ("approval.respond", "cli", "member")])
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT kind,state FROM interaction_requests "
+                                        "WHERE attempted_at IS NOT NULL").fetchall(), [("approval", "completed")])
+            self.assertEqual(db.execute("SELECT count(*) FROM events WHERE kind='tool.started'").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT state FROM queue_entries JOIN outbox USING(command_id)").fetchall(),
+                             [("cancelled",)])
+
     def blocked_queue(self, project):
         session = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "blocked"},
                                dict(workspaceId=project["workspaceId"], profileId="mock", title="Blocked history"))[0]["id"]
@@ -104,7 +134,9 @@ class BrowserTests(unittest.TestCase):
                 if mode == "interactive":
                     self.blocked_queue(project)
                 actions[mode] = (f"http://127.0.0.1:{self.address[1]}", db)
+            race = self.contention(projects) if os.name == "posix" else {}
             with web.workspace(triple, base, True) as (work, env, run):
+                env.update(race)
                 env.update(YIWO_INTERACTIVE=actions["interactive"][0], YIWO_LIVE=actions["follow-up"][0])
                 env["YIWO_EVENTS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/events-v1.json")
                 env.update(YIWO_A=origins[0], YIWO_B=origins[1],
@@ -112,6 +144,8 @@ class BrowserTests(unittest.TestCase):
                            YIWO_HISTORY=f"http://127.0.0.1:{history[1]}",
                            YIWO_IMPORT=f"http://127.0.0.1:{import_port}")
                 web.browser_tests(triple, work, env, run, "integration")
+            if race:
+                self.verify_contention(race)
             with closing(sqlite3.connect(actions["interactive"][1])) as db:
                 self.assertEqual(db.execute("SELECT kind,count(*) FROM interaction_requests WHERE attempted_at IS NOT NULL "
                                             "GROUP BY kind ORDER BY kind").fetchall(), [("approval", 2), ("input", 2)])

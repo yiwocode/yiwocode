@@ -12,7 +12,7 @@ use crossterm::event::{Event, KeyModifiers};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use yiwocode_protocol::events::{
-    Replay,
+    Replay, activity_attribution,
     snapshot::{Attribution, Snapshot},
 };
 
@@ -20,7 +20,7 @@ const WINDOW: u64 = 64;
 
 pub(super) struct Room {
     replay: Replay,
-    activity: Vec<String>,
+    activity: Activity,
     tools: Option<Settings>,
     editing: bool,
     actions: Option<Actions>,
@@ -47,7 +47,13 @@ fn source(origin: Option<&Attribution>) -> String {
     )
 }
 
-fn activity(state: &Snapshot, page: Value) -> Result<Vec<String>, Error> {
+#[derive(Default, PartialEq)]
+struct Activity {
+    rows: Vec<String>,
+    decisions: bool,
+}
+
+fn activity(state: &Snapshot, page: Value) -> Result<Activity, Error> {
     let after = state.through_seq.saturating_sub(WINDOW);
     let events = page["items"].as_array().ok_or(Error::Protocol)?;
     if page["sessionId"] != state.session_id.as_str()
@@ -61,7 +67,7 @@ fn activity(state: &Snapshot, page: Value) -> Result<Vec<String>, Error> {
     {
         return Err(Error::Protocol);
     }
-    let mut rows = vec![];
+    let mut activity = Activity::default();
     for (i, event) in events.iter().enumerate() {
         let seq = after + i as u64 + 1;
         if event["version"] != 1
@@ -74,6 +80,18 @@ fn activity(state: &Snapshot, page: Value) -> Result<Vec<String>, Error> {
         let kind = event["type"].as_str().ok_or(Error::Protocol)?;
         let body = &event["payload"];
         let detail = match kind {
+            "turn.accepted" | "queue.added" | "queue.updated" | "queue.cancelled"
+            | "approval.resolved" | "input.resolved" => {
+                let origin = activity_attribution(event).map_err(|_| Error::Protocol)?;
+                let mut label = source(origin.as_ref());
+                if let Some(exec) = origin.as_ref().and_then(|o| o.execution.as_ref()) {
+                    label.push_str("  ");
+                    label.push_str(exec.binding_id.as_str());
+                }
+                activity.decisions |= matches!(kind, "approval.resolved" | "input.resolved");
+                activity.rows.push(format!("#{seq} {kind} {label}"));
+                continue;
+            }
             "tool.started" => body["name"].as_str().ok_or(Error::Protocol)?,
             "tool.delta" => body["text"].as_str().ok_or(Error::Protocol)?,
             "agent.spawned" => body["agentId"].as_str().ok_or(Error::Protocol)?,
@@ -82,9 +100,9 @@ fn activity(state: &Snapshot, page: Value) -> Result<Vec<String>, Error> {
             | "tool.completed" | "tool.failed" | "dispatch.unknown" => "",
             _ => continue,
         };
-        rows.push(format!("#{seq} {kind} {detail}"));
+        activity.rows.push(format!("#{seq} {kind} {detail}"));
     }
-    Ok(rows)
+    Ok(activity)
 }
 
 impl Room {
@@ -117,9 +135,9 @@ impl Room {
         Ok(room)
     }
 
-    async fn recent(wire: &Wire, token: &str, state: &Snapshot) -> Result<Vec<String>, Error> {
+    async fn recent(wire: &Wire, token: &str, state: &Snapshot) -> Result<Activity, Error> {
         if state.through_seq == 0 {
-            return Ok(vec![]);
+            return Ok(Activity::default());
         }
         let after = state.through_seq.saturating_sub(WINDOW);
         let path = format!(
@@ -159,7 +177,7 @@ impl Room {
         {
             return Err(Error::Conflict);
         }
-        let changed = force
+        let mut changed = force
             || previous.shared != state.shared
             || previous.active_turn != state.active_turn
             || previous.inputs != state.inputs
@@ -169,8 +187,11 @@ impl Room {
             || previous.epoch != state.epoch
             || previous.through_seq != state.through_seq
             || previous.revision != state.revision;
-        if changed {
+        // Shared decision visibility can change without a new event or
+        // pending prompt. Recheck the authorized window before retaining it.
+        if changed || (state.shared && self.activity.decisions) {
             let rows = Self::recent(wire, token, state).await?;
+            changed |= rows != self.activity;
             if let Some(actions) = &mut self.actions {
                 actions.refresh(state, &mut self.position);
             }
@@ -314,7 +335,7 @@ impl Room {
         // Keep the most recent message lines and their source as a unit.
         // Reserve space for activity without orphaning a message body.
         let mut rows = Vec::new();
-        let limit = available - self.activity.len().min(available / 2);
+        let limit = available - self.activity.rows.len().min(available / 2);
         for item in state.recent_items.iter().chain(&state.open_items).rev() {
             let remaining = limit - rows.len();
             if remaining < 2 {
@@ -333,11 +354,11 @@ impl Room {
                 item.item_id.as_str()
             ));
         }
-        let activity = self.activity.len().min(available - rows.len());
+        let activity = self.activity.rows.len().min(available - rows.len());
         frame.rows.extend(rows.into_iter().rev());
         frame
             .rows
-            .extend_from_slice(&self.activity[self.activity.len() - activity..]);
+            .extend_from_slice(&self.activity.rows[self.activity.rows.len() - activity..]);
         frame.rows.extend(footer);
         false
     }
