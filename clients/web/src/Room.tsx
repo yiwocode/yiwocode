@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { SessionTools } from "./SessionTools";
 import { TurnPreview, TurnSettings, useSettings } from "./TurnSettings";
 import type { Copy } from "./Access";
-import { Failure, IdentityChanged, request, text, type Identity } from "./api";
+import { Failure, IdentityChanged, type Identity } from "./api";
 import { advance, initial } from "./replay";
-import { check, sequence, type Snapshot } from "./sessions";
+import type { Snapshot } from "./sessions";
+import { content, sendCommand, type Action } from "./commands";
+import { LiveControls } from "./LiveControls";
 
 type Props = {
   drafts: Map<string, string>;
@@ -32,7 +34,12 @@ export function Room({ drafts, user, room, t, denied }: Props) {
   const [retry, wake] = useState(0);
   const [managing, lock] = useState(false);
   const [pending, wait] = useState(false);
-  const [notice, notify] = useState("");
+  const [notice, notify] = useState<{
+    command: string;
+    conflict: boolean;
+  } | null>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const sending = useRef(false);
   const [ack, accepted] = useState(0);
   const mounted = useRef(false);
   const failure = useRef(denied);
@@ -96,61 +103,59 @@ export function Room({ drafts, user, room, t, denied }: Props) {
 
   const readOnly =
     state.shared || state.archived || state.profile === "rpi-history";
-  const ready =
-    !managing && !readOnly && connected && !pending && state.revision >= ack;
-  async function submit() {
+  const synced = !managing && connected && !pending && state.revision >= ack;
+  const ready = synced && !readOnly;
+  const responds =
+    configurable &&
+    !state.archived &&
+    !!state.active &&
+    !!(state.controls.approval || state.controls.input);
+  const live = state.active;
+  async function submit(action: Action) {
+    const response =
+      action.type === "approval.respond" || action.type === "input.respond";
     if (
-      !ready ||
+      !synced ||
+      sending.current ||
       !navigator.onLine ||
-      (!state.active && settings.changed && (!configurable || !settings.valid))
+      (response ? !responds : readOnly)
     )
       return;
+    sending.current = true;
     const command = crypto.randomUUID();
-    const turn = state.active;
     const value = draft;
     wait(true);
-    notify("");
+    notify(null);
     try {
-      const reply = await request("sessions/" + state.sid + "/commands", user, {
-        version: 1,
-        kind: "command",
-        id: command,
-        sessionId: state.sid,
-        expectedRevision: state.revision,
-        type: turn ? "turn.interrupt" : "turn.start",
-        payload: turn
-          ? { turnId: turn.turnId }
-          : {
-              content: [{ type: "text", text: value }],
-              ...(settings.changed ? { overrides: settings.options } : {}),
-            },
-      });
+      const revision = await sendCommand(user, state, command, action);
       if (!mounted.current) return;
-      check(
-        reply.kind === "ack" &&
-          reply.version === 1 &&
-          reply.status === "accepted" &&
-          reply.requestId === command &&
-          text(reply.turnId) &&
-          (!turn || reply.turnId === turn.turnId),
-      );
-      const revision = sequence(reply.revision);
-      check(revision > state.revision);
       accepted(revision);
-      if (!turn) edit((old) => (old === value ? "" : old));
+      if (
+        ["turn.start", "turn.follow_up", "turn.steer", "queue.add"].includes(
+          action.type,
+        )
+      ) {
+        edit((old) => (old === value ? "" : old));
+      }
     } catch (error) {
       if (!mounted.current) return;
       if (lost(error)) {
         failure.current(error);
         return;
       }
-      notify(command);
+      notify({
+        command,
+        conflict: error instanceof Failure && error.status === 409,
+      });
     } finally {
+      sending.current = false;
       if (mounted.current) {
-        if (!turn && settings.changed) settings.set({});
+        if (action.type === "turn.start" && settings.changed) settings.set({});
         wait(false);
         online(false);
         wake((n) => n + 1);
+        if (document.activeElement === document.body)
+          (readOnly ? activity : composer).current?.focus();
       }
     }
   }
@@ -221,25 +226,39 @@ export function Room({ drafts, user, room, t, denied }: Props) {
       </div>
       {notice && (
         <p role="alert">
-          {t(
-            "Check the result before retrying. Request",
-            "重试前请核对结果。请求号",
-          )}{" "}
-          <code>{notice}</code>
+          {notice.conflict
+            ? t(
+                "Conflict. Refreshing without resending. Request",
+                "操作冲突，正在刷新，未重发。请求号",
+              )
+            : t(
+                "Check the result before retrying. Request",
+                "重试前请核对结果。请求号",
+              )}{" "}
+          <code>{notice.command}</code>
         </p>
+      )}
+      {configurable && !state.archived && (
+        <LiveControls state={state} t={t} disabled={!synced} send={submit} />
       )}
       {readOnly && (
         <p>
           {state.archived
             ? t("Archived session", "已归档会话")
             : state.shared
-              ? t("View only", "仅可查看")
+              ? responds
+                ? t(
+                    "Only the listed requests can be answered.",
+                    "仅可应答上方列出的请求。",
+                  )
+                : t("View only", "仅可查看")
               : t("Read-only history", "只读历史")}
         </p>
       )}
       <label>
         {t("Message", "消息")}
         <textarea
+          ref={composer}
           rows={3}
           disabled={readOnly}
           maxLength={8192}
@@ -252,38 +271,110 @@ export function Room({ drafts, user, room, t, denied }: Props) {
           <TurnSettings
             settings={settings}
             t={t}
-            disabled={!ready || !!state.active}
+            disabled={!ready}
+            active={!!state.active}
           />
           <TurnPreview settings={settings} t={t} />
         </>
       )}
-      {state.active ? (
-        <button
-          key={"interrupt-" + state.active.turnId}
-          className="primary"
-          disabled={
-            !ready ||
-            !["running", "accepted", "dispatched"].includes(state.active.state)
-          }
-          onClick={submit}
-        >
-          {t("Interrupt", "中断")}
-        </button>
-      ) : (
-        <button
-          key={"send-" + state.revision}
-          className="primary"
-          disabled={
-            !ready ||
-            !draft.trim() ||
-            !settings.valid ||
-            (!configurable && settings.changed)
-          }
-          onClick={submit}
-        >
-          {t("Send", "发送")}
-        </button>
-      )}
+      <div className="session-actions">
+        {live ? (
+          <button
+            key={"interrupt-" + live.turnId}
+            className="primary"
+            disabled={
+              !ready ||
+              ![
+                "running",
+                "accepted",
+                "dispatched",
+                "waiting_input",
+                "waiting_approval",
+              ].includes(live.state)
+            }
+            onClick={() =>
+              submit({
+                type: "turn.interrupt",
+                payload: { turnId: live.turnId },
+              })
+            }
+          >
+            {t("Interrupt", "中断")}
+          </button>
+        ) : (
+          <button
+            key={"send-" + state.revision}
+            className="primary"
+            disabled={
+              !ready ||
+              !draft.trim() ||
+              state.controls.blocksStart ||
+              !settings.valid ||
+              (!configurable && settings.changed)
+            }
+            onClick={() =>
+              submit({
+                type: "turn.start",
+                payload: {
+                  ...content(draft),
+                  ...(settings.changed ? { overrides: settings.options } : {}),
+                },
+              })
+            }
+          >
+            {t("Send", "发送")}
+          </button>
+        )}
+        {configurable && !readOnly && (
+          <>
+            <button
+              disabled={
+                !ready ||
+                !draft.trim() ||
+                settings.changed ||
+                state.controls.queue.length >= 64 ||
+                live?.state === "unknown"
+              }
+              onClick={() =>
+                submit({
+                  type: "queue.add",
+                  payload: { bindingId: state.bindingId, ...content(draft) },
+                })
+              }
+            >
+              {t("Add to queue", "加入队列")}
+            </button>
+            {live && state.controls.steer && (
+              <button
+                key={"steer-" + live.turnId}
+                disabled={!ready || !draft.trim() || settings.changed}
+                onClick={() =>
+                  submit({
+                    type: "turn.steer",
+                    payload: { turnId: live.turnId, ...content(draft) },
+                  })
+                }
+              >
+                {t("Steer current turn", "引导当前轮次")}
+              </button>
+            )}
+            {live && state.controls.followUp && (
+              <button
+                key={"follow-" + live.turnId}
+                disabled={!ready || !draft.trim() || settings.changed}
+                onClick={() =>
+                  submit({
+                    type: "turn.follow_up",
+                    payload: { turnId: live.turnId, ...content(draft) },
+                  })
+                }
+              >
+                {t("Native follow-up", "原生后续输入")}
+              </button>
+            )}
+          </>
+        )}
+      </div>
     </>
   );
 }

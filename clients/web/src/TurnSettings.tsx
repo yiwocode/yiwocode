@@ -44,10 +44,12 @@ export function TurnSettings({
   t,
   settings,
   disabled,
+  active,
 }: {
   t: Copy;
   settings: ReturnType<typeof useSettings>;
   disabled: boolean;
+  active: boolean;
 }) {
   const { options, set, changed } = settings;
   function select(key: keyof TurnOptions, value: string) {
@@ -59,7 +61,7 @@ export function TurnSettings({
   return (
     <details className="parameters">
       <summary>{t("This turn only", "仅本轮生效")}</summary>
-      <fieldset className="turn-options" disabled={disabled}>
+      <fieldset className="turn-options" disabled={disabled || active}>
         <label>
           {t("Turn model", "本轮模型")}
           <select

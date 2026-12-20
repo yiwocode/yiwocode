@@ -329,3 +329,36 @@ select {
 .session-actions:last-child {
   margin-bottom: 0;
 }
+.live-controls {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0;
+}
+.decision {
+  background: var(--base);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.decision label {
+  margin-top: 0;
+}
+.decision small {
+  display: block;
+  margin: 6px 0;
+}
+.decision ol {
+  list-style: none;
+  max-height: 24rem;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+}
+.decision li {
+  padding: 12px 0 4px;
+}
+.decision li + li {
+  border-top: 1px solid var(--line);
+}

@@ -82,9 +82,14 @@ impl PlaybackStore for Store {
             match follow_up::advance(&mut tx, &claim.command, queue, cancelled, now, exposure)
                 .await?
             {
-                Action::Send(input) => {
+                Action::Send(action, input) => {
+                    use crate::application::login::follow_up::LiveAction;
                     commit(tx).await?;
-                    if !queue.submit(input) {
+                    let sent = match action {
+                        LiveAction::Steer => queue.steer(input),
+                        LiveAction::FollowUp => queue.submit(input),
+                    };
+                    if !sent {
                         return Err(Failure::InvalidState.into());
                     }
                     return Ok(false);
@@ -138,6 +143,7 @@ impl PlaybackStore for Store {
         }
         let context = Context {
             correlated: stream.native_queue().is_some(),
+            steer: stream.native_queue().is_some_and(|q| q.supports_steer()),
             session: &session,
             turn: &turn,
             command: &claim.command,
@@ -168,6 +174,7 @@ impl PlaybackStore for Store {
 
 struct Context<'a> {
     correlated: bool,
+    steer: bool,
     session: &'a str,
     turn: &'a str,
     command: &'a str,
@@ -266,7 +273,7 @@ impl Context<'_> {
             "turn.started",
             None,
             if self.correlated {
-                json!({"correlated":true})
+                json!({"correlated":true,"steer":self.steer})
             } else {
                 json!({})
             },

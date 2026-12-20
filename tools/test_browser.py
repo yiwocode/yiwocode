@@ -1,9 +1,12 @@
 """Run the production client against independent, disposable loopback services."""
 
+from contextlib import closing
 import os
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 from tools import bootstrap as boot, web
@@ -21,6 +24,33 @@ class BrowserTests(unittest.TestCase):
     register = test_projects.ProjectTests.register
     membership = test_projects.ProjectTests.membership
     run_mock = True
+
+    def blocked_queue(self, project):
+        session = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "blocked"},
+                               dict(workspaceId=project["workspaceId"], profileId="mock", title="Blocked history"))[0]["id"]
+        path = f"sessions/{session}"
+
+        def snapshot():
+            return self.request(self.address, path + "/snapshot", 200, self.admin)[0]
+
+        def submit(operation, revision, **payload):
+            self.request(self.address, path + "/commands", 202, self.admin, dict(
+                kind="command", version=1, sessionId=session, id=operation, expectedRevision=revision,
+                type=operation, payload=payload))
+
+        submit("turn.start", 1, content=[dict(type="text", text="first")])
+        deadline = time.monotonic() + 5
+        while not (state := snapshot())["approvals"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        submit("queue.add", state["revision"], bindingId=state["binding"]["bindingId"],
+               content=[dict(type="text", text="held")])
+        self.address = self.restart()
+        self.admin = self.login(self.address, "admin")
+        state = snapshot()
+        submit("dispatch.resolve", state["revision"], decision="closeWithoutRetry", acknowledgeRisk=True,
+               attemptId=state["dispatches"][0]["attemptId"])
+        self.assertEqual(snapshot()["queue"][0]["state"], "blocked")
 
     def test_browser(self):
         triple = boot.host()
@@ -63,13 +93,35 @@ class BrowserTests(unittest.TestCase):
             self.admin = self.login(self.address, "admin")
             target = self.register("library", "associate", name="Research")
             self.membership(target, "member", "view", 1, "view")
+            import_port = self.address[1]
+            actions = {}
+            for mode in ("interactive", "follow-up"):
+                self.address, db = self.instance("--project-root", projects, "--mock-runtime", mode)
+                self.admin = self.login(self.address, "admin")
+                project = self.register("studio", mode, name="Studio")
+                self.membership(project, "member", "execute", 1, "grant")
+                self.membership(project, "peer", "execute", 2, "add-peer")
+                if mode == "interactive":
+                    self.blocked_queue(project)
+                actions[mode] = (f"http://127.0.0.1:{self.address[1]}", db)
             with web.workspace(triple, base, True) as (work, env, run):
+                env.update(YIWO_INTERACTIVE=actions["interactive"][0], YIWO_LIVE=actions["follow-up"][0])
                 env["YIWO_EVENTS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/events-v1.json")
                 env.update(YIWO_A=origins[0], YIWO_B=origins[1],
                            YIWO_C=f"http://127.0.0.1:{timeline[1]}",
                            YIWO_HISTORY=f"http://127.0.0.1:{history[1]}",
-                           YIWO_IMPORT=f"http://127.0.0.1:{self.address[1]}")
+                           YIWO_IMPORT=f"http://127.0.0.1:{import_port}")
                 web.browser_tests(triple, work, env, run, "integration")
+            with closing(sqlite3.connect(actions["interactive"][1])) as db:
+                self.assertEqual(db.execute("SELECT kind,count(*) FROM interaction_requests WHERE attempted_at IS NOT NULL "
+                                            "GROUP BY kind ORDER BY kind").fetchall(), [("approval", 2), ("input", 2)])
+                self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts JOIN commands USING(command_id) "
+                                            "WHERE operation LIKE 'queue.%'").fetchone(), (0,))
+            with closing(sqlite3.connect(actions["follow-up"][1])) as db:
+                self.assertEqual(db.execute("SELECT operation,count(*) FROM dispatch_attempts JOIN commands USING(command_id) "
+                                            "GROUP BY operation ORDER BY operation").fetchall(),
+                                 [("turn.follow_up", 1), ("turn.start", 2), ("turn.steer", 1)])
+                self.assertEqual(db.execute("SELECT count(*) FROM queue_entries").fetchone(), (0,))
 
 
 if __name__ == "__main__":

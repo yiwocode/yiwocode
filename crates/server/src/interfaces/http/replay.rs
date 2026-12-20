@@ -166,7 +166,13 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                     .map(super::commands::attempt)
                     .collect(),
             );
-            result["activeTurn"]=active.map(|t|json!({"turnId":t.turn,"state":t.state,"attribution":attribution(&t.origin)})).unwrap_or(Value::Null);
+            result["activeTurn"] = active.map(|t| {
+                let mut item = json!({"turnId":t.turn,"state":t.state,"attribution":attribution(&t.origin)});
+                if t.follow_up {
+                    item["liveActions"] = if t.steer { json!(["turn.steer","turn.follow_up"]) } else { json!(["turn.follow_up"]) };
+                }
+                item
+            }).unwrap_or(Value::Null);
             result["openItems"] = Value::Array(open.iter().map(item).collect());
             result["recentItems"] = Value::Array(recent.iter().map(item).collect());
             result["queue"] = Value::Array(
