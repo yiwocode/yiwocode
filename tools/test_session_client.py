@@ -25,7 +25,7 @@ class Device:
                      ["use", "local", "--confirm", server + "/" + account + "@" + host]):
             subprocess.run([CLI, "connection", *args], env=self.env, timeout=4, check=True, capture_output=True)
 
-    def call(self, *args, status=0, group="session"):
+    def call(self, *args, status=0, group="session", machine=True):
         import fcntl
         import pty
         import select
@@ -37,7 +37,7 @@ class Device:
 
         master, slave = pty.openpty()
         try:
-            proc = subprocess.Popen([CLI, group, *args, "--json"], env=self.env, preexec_fn=control,
+            proc = subprocess.Popen([CLI, group, *args, *(["--json"] if machine else [])], env=self.env, preexec_fn=control,
                                     stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 deadline = time.monotonic() + 6
@@ -65,7 +65,8 @@ class Device:
             self.assertFalse(out)
             return err
         self.assertFalse(err)
-        self.assertEqual(len(out.splitlines()), 1)
+        if machine:
+            self.assertEqual(len(out.splitlines()), 1)
         return json.loads(out)
 
 
@@ -159,6 +160,20 @@ class LiveTests(Device, unittest.TestCase):
         self.assertEqual(result["reasoning"], "high")
         self.assertEqual(profile("preview", item["id"])["model"], "compact")
 
+    def test_display_attach(self):
+        server = self.request(self.address, "server", 200, self.member)[0]["serverId"]
+        self.connect_client(self.address, server)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        headers = {**self.member, "Yiwo-Display-Kinds": "metric,status,widget,progress"}
+        deadline = time.monotonic() + 6
+        while (snap := self.request(self.address, "sessions/" + self.session + "/snapshot", 200, headers)[0])["activeTurn"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.04)
+        for machine in (False, True):
+            result = self.call("attach", self.session, machine=machine)
+            self.assertEqual(result["display"], snap["display"])
+            self.assertEqual([i["value"] for i in result["display"]["items"] if i["key"] == "usage.cost"], [0])
+
     def test_create_list_attach(self):
         server = self.request(self.address, "server", 200, self.member)[0]["serverId"]
         self.connect_client(self.address, server)
@@ -228,6 +243,23 @@ class ControlledTests(Device, unittest.TestCase):
                     return self.reply(200, dict(serverId=server, epoch="e_1"))
                 if self.path.endswith("/snapshot"):
                     snapshots.append(1)
+                    if mode.startswith("display-"):
+                        stale = dict(key="ext.demo.late", kind="status", text="stale-marker")
+                        frame = dict(version=1, kind="display", type="display.updated", sessionId=session,
+                                     bindingId="b_1", throughSeq=47, serial=5, contextCoverage="partial", items=[stale])
+                        if len(snapshots) == 1:
+                            return self.reply(200, dict(snap, display=dict(frame, throughSeq=44)))
+                        if mode == "display-revoke" and self.headers.get("Yiwo-Display-Kinds"):
+                            return self.reply(403)
+                        if mode == "display-old":
+                            frame["bindingId"] = "old"
+                        if mode == "display-control":
+                            stale["text"] = "\x1b]2;unsafe-title\x07"
+                        if mode == "display-array":
+                            frame = list(frame.values())
+                        if mode == "display-empty":
+                            frame["items"] = []
+                        return self.reply(200, dict(final, display=frame))
                     return self.reply(200, snap if len(snapshots) == 1 else final)
                 if "/events?" not in self.path:
                     return self.reply(400)
@@ -242,7 +274,7 @@ class ControlledTests(Device, unittest.TestCase):
                     code = {"expired": "CURSOR_EXPIRED", "unknown": "OTHER", "receipt": "RECEIPT_EXPIRED"}[mode]
                     return self.reply(410, dict(version=1, kind="error", requestId="trace:1",
                                                 code=code, message="private-marker", retryable=False))
-                if mode == "gap":
+                if mode == "gap" or mode.startswith("display-"):
                     return self.reply(200, dict(suffix, items=suffix["items"][1:]))
                 if len(cursors) == 2:
                     return self.reply(200, prefix)
@@ -253,12 +285,19 @@ class ControlledTests(Device, unittest.TestCase):
             loop.start()
             try:
                 self.connect_client(fixture.server_address, server)
-                status = 3 if mode in ("revoke", "cleanup") else 5 if mode in ("unknown", "receipt") else 0
+                status = 3 if mode in ("revoke", "cleanup", "display-revoke") else 5 if mode in ("unknown", "receipt") else 0
                 result = self.call("attach", session, status=status)
             finally:
                 fixture.shutdown()
                 loop.join(timeout=3)
         self.assertEqual(logouts, [1])
+        if mode == "display-revoke":
+            self.assertNotIn(b"stale-marker", result)
+            return
+        if mode == "display-empty":
+            self.assertEqual(result["display"]["items"], [])
+        elif mode.startswith("display-"):
+            self.assertNotIn("display", result)
         if status:
             self.assertNotIn(b"private-marker", result)
             if mode == "cleanup":
@@ -271,6 +310,11 @@ class ControlledTests(Device, unittest.TestCase):
         self.assertEqual(result["throughSeq"], 47)
         self.assertIsNone(result["activeTurn"])
         self.assertEqual(cursors, [44, 45, 45, 45] if mode == "duplicate" else [44, 45, 47])
+
+    def test_display_recovery(self):
+        for case in ("old", "array", "control", "empty", "revoke"):
+            with self.subTest(case=case):
+                self.scenario("display-" + case)
 
     def test_duplicate_and_truncated_page(self):
         self.scenario("duplicate")

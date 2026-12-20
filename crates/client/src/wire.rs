@@ -38,6 +38,18 @@ impl Wire {
         self.exchange(path, post, token, status, None).await
     }
 
+    pub(crate) async fn display_snapshot(
+        &self,
+        path: &str,
+        token: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let get = Request::builder().method("GET").header(
+            "yiwo-display-kinds",
+            "metric,status,badge,widget,panel,progress,notification",
+        );
+        self.transmit(get, path, None, Some(token), 200).await
+    }
+
     pub async fn exchange(
         &self,
         path: &str,

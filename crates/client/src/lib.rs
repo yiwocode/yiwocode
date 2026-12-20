@@ -3,6 +3,7 @@
 mod auth;
 mod connections;
 mod directory;
+mod display;
 mod inputs;
 mod profiles;
 mod prompt;

@@ -748,6 +748,66 @@ class TerminalTests(unittest.TestCase):
                      method="PUT")
         return sid
 
+    def test_display_private_controls(self):
+        import fcntl
+        import struct
+        import termios
+        import test_session_client as attach
+
+        sid = self.start_controls("interactive")
+        self.expect("waiting_approval")
+        self.expect("Run details", b"u")
+        self.expect("Private turn note")
+        self.expect("60000 tokens")
+        self.expect("8000 tokens")
+        self.expect("h hide/show")
+        attach.CLI = CLI
+        server = self.request(self.address, "server", 200, self.admin)[0]["serverId"]
+        attach.Device.connect_client(self, self.address, server, "admin")
+        for machine in (True, False):
+            view = attach.Device.call(self, "attach", sid, machine=machine)["display"]
+            self.assertEqual(view["contextCoverage"], "partial")
+            found = {i["key"]: i for i in view["items"]}
+            self.assertEqual(found["ext.mock.note"]["text"], "Mock workspace\nPrivate turn note")
+            self.assertEqual(found["context.used"]["value"], 60000)
+            self.assertEqual(found["context.part.tools"]["value"], 8000)
+        self.expect("> ext.mock.note", b"j")
+        self.expect("h hide/show")
+        self.expect("> ext.mock.note  hidden", b"h")
+        self.assertNotIn(b"Private turn note", self.expect("h hide/show"))
+        self.expect("Private turn note", b"h")
+        self.expect("h hide/show")
+        self.expect("> ext.mock.note", b"K")
+        self.expect("ext.mock.phase")
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 10, 36, 0, 0))
+        self.assertIn(b"Private turn note", self.expect("\x1b[10;2H\x1b[7m"))
+        self.expect("h hide/show")
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 114, 0, 0))
+        self.expect("\x1b[32;2H\x1b[7m")
+        self.expect("PgUp/PgDn scroll")
+        self.expect("Esc home", b"\x1b")
+        self.expect("Reconnected", b"r")
+        self.expect("Private turn note", b"u")
+        self.stop()
+
+    def test_display_handoff_clear(self):
+        self.handoff_target()
+        self.expect("Ctrl-S send", b"e")
+        self.expect("turn.completed", b"first\x13")
+        self.expect("84 tokens")
+        self.expect("0 USD", b"u")
+        self.expect("Esc home", b"\x1b")
+        self.expect("Mode  Summary", b"b")
+        self.expect("Target profile", b"p")
+        self.expect("Target  mock-alt", b"mock-alt\r")
+        self.expect("y confirm switch", b"v")
+        self.expect("Transfer received", b"y")
+        self.expect("Reconnected", b"r")
+        self.expect("Run details", b"u")
+        self.expect("Unknown")
+        self.assertNotIn(b"84 tokens", self.expect("Esc back"))
+        self.stop()
+
     def test_handoff_queued_confirmation(self):
         self.handoff_target()
         self.expect("Mode  Summary", b"b")

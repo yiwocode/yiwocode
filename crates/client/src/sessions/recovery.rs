@@ -2,7 +2,7 @@
 //! replaces the view in full. Never merge epochs or keep a revoked projection.
 
 use super::{Error, Value, Wire, json, key};
-use crate::prompt::Prompts;
+use crate::{display::View, prompt::Prompts};
 use yiwocode_protocol::{
     VERSION,
     events::{Replay, ReplayError, Stream, snapshot::Item},
@@ -43,6 +43,25 @@ fn output(replay: Replay) -> Value {
 
 impl Wire {
     pub(crate) async fn snapshot(&self, token: &str, session: &str) -> Result<Replay, Error> {
+        self.read_snapshot(token, session, false)
+            .await
+            .map(|(replay, _)| replay)
+    }
+
+    pub(crate) async fn live_snapshot(
+        &self,
+        token: &str,
+        session: &str,
+    ) -> Result<(Replay, Option<View>), Error> {
+        self.read_snapshot(token, session, true).await
+    }
+
+    async fn read_snapshot(
+        &self,
+        token: &str,
+        session: &str,
+        display: bool,
+    ) -> Result<(Replay, Option<View>), Error> {
         let info = self.request("server", None, Some(token), 200).await?;
         let info: Value = serde_json::from_slice(&info)?;
         let epoch = info["epoch"]
@@ -57,20 +76,40 @@ impl Wire {
             session_id: session,
             epoch,
         };
-        let bytes = self
-            .request(
-                &format!("sessions/{session}/snapshot"),
-                None,
-                Some(token),
-                200,
-            )
+        let path = format!("sessions/{session}/snapshot");
+        let bytes = if display {
+            self.display_snapshot(&path, token).await?
+        } else {
+            self.request(&path, None, Some(token), 200).await?
+        };
+        let replay = Replay::from_snapshot(VERSION, stream, &bytes, 4 * 1024 * 1024)?;
+        let view = if display {
+            View::snapshot(&bytes, replay.snapshot())
+        } else {
+            None
+        };
+        Ok((replay, view))
+    }
+
+    // Fetch the final timeline and the projection together. An events page
+    // cannot attest to current visibility, even at an unchanged cursor.
+    async fn attached(&self, token: &str, previous: &Replay) -> Result<Value, Error> {
+        let before = previous.snapshot();
+        let (fresh, view) = self
+            .live_snapshot(token, before.session_id.as_str())
             .await?;
-        Ok(Replay::from_snapshot(
-            VERSION,
-            stream,
-            &bytes,
-            4 * 1024 * 1024,
-        )?)
+        let after = fresh.snapshot();
+        if after.epoch != before.epoch
+            || after.through_seq < before.through_seq
+            || after.revision < before.revision
+        {
+            return Err(ReplayError::StreamChanged.into());
+        }
+        let mut result = output(fresh);
+        if let Some(view) = view {
+            result["display"] = serde_json::to_value(view)?;
+        }
+        Ok(result)
     }
 
     async fn next_page(&self, token: &str, replay: &Replay) -> Result<Zeroizing<Vec<u8>>, Error> {
@@ -119,7 +158,7 @@ impl Wire {
             };
             match result {
                 Ok(()) if replay.snapshot().through_seq == replay.high_seq() => {
-                    return Ok(output(replay));
+                    return self.attached(token, &replay).await;
                 }
                 Ok(()) if replay.snapshot().through_seq > cursor => continue,
                 Err(ReplayError::Version) => return Err(ReplayError::Version.into()),
@@ -133,7 +172,7 @@ impl Wire {
                     {
                         return Err(ReplayError::Gap.into());
                     }
-                    return Ok(output(fresh));
+                    return self.attached(token, &fresh).await;
                 }
                 _ if !refreshed => {
                     prompts.check().await?;

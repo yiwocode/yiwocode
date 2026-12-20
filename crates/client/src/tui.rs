@@ -5,6 +5,7 @@ mod history;
 mod inputs;
 mod live;
 mod navigation;
+mod readings;
 mod screen;
 
 use crate::{Connections, Error, Target, directory::Directory, prompt::Prompts, wire::Wire};
