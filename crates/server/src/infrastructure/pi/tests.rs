@@ -288,3 +288,19 @@ fn pi_ambiguous_ack_is_never_a_definite_rejection() {
     pi.abort().unwrap();
     assert!(send(&mut pi,json!({"id":"7-2","type":"response","command":"abort","success":true,"error":"private-rejection"})).is_err());
 }
+
+#[test]
+fn mixed_size_records_keep_the_ack_and_reject_a_bad_tail() {
+    let mut pi = start();
+    let queue = b"{\"type\":\"queue_update\",\"steering\":[\"private\"],\"followUp\":[]}\n";
+    let padding = vec![b' '; MAX_FRAME - queue.len()];
+    assert!(pi.feed(7, &padding).unwrap().is_empty());
+    assert!(pi.feed(7, &queue.repeat(32)).unwrap().is_empty());
+    assert!(matches!(
+        accepted(&mut pi, "started").as_slice(),
+        [PiEvent::Accepted(Disposition::Started)]
+    ));
+    assert!(pi.feed(7, b"{\"type\":\"agent_start\"}\n{\n").is_err());
+    assert!(pi.line.is_empty());
+    assert!(pi.feed(7, queue).is_err());
+}

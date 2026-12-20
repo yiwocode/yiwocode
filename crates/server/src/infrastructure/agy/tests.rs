@@ -229,3 +229,21 @@ fn contradictory_envelope_and_payload_ids_seal_the_peer() {
         assert!(a.finish(true).is_err());
     }
 }
+
+#[test]
+fn mixed_size_records_keep_the_result_and_reject_a_bad_tail() {
+    let mut a = local();
+    let header = lines(&[init()]);
+    let padding = vec![b' '; MAX_FRAME - header.len()];
+    assert!(a.feed(1, &padding).unwrap().is_empty());
+    assert!(a.feed(1, &header).unwrap().is_empty());
+    let _ = a.prompt("synthetic").unwrap();
+    let events = a.feed(1, &round(0)).unwrap();
+    assert!(matches!(events.last(), Some(StreamEvent::TurnCompleted)));
+    let _ = a.prompt("next").unwrap();
+    let mut invalid = round(3);
+    invalid.extend_from_slice(b"{\n");
+    assert!(a.feed(1, &invalid).is_err());
+    assert!(a.line.is_empty());
+    assert!(a.finish(true).is_err());
+}
