@@ -111,8 +111,13 @@ impl<'a> Source<'a> {
                     || req
                         .uri()
                         .path()
-                        .strip_prefix("/api/v1/sessions/")
-                        .and_then(|path| path.strip_suffix("/events"))
+                        .strip_prefix("/api/v")
+                        .and_then(|rest| rest.split_once('/'))
+                        .and_then(|(_, path)| path.strip_prefix("sessions/"))
+                        .and_then(|path| {
+                            path.strip_suffix("/events")
+                                .or_else(|| path.strip_suffix("/changes"))
+                        })
                         .is_some_and(|id| !id.is_empty() && !id.contains('/')))
                     && req.method() == Method::GET))
         {

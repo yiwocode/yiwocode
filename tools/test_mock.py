@@ -84,6 +84,95 @@ class MockTests(unittest.TestCase):
         self.request(self.address, self.path, 202, self.member, command)
         return self.request(self.address, self.path+"/"+key, 200, self.member)[0]
 
+    def test_change_attribution(self):
+        route = f"sessions/{self.session}/changes"
+
+        def changes(actor, status=200, suffix=""):
+            return self.request(self.address, route + suffix, status, actor)[0]
+
+        self.assertEqual(changes(self.member), dict(items=[], nextCursor=None))
+        changes(self.admin, 404)
+        self.handoff_targets()
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "changes")
+        source = self.snapshot(self.member)["binding"]["bindingId"]
+        watch = self.follow(self.member, 0)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        self.until(watch, "tool.started")
+        # Independent workspace activity cannot supply a tool identity.
+        root = self.parent / "timeline"
+        (root / "outside.txt").write_bytes(b"independent")
+        (root / "mixed.txt").write_bytes(b"concurrent")
+        delivered = self.until(watch, "turn.completed")
+        replay = self.request(self.address, f"sessions/{self.session}/events?epoch=initial&afterSeq=0",
+                              200, self.member)[0]
+        for projection in (delivered, replay):
+            self.assertIn("tool.completed", str(projection))
+            self.assertNotIn("fileEvidence", str(projection))
+            self.assertNotIn("reported.txt", str(projection))
+        original = changes(self.member)
+        self.assertIsNone(original["nextCursor"])
+        self.assertTrue(all(item["fixture"] for item in original["items"]))
+        self.request(self.address, route + "?cursor=0", 426, self.member, version=2)
+        self.assertEqual(changes(self.member, suffix="?cursor=0"), original)
+        self.assertEqual(len(original["items"]), 4)
+        rows = {row["path"]: row for row in original["items"]}
+        self.assertEqual(set(rows), {"reported.txt", "outside.txt", "unknown.txt", "mixed.txt"})
+        self.assertEqual(rows["reported.txt"]["bindingId"], source)
+        self.assertEqual(rows["reported.txt"]["source"], "toolReported")
+        self.assertEqual(rows["outside.txt"]["source"], "external")
+        self.assertEqual(rows["unknown.txt"]["source"], "unknown")
+        self.assertEqual(rows["mixed.txt"]["source"], "unknown")
+        self.assertEqual(rows["mixed.txt"]["evidence"], ["toolReport", "external"])
+        for key in ("outside.txt", "mixed.txt", "unknown.txt"):
+            self.assertNotIn("bindingId", rows[key])
+        self.assertNotIn("independent", str(original))
+        changes(self.member, 400, "?cursor=-1")
+        self.assertEqual(self.switch(self.empty_preview("mock-alt"), "depart")["state"], "completed")
+        self.assertNotEqual(self.snapshot(self.member)["binding"]["bindingId"], source)
+        self.assertEqual(changes(self.member), original)
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "auto")
+        self.assertEqual(changes(self.member), original)
+        self.membership(self.project, "peer", "view", 2, "access")
+        peer = self.login(self.address, "peer")
+        self.request(self.address, f"sessions/{self.session}/members/peer", 200,
+                     {**self.member, "If-Match": '"2"', "Idempotency-Key": "share"},
+                     dict(scope="view", approve=False), method="PUT")
+        changes(peer, 403)
+        self.membership(self.project, "member", "view", 3, "downgrade")
+        changes(self.member, 403)
+        self.membership(self.project, "member", None, 4, "revoke")
+        changes(self.member, 404)
+
+    def test_change_attribution_pages(self):
+        route = f"sessions/{self.session}/changes"
+        self.handoff_targets()
+
+        def run_turn(key):
+            snapshot = self.snapshot(self.member)
+            watch = self.follow(self.member, snapshot["throughSeq"])
+            request = dict(self.command, id=key, expectedRevision=snapshot["revision"])
+            self.request(self.address, self.path, 202, self.member, request)
+            self.until(watch, "turn.completed")
+
+        run_turn("ordinary")
+        self.assertEqual(self.request(self.address, route, 200, self.member)[0]["items"], [])
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "changes")
+        original = self.snapshot(self.member)["binding"]["bindingId"]
+        run_turn("source")
+        self.assertEqual(self.switch(self.empty_preview("mock-alt"), "switch")["state"], "completed")
+        current = self.snapshot(self.member)["binding"]["bindingId"]
+        run_turn("target")
+        self.assertNotEqual(original, current)
+        result = self.request(self.address, route, 200, self.member)[0]
+        self.assertIsNotNone(result["nextCursor"])
+        rows = list(result["items"])
+        while result["nextCursor"] is not None:
+            result = self.request(self.address, route + "?cursor=" + result["nextCursor"], 200, self.member)[0]
+            rows.extend(result["items"])
+        self.assertEqual(len(rows), 8)
+        self.assertEqual([r["bindingId"] for r in rows if "bindingId" in r], [original, current])
+        self.assertEqual(len({(r["path"], r["seq"]) for r in rows}), 8)
+
     def test_display_durable_and_caught_up(self):
         path = "sessions/" + self.session
         headers = {**self.member, "Yiwo-Display-Kinds": "metric,widget,status"}

@@ -179,6 +179,23 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
                 limit: limit.unwrap_or(50),
             })
         }
+        (&Method::GET, path) if path.ends_with("/changes") => {
+            let session = path
+                .strip_prefix("sessions/")
+                .and_then(|p| p.strip_suffix("/changes"))
+                .and_then(SessionId::decode)
+                .ok_or(NotFound)?;
+            let after = match request.uri().query() {
+                None => 0,
+                Some(q) => q
+                    .strip_prefix("cursor=")
+                    .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|n| (0..=9007199254740991).contains(n))
+                    .ok_or(InvalidArgument)?,
+            };
+            Ok(Operation::Changes(session, after))
+        }
         (&Method::GET, path) if path.ends_with("/snapshot") || path.ends_with("/events") => {
             let (id, kind) = path
                 .strip_prefix("sessions/")
@@ -258,6 +275,26 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
             json!({"revision":revision,
             "state": if action == Action::Archive { "archived" } else { "active" }}),
         ),
+        Output::Changes(rows, next) => {
+            use crate::domain::changes::Source;
+            let items: Vec<_> = rows.into_iter().map(|row| {
+                let source = match row.change.source() {
+                    Source::ToolReported => "toolReported",
+                    Source::External => "external",
+                    Source::Unknown => "unknown",
+                };
+                let evidence:Vec<_>=row.change.evidence.into_iter().map(|kind|kind.label()).collect();
+                let mut value = json!({"fixture":row.fixture,"seq":row.seq,"path":row.change.path,"source":source,"evidence":evidence});
+                if let Some(binding)=row.binding {
+                    value["bindingId"]=json!(binding);
+                }
+                value
+            }).collect();
+            (
+                StatusCode::OK,
+                json!({"items":items,"nextCursor":next.map(|seq|seq.to_string())}),
+            )
+        }
         Output::Recovery(recovery) => (StatusCode::OK, super::replay::view(*recovery)?),
         Output::Preview(launch, restart) => (
             StatusCode::OK,

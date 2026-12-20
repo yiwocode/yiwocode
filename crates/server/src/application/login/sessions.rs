@@ -52,7 +52,15 @@ pub(crate) struct Share {
     pub key: String,
 }
 
+pub(crate) struct ObservedChange {
+    pub fixture: bool,
+    pub seq: i64,
+    pub change: crate::domain::changes::Change,
+    pub binding: Option<String>,
+}
+
 pub(crate) enum Operation {
+    Changes(SessionId, i64),
     Upload(SessionId, Object, String),
     Download(SessionId, AttachmentId, usize),
     Members(SessionId),
@@ -86,6 +94,7 @@ pub(crate) struct Session {
 }
 
 pub(crate) enum Output {
+    Changes(Vec<ObservedChange>, Option<i64>),
     Attachment {
         session: SessionId,
         id: AttachmentId,
