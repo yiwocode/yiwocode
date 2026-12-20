@@ -195,5 +195,40 @@
     "flags": {"stream":"unsupported","history":"unsupported","resume":"unknown","interrupt":"unsupported","approval":"unsupported","input":"unsupported","nativeCommands":"unsupported","usage":"unknown","display":"unknown","cost":"unknown"},
     "events": ["turn.started","turn.interrupted"],
     "items": []
+  },
+  "acp-v1-rich": {
+    "flags": {"stream":"available","history":"available","resume":"available","interrupt":"available","approval":"available","nativeCommands":"unsupported","input":"unsupported","usage":"unknown","cost":"unknown","display":"available"},
+    "events": ["turn.started","message.started","message.delta"],
+    "items": [
+      {"key":"context.used","kind":"metric","scope":"binding","value":12.0,"unit":"tokens","source":"estimated"},
+      {"key":"context.limit","kind":"metric","scope":"binding","value":64.0,"unit":"tokens","source":"native"},
+      {"key":"context.remaining","kind":"metric","scope":"binding","value":52.0,"unit":"tokens","source":"estimated"},
+      {"key":"context.percent","kind":"metric","scope":"binding","value":18.75,"unit":"%","source":"estimated"}
+    ]
+  },
+  "acp-v1-basic": {
+    "flags": {"stream":"available","history":"unsupported","resume":"unsupported","interrupt":"available","approval":"unknown","nativeCommands":"unsupported","input":"unsupported","usage":"unknown","cost":"unknown","display":"unknown"},
+    "events": ["turn.started","message.started","message.delta"],
+    "items": []
+  },
+  "acp-v1-restricted": {
+    "flags": {"stream":"available","approval":"unknown","interrupt":"unknown","usage":"unknown","display":"unknown","history":"unknown"},
+    "events": ["turn.started","message.started","message.delta"],
+    "items": []
+  },
+  "acp-v1-ended": {
+    "flags": {"stream":"unknown","approval":"unknown","interrupt":"unknown","display":"unknown"},
+    "events": ["turn.started","message.started","message.delta","message.completed","turn.completed"],
+    "items": []
+  },
+  "pi-acp-0.0.36-context": {
+    "flags": {"stream":"available","history":"available","resume":"available","approval":"unknown","display":"available","usage":"unknown","cost":"unknown"},
+    "events": ["turn.started"],
+    "items": [
+      {"key":"context.used","kind":"metric","scope":"binding","value":12.0,"unit":"tokens","source":"estimated"},
+      {"key":"context.limit","kind":"metric","scope":"binding","value":64.0,"unit":"tokens","source":"native"},
+      {"key":"context.remaining","kind":"metric","scope":"binding","value":52.0,"unit":"tokens","source":"estimated"},
+      {"key":"context.percent","kind":"metric","scope":"binding","value":18.75,"unit":"%","source":"estimated"}
+    ]
   }
 }

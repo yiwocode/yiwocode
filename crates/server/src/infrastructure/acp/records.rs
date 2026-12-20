@@ -57,6 +57,9 @@ impl Acp {
             return Err(AcpError::State);
         }
         let rights = self.rights(access)?;
+        if !rights.context {
+            self.context = None;
+        }
         if (self.phase == Phase::Loading && !rights.history)
             || (self.phase == Phase::Creating && access.session.is_some())
         {
@@ -96,7 +99,7 @@ impl Acp {
                 return self.callback(rights, key, method, &v["params"]).map(Some);
             }
             return match method {
-                "session/update" => self.update(&v["params"]),
+                "session/update" => self.update(&v["params"], rights.context),
                 _ => Ok(None),
             };
         }
@@ -119,11 +122,14 @@ impl Acp {
                 }
                 // Cancellation and permission requests are v1 core interactions.
                 // Only history and embedded context need extra peer declarations.
+                self.peer_load = flag(caps, "loadSession")?;
                 self.features = rights.intersect(AcpFeatures {
-                    history: flag(caps, "loadSession")?,
+                    history: self.peer_load,
                     embedded: flag(prompt, "embeddedContext")?,
                     cancel: true,
                     permission: true,
+                    // No dedicated v1 handshake bit for usage_update.
+                    context: true,
                 });
                 self.phase = Phase::Connected;
                 Ok(Some(AcpEvent::Negotiated(self.features)))
@@ -152,13 +158,14 @@ impl Acp {
                     _ => return Err(AcpError::Protocol),
                 };
                 self.phase = Phase::Settled;
+                self.context = None;
                 Ok(Some(event))
             }
             _ => Err(AcpError::Protocol),
         }
     }
 
-    fn update(&mut self, p: &Value) -> Result<Option<AcpEvent>> {
+    fn update(&mut self, p: &Value, enabled: bool) -> Result<Option<AcpEvent>> {
         if Some(id(&p["sessionId"])?) != self.session.as_deref() {
             return Err(AcpError::Protocol);
         }
@@ -170,8 +177,18 @@ impl Acp {
             | "available_commands_update"
             | "current_mode_update"
             | "config_option_update"
-            | "usage_update"
             | "session_info_update" => return Ok(None),
+            "usage_update" => {
+                if self.phase == Phase::Prompt {
+                    let used = u["used"].as_u64().ok_or(AcpError::Protocol)?;
+                    let size = u["size"]
+                        .as_u64()
+                        .filter(|&n| n > 0 && used <= n)
+                        .ok_or(AcpError::Protocol)?;
+                    self.context = enabled.then_some((used, size));
+                }
+                return Ok(None);
+            }
             _ => return Err(AcpError::Unsupported),
         };
         if matches!(self.phase, Phase::Ready | Phase::Cancel) {

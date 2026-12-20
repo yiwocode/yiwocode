@@ -7,6 +7,7 @@ const ALL: AcpFeatures = AcpFeatures {
     embedded: true,
     permission: true,
     cancel: true,
+    context: false,
 };
 const GRANT: AcpAccess<'static> = AcpAccess {
     scope: "project/account/profile/user",
