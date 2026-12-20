@@ -3,6 +3,7 @@
 //! A prompt is consumed before exposing its bytes. A failed write, timeout,
 //! protocol failure or exit never makes that prompt available again.
 mod events;
+mod readings;
 mod resume;
 pub use resume::{RpiQuery, RpiResume};
 
@@ -27,6 +28,8 @@ pub enum RpiError {
     Limit,
     #[error("invalid RPi JSON")]
     Json(#[from] serde_json::Error),
+    #[error("invalid RPi frame")]
+    Frame(#[from] yiwocode_protocol::DecodeError),
     #[error("RPi process exited")]
     Exited,
     #[error("RPi delivery result unknown")]
@@ -80,6 +83,7 @@ pub struct Rpi {
     line: Zeroizing<Vec<u8>>,
     text: Zeroizing<String>,
     outcome: Option<Outcome>,
+    readings: readings::Readings,
     abort_requested: bool,
     abort_ack: bool,
     outstanding: bool,
@@ -112,6 +116,7 @@ impl Rpi {
             line: Zeroizing::default(),
             text: Zeroizing::default(),
             outcome: None,
+            readings: readings::Readings::default(),
             abort_requested: false,
             abort_ack: false,
             outstanding: false,
@@ -196,6 +201,7 @@ impl Rpi {
         self.phase = Phase::Prompt;
         self.outstanding = true;
         self.outcome = None;
+        self.readings = readings::Readings::default();
         self.abort_requested = false;
         self.abort_ack = false;
         self.text = Zeroizing::default();
@@ -238,7 +244,7 @@ impl Rpi {
                 self.line.push(b);
                 continue;
             }
-            let value: Value = serde_json::from_slice(&self.line)?;
+            let value = yiwocode_protocol::checked_json(&self.line)?;
             self.line = Zeroizing::default();
             let event = if value["type"] == "response" {
                 self.response(&value)?

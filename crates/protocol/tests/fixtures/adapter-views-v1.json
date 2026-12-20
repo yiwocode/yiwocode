@@ -1,0 +1,25 @@
+{
+  "rpi-0.1.11-full": {
+    "flags": {"stream":"available","model":"unsupported","resume":"available","history":"available","interrupt":"available","approval":"unsupported","nativeCommands":"unsupported","usage":"available","display":"available","cost":"unknown"},
+    "events": ["turn.started","message.started","message.delta","message.completed","turn.completed"],
+    "items": [
+      {"key":"usage.input","kind":"metric","scope":"turn","turnId":"turn_1","value":0.0,"source":"native","unit":"tokens"},
+      {"key":"usage.output","kind":"metric","scope":"turn","turnId":"turn_1","value":7.0,"source":"native","unit":"tokens"}
+    ]
+  },
+  "rpi-0.1.11-reduced": {
+    "flags": {"stream":"available","model":"unsupported","resume":"available","history":"available","interrupt":"available","approval":"unsupported","nativeCommands":"unsupported","usage":"unknown","display":"unknown","cost":"unknown"},
+    "events": ["turn.started","message.started","message.delta","turn.interrupted"],
+    "items": []
+  },
+  "rpi-0.1.11-drift": {
+    "flags": {"stream":"unknown","model":"unknown","history":"unknown","interrupt":"unknown","usage":"unknown","display":"unknown"},
+    "events": ["turn.started","message.started","message.delta","message.completed"],
+    "items": []
+  },
+  "rpi-0.1.11-fenced": {
+    "flags": {"stream":"unknown","model":"unknown","history":"unknown","interrupt":"unknown","usage":"unknown","display":"unknown"},
+    "events": ["turn.started","message.started","message.delta"],
+    "items": []
+  }
+}

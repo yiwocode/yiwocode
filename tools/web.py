@@ -127,6 +127,7 @@ def build(triple, base, force, checks=True):
             run("typescript-compiler/bin/tsc", "--project", "tsconfig.json")
             run("eslint/bin/eslint.js", "src", "e2e", "integration", "playwright.config.ts",
                 "vite.config.ts", "--max-warnings=0")
+            env["YIWO_ADAPTER_VIEWS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/adapter-views-v1.json")
             run("vitest/vitest.mjs", "run", "src")
         run("vite/bin/vite.js", "build")
         files = {p.relative_to(work / "dist").as_posix() for p in (work / "dist").rglob("*")}
