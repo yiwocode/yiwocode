@@ -166,5 +166,34 @@
     "flags": {"stream":"unknown","resume":"unknown","display":"unknown","approval":"unknown","input":"unknown","interrupt":"unknown"},
     "events": ["turn.started","message.started","message.delta","message.completed","turn.completed","turn.started"],
     "items": []
+  },
+  "grok-1.0.116-full": {
+    "flags": {"stream":"unsupported","history":"unsupported","resume":"available","interrupt":"unsupported","approval":"unsupported","input":"unsupported","nativeCommands":"unsupported","usage":"available","display":"available","cost":"unknown"},
+    "events": ["turn.started","message.started","message.delta","message.completed","turn.completed"],
+    "items": [
+      {"key":"usage.input","kind":"metric","scope":"turn","turnId":"turn_1","value":12.0,"source":"native","unit":"tokens"},
+      {"key":"usage.output","kind":"metric","scope":"turn","turnId":"turn_1","value":7.0,"source":"native","unit":"tokens"},
+      {"key":"usage.reasoning","kind":"metric","scope":"turn","turnId":"turn_1","value":0.0,"source":"native","unit":"tokens"},
+      {"key":"usage.cache_read","kind":"metric","scope":"turn","turnId":"turn_1","value":0.0,"source":"native","unit":"tokens"},
+      {"key":"usage.cache_write","kind":"metric","scope":"turn","turnId":"turn_1","value":0.0,"source":"native","unit":"tokens"},
+      {"key":"usage.total","kind":"metric","scope":"turn","turnId":"turn_1","value":19.0,"source":"native","unit":"tokens"}
+    ]
+  },
+  "grok-1.0.116-reduced": {
+    "flags": {"stream":"unsupported","history":"unsupported","resume":"available","interrupt":"unsupported","approval":"unsupported","input":"unsupported","nativeCommands":"unsupported","usage":"available","display":"available","cost":"unknown"},
+    "events": ["turn.started","message.started","message.delta","message.completed","turn.completed"],
+    "items": [
+      {"key":"usage.output","kind":"metric","scope":"turn","turnId":"turn_1","value":3.0,"source":"native","unit":"tokens"}
+    ]
+  },
+  "grok-1.0.116-missing": {
+    "flags": {"stream":"unsupported","history":"unsupported","resume":"available","interrupt":"unsupported","approval":"unsupported","input":"unsupported","nativeCommands":"unsupported","usage":"unknown","display":"unknown","cost":"unknown"},
+    "events": ["turn.started","message.started","message.delta","message.completed","turn.completed"],
+    "items": []
+  },
+  "grok-1.0.116-cancelled": {
+    "flags": {"stream":"unsupported","history":"unsupported","resume":"unknown","interrupt":"unsupported","approval":"unsupported","input":"unsupported","nativeCommands":"unsupported","usage":"unknown","display":"unknown","cost":"unknown"},
+    "events": ["turn.started","turn.interrupted"],
+    "items": []
   }
 }

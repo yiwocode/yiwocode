@@ -8,6 +8,7 @@ use yiwocode_protocol::capabilities::{Decision, Offer, Reason, Sources};
 mod agy;
 mod claude;
 mod codex;
+mod grok;
 mod pi;
 mod rpi;
 
