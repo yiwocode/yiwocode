@@ -24,13 +24,8 @@ impl PlaybackStore for Store {
     }
     async fn pending(&mut self) -> ProjectResult<Option<SessionId>> {
         let next: Option<String> = sqlx::query_scalar(
-            "SELECT c.session_id FROM outbox o
-          JOIN dispatch_grants g USING(command_id) JOIN commands c USING(command_id)
-          JOIN turns t USING(command_id) JOIN bindings b ON b.binding_id=c.binding_id
-          LEFT JOIN native_leases n ON n.namespace=b.namespace AND n.native_id=b.native_id
-          WHERE o.state='queued' AND t.state='accepted' AND n.holder IS NULL
-          AND b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*') AND c.operation='turn.start'
-          ORDER BY o.rowid LIMIT 1",
+            "SELECT session_id FROM dispatch_candidates WHERE namespace='mock-local'
+          AND (profile_id='mock' OR profile_id GLOB 'mock-*') ORDER BY arrival LIMIT 1",
         )
         .fetch_optional(&mut self.0)
         .await?;
@@ -201,6 +196,22 @@ impl Context<'_> {
         }
         if text.is_empty() {
             return Err(Failure::InvalidState.into());
+        }
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM queue_entries WHERE command_id=?)",
+        )
+        .bind(self.command)
+        .fetch_one(&mut **tx)
+        .await?
+        {
+            super::super::commands::queue::event(
+                tx,
+                self.command,
+                "queue.dispatched",
+                self.now,
+                false,
+            )
+            .await?;
         }
         self.append(tx, "turn.started", None, json!({}), false)
             .await?;

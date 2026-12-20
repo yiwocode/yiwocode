@@ -190,3 +190,46 @@ test("archive changes without new messages refresh the composer", async ({
   archived = false;
   await expect(input).toBeEnabled();
 });
+
+test("queue metadata preserves live and reopened turn activity", async ({
+  page,
+}) => {
+  await room(page);
+  const sid = await page.getByTestId("session-id").innerText();
+  const status = await page.evaluate(async (sessionId) => {
+    const url = "/api/v1/sessions/" + sessionId;
+    const who = await (await fetch("/api/v1/auth/browser")).json();
+    const headers = {
+      "X-CSRF-Token": who.csrfToken,
+      "X-Yiwo-Device": who.deviceId,
+      "Content-Type": "application/json",
+    };
+    const state = await (await fetch(url + "/snapshot", { headers })).json();
+    return (
+      await fetch(url + "/commands", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          kind: "command",
+          version: 1,
+          type: "queue.add",
+          sessionId,
+          id: "queued-message",
+          expectedRevision: state.revision,
+          payload: {
+            bindingId: state.binding.bindingId,
+            content: [{ type: "text", text: "queue fixture" }],
+          },
+        }),
+      })
+    ).status;
+  }, sid);
+  expect(status).toBe(202);
+  await expect(page.getByText(/queue.added/)).toBeVisible();
+  await expect(page.getByText(/turn.completed/)).toBeVisible();
+  await expect(page.getByText(/tool.delta/)).toBeVisible();
+  await page.reload();
+  await expect(page.getByText(/queue.dispatched/)).toBeVisible();
+  await expect(page.getByText(/tool.delta/)).toBeVisible();
+  await expect(page.getByText("queue fixture", { exact: true })).toHaveCount(1);
+});

@@ -164,3 +164,51 @@ test("only closed messages may omit attribution", () => {
   };
   expect(() => parseSnapshot(live, "a", "s")).toThrow();
 });
+
+test("queue events preserve the active turn and mixed activity history", () => {
+  const queued = (seq: number, type: string, revision: number) => ({
+    ...redacted,
+    seq,
+    type,
+    payload: { revision, entryId: "e" },
+    requestId: "q",
+    attribution,
+  });
+  const items = [
+    first,
+    queued(46, "queue.added", 6),
+    queued(47, "queue.updated", 7),
+    queued(48, "queue.cancelled", 8),
+    queued(49, "queue.blocked", 9),
+    queued(50, "queue.claimed", 10),
+    { ...queued(51, "queue.dispatched", 11), turnId: "t" },
+  ];
+  const mixed = { ...scope, items, throughSeq: 51, highSeq: 51 };
+  const result = applyPage(base, "a", mixed);
+  expect(result.active).toEqual(base.active);
+  expect(result.messages[0]?.text).toEqual("hello");
+  expect(result.through).toBe(51);
+  expect(result.revision).toBe(11);
+  const history = {
+    ...scope,
+    items: items.map((item, i) => ({ ...item, seq: i + 1 })),
+    throughSeq: 7,
+    highSeq: 7,
+  };
+  const idle = { ...base, active: null, through: 7, high: 7, revision: 12 };
+  const loaded = applyPage(idle, "a", history, true);
+  expect(loaded.events.map((e) => e.label)).toEqual(
+    result.events.map((e) => e.label),
+  );
+  expect(loaded.revision).toBe(12);
+  expect(loaded.active).toBeNull();
+  for (const bad of [
+    queued(46, "queue.added", 4),
+    queued(46, "queue.dispatched", 6),
+    { ...queued(46, "queue.added", 6), payload: { revision: 6 } },
+  ]) {
+    expect(() =>
+      applyPage(base, "a", { ...page, items: [first, bad] }),
+    ).toThrow();
+  }
+});

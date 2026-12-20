@@ -11,9 +11,10 @@ pub(super) async fn recover(db: &mut SqliteConnection, clock: &Clock) -> Project
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         let Some(row)=sqlx::query(
             "SELECT o.command_id,o.state,c.session_id,c.login_id,c.binding_id,b.namespace,b.profile_id,
-                d.generation,d.holder,a.generation AS attempted,t.state AS turn_state
+                d.generation,d.holder,a.generation AS attempted,coalesce(t.state,CASE WHEN q.entry_id IS NOT NULL THEN 'queued' END) AS turn_state
              FROM outbox o JOIN commands c USING(command_id) JOIN bindings b USING(binding_id)
-             JOIN turns t ON t.command_id=c.command_id
+             LEFT JOIN turns t ON t.command_id=c.command_id
+             LEFT JOIN queue_entries q ON q.command_id=c.command_id AND q.entry_id=c.turn_id AND q.session_id=c.session_id
              LEFT JOIN dispatch_claims d ON d.command_id=o.command_id AND d.generation=(
                 SELECT max(generation) FROM dispatch_claims WHERE command_id=o.command_id)
              LEFT JOIN dispatch_attempts a ON a.command_id=o.command_id
@@ -38,7 +39,9 @@ pub(super) async fn recover(db: &mut SqliteConnection, clock: &Clock) -> Project
         let attempt: Option<i64> = row.try_get("attempted")?;
         let state: &str = row.try_get("state")?;
         let step = match (state, attempt) {
-            ("claimed", None) if row.try_get::<&str, _>("turn_state")? == "accepted" => {
+            ("claimed", None)
+                if matches!(row.try_get::<&str, _>("turn_state")?, "accepted" | "queued") =>
+            {
                 Step::Requeue
             }
             ("attempting" | "dispatched", Some(value)) if value == generation => Step::Unknown,

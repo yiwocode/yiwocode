@@ -76,7 +76,12 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
         "timestamp":timestamp,"type":"event.redacted","payload":{}});
     if let Some(body) = &e.body {
         result["type"] = json!(body.kind);
-        result["turnId"] = json!(body.turn);
+        if body.kind.starts_with("queue.") {
+            result["payload"]["entryId"] = json!(body.turn);
+        }
+        if !body.kind.starts_with("queue.") || body.kind == "queue.dispatched" {
+            result["turnId"] = json!(body.turn);
+        }
         result["requestId"] = json!(body.request);
         result["attribution"] = attribution(&body.origin);
         if let Some(activity) = &body.activity {
@@ -124,6 +129,7 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                 Value::Array(items.iter().map(|e| event(&id, e)).collect::<Result<_>>()?);
         }
         Data::Snapshot {
+            queue,
             archived,
             shared,
             revision,
@@ -149,7 +155,16 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
             result["activeTurn"]=active.map(|t|json!({"turnId":t.turn,"state":t.state,"attribution":attribution(&t.origin)})).unwrap_or(Value::Null);
             result["openItems"] = Value::Array(open.iter().map(item).collect());
             result["recentItems"] = Value::Array(recent.iter().map(item).collect());
-            for field in ["approvals", "inputs", "queue"] {
+            result["queue"] = Value::Array(
+                queue
+                    .iter()
+                    .map(|q| {
+                        json!({"entryId":q.entry,"bindingId":q.binding,
+                "revision":q.revision,"state":q.state,"attribution":attribution(&q.origin)})
+                    })
+                    .collect(),
+            );
+            for field in ["approvals", "inputs"] {
                 result[field] = json!([]);
             }
             result["handoff"] = Value::Null;

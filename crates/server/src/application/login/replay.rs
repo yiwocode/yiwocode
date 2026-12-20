@@ -63,8 +63,17 @@ pub(crate) struct Active {
     pub origin: Origin,
 }
 
+pub(crate) struct Queued {
+    pub entry: String,
+    pub binding: String,
+    pub revision: i64,
+    pub state: String,
+    pub origin: Origin,
+}
+
 pub(crate) enum Data {
     Snapshot {
+        queue: Vec<Queued>,
         archived: bool,
         shared: bool,
         revision: i64,

@@ -50,7 +50,7 @@ impl Access<'_> {
                 OR EXISTS(SELECT 1 FROM turns t WHERE t.session_id=other.session_id
                        AND t.state NOT IN ('completed','interrupted','failed','closed'))
                 OR EXISTS(SELECT 1 FROM outbox o JOIN commands c USING(command_id)
-                       WHERE c.session_id=other.session_id AND o.state IN ('queued','claimed','attempting','dispatched'))))",
+                       WHERE c.session_id=other.session_id AND o.state IN ('queued','claimed','attempting','dispatched','blocked'))))",
         ).bind(&id).fetch_one(&mut *db).await?;
         if busy {
             return Err(Error::Busy);

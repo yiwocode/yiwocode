@@ -9,7 +9,14 @@ use super::{
 use crate::domain::authorization::SessionId;
 use zeroize::Zeroizing;
 
+pub(crate) enum Queue {
+    Add { binding: String },
+    Update { entry: String },
+    Cancel { entry: String },
+}
+
 pub(crate) enum Intent {
+    Queue(Queue),
     TextStart(Option<crate::domain::profiles::Overrides>),
     Interrupt { turn: String },
     CloseWithoutRetry { attempt: String },

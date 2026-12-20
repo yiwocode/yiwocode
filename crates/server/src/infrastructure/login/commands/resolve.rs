@@ -16,14 +16,14 @@ pub(super) async fn close(
     now: i64,
 ) -> ProjectResult<Receipt> {
     let id = input.session.encode();
-    let row=sqlx::query("SELECT c.command_id,c.binding_id,c.turn_id,s.last_seq
+    let row=sqlx::query("SELECT c.command_id,c.binding_id,c.turn_id,c.operation,s.last_seq
         FROM dispatch_attempts a JOIN commands c USING(command_id)
         JOIN sessions s ON s.session_id=c.session_id
         JOIN outbox o USING(command_id) JOIN turns t USING(command_id)
         JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=s.session_id
         JOIN native_leases n ON n.namespace=b.namespace AND n.native_id=b.native_id
         WHERE s.session_id=? AND s.owner_id=? AND c.user_id=s.owner_id AND c.server_id=?
-          AND a.attempt_id=? AND c.operation='turn.start' AND b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*')
+          AND a.attempt_id=? AND c.operation IN ('turn.start','queue.add','queue.update') AND b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*')
           AND s.revision=? AND o.state='unknown' AND t.state='unknown' AND t.turn_id=c.turn_id
           AND t.session_id=s.session_id AND n.holder IS NULL AND n.binding_id IS NULL AND n.generation=a.generation
           AND EXISTS(SELECT 1 FROM dispatch_audit d JOIN events e ON e.command_id=d.command_id AND e.seq=d.seq
@@ -88,7 +88,7 @@ pub(super) async fn close(
         attempt: Some(Attempt {
             id: attempt.into(),
             binding,
-            operation: "turn.start".into(),
+            operation: row.try_get("operation")?,
             turn,
             state: "closed".into(),
         }),

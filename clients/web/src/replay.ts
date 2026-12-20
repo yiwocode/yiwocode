@@ -37,7 +37,10 @@ function frame(item: Data, sid: string) {
     };
   }
   const actor = source(item.attribution),
-    turnId = text(item.turnId);
+    turnId =
+      type.startsWith("queue.") && type !== "queue.dispatched"
+        ? ""
+        : text(item.turnId);
   text(item.requestId);
   const itemId =
     type.startsWith("message.") || type.startsWith("tool.")
@@ -70,6 +73,15 @@ function frame(item: Data, sid: string) {
     case "message.completed":
     case "tool.failed":
       break;
+    case "queue.added":
+    case "queue.updated":
+    case "queue.claimed":
+    case "queue.cancelled":
+    case "queue.blocked":
+    case "queue.dispatched":
+      text(payload.entryId);
+      sequence(payload.revision);
+      break;
     case "turn.accepted":
     case "turn.started":
     case "turn.cancelling":
@@ -96,6 +108,15 @@ function frame(item: Data, sid: string) {
 function project(next: Timeline, event: ReturnType<typeof frame>) {
   const { type, turnId, itemId, actor, payload } = event;
   if (type === "event.redacted") return;
+  // Pending entries have no active turn. Promotion is projected separately
+  // through turn.accepted and the normal turn lifecycle.
+  if (type.startsWith("queue.")) {
+    if (type === "queue.dispatched") check(next.active?.turnId === turnId);
+    const revision = sequence(payload.revision);
+    check(revision >= next.revision);
+    next.revision = revision;
+    return;
+  }
   if (type === "turn.accepted") {
     check(!next.active);
     next.active = { turnId, state: "accepted", source: actor };

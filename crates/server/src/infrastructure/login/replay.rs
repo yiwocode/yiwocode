@@ -5,7 +5,8 @@ use crate::application::login::{
     Failure,
     projects::{Error, ProjectResult},
     replay::{
-        Active, Activity, Data, EPOCH, Event, EventBody, Execution, Item, Origin, Page, Recovery,
+        Active, Activity, Data, EPOCH, Event, EventBody, Execution, Item, Origin, Page, Queued,
+        Recovery,
     },
     sessions::Session,
 };
@@ -27,17 +28,23 @@ pub(crate) async fn read(
             return Err(Error::Cursor);
         }
         let rows=sqlx::query(
-            "SELECT e.seq,e.recorded_at,e.kind,e.revision,e.turn_id,e.item_id,
+            "SELECT e.seq,e.recorded_at,e.kind,e.revision,coalesce(e.turn_id,c.turn_id) AS turn_id,e.item_id,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
              json_extract(e.payload,'$.name') AS name,json_extract(e.payload,'$.exitCode') AS exit_code,
              json_extract(e.payload,'$.agentId') AS agent_id,json_extract(e.payload,'$.state') AS agent_state,
              c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,original.operation,a.attempt_id
-             FROM events e JOIN commands c ON c.command_id=e.command_id AND c.session_id=e.session_id
+             FROM (
+                SELECT session_id,seq,command_id,recorded_at,kind,revision,turn_id,item_id,payload FROM events
+                WHERE session_id=?1 AND seq>?2 AND seq<=?3
+                UNION ALL
+                SELECT session_id,seq,command_id,recorded_at,kind,revision,NULL,NULL,'{}' FROM queue_events
+                WHERE session_id=?1 AND seq>?2 AND seq<=?3
+             ) e JOIN commands c ON c.command_id=e.command_id AND c.session_id=e.session_id
              JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=e.session_id
              LEFT JOIN dispatch_resolutions r ON r.command_id=c.command_id
              LEFT JOIN dispatch_attempts a ON a.command_id=c.command_id OR a.attempt_id=r.attempt_id
              LEFT JOIN commands original ON original.command_id=a.command_id AND original.session_id=c.session_id
-             WHERE e.session_id=? AND e.seq>? AND e.seq<=? ORDER BY e.seq LIMIT ?")
+             ORDER BY e.seq LIMIT ?4")
             .bind(session.id.encode()).bind(page.after).bind(high).bind(page.limit)
             .fetch_all(&mut **db).await?;
         if rows.len() as i64 != (high - page.after).min(i64::from(page.limit)) {
@@ -139,6 +146,12 @@ fn body(session: &Session, row: &SqliteRow) -> ProjectResult<Option<EventBody>> 
     let mut text = None;
     let mut role = None;
     match kind {
+        "queue.added" | "queue.updated" | "queue.claimed" | "queue.cancelled" | "queue.blocked"
+        | "queue.dispatched" => {
+            if execution(session, row)?.is_none() {
+                return Ok(None);
+            }
+        }
         "dispatch.unknown" | "dispatch.resolved" => {
             if execution(session, row)?.is_none() {
                 return Ok(None);
@@ -255,7 +268,31 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session) -> ProjectResult
         older.drain(..older.len().saturating_sub(20));
         recent = older;
     }
+    let mut queue = Vec::new();
+    if session.shared_revision.is_none() {
+        let entries=sqlx::query("SELECT q.entry_id,c.binding_id,c.user_id,c.client,c.revision,b.profile_id,b.profile_revision,o.state
+             FROM queue_entries q JOIN commands c USING(session_id,command_id)
+             JOIN bindings b ON b.session_id=q.session_id AND b.binding_id=c.binding_id
+             JOIN outbox o USING(command_id)
+             WHERE q.session_id=? AND (o.state IN ('queued','claimed','blocked','attempting')
+                OR (o.state='unknown' AND EXISTS(SELECT 1 FROM turns t WHERE t.command_id=c.command_id AND t.state='unknown')))
+             ORDER BY q.position LIMIT 65")
+            .bind(session.id.encode()).fetch_all(&mut *db).await?;
+        if entries.len() > 64 {
+            return Err(Failure::Busy.into());
+        }
+        for row in entries {
+            queue.push(Queued {
+                entry: row.try_get("entry_id")?,
+                binding: row.try_get("binding_id")?,
+                revision: row.try_get("revision")?,
+                state: row.try_get("state")?,
+                origin: origin(session, &row)?,
+            });
+        }
+    }
     Ok(Data::Snapshot {
+        queue,
         archived: session.archived,
         shared: session.shared_revision.is_some(),
         revision: session.revision,

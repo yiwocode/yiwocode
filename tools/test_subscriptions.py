@@ -40,6 +40,70 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual(client.auth(self.ticket(actor))["type"], "auth.authenticated")
         return client
 
+    def test_editable_queue(self):
+        path = "sessions/" + self.session
+        self.membership(self.project, "peer", "execute", 2, "member")
+        peer = self.login(self.address, "peer")
+        self.request(self.address, path + "/members/peer", 200,
+                     {**self.member, "If-Match": '"1"', "Idempotency-Key": "share"},
+                     dict(scope="view", approve=False), method="PUT")
+        other = self.request(self.address, "sessions", 201, {**peer, "Idempotency-Key": "new"},
+                             dict(workspaceId=self.project["workspaceId"], profileId="mock"))[0]["id"]
+
+        def snapshot(actor, session):
+            return self.request(self.address, "sessions/" + session + "/snapshot", 200, actor)[0]
+
+        target = snapshot(self.member, self.session)["binding"]["bindingId"]
+        foreign = snapshot(peer, other)["binding"]["bindingId"]
+        self.assertNotEqual(target, foreign)
+        add = dict(self.command, type="queue.add", payload=dict(self.command["payload"], bindingId=target))
+        self.request(self.address, "sessions/" + other + "/commands", 409, peer, dict(add, sessionId=other))
+        socket = self.connect(self.member)
+        socket.send(add)
+        first = socket.read()
+        self.assertEqual(first, self.request(self.address, self.path, 202, self.member, add)[0])
+        self.assertNotIn("turnId", first)
+        self.request(self.address, self.path, 202, self.member, dict(add, id="second", expectedRevision=2))
+        foreign_add = dict(add, sessionId=other, payload=dict(add["payload"], bindingId=foreign))
+        other_ack = self.request(self.address, "sessions/" + other + "/commands", 202, peer, foreign_add)[0]
+        edit = dict(add, id="edit", type="queue.update", expectedRevision=3,
+                    payload=dict(entryId=first["entryId"], content=[dict(type="text", text="replacement")]))
+        self.request(self.address, self.path, 404, peer, edit)
+        self.request(self.address, self.path, 409, self.member, dict(edit, expectedRevision=2))
+        self.request(self.address, self.path, 409, self.member,
+                     dict(edit, payload=dict(edit["payload"], entryId=other_ack["entryId"])))
+        self.request(self.address, self.path, 202, self.member, edit)
+        self.assertEqual(snapshot(peer, self.session)["queue"], [])
+        events = path + "/events?epoch=initial&afterSeq=0"
+        hidden = self.request(self.address, events, 200, peer)[0]["items"]
+        self.assertEqual([e["type"] for e in hidden], ["event.redacted"] * 3)
+        owner = self.request(self.address, events, 200, self.member)[0]["items"]
+        self.assertEqual([e["type"] for e in owner], ["queue.added", "queue.added", "queue.updated"])
+        self.assertNotIn("replacement", str(owner))
+        self.assertNotIn("turnId", owner[0])
+        self.assertEqual(owner[2]["payload"]["entryId"], first["entryId"])
+        before = snapshot(self.member, self.session)
+        self.assertEqual([e["revision"] for e in before["queue"]], [4, 3])
+        self.assertEqual(before["queue"][0]["bindingId"], target)
+        self.assertIsNone(before["activeTurn"])
+        self.assertNotIn("replacement", str(before))
+        self.address = self.restart()
+        member = self.login(self.address, "member")
+        peer = self.login(self.address, "peer")
+        self.assertEqual(before, snapshot(member, self.session))
+        separate, = snapshot(peer, other)["queue"]
+        self.assertEqual(separate["bindingId"], foreign)
+        self.assertEqual(separate["entryId"], other_ack["entryId"])
+        self.request(self.address, self.path, 409, member, dict(self.command, id="skip", expectedRevision=4))
+        cancel = dict(edit, id="drop", type="queue.cancel", expectedRevision=4, payload=dict(entryId=first["entryId"]))
+        self.request(self.address, self.path, 202, member, cancel)
+        self.request(self.address, self.path, 409, member, dict(cancel, id="again", expectedRevision=5))
+        self.assertEqual(snapshot(member, self.session)["queue"], before["queue"][1:])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT DISTINCT user_id,binding_id FROM commands ORDER BY user_id").fetchall(),
+                             [("member", target), ("peer", foreign)])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_session_share(self):
         path = "sessions/" + self.session
         peer = self.login(self.address, "peer")
