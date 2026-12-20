@@ -80,13 +80,21 @@ impl Pi {
         if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
             return Err(PiError::Protocol);
         }
-        if matches!(
-            method,
-            "notify" | "setStatus" | "setWidget" | "setTitle" | "set_editor_text"
-        ) {
+        if matches!(method, "setStatus" | "setWidget") {
+            if !self.aborting {
+                if self.seen.contains(id) {
+                    return Err(PiError::Protocol);
+                }
+                self.extensions
+                    .update(id, Self::extension_kind(method)?, v)?;
+            }
+            return Ok(None);
+        }
+        if matches!(method, "notify" | "setTitle" | "set_editor_text") {
             return Ok(None);
         }
         if self.aborting
+            || self.extensions.contains(id)
             || self.pending.is_some()
             || self.phase == Phase::Settle
             || self.seen.len() >= 128

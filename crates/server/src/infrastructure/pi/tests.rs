@@ -307,3 +307,201 @@ fn mixed_size_records_keep_the_ack_and_reject_a_bad_tail() {
     assert!(pi.line.is_empty());
     assert!(pi.feed(7, queue).is_err());
 }
+
+#[test]
+fn pi_status_widget_replacements_and_late_clear() {
+    use crate::display::{Content, Kind};
+    let mut pi = start();
+    let records = include_bytes!("extensions.jsonl");
+    let mut lines = records.split_inclusive(|b| *b == b'\n');
+    let first = lines.next().unwrap();
+    for part in first.chunks(3) {
+        assert!(pi.feed(7, part).unwrap().is_empty());
+    }
+    let key = pi.extensions().unwrap().items[0].key.clone();
+    assert!(key.starts_with("ext.pi.status.") && !key.contains("private-key"));
+    let widget = lines.next().unwrap();
+    assert!(pi.feed(7, widget).unwrap().is_empty());
+    let v = pi.extensions().unwrap();
+    assert_eq!((v.serial, v.generation, v.items.len()), (2, 7, 2));
+    let second = v.items[1].key.clone();
+    assert!(second.starts_with("ext.pi.widget."));
+    assert!(
+        v.items[1].content
+            == Content::Text {
+                kind: Kind::Widget,
+                text: "First\nSecond".into()
+            }
+    );
+    for line in lines.by_ref().take(2) {
+        assert!(pi.feed(7, line).unwrap().is_empty());
+    }
+    let v = pi.extensions().unwrap();
+    assert_eq!(v.items.len(), 2);
+    assert!(v.items.iter().any(|i| i.key == key
+        && i.content
+            == Content::Text {
+                kind: Kind::Status,
+                text: "ready".into()
+            }));
+    assert!(v.items.iter().any(|i| i.key == second
+        && i.content
+            == Content::Text {
+                kind: Kind::Widget,
+                text: "Approval requested".into()
+            }));
+    assert!(pi.feed(7, lines.next().unwrap()).unwrap().is_empty());
+    let v = pi.extensions().unwrap();
+    assert_eq!(v.items.len(), 1);
+    assert_eq!(v.items[0].key, second);
+    assert!(pi.feed(7, lines.next().unwrap()).unwrap().is_empty());
+    assert!(pi.feed(7, first).unwrap().is_empty());
+    assert!(pi.feed(7, widget).unwrap().is_empty());
+    let v = pi.extensions().unwrap();
+    assert!(v.items.is_empty());
+    assert_eq!(v.serial, 6);
+    assert!(pi.pending.is_none());
+    assert_eq!(
+        pi.abort().unwrap().iter().filter(|b| **b == b'\n').count(),
+        1
+    );
+    assert!(pi.extensions().is_none());
+}
+
+#[test]
+fn pi_extension_support_and_dialog_isolation() {
+    use crate::display::Kind;
+    assert!(Pi::extension_kind("setStatus").unwrap() == Kind::Status);
+    assert!(Pi::extension_kind("setWidget").unwrap() == Kind::Widget);
+    for method in ["setFooter", "custom"] {
+        assert!(matches!(
+            Pi::extension_kind(method),
+            Err(PiError::Unsupported)
+        ));
+        let mut pi = start();
+        assert!(matches!(
+            send(
+                &mut pi,
+                json!({"type":"extension_ui_request","method":method,"id":"synthetic"})
+            ),
+            Err(PiError::Unsupported)
+        ));
+        assert!(pi.extensions().is_none());
+    }
+    let mut pi = start();
+    let q = dialog(&mut pi);
+    let frame = json!({"type":"extension_ui_request","method":"setWidget","widgetKey":"note","widgetLines":["confirm","allow"],"id":"fake"});
+    assert!(send(&mut pi, frame).unwrap().is_empty());
+    assert_eq!(pi.extensions().unwrap().items.len(), 1);
+    let bytes = pi.answer(&q, Reply::Text("A")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["id"],
+        "native-private"
+    );
+    assert!(pi.answer(&q, Reply::Text("A")).is_err());
+    pi.close();
+    assert!(pi.extensions().is_none());
+}
+
+#[test]
+fn pi_extension_unsafe_replacement_clears_and_failed_batches_close() {
+    let mut pi = start();
+    let status = |id: &str, text: &str| json!({"type":"extension_ui_request","method":"setStatus","id":id,"statusKey":"s","statusText":text});
+    for (id, text) in [
+        ("1", "Bearer marker"),
+        ("2", "bad\u{1b}"),
+        ("3", &"x".repeat(4097)),
+    ] {
+        send(&mut pi, status(&format!("ok-{id}"), "working")).unwrap();
+        assert_eq!(pi.extensions().unwrap().items.len(), 1);
+        assert!(send(&mut pi, status(id, text)).unwrap().is_empty());
+        assert!(pi.extensions().unwrap().items.is_empty());
+    }
+    let data = format!(
+        "{}\n{}\n",
+        status("new", "ok"),
+        status("new", "private-marker")
+    );
+    let Err(e) = pi.feed(7, data.as_bytes()) else {
+        panic!("conflicting display id accepted")
+    };
+    assert!(!format!("{e:?} {e}").contains("private-marker"));
+    assert!(pi.extensions().is_none());
+
+    for bad in [
+        json!({"method":"setWidget","widgetKey":"k","widgetLines":[12]}),
+        json!({"method":"setWidget","widgetKey":"k","widgetLines":vec!["a";257]}),
+        json!({"method":"setWidget","widgetKey":"k","widgetLines":["a"],"widgetPlacement":"other"}),
+        json!({"method":"setStatus","statusKey":"k","statusText":null}),
+        json!({"method":"setStatus","statusKey":"\u{1b}","statusText":"x"}),
+    ] {
+        let mut pi = start();
+        let q = dialog(&mut pi);
+        let mut bad = bad;
+        bad["type"] = json!("extension_ui_request");
+        bad["id"] = json!("invalid");
+        assert!(send(&mut pi, bad).is_err());
+        assert!(pi.extensions().is_none());
+        assert!(pi.answer(&q, Reply::Text("A")).is_err());
+    }
+}
+
+#[test]
+fn pi_extension_lifetime_and_identity_bounds() {
+    let mut pi = start();
+    let update = |i: usize, k: usize| {
+        json!({"type":"extension_ui_request","method":"setStatus",
+        "id":format!("record-{i}"),"statusKey":format!("key-{k}"),"statusText":"ok"})
+    };
+    for i in 0..128 {
+        send(&mut pi, update(i, i)).unwrap();
+    }
+    assert_eq!(pi.extensions().unwrap().items.len(), 128);
+    assert!(matches!(
+        send(&mut pi, update(128, 128)),
+        Err(PiError::Limit)
+    ));
+    assert!(pi.extensions().is_none());
+    let mut pi = start();
+    for i in 0..1024 {
+        send(&mut pi, update(i, 0)).unwrap();
+    }
+    assert_eq!(pi.extensions().unwrap().serial, 1024);
+    assert!(matches!(
+        send(&mut pi, update(1024, 0)),
+        Err(PiError::Limit)
+    ));
+    assert!(pi.extensions().is_none());
+    let mut pi = start();
+    send(&mut pi, update(0, 0)).unwrap();
+    let mut forged = update(1, 0);
+    forged["method"] = json!("confirm");
+    forged["id"] = json!("record-0");
+    forged["title"] = json!("Proceed?");
+    assert!(matches!(send(&mut pi, forged), Err(PiError::Protocol)));
+    assert!(pi.pending.is_none() && pi.extensions().is_none());
+    let mut pi = start();
+    send(&mut pi, update(0, 0)).unwrap();
+    assert!(pi.feed(6, include_bytes!("extensions.jsonl")).is_err());
+    assert!(pi.extensions().is_none());
+}
+
+#[test]
+fn pi_extension_aggregate_bytes_are_released_on_clear() {
+    let mut pi = start();
+    let set = |n: usize| json!({"type":"extension_ui_request","method":"setWidget","widgetKey":format!("k{n}"),"widgetLines":["x".repeat(4096)],"id":format!("record-{n}")});
+    for i in 0..15 {
+        send(&mut pi, set(i)).unwrap();
+    }
+    send(
+        &mut pi,
+        json!({"type":"extension_ui_request","method":"setWidget","widgetKey":"k0","id":"clear"}),
+    )
+    .unwrap();
+    send(&mut pi, set(15)).unwrap();
+    let items = pi.extensions().unwrap().items;
+    assert_eq!(items.len(), 15);
+    assert!(crate::domain::display::project(items.iter()).is_some());
+    assert!(matches!(send(&mut pi, set(16)), Err(PiError::Limit)));
+    assert!(pi.extensions().is_none());
+}
