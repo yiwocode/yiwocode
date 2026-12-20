@@ -56,7 +56,7 @@ struct Active {
 #[derive(Default)]
 pub(crate) struct Pool {
     running: VecDeque<Active>,
-    idle: VecDeque<(SessionId, MockReceiver)>,
+    idle: VecDeque<(SessionId, String, MockReceiver)>,
     previous: Option<SessionId>,
 }
 
@@ -75,9 +75,12 @@ impl Pool {
         }
     }
 
-    fn acquire(&mut self, id: SessionId, limit: usize) -> MockReceiver {
-        if let Some(index) = self.idle.iter().position(|(session, _)| *session == id)
-            && let Some((_, receiver)) = self.idle.remove(index)
+    // A stable platform session can outlive multiple native contexts.
+    // Discard its old receiver even on a return to the same profile.
+    fn acquire(&mut self, id: SessionId, binding: &str, limit: usize) -> MockReceiver {
+        if let Some(index) = self.idle.iter().position(|(session, ..)| *session == id)
+            && let Some((_, previous, receiver)) = self.idle.remove(index)
+            && previous == binding
         {
             return receiver;
         }
@@ -99,7 +102,7 @@ impl<S: PlaybackStore> LoginFlow<S> {
                 .await?
             {
                 pool.idle
-                    .push_back((job.claim.writer.session, job.receiver));
+                    .push_back((job.claim.writer.session, job.claim.binding, job.receiver));
             } else {
                 pool.running.push_back(job);
             }
@@ -123,7 +126,7 @@ impl<S: PlaybackStore> LoginFlow<S> {
             other => other?,
         };
         pool.previous = Some(id);
-        let mut receiver = pool.acquire(id, usize::from(limits.residents()));
+        let mut receiver = pool.acquire(id, &claim.binding, usize::from(limits.residents()));
         match self.deliver_mock(&claim, &mut receiver).await {
             Err(Error::Forbidden) => return Ok(true),
             other => other?,

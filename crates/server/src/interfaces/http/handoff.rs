@@ -81,7 +81,7 @@ pub(super) fn decode(path: &str, body: &[u8]) -> Result<Query> {
     })
 }
 
-pub(super) fn project(p: Preview) -> Result<(Value, [u8; 32])> {
+pub(crate) fn project(p: Preview) -> Result<(Value, [u8; 32])> {
     let mut transfer = match p.content {
         Content::Empty => json!({"mode":"Empty"}),
         Content::Summary(summary) => {
@@ -118,8 +118,17 @@ pub(super) fn project(p: Preview) -> Result<(Value, [u8; 32])> {
             vec!["/status"]
         }
     };
+    let changes = match (
+        tools(source.launch.model()).is_empty(),
+        tools(destination.launch.model()).is_empty(),
+    ) {
+        (true, false) => vec!["/status available"],
+        (false, true) => vec!["/status unavailable"],
+        _ => vec![],
+    };
     let mut view = json!({
         "state":"draft","sessionId":p.inputs.session.encode(),"revision":source.revision,
+        "previousCoverage":p.coverage.previous,"missingTurnIds":p.coverage.missing,"capabilityChanges":changes,
         "sourceBindingId":source.binding,"sourceThroughSeq":p.through,"sourceProfileId":source.profile,
         "sourceProfileRevision":source.profile_revision,"sourceModel":source.launch.model(),
         "targetProfileId":destination.profile,"targetProfileRevision":destination.revision,

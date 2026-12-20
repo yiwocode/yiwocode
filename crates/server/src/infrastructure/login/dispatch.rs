@@ -252,13 +252,15 @@ impl DispatchStore for Store {
     ) -> ProjectResult<DispatchClaim> {
         let exposure = self.exposure();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
-        let (command, login,namespace):(String,Vec<u8>,String) = sqlx::query_as(
-            "SELECT command_id,login_id,namespace FROM available_dispatch WHERE session_id=? LIMIT 1",
-        )
-        .bind(session.encode())
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Error::Conflict)?;
+        let (command, login, namespace, binding): (String, Vec<u8>, String, String) =
+            sqlx::query_as(
+                "SELECT d.command_id,d.login_id,d.namespace,c.binding_id FROM available_dispatch d
+             JOIN commands c USING(command_id,session_id) WHERE d.session_id=? LIMIT 1",
+            )
+            .bind(session.encode())
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(Error::Conflict)?;
         let job = Job {
             command,
             session,
@@ -286,6 +288,7 @@ impl DispatchStore for Store {
         transition(&mut tx, &job, Step::Claim, now).await?;
         commit(tx).await?;
         Ok(DispatchClaim {
+            binding,
             launch,
             writer,
             command: job.command,

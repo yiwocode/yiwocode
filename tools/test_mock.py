@@ -74,6 +74,126 @@ class MockTests(unittest.TestCase):
                        payload=dict(previewId=held["previewId"]))
         return held, confirm
 
+    def empty_preview(self, profile):
+        return self.hold_request(f"sessions/{self.session}/handoffs", self.snapshot(self.member)["revision"],
+                                 body=dict(targetProfileId=profile, mode="Empty"))
+
+    def switch(self, held, key):
+        command = dict(self.command, id=key, type="handoff.confirm", expectedRevision=held["revision"],
+                       payload=dict(previewId=held["previewId"]))
+        self.request(self.address, self.path, 202, self.member, command)
+        return self.request(self.address, self.path+"/"+key, 200, self.member)[0]
+
+    def test_return_to_earlier_provider(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        watch = self.follow(self.member, 0)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        self.until(watch, "turn.completed")
+        first = self.snapshot(self.member)
+        away = self.empty_preview("mock-alt")
+        self.assertIsNone(away["previousCoverage"])
+        self.assertEqual(away["missingTurnIds"], [])
+        self.assertEqual(self.switch(away, "depart")["state"], "completed")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
+        self.membership(self.project, "peer", "execute", 2, "permit")
+        members = f"sessions/{self.session}/members"
+        self.request(self.address, members+"/peer", 200,
+                     {**self.member, "If-Match": '"2"', "Idempotency-Key": "grant"},
+                     dict(scope="control", approve=True), method="PUT")
+        ids = []
+        for index in range(2):
+            state = self.snapshot(self.member)
+            watch = self.follow(self.member, state["throughSeq"])
+            self.request(self.address, self.path, 202, self.member,
+                         dict(self.command, id=f"work-{index}", expectedRevision=state["revision"]))
+            self.until(watch, "input.requested")
+            active = self.snapshot(self.member)
+            ids.append(active["activeTurn"]["turnId"])
+            self.hold_request(route, active["revision"], 409, dict(targetProfileId="mock", mode="Empty"))
+            for op, reply in [("input.respond", dict(inputId=active["inputs"][0]["inputId"], value="private-value")),
+                              ("approval.respond", dict(approvalId=active["approvals"][0]["approvalId"], decision="allow"))]:
+                self.request(self.address, self.path, 202, self.member,
+                             dict(self.command, id=f"{op}-{index}", type=op,
+                                  expectedRevision=self.snapshot(self.member)["revision"], payload=reply))
+            self.until(watch, "turn.completed")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused")
+        work = self.snapshot(self.member)
+        queued = dict(self.command, id="source-queue", type="queue.add", expectedRevision=work["revision"],
+                      payload=dict(bindingId=work["binding"]["bindingId"], content=[dict(type="text", text="private-queue")]))
+        entry = self.request(self.address, self.path, 202, self.member, queued)[0]
+        back = self.empty_preview("mock")
+        self.assertEqual(back["previousCoverage"], first["throughSeq"])
+        self.assertEqual(back["missingTurnIds"], ids)
+        self.assertEqual(back["heldEntryIds"], [entry["entryId"]])
+        self.assertTrue(back["newContext"])
+        self.assertIn("workspaceVisible", back["risks"])
+        self.assertEqual(back["transfer"], dict(mode="Empty"))
+        self.assertNotIn("private-", str(back))
+        self.assertEqual(self.hold_request(route+"/"+back["previewId"]+"/verify", back["revision"]), back)
+        self.assertEqual(self.switch(back, "return")["state"], "completed")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "auto")
+        result = self.snapshot(self.member)
+        self.assertEqual(result["sessionId"], first["sessionId"])
+        self.assertEqual(result["binding"]["profileId"], "mock")
+        self.assertEqual(result["recentItems"], work["recentItems"])
+        self.assertEqual(result["recentItems"][:2], first["recentItems"])
+        self.assertEqual([v["attribution"]["execution"]["profileId"] for v in result["recentItems"][::2]],
+                         ["mock", "mock-alt", "mock-alt"])
+        self.assertEqual(result["approvals"]+result["inputs"], [])
+        self.assertEqual(result["queue"][0]["state"], "blocked")
+        self.assertEqual(result["queue"][0]["bindingId"], work["binding"]["bindingId"])
+        self.assertEqual(self.request(self.address, members, 200, self.member)[0]["items"],
+                         [dict(userId="peer", scope="view", approve=False)])
+        self.request(self.address, self.path, 409, self.member, dict(self.command, id="old-decision",
+                     expectedRevision=result["revision"], type="approval.respond", payload=reply))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(DISTINCT native_id) FROM bindings").fetchone(), (3,))
+            self.assertEqual(db.execute("SELECT count(*) FROM available_dispatch").fetchone(), (0,))
+            wire = b'{"mode":"Empty"}'
+            self.assertEqual(db.execute("SELECT received_hash,received_bytes FROM handoff_outcomes").fetchall(),
+                             [(hashlib.sha256(wire).digest(), len(wire))]*2)
+
+    def test_return_coverage_ignores_failed_switches(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        self.assertEqual(self.switch(self.empty_preview("mock-alt"), "away")["state"], "completed")
+        draft = self.empty_preview("mock")
+        self.assertEqual(draft["previousCoverage"], 0)
+        self.assertEqual(draft["missingTurnIds"], [])
+        self.hold_request(route+"/"+draft["previewId"], draft["revision"], method="DELETE")
+        state = self.snapshot(self.member)
+        watch = self.follow(self.member, state["throughSeq"])
+        promoted = self.request(self.address, self.path, 202, self.member,
+                                dict(self.command, id="promote", type="queue.add", expectedRevision=state["revision"],
+                                     payload=dict(self.command["payload"], bindingId=state["binding"]["bindingId"])))[0]
+        self.until(watch, "turn.completed")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused", "--mock-handoff", "reject")
+        self.assertEqual(self.switch(self.empty_preview("mock"), "reject")["state"], "failed")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused", "--mock-handoff", "lose-reply")
+        uncertain = self.switch(self.empty_preview("mock"), "lost")
+        self.assertEqual(uncertain["state"], "unknown")
+        resolve = dict(self.command, id="closed", type="dispatch.resolve", expectedRevision=self.snapshot(self.member)["revision"],
+                       payload=dict(decision="closeWithoutRetry", acknowledgeRisk=True, attemptId=uncertain["attempt"]["attemptId"]))
+        self.request(self.address, self.path, 202, self.member, resolve)
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "auto")
+        state = self.snapshot(self.member)
+        watch = self.follow(self.member, state["throughSeq"])
+        turn = self.request(self.address, self.path, 202, self.member,
+                            dict(self.command, expectedRevision=state["revision"]))[0]
+        self.until(watch, "turn.completed")
+        back = self.empty_preview("mock")
+        self.assertEqual(back["previousCoverage"], 0)
+        self.assertEqual(back["missingTurnIds"], [promoted["entryId"], turn["turnId"]])
+        self.assertEqual(self.switch(back, "back")["state"], "completed")
+        alias = f"projects/{self.project['id']}/profiles/mock-alt"
+        self.request(self.address, alias, 200, {**self.admin, "Idempotency-Key":"change", "If-Match":'"1"'},
+                     dict(name="Other", environment="standard", executable="mock", model="deterministic"), method="PUT")
+        again = self.empty_preview("mock-alt")
+        self.assertEqual(again["targetProfileRevision"], 2)
+        self.assertEqual(again["previousCoverage"], back["sourceThroughSeq"])
+        self.assertEqual(again["missingTurnIds"], [])
+        self.assertEqual(self.switch(again, "depart-again")["state"], "completed")
+        self.assertEqual(self.empty_preview("mock")["missingTurnIds"], [])
+
     def test_handoff_delivery_race(self):
         held, confirm = self.pending_transfer()
         other = self.login(self.address, "member")
