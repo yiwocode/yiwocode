@@ -123,5 +123,48 @@
     "flags": {"stream":"unknown","approval":"unknown","usage":"unknown","display":"unknown"},
     "events": ["turn.started","message.started","message.completed","message.started","message.delta","message.delta","message.completed"],
     "items": []
+  },
+  "agy-1.5.30-full": {
+    "flags": {"stream":"available","resume":"unknown","approval":"unsupported","input":"unsupported","interrupt":"unsupported","history":"unsupported","nativeCommands":"unsupported","display":"available","usage":"unknown","cost":"unknown"},
+    "events": ["turn.started","message.started","message.delta","message.completed","turn.completed","turn.started","message.started","message.delta","message.completed","turn.completed"],
+    "items": [
+      {"key":"ext.agy.step_index","kind":"metric","scope":"binding","value":3.0,"unit":"index","source":"native"}
+    ]
+  },
+  "agy-1.5.30-unverified": {
+    "flags": {"stream":"unknown","resume":"unknown","display":"unknown","approval":"unknown","input":"unknown","interrupt":"unknown"},
+    "events": [],
+    "items": []
+  },
+  "agy-1.5.30-resumed": {
+    "flags": {"stream":"available","resume":"available","approval":"unsupported","input":"unsupported","interrupt":"unsupported","history":"unsupported","nativeCommands":"unsupported","display":"available","usage":"unknown","cost":"unknown"},
+    "events": [],
+    "items": [
+      {"key":"ext.agy.step_index","kind":"metric","scope":"binding","value":3.0,"unit":"index","source":"native"}
+    ]
+  },
+  "agy-1.5.30-continued": {
+    "flags": {"stream":"available","resume":"available","approval":"unsupported","input":"unsupported","interrupt":"unsupported","history":"unsupported","nativeCommands":"unsupported","display":"available","usage":"unknown","cost":"unknown"},
+    "events": ["turn.started","message.started","message.delta","message.completed","turn.completed"],
+    "items": [
+      {"key":"ext.agy.step_index","kind":"metric","scope":"binding","value":5.0,"unit":"index","source":"native"}
+    ]
+  },
+  "agy-1.5.30-reduced": {
+    "flags": {"stream":"available","resume":"unknown","approval":"unsupported","input":"unsupported","interrupt":"unsupported","history":"unsupported","nativeCommands":"unsupported","display":"unknown","usage":"unknown","cost":"unknown"},
+    "events": [],
+    "items": []
+  },
+  "agy-1.5.30-partial": {
+    "flags": {"stream":"available","resume":"unknown","approval":"unsupported","input":"unsupported","interrupt":"unsupported","history":"unsupported","nativeCommands":"unsupported","display":"available","usage":"unknown","cost":"unknown"},
+    "events": ["turn.started","message.started","message.delta","message.completed","turn.completed","turn.started"],
+    "items": [
+      {"key":"ext.agy.step_index","kind":"metric","scope":"binding","value":2.0,"unit":"index","source":"native"}
+    ]
+  },
+  "agy-1.5.30-closed": {
+    "flags": {"stream":"unknown","resume":"unknown","display":"unknown","approval":"unknown","input":"unknown","interrupt":"unknown"},
+    "events": ["turn.started","message.started","message.delta","message.completed","turn.completed","turn.started"],
+    "items": []
   }
 }
