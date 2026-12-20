@@ -17,7 +17,7 @@ pub enum MeterError {
 
 type Result<T> = std::result::Result<T, MeterError>;
 
-/// A single independent cumulative category. Categories can overlap.
+/// One token count with provenance. The enclosing report defines its scope.
 #[derive(Clone, Copy)]
 pub struct Count {
     pub tokens: u64,

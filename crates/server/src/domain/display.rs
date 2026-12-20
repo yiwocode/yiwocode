@@ -1,4 +1,5 @@
 //! Bounded display data and identity rules, independent of wire encodings.
+pub(crate) mod context;
 pub(crate) mod usage;
 use super::handoff::eligible;
 use std::collections::HashSet;
@@ -108,6 +109,10 @@ impl Item {
             .and_then(|s| s.split_once('.'))
             .is_some_and(|(ns, name)| !ns.is_empty() && !name.is_empty());
         let size = match &self.content {
+            Content::Text {
+                kind: Kind::Status,
+                text,
+            } if key == "context.state" && text == "compressing" => text.len(),
             Content::Text { kind, text }
                 if *kind != Kind::Metric && ext && valid_text(text, 4096) =>
             {
