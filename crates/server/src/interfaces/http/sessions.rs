@@ -35,6 +35,9 @@ fn default_title() -> String {
 }
 
 pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<Operation> {
+    if super::attachments::collection(path).is_some() || super::attachments::item(path).is_some() {
+        return super::attachments::decode(request, path, data);
+    }
     if let Some((id, target)) = path
         .strip_prefix("sessions/")
         .and_then(|p| p.split_once("/members/"))
@@ -216,6 +219,23 @@ fn view(item: Session) -> Value {
 
 pub(super) fn reply(output: Output) -> Result<Reply> {
     let (status, data) = match output {
+        Output::Attachment {
+            session,
+            id,
+            object,
+            offset,
+        } => {
+            let mut metadata = json!({"sessionId":session.encode(),"attachmentId":id.encode(),"state":"ready",
+                "name":object.name(),"mediaType":object.media(),"size":object.content().len(),"sha256":super::hex(object.digest())});
+            if let Some(start) = offset {
+                metadata["offset"] = json!(start);
+                metadata["data"] =
+                    json!(data_encoding::BASE64.encode(object.page(start).ok_or(InvalidArgument)?));
+                (StatusCode::OK, metadata)
+            } else {
+                (StatusCode::CREATED, metadata)
+            }
+        }
         Output::Members(revision, ids) => (
             StatusCode::OK,
             json!({"aclRevision":revision,

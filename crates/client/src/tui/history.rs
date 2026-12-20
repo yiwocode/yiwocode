@@ -136,14 +136,17 @@ impl Settings {
                     .push(format!("Revision  {}", self.revision(change)));
                 if let Some(target) = change.member() {
                     frame.rows.push(format!("Project member ID  {target}"));
-                    frame.rows.push(
-                        if matches!(change, Change::Share(_)) {
-                            "View past and future messages. No control or approval."
-                        } else {
-                            "End access. Already received data cannot be recalled."
-                        }
-                        .into(),
-                    );
+                    if matches!(change, Change::Share(_)) {
+                        frame.rows.push("View past and future messages.".into());
+                        frame
+                            .rows
+                            .push("Known attachment IDs allow reads before sending.".into());
+                        frame.rows.push("No upload, control or approval.".into());
+                    } else {
+                        frame
+                            .rows
+                            .push("End access. Already received data cannot be recalled.".into());
+                    }
                 } else if matches!(change, Change::Resume) {
                     frame
                         .rows

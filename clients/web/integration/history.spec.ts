@@ -80,6 +80,7 @@ test("import twice, archive, share and revoke an open viewer", async ({
   await expect(page.getByText("History position verified")).toBeVisible();
   await expect(page.getByLabel("Message", { exact: true })).toBeDisabled();
   await page.getByLabel("Project member ID").fill("member");
+  await expect(page.getByText(/even before you send a message/)).toBeVisible();
   await button("Grant view").press("Enter");
   await expect(button("Revoke member")).toBeVisible();
   const recipient = await browser.newContext();

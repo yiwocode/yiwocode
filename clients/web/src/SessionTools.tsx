@@ -176,8 +176,8 @@ export function SessionTools({
                 </label>
                 <p>
                   {t(
-                    "Shares past and future messages. Viewers cannot control or approve actions.",
-                    "对方可以查看已有和后续消息，不能控制或审批。",
+                    "Viewers can read past and future messages and download attachments by ID, even before you send a message. They cannot upload, control or approve actions.",
+                    "对方可以查看已有和后续消息，凭附件 ID 可下载本会话已上传的附件，即使还没发送消息。对方不能上传、控制或审批。",
                   )}
                 </p>
                 <button

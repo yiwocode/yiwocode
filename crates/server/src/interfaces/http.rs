@@ -2,6 +2,7 @@
 //! authenticate every protected request against the live device record.
 
 mod assets;
+mod attachments;
 mod commands;
 mod context;
 mod projects;
@@ -240,14 +241,16 @@ where
         let transport = source.transport(request.headers())?;
         if path == "ws" {
             let (response, origin) = socket::handshake(&request, &source, peer, &transport)?;
-            request::body(body, request.headers(), false).await?;
+            request::body(body, request.headers(), false, MAX_BODY).await?;
             upgrade.set(Some(socket::Upgrade {
                 origin,
                 io: hyper::upgrade::on(&mut request),
             }));
             return Ok(response);
         }
+        let upload = method == Method::POST && attachments::collection(path).is_some();
         let json = match (method, path) {
+            _ if upload => true,
             (
                 &Method::POST,
                 "auth/login" | "auth/reauth" | "auth/password" | "auth/mfa/enroll"
@@ -278,7 +281,17 @@ where
             | (&Method::POST, "auth/logout" | "auth/ws-ticket") => false,
             _ => return Err(NotFound),
         };
-        let data = request::body(body, request.headers(), json).await?;
+        let data = request::body(
+            body,
+            request.headers(),
+            json,
+            if upload {
+                attachments::MAX_BODY
+            } else {
+                MAX_BODY
+            },
+        )
+        .await?;
         // One SQLite connection. The outer deadline bounds waits and hashing,
         // and no service lock survives the return to Hyper for socket I/O.
         let mut state = service.lock().await;
@@ -417,7 +430,7 @@ where
                 let server = state.flow.server_id(&session).await.map_err(public)?;
                 Ok(Response::new(serde_json::json!({
                     "serverId":server,"epoch":"initial","versions":[http::VERSION],"features":[],
-                    "limits":{"maxBodyBytes":MAX_BODY,"maxEventPage":100,"idempotencyWindowMs":86400000}
+                    "limits":{"maxBodyBytes":MAX_BODY,"maxAttachmentBytes":crate::domain::attachments::MAX_BYTES,"attachmentPageBytes":crate::domain::attachments::PAGE,"maxEventPage":100,"idempotencyWindowMs":86400000}
                 }).to_string()))
             }
         }

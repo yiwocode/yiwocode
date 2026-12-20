@@ -1,6 +1,6 @@
 //! Validate request provenance before selecting a credential transport.
 
-use super::{MAX_BODY, Result};
+use super::Result;
 use hyper::body::{Body, Incoming};
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, HOST, ORIGIN};
 use hyper::{HeaderMap, Method, Request};
@@ -39,6 +39,12 @@ impl<'a> Source<'a> {
         if req.uri().authority().is_some()
             || (req.uri().query().is_some()
                 && !((matches!(req.uri().path(), "/api/v1/projects" | "/api/v1/sessions")
+                    || req
+                        .uri()
+                        .path()
+                        .strip_prefix("/api/v1/")
+                        .and_then(super::attachments::item)
+                        .is_some()
                     || req
                         .uri()
                         .path()
@@ -142,6 +148,7 @@ pub(super) async fn body(
     mut input: Incoming,
     headers: &HeaderMap,
     json: bool,
+    limit: usize,
 ) -> Result<Zeroizing<Vec<u8>>> {
     if json
         && !single(headers, CONTENT_TYPE.as_str())?.is_some_and(|s| {
@@ -161,7 +168,7 @@ pub(super) async fn body(
             .map_err(|_| InvalidArgument)?
             .into_data()
             .map_err(|_| InvalidArgument)?;
-        if data.len() > MAX_BODY - bytes.len() {
+        if data.len() > limit - bytes.len() {
             return Err(PayloadTooLarge);
         }
         if !json && !data.is_empty() {
