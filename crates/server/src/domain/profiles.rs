@@ -122,6 +122,7 @@ impl Alias {
 pub(crate) struct Launch {
     compact: bool,
     alternate: bool,
+    high: bool,
 }
 
 impl Launch {
@@ -130,11 +131,8 @@ impl Launch {
             return None;
         }
         Some(Self {
-            compact: match model {
-                "deterministic" => false,
-                "compact" => true,
-                _ => return None,
-            },
+            compact: compact(model)?,
+            high: false,
             alternate: match environment {
                 "standard" => false,
                 "alternate" => true,
@@ -151,12 +149,65 @@ impl Launch {
         }
     }
 
+    pub(crate) fn apply(self, settings: Overrides) -> Self {
+        Self {
+            compact: settings.compact.unwrap_or(self.compact),
+            high: settings.high.unwrap_or(self.high),
+            ..self
+        }
+    }
+
+    pub(crate) fn reasoning(self) -> &'static str {
+        if self.high { "high" } else { "low" }
+    }
+
     pub(crate) fn environment(self) -> &'static str {
         if self.alternate {
             "alternate"
         } else {
             "standard"
         }
+    }
+}
+
+fn compact(model: &str) -> Option<bool> {
+    match model {
+        "deterministic" => Some(false),
+        "compact" => Some(true),
+        _ => None,
+    }
+}
+
+/// Only these two options can change on a Mock invocation. Neither a
+/// workspace grant nor the profile's environment can be widened here.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Overrides {
+    compact: Option<bool>,
+    high: Option<bool>,
+}
+
+impl Overrides {
+    pub(crate) fn parse(model: Option<&str>, reasoning: Option<&str>) -> Option<Self> {
+        Some(Self {
+            compact: match model {
+                Some(value) => Some(compact(value)?),
+                None => None,
+            },
+            high: match reasoning {
+                Some("high") => Some(true),
+                Some("low") => Some(false),
+                Some(_) => return None,
+                None => None,
+            },
+        })
+    }
+
+    pub(crate) fn model(self) -> Option<&'static str> {
+        self.compact.map(|_| Launch::default().apply(self).model())
+    }
+
+    pub(crate) fn reasoning(self) -> Option<&'static str> {
+        self.high.map(|_| Launch::default().apply(self).reasoning())
     }
 }
 

@@ -10,7 +10,7 @@ use crate::domain::authorization::SessionId;
 use zeroize::Zeroizing;
 
 pub(crate) enum Intent {
-    TextStart,
+    TextStart(Option<crate::domain::profiles::Overrides>),
     Interrupt { turn: String },
     CloseWithoutRetry { attempt: String },
     Unsupported,

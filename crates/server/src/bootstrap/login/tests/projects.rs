@@ -238,6 +238,7 @@ async fn private_session_requires_ready_profile_and_atomic_audit() -> sqlx::Resu
             profile: "rpi-test".into(),
             model: Some("model-a".into()),
             profile_revision: Some(1),
+            overrides: None,
             key: "same".into(),
         })
     };

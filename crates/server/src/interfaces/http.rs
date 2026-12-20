@@ -255,7 +255,8 @@ where
             ) => true,
             (&Method::GET, "projects" | "sessions") => false,
             (&Method::POST, path)
-                if path.starts_with("sessions/") && path.ends_with("/commands") =>
+                if path.starts_with("sessions/")
+                    && (path.ends_with("/commands") || path.ends_with("/parameters")) =>
             {
                 true
             }

@@ -1,12 +1,29 @@
 //! Shared command normalization after HTTP or socket authentication.
 
 use crate::application::login::commands::{Intent, Submission};
-use crate::domain::authorization::SessionId;
+use crate::domain::{authorization::SessionId, profiles::Overrides};
+use serde_json::{Map, Value};
 use yiwocode_protocol::{
     command::{Command, Operation, Part, Route},
     error::ErrorCode::{self, *},
 };
 use zeroize::Zeroizing;
+
+pub(super) fn overrides(fields: &Map<String, Value>) -> Result<Overrides, ErrorCode> {
+    if fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "model" | "reasoning"))
+    {
+        return Err(InvalidArgument);
+    }
+    let text = |key: &str| {
+        fields
+            .get(key)
+            .map(|v| v.as_str().ok_or(InvalidArgument))
+            .transpose()
+    };
+    Overrides::parse(text("model")?, text("reasoning")?).ok_or(InvalidArgument)
+}
 
 pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorCode> {
     let command = Command::decode(route, (), data).map_err(|e| e.code())?;
@@ -14,8 +31,10 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
     let intent = match command.operation() {
         Operation::Start {
             content,
-            overrides: None,
-        } if content.iter().all(|part| matches!(part, Part::Text { .. })) => Intent::TextStart,
+            overrides: settings,
+        } if content.iter().all(|part| matches!(part, Part::Text { .. })) => {
+            Intent::TextStart(settings.as_ref().map(overrides).transpose()?)
+        }
         Operation::Interrupt { turn_id } => Intent::Interrupt {
             turn: turn_id.as_str().into(),
         },

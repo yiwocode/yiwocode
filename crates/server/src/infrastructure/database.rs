@@ -274,6 +274,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const PARAMETERS_SCHEMA: &str = include_str!("database/021_parameters.sql");
 const PROFILE_SCHEMA: &str = include_str!("database/020_profiles.sql");
 const PROBE_SCHEMA: &str = include_str!("database/019_probe.sql");
 const RESOLUTION_SCHEMA: &str = include_str!("database/018_resolution.sql");
@@ -328,6 +329,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
             RESOLUTION_SCHEMA,
             PROBE_SCHEMA,
             PROFILE_SCHEMA,
+            PARAMETERS_SCHEMA,
         ]
         .into_iter()
         .flat_map(|schema| {
@@ -337,7 +339,10 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
                         && ddl.starts_with("CREATE TRIGGER session_initial_binding "))
             })
         })
-        .filter(|ddl| !ddl.starts_with("INSERT INTO bindings("))
+        .filter(|ddl| {
+            !ddl.starts_with("INSERT INTO bindings(")
+                && !ddl.starts_with("INSERT INTO turn_parameters(")
+        })
         .map(|ddl| ddl.trim_end_matches(';')),
     );
     expected.sort_unstable();
@@ -348,7 +353,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
              'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items',
-             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles')
+             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -440,6 +445,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 20,
         sql: PROFILE_SCHEMA,
+    },
+    migrations::Migration {
+        version: 21,
+        sql: PARAMETERS_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

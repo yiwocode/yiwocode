@@ -52,6 +52,19 @@ pub(crate) fn object(path_version: u64, body: &[u8]) -> Result<&str, DecodeError
     std::str::from_utf8(body).map_err(|_| DecodeError::InvalidPayload)
 }
 
+/// Dynamic parameter fields for session creation and preview. Enforce the
+/// same distinct keys and number limits as a command before capability checks.
+pub struct OverrideFields(pub serde_json::Map<String, serde_json::Value>);
+
+impl<'de> Deserialize<'de> for OverrideFields {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match crate::json::Checked::<true>::deserialize(d)?.0 {
+            serde_json::Value::Object(fields) => Ok(Self(fields)),
+            _ => Err(serde::de::Error::custom("expected parameter object")),
+        }
+    }
+}
+
 /// Public readiness response with no account, path or version details.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

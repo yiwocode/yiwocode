@@ -15,7 +15,7 @@ use crate::application::login::{
 use crate::domain::{
     authorization::{ProjectId, SessionId},
     login::Exposure,
-    profiles::{Launch, Profile},
+    profiles::{Launch, Overrides, Profile},
 };
 use sqlx::{Connection, Row, Sqlite, SqliteConnection, Transaction};
 
@@ -55,8 +55,9 @@ async fn authorized(
     fixture: Option<crate::domain::profiles::Fixture>,
 ) -> ProjectResult<Option<Launch>> {
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
-        b.profile_id,b.profile_revision,b.model
+        b.profile_id,b.profile_revision,b.model,t.model AS effective_model,t.reasoning
         FROM commands c JOIN dispatch_grants g USING(command_id)
+        LEFT JOIN turn_parameters t ON t.command_id=c.command_id
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
         JOIN workspaces w ON w.workspace_id=s.workspace_id
         JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
@@ -94,15 +95,28 @@ async fn authorized(
     if !workspace.execute || workspace.id != row.try_get::<&str, _>("workspace_id")? {
         return Ok(None);
     }
+    let model: Option<&str> = row.try_get("effective_model")?;
+    let reasoning: Option<&str> = row.try_get("reasoning")?;
+    // The upgrade snapshots pending Mock commands. A missing snapshot after
+    // migration must never silently change a queued invocation.
+    if row.try_get::<&str, _>("profile_id")? != "rpi-probe"
+        && (model.is_none() || reasoning.is_none())
+    {
+        return Err(Failure::InvalidState.into());
+    }
+    let settings = Overrides::parse(model, reasoning).ok_or(Failure::InvalidState)?;
     if let Some(launch) = super::profiles::pinned(db, project, &row).await? {
-        return Ok(Some(launch));
+        return Ok(Some(launch.apply(settings)));
+    }
+    if row.try_get::<&str, _>("profile_id")? != "mock" && settings != Overrides::default() {
+        return Ok(None);
     }
     let allowed = row.try_get::<i64, _>("profile_revision")? == Profile::REVISION
         && workspace
             .catalog(role, fixture)?
             .find(row.try_get("profile_id")?, row.try_get("model")?)
             .is_some_and(|p| p.ready().is_ok());
-    Ok(allowed.then_some(Launch::default()))
+    Ok(allowed.then_some(Launch::default().apply(settings)))
 }
 
 enum Step {

@@ -8,6 +8,7 @@ mod device;
 mod dispatch;
 mod membership;
 mod mfa;
+mod parameters;
 mod profiles;
 mod projections;
 mod projects;

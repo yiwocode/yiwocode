@@ -1,7 +1,9 @@
 //! Check the caller, workspace and current profile policy in one transaction.
 //! Creation never launches a process or submits conversation content.
 
-use super::{Store, authorization::current_authority, membership, step_up::one};
+use super::{
+    Store, authorization::current_authority, membership, parameters, step_up::one, writers,
+};
 use crate::application::login::{
     Clock, Failure, PasswordSession,
     projects::{Error, ProjectResult, Scope, Workspace},
@@ -43,6 +45,11 @@ impl SessionStore for Store {
         let result = match op {
             Operation::Create(input) => {
                 Output::Created(access.create(&mut tx, &server, now, input).await?)
+            }
+            Operation::Preview(id, turn) => {
+                writers::authorize(&mut tx, actor, id, clock, exposure, self.3).await?;
+                let (effective, restart) = parameters::resolve(&mut tx, &id.encode(), turn).await?;
+                Output::Preview(effective, restart)
             }
             Operation::Recovery(id, page) => {
                 let session = access
@@ -132,6 +139,10 @@ impl Access<'_> {
         if input.profile_revision.is_some_and(|v| v != revision) {
             return Err(Error::Conflict);
         }
+        if input.overrides.is_some() && selected != "mock" && !selected.starts_with("mock-") {
+            return Err(Error::Unsupported);
+        }
+        let settings = input.overrides.unwrap_or_default();
         let key = Sha256::digest(input.key.as_bytes());
         if let Some(previous) =
             sqlx::query("SELECT session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq
@@ -146,6 +157,7 @@ impl Access<'_> {
                 || previous.try_get::<&str, _>("profile_id")? != selected
                 || previous.try_get::<i64, _>("profile_revision")? != revision
                 || previous.try_get::<&str, _>("model")? != model
+                || parameters::session(db, previous.try_get("session_id")?).await? != settings
             {
                 return Err(Error::Key);
             }
@@ -177,6 +189,7 @@ impl Access<'_> {
         .fetch_one(&mut *db)
         .await?;
         let session = project_row(&row, true)?;
+        parameters::save(db, &session.id.encode(), settings).await?;
         one(sqlx::query(
             "INSERT INTO session_creation_audit(session_id,event_id,request_id,recorded_at,
              server_id,user_id,device_id,action,outcome,reason)
