@@ -42,8 +42,10 @@ impl Pi {
     /// an unresolved dialog, concurrent steering or a stopping peer.
     pub fn steer_target(&self) -> Result<SteerTarget> {
         let state = self.steering.as_ref().ok_or(PiError::Unsupported)?;
-        if !matches!(self.phase, Phase::Message | Phase::Streaming)
-            || self.aborting
+        if !matches!(
+            self.phase,
+            Phase::FirstMessage | Phase::Message | Phase::Streaming
+        ) || self.aborting
             || self.pending.is_some()
             || !self.line.is_empty()
             || state.pending
