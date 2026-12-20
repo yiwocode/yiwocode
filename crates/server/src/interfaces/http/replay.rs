@@ -84,6 +84,17 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
         }
         result["requestId"] = json!(body.request);
         result["attribution"] = attribution(&body.origin);
+        if let Some(usage) = &body.usage {
+            let binding = &body
+                .origin
+                .execution
+                .as_ref()
+                .ok_or(StorageUnavailable)?
+                .binding;
+            let items = usage.metrics().ok_or(StorageUnavailable)?;
+            result["payload"]["usage"] =
+                json!({"bindingId":binding,"items":super::display::items(&items)});
+        }
         if let Some(activity) = &body.activity {
             match activity {
                 Activity::Interaction(id) => {
@@ -132,6 +143,9 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
     let id = recovery.session.encode();
     let mut result =
         json!({"serverId":recovery.server,"sessionId":id,"epoch":EPOCH,"throughSeq":recovery.high});
+    if recovery.display.is_some() {
+        result["display"] = super::display::frame(&recovery)?;
+    }
     match recovery.data {
         Data::Events { after, items } => {
             result["highSeq"] = json!(recovery.high);

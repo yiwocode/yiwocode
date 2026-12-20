@@ -5,6 +5,7 @@ mod assets;
 mod attachments;
 mod commands;
 mod context;
+mod display;
 mod handoff;
 #[cfg(test)]
 pub(crate) use handoff::project as project_handoff;

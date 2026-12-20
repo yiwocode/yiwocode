@@ -67,6 +67,11 @@ pub(crate) enum Operation {
     },
     Detail(SessionId),
     Recovery(SessionId, Option<super::replay::Page>),
+    Display(
+        SessionId,
+        Option<super::replay::Page>,
+        Vec<crate::domain::display::Kind>,
+    ),
 }
 
 pub(crate) struct Session {
@@ -143,6 +148,12 @@ impl<S: SessionStore> LoginFlow<S> {
         {
             return Err(Error::Invalid);
         }
-        self.store.sessions(actor, op, &*self.clock).await
+        let mut out = self.store.sessions(actor, op, &*self.clock).await?;
+        if let Output::Recovery(r) = &mut out
+            && let Some(frame) = &mut r.display
+        {
+            frame.progress(&self.samples).ok_or(Error::Invalid)?;
+        }
+        Ok(out)
     }
 }

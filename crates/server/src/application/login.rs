@@ -195,6 +195,7 @@ pub(crate) trait SetupStore: mfa::FactorStore + step_up::StepUpStore {
 }
 
 pub(crate) struct LoginFlow<S> {
+    pub(crate) samples: playback::Samples,
     pub(crate) limits: crate::MockLimits,
     pub(crate) store: S,
     pub(crate) clock: Box<Clock>,

@@ -46,9 +46,58 @@ pub(crate) trait PlaybackStore: DispatchStore {
 use std::collections::VecDeque;
 
 struct Active {
+    sample: u16,
     claim: MockClaim,
     stream: Box<dyn Output>,
     receiver: MockReceiver,
+}
+
+/// Deterministic Mock progress burst. Keep one latest value per running
+/// claim, never text. Rebuild after each tick, removing finished sources.
+#[derive(Default)]
+pub(crate) struct Samples(Vec<(String, u16)>);
+
+impl Samples {
+    pub(super) fn current(&self, command: &str) -> Option<u16> {
+        self.0.iter().find(|(id, _)| id == command).map(|(_, n)| *n)
+    }
+
+    fn publish(&mut self, command: &str, n: u16) {
+        if let Some((_, latest)) = self.0.iter_mut().find(|(id, _)| id == command)
+            && n > *latest
+            && n <= 1024
+        {
+            *latest = n;
+        }
+    }
+
+    fn burst(&mut self, job: &mut Active) {
+        self.0.push((job.claim.command.clone(), job.sample));
+        // Each observation replaces its predecessor before subscriber wake.
+        let end = (job.sample + 32).min(1024);
+        for n in job.sample + 1..=end {
+            self.publish(&job.claim.command, n);
+        }
+        job.sample = end;
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn display_samples_ignore_retired_commands_and_late_producers() {
+    let mut samples = Samples(vec![("before".into(), 0)]);
+    for n in 1..=32 {
+        samples.publish("before", n)
+    }
+    assert_eq!(samples.current("before"), Some(32));
+    samples.0.clear();
+    samples.0.push(("after".into(), 0));
+    samples.publish("after", 31);
+    samples.publish("before", 1024);
+    samples.publish("after", 30);
+    assert_eq!(samples.current("before"), None);
+    assert_eq!(samples.current("after"), Some(31));
+    assert_eq!(samples.0.len(), 1);
 }
 
 /// Only in-process Mock receivers can be suspended by dropping them. A
@@ -94,6 +143,7 @@ impl<S: PlaybackStore> LoginFlow<S> {
         // At most one observation per running turn per tick. Do not release
         // a slot on an interrupt request until the terminal write commits.
         let started = pool.running();
+        self.samples.0.clear();
         for _ in 0..started {
             let mut job = pool.running.pop_front().ok_or(Failure::InvalidState)?;
             if self
@@ -104,6 +154,7 @@ impl<S: PlaybackStore> LoginFlow<S> {
                 pool.idle
                     .push_back((job.claim.writer.session, job.claim.binding, job.receiver));
             } else {
+                self.samples.burst(&mut job);
                 pool.running.push_back(job);
             }
         }
@@ -132,6 +183,7 @@ impl<S: PlaybackStore> LoginFlow<S> {
             other => other?,
         }
         pool.running.push_back(Active {
+            sample: 0,
             claim,
             stream: open(&mut receiver).ok_or(Failure::InvalidState)?,
             receiver,

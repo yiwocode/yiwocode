@@ -84,6 +84,157 @@ class MockTests(unittest.TestCase):
         self.request(self.address, self.path, 202, self.member, command)
         return self.request(self.address, self.path+"/"+key, 200, self.member)[0]
 
+    def test_display_durable_and_caught_up(self):
+        path = "sessions/" + self.session
+        headers = {**self.member, "Yiwo-Display-Kinds": "metric,widget,status"}
+        def current():
+            v = self.request(self.address, path + "/snapshot", 200, headers)[0]
+            d = v["display"]
+            self.assertEqual((d["sessionId"], d["bindingId"], d["throughSeq"]),
+                             (self.session, v["binding"]["bindingId"], v["throughSeq"]))
+            return d
+
+        self.handoff_targets()
+        initial = current()
+        self.assertEqual(initial["items"], [])
+        self.assertNotIn("display", self.snapshot(self.member))
+        legacy = self.follow(self.member, 0)
+        for i in range(2):
+            revision = self.snapshot(self.member)["revision"]
+            command = dict(self.command, id=f"turn-{i}", expectedRevision=revision)
+            self.request(self.address, self.path, 202, self.member, command)
+            events = self.until(legacy, "turn.completed")
+            self.assertTrue(all(e["kind"] == "event" and "usage" not in e["payload"] for e in events))
+        latest = current()
+        self.assertGreater(latest["serial"], initial["serial"])
+        def totals(d):
+            return {(i["key"], i["scope"]): i["value"] for i in d["items"]}
+        self.assertEqual(totals(latest)[("usage.output", "binding")], 168)
+        self.assertEqual(totals(latest)[("usage.output", "turn")], 84)
+        self.assertEqual(totals(latest)[("usage.cost", "turn")], 0)
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "auto")
+        self.assertEqual(current(), latest)
+        ws = self.connect(self.member)
+        sub = dict(self.subscribe, displayKinds=["metric", "status", "widget", "future"])
+        ws.send(sub)
+        ack = ws.read()
+        self.assertEqual(ack["displayKinds"], ["metric", "status", "widget"])
+        # Delay the reader during replay. Only one current frame after catch-up.
+        time.sleep(.15)
+        page = self.request(self.address, path + "/events?epoch=initial&afterSeq=0", 200, headers)[0]
+        self.assertEqual(len(page["items"]), ack["highSeq"])
+        for seq, expected in enumerate(page["items"], 1):
+            self.assertEqual(expected["seq"], seq)
+            self.assertEqual(ws.read(), expected)
+        self.assertEqual([e["payload"]["usage"]["items"][0]["value"] for e in page["items"]
+                          if e["type"] == "turn.completed"], [84, 84])
+        self.assertEqual(ws.read(), latest)
+        ws.send(dict(sub, afterSeq=latest["throughSeq"], displayKinds=["widget"]))
+        self.assertEqual(ws.read()["displayKinds"], ["widget"])
+        self.assertEqual(ws.read()["items"], [])
+        held = self.empty_preview("mock-alt")
+        self.switch(held, "swap")
+        changed = current()
+        self.assertNotEqual(changed["bindingId"], latest["bindingId"])
+        self.assertEqual(changed["items"], [])
+        for _ in range(32):
+            msg = ws.read()
+            if msg["kind"] == "display" and msg["bindingId"] == changed["bindingId"]:
+                self.assertEqual(msg, changed)
+                break
+        else:
+            self.fail("Missing new binding view")
+        ws.send(dict(sub, afterSeq=changed["throughSeq"]))
+        self.assertEqual(ws.read()["type"], "session.subscribed")
+        self.assertEqual(ws.read(), changed)
+        ws.send(dict(sub, displayKinds=["metric", "metric"]))
+        self.assertEqual(ws.read()["code"], "INVALID_ARGUMENT")
+        self.assertGreater(changed["serial"], latest["serial"])
+        # A late old-binding replay is historical only. The current
+        # snapshot still points to the empty destination.
+        old = self.request(self.address, path + "/events?epoch=initial&afterSeq=0", 200, headers)[0]
+        for event in old["items"]:
+            if event["type"] == "turn.completed":
+                self.assertEqual(event["payload"]["usage"]["bindingId"], latest["bindingId"])
+        self.assertEqual(current(), changed)
+        watcher = self.follow(self.member, changed["throughSeq"])
+        self.request(self.address, self.path, 202, self.member,
+                     dict(self.command, id="new-profile", expectedRevision=self.snapshot(self.member)["revision"]))
+        self.until(watcher, "turn.completed")
+        self.assertEqual(totals(current())[("usage.output", "binding")], 84)
+        self.request(self.address, path + "/snapshot", 400,
+                     {**self.member, "Yiwo-Display-Kinds": "metric,metric"})
+
+    def test_display_bursts_are_independent_of_event_sequence(self):
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
+        watcher = self.follow(self.member, 0)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        self.until(watcher, "input.requested")
+        before = self.snapshot(self.member)
+        ws = self.connect(self.member)
+        sub = dict(self.subscribe, afterSeq=before["throughSeq"], displayKinds=["progress"])
+        ws.send(sub)
+        self.assertEqual(ws.read()["displayKinds"], ["progress"])
+        a = ws.read()
+        time.sleep(.35)
+        b = ws.read()
+        for d in (a, b):
+            self.assertEqual((d["kind"], d["throughSeq"]), ("display", before["throughSeq"]))
+            self.assertEqual(len(d["items"]), 1)
+            self.assertEqual(d["items"][0]["kind"], "progress")
+        self.assertGreaterEqual(b["serial"] - a["serial"], 32)
+        self.assertEqual(self.snapshot(self.member), before)
+        again = self.connect(self.member)
+        again.send(sub)
+        self.assertEqual(again.read()["highSeq"], before["throughSeq"])
+        latest = again.read()
+        self.assertGreaterEqual(latest["serial"], b["serial"])
+        self.assertEqual(latest["throughSeq"], b["throughSeq"])
+        # Queue a replacement while earlier work may still be in TCP.
+        again.send(dict(sub, displayKinds=["widget"]))
+        for _ in range(32):
+            message = again.read()
+            if message["type"] == "session.subscribed":
+                self.assertEqual(message["displayKinds"], ["widget"])
+                break
+        else:
+            self.fail("Missing replacement acknowledgement")
+        self.assertEqual(again.read()["items"][0]["kind"], "widget")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM events WHERE payload LIKE '%mock.progress%'").fetchone(), (0,))
+
+    def test_display_private_and_revoked(self):
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
+        self.membership(self.project, "peer", "execute", 2, "permit")
+        peer = self.login(self.address, "peer")
+        path = "sessions/" + self.session
+        route = path + "/members/peer"
+        self.request(self.address, route, 200, {**self.member, "If-Match": '"1"', "Idempotency-Key": "view"},
+                     dict(scope="view", approve=False), method="PUT")
+        watch = self.follow(self.member, 0)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        self.until(watch, "input.requested")
+        def current(actor, status=200):
+            return self.request(self.address, path + "/snapshot", status,
+                                {**actor, "Yiwo-Display-Kinds": "widget,status,metric"})[0]
+        owner = current(self.member)["display"]
+        self.assertIn("ext.mock.note", str(owner))
+        self.assertEqual(owner["contextCoverage"], "partial")
+        self.assertIn("context.percent", str(owner))
+        view = current(peer)["display"]
+        self.assertNotIn("ext.mock.note", str(view))
+        self.assertNotIn("context.", str(view))
+        ws = self.connect(peer)
+        ws.send(dict(self.subscribe, afterSeq=view["throughSeq"], displayKinds=["widget","status","metric"]))
+        self.assertEqual(ws.read()["type"], "session.subscribed")
+        self.assertEqual(ws.read(), view)
+        self.request(self.address, route, 204, {**self.member, "If-Match": '"2"', "Idempotency-Key": "remove"},
+                     method="DELETE")
+        self.assertIsNone(ws.read())
+        current(peer,404)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM events WHERE payload LIKE '%ext.mock.note%'").fetchone(), (0,))
+
     def test_return_to_earlier_provider(self):
         route = self.handoff_targets().removesuffix("/preview")
         watch = self.follow(self.member, 0)
