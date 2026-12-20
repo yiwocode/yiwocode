@@ -3,6 +3,7 @@
 
 mod archive;
 mod attachments;
+mod preflight;
 mod shares;
 
 use super::{
@@ -27,6 +28,14 @@ struct Access<'a> {
 }
 
 impl SessionStore for Store {
+    async fn input_plan(
+        &mut self,
+        actor: &PasswordSession,
+        query: &crate::application::login::preflight::Query,
+        clock: &Clock,
+    ) -> ProjectResult<crate::application::login::preflight::Plan> {
+        preflight::plan(self, actor, query, clock).await
+    }
     async fn sessions(
         &mut self,
         actor: &PasswordSession,

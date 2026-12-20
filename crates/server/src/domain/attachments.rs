@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 pub(crate) const MAX_BYTES: usize = 256 * 1024;
 pub(crate) const PAGE: usize = 8192;
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Object {
     name: String,
     media: String,
@@ -14,6 +15,19 @@ pub(crate) struct Object {
 }
 
 impl Object {
+    pub(crate) fn project(name: String, content: Zeroizing<Vec<u8>>) -> Option<Self> {
+        let media = if content.starts_with(b"\x89PNG\r\n\x1a\n")
+            || name.to_ascii_lowercase().ends_with(".png")
+        {
+            "image/png"
+        } else if std::str::from_utf8(&content).is_ok() && !content.contains(&0) {
+            "text/plain"
+        } else {
+            "application/octet-stream"
+        };
+        let digest = Sha256::digest(&content).into();
+        Self::checked(name, media.into(), content, digest)
+    }
     pub(crate) fn checked(
         name: String,
         media: String,

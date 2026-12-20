@@ -2,6 +2,7 @@
 //! Registration never authorizes subsequent file I/O. Reopen and compare both
 //! identities before use. Only the trusted host chooses the parent.
 
+pub(crate) mod inputs;
 use std::{fs, io, path::Path, sync::Arc};
 
 pub(crate) struct Parent {
@@ -107,6 +108,11 @@ fn identity(file: &fs::File) -> io::Result<String> {
 
 #[cfg(windows)]
 fn windows_identity(path: &Path) -> io::Result<String> {
+    windows_info(path, false)
+}
+
+#[cfg(windows)]
+fn windows_info(path: &Path, single: bool) -> io::Result<String> {
     use winsafe::{HFILE, co, prelude::*};
     let error = |e: co::ERROR| io::Error::from_raw_os_error(e.raw() as i32);
     let (dir, _) = HFILE::CreateFile(
@@ -122,7 +128,7 @@ fn windows_identity(path: &Path) -> io::Result<String> {
     )
     .map_err(error)?;
     let info = dir.GetFileInformationByHandle().map_err(error)?;
-    if info.nFileIndex() == 0 {
+    if info.nFileIndex() == 0 || (single && info.nNumberOfLinks != 1) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     Ok(format!(

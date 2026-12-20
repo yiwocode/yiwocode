@@ -5,6 +5,7 @@ mod assets;
 mod attachments;
 mod commands;
 mod context;
+mod preflight;
 mod projects;
 mod replay;
 mod request;
@@ -259,7 +260,9 @@ where
             (&Method::GET, "projects" | "sessions") => false,
             (&Method::POST, path)
                 if path.starts_with("sessions/")
-                    && (path.ends_with("/commands") || path.ends_with("/parameters")) =>
+                    && (path.ends_with("/commands")
+                        || path.ends_with("/parameters")
+                        || path.ends_with("/inputs/preflight")) =>
             {
                 true
             }
@@ -380,6 +383,26 @@ where
                         || device != hex(&session.binding.device))
                 {
                     return Err(Forbidden);
+                }
+                if method == Method::POST && path.ends_with("/inputs/preflight") {
+                    let query = preflight::decode(path, &data)?;
+                    let plan = state
+                        .flow
+                        .input_plan(&session, &query)
+                        .await
+                        .map_err(projects::error)?;
+                    drop(state);
+                    let files = plan.inspect(&query).await.map_err(projects::error)?;
+                    let mut state = service.lock().await;
+                    let current = state
+                        .flow
+                        .input_plan(&session, &query)
+                        .await
+                        .map_err(projects::error)?;
+                    return plan
+                        .release(current, query, files)
+                        .map(preflight::reply)
+                        .map_err(projects::error);
                 }
                 if path.starts_with("sessions/") && path.contains("/commands") {
                     return commands::handle(state.flow, &session, &request, path, &data).await;

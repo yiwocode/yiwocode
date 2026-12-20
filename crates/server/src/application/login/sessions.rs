@@ -99,6 +99,13 @@ pub(crate) enum Output {
 }
 
 pub(crate) trait SessionStore: ProjectStore {
+    async fn input_plan(
+        &mut self,
+        actor: &PasswordSession,
+        query: &super::preflight::Query,
+        clock: &Clock,
+    ) -> ProjectResult<super::preflight::Plan>;
+
     async fn sessions(
         &mut self,
         actor: &PasswordSession,
