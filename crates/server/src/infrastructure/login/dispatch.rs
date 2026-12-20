@@ -1,6 +1,7 @@
 //! Only commands with an original grant can enter the dispatcher. Normal
 //! access-token rotation does not revoke a live background device family.
 
+pub(super) mod follow_up;
 pub(super) mod interactions;
 mod playback;
 #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
@@ -146,7 +147,7 @@ pub(super) async fn full(
     let used: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outbox o JOIN commands c USING(command_id)
          JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
-         WHERE b.namespace='mock-local' AND o.state IN ('claimed','attempting','dispatched')",
+         WHERE b.namespace='mock-local' AND c.operation<>'turn.follow_up' AND o.state IN ('claimed','attempting','dispatched')",
     )
     .fetch_one(&mut *db)
     .await?;
@@ -197,6 +198,7 @@ async fn transition(
     let changed = matches!(step, Step::Cancel | Step::Unknown);
     if matches!(step, Step::Unknown) {
         interactions::invalidate(tx, &job.command, now).await?;
+        follow_up::recover(tx, &job.command, now).await?;
         one(sqlx::query("UPDATE turns SET state='unknown' WHERE command_id=? AND state IN ('accepted','running','waiting_approval','waiting_input','cancelling')")
         .bind(&job.command).execute(&mut **tx).await?.rows_affected())?;
     }

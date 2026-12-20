@@ -99,6 +99,7 @@ function frame(item: Data, sid: string) {
       text(payload.entryId);
       sequence(payload.revision);
       break;
+    case "session.updated":
     case "turn.accepted":
     case "turn.started":
     case "turn.cancelling":
@@ -134,7 +135,12 @@ function project(next: Timeline, event: ReturnType<typeof frame>) {
     next.revision = revision;
     return;
   }
-  if (type.startsWith("approval.") || type.startsWith("input.")) {
+  if (
+    type.startsWith("approval.") ||
+    type.startsWith("input.") ||
+    type === "session.updated" ||
+    (type === "dispatch.resolved" && payload.operation === "turn.follow_up")
+  ) {
     check(next.active?.turnId === turnId);
     const revision = sequence(payload.revision);
     check(revision >= next.revision);

@@ -16,6 +16,7 @@ pub(crate) enum Queue {
 }
 
 pub(crate) enum Intent {
+    FollowUp { turn: String },
     Respond { id: String, approval: bool },
     Queue(Queue),
     TextStart(Option<crate::domain::profiles::Overrides>),

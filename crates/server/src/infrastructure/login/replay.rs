@@ -185,8 +185,8 @@ fn body(
             }
             activity = Some(Activity::Interaction(row.try_get("prompt_id")?));
         }
-        "queue.added" | "queue.updated" | "queue.claimed" | "queue.cancelled" | "queue.blocked"
-        | "queue.dispatched" => {
+        "session.updated" | "queue.added" | "queue.updated" | "queue.claimed"
+        | "queue.cancelled" | "queue.blocked" | "queue.dispatched" => {
             if execution(session, row)?.is_none() {
                 return Ok(None);
             }
@@ -340,7 +340,24 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session, user: &str) -> P
             prompts.push(crate::application::login::replay::Prompt{id:row.try_get("request_id")?,turn:row.try_get("turn_id")?,approval:row.try_get::<&str,_>("kind")?=="approval"});
         }
     }
+    let follow_up = if let Some(turn) = active.as_ref()
+        && session.shared_revision.is_none()
+    {
+        let row=sqlx::query("SELECT c.operation,c.turn_id,c.binding_id,a.attempt_id,o.state AS dispatch_state
+            FROM commands c JOIN dispatch_attempts a USING(command_id) JOIN outbox o USING(command_id)
+            LEFT JOIN dispatch_resolutions r ON r.attempt_id=a.attempt_id
+            WHERE c.session_id=? AND c.turn_id=? AND c.operation='turn.follow_up' AND r.command_id IS NULL")
+            .bind(session.id.encode()).bind(&turn.turn).fetch_optional(&mut *db).await?;
+        if let Some(row) = row {
+            super::dispatch::projection(&row)?
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     Ok(Data::Snapshot {
+        follow_up: follow_up.map(Box::new),
         prompts,
         queue,
         archived: session.archived,

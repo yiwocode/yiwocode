@@ -7,6 +7,7 @@ pub(crate) mod commands;
 pub(crate) mod device;
 pub(crate) mod discovery;
 pub(crate) mod dispatch;
+pub(crate) mod follow_up;
 pub(crate) mod mfa;
 pub(crate) mod playback;
 pub(crate) mod projects;

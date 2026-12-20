@@ -94,8 +94,11 @@ fn pi_ack_extension_and_settlement_are_independent() {
 #[test]
 fn pi_queue_receipt_does_not_complete_or_resubmit() {
     let mut pi = Pi::new(NonZeroU64::new(7).unwrap());
-    let cmd: Value = serde_json::from_slice(&pi.prompt("one", Route::FollowUp).unwrap()).unwrap();
-    assert_eq!(cmd["streamingBehavior"], "followUp");
+    assert!(matches!(
+        pi.prompt("one", Route::FollowUp),
+        Err(PiError::Unsupported)
+    ));
+    pi.prompt("one", Route::Direct).unwrap();
     assert!(matches!(
         accepted(&mut pi, "queued").as_slice(),
         [PiEvent::Accepted(Disposition::Queued)]

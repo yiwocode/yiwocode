@@ -140,6 +140,7 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                 Value::Array(items.iter().map(|e| event(&id, e)).collect::<Result<_>>()?);
         }
         Data::Snapshot {
+            follow_up,
             prompts,
             queue,
             archived,
@@ -160,8 +161,9 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                 active
                     .as_ref()
                     .and_then(|t| t.attempt.as_ref())
-                    .map(super::commands::attempt)
                     .into_iter()
+                    .chain(follow_up.as_deref())
+                    .map(super::commands::attempt)
                     .collect(),
             );
             result["activeTurn"]=active.map(|t|json!({"turnId":t.turn,"state":t.state,"attribution":attribution(&t.origin)})).unwrap_or(Value::Null);
