@@ -16,8 +16,14 @@ pub(super) fn attempt(a: &crate::application::login::dispatch::Attempt) -> Value
 }
 
 pub(super) fn ack(receipt: &Receipt) -> Value {
-    json!({"version":VERSION,"kind":"ack","requestId":receipt.request_id,"revision":receipt.revision,
-        "status":"accepted","turnId":receipt.turn_id})
+    let mut ack = json!({"version":VERSION,"kind":"ack","requestId":receipt.request_id,"revision":receipt.revision,
+        "status":"accepted"});
+    if receipt.operation.starts_with("queue.") {
+        ack["entryId"] = json!(receipt.turn_id);
+    } else {
+        ack["turnId"] = json!(receipt.turn_id);
+    }
+    ack
 }
 
 pub(super) async fn handle<S: CommandStore>(

@@ -2,6 +2,7 @@
 //! request. The database writer lock covers authorization and receipt creation.
 
 mod interrupt;
+pub(super) mod queue;
 mod resolve;
 
 use super::{Store, parameters, projections, step_up::client, writers};
@@ -32,7 +33,7 @@ impl CommandStore for Store {
              c.binding_id,a.attempt_id,original.operation,
              CASE WHEN closed.command_id IS NOT NULL THEN 'closed' ELSE o.state END AS dispatch_state,
              CASE WHEN closed.command_id IS NOT NULL THEN 'closed'
-                  WHEN c.operation='turn.interrupt' THEN target.state WHEN g.command_id IS NULL THEN 'blocked' ELSE o.state END AS state
+                  WHEN c.operation='queue.cancel' THEN 'cancelled' WHEN c.operation='turn.interrupt' THEN target.state WHEN g.command_id IS NULL THEN 'blocked' ELSE o.state END AS state
              FROM commands c LEFT JOIN outbox o USING(command_id)
              LEFT JOIN dispatch_grants g USING(command_id)
              LEFT JOIN turns target ON target.turn_id=c.turn_id AND target.session_id=c.session_id
@@ -52,7 +53,12 @@ impl CommandStore for Store {
             let operation: &str = row.try_get("receipt_operation")?;
             if !matches!(
                 operation,
-                "turn.start" | "dispatch.resolve" | "turn.interrupt"
+                "turn.start"
+                    | "dispatch.resolve"
+                    | "turn.interrupt"
+                    | "queue.add"
+                    | "queue.update"
+                    | "queue.cancel"
             ) || (row.try_get::<bool, _>("device_bound")?
                 && (row.try_get::<&[u8], _>("device_id")? != actor.binding.device.as_slice()
                     || row.try_get::<&[u8], _>("login_id")? != actor.login_id.as_slice()))
@@ -83,6 +89,15 @@ impl CommandStore for Store {
             .await?
             {
                 return Err(Error::Conflict);
+            }
+            if let Intent::Queue(action) = &input.intent {
+                let receipt =
+                    queue::change(&mut tx, actor, &server, input, action, clock()?, exposure)
+                        .await?;
+                tx.commit()
+                    .await
+                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                return Ok(receipt);
             }
             if let Intent::CloseWithoutRetry { attempt } = &input.intent {
                 let receipt =
@@ -138,8 +153,10 @@ impl CommandStore for Store {
                 return Err(Error::Unsupported);
             }
             let active: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM turns WHERE session_id=?
-                AND state NOT IN ('completed','interrupted','failed','closed'))",
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE session_id=?1
+                AND state NOT IN ('completed','interrupted','failed','closed'))
+                OR EXISTS(SELECT 1 FROM queue_entries q JOIN outbox o USING(command_id)
+                    WHERE q.session_id=?1 AND o.state IN ('queued','claimed'))",
             )
             .bind(&id)
             .fetch_one(&mut *tx)

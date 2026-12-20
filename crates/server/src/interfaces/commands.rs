@@ -1,6 +1,6 @@
 //! Shared command normalization after HTTP or socket authentication.
 
-use crate::application::login::commands::{Intent, Submission};
+use crate::application::login::commands::{Intent, Queue, Submission};
 use crate::domain::{authorization::SessionId, profiles::Overrides};
 use serde_json::{Map, Value};
 use yiwocode_protocol::{
@@ -35,6 +35,24 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
         } if content.iter().all(|part| matches!(part, Part::Text { .. })) => {
             Intent::TextStart(settings.as_ref().map(overrides).transpose()?)
         }
+        Operation::QueueAdd {
+            binding_id,
+            content,
+        } if content.iter().all(|part| matches!(part, Part::Text { .. })) => {
+            Intent::Queue(Queue::Add {
+                binding: binding_id.as_str().into(),
+            })
+        }
+        Operation::QueueUpdate { entry_id, content }
+            if content.iter().all(|part| matches!(part, Part::Text { .. })) =>
+        {
+            Intent::Queue(Queue::Update {
+                entry: entry_id.as_str().into(),
+            })
+        }
+        Operation::QueueCancel { entry_id } => Intent::Queue(Queue::Cancel {
+            entry: entry_id.as_str().into(),
+        }),
         Operation::Interrupt { turn_id } => Intent::Interrupt {
             turn: turn_id.as_str().into(),
         },

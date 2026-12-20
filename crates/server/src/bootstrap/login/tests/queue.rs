@@ -1,0 +1,289 @@
+//! Durable queue boundaries with two independent SQLite writers.
+use super::{
+    dispatch::{actor, seed},
+    *,
+};
+use crate::{
+    MockReceiver,
+    application::login::{
+        commands::{CommandStore, Submission},
+        projects::Error,
+    },
+    authorization::SessionId,
+};
+use serde_json::{Value, json};
+use sqlx::Connection;
+use yiwocode_protocol::command::Route;
+
+fn request(key: &str, revision: i64, operation: &str, payload: Value) -> Submission {
+    let input = json!({"kind":"command","version":1,"id":key,"sessionId":SessionId::from(3).encode(),
+        "expectedRevision":revision,"type":operation,"payload":payload});
+    crate::interfaces::commands::decode(
+        Route::WebSocket {
+            negotiated_version: 1,
+        },
+        input.to_string().as_bytes(),
+    )
+    .unwrap()
+}
+fn add(key: &str, revision: i64, binding: &str) -> Submission {
+    request(
+        key,
+        revision,
+        "queue.add",
+        json!({"bindingId":binding,"content":[{"type":"text","text":"fixture"}]}),
+    )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queue_race_restart_cancel_and_revoke() -> sqlx::Result<()> {
+    let root = Root::new("editable-queue");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let id = SessionId::from(3);
+    let first = actor(&mut service, 1).await;
+    let second = actor(&mut service, 2).await;
+    let binding: String = sqlx::query_scalar("SELECT binding_id FROM bindings")
+        .fetch_one(service.db())
+        .await?;
+    let a = service
+        .flow
+        .submit(&first, &add("first", 1, &binding))
+        .await
+        .unwrap();
+    let b = service
+        .flow
+        .submit(&first, &add("second", 2, &binding))
+        .await
+        .unwrap();
+    let edit = request(
+        "edit",
+        3,
+        "queue.update",
+        json!({"entryId":a.turn_id,"content":[{"type":"text","text":"edited"}]}),
+    );
+    let cancel = request("cancel", 3, "queue.cancel", json!({"entryId":a.turn_id}));
+    let db = SqliteConnection::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new().filename(root.0.join("yiwocode.sqlite3")),
+    )
+    .await?;
+    let mut rival = Store(db, None, None, None);
+    let (edited, cancelled) = tokio::join!(
+        service.flow.submit(&second, &edit),
+        rival.receipt(&first, id, "cancel", Some(&cancel), &|| Ok(1000))
+    );
+    rival.0.close().await?;
+    let target = match (edited, cancelled) {
+        (Ok(e), Err(Error::Conflict)) => {
+            assert_eq!(e.turn_id, a.turn_id);
+            a.turn_id
+        }
+        (Err(Error::Conflict), Ok(_)) => b.turn_id,
+        (a, b) => panic!(
+            "expected exactly one queue mutation {:?} {:?}",
+            a.err(),
+            b.err()
+        ),
+    };
+    service
+        .flow
+        .submit(&first, &add("third", 4, &binding))
+        .await
+        .unwrap();
+    let old = service.claim_mock(id).await.unwrap();
+    service.close().await.unwrap();
+    let mut service = root.open().await;
+    let login = actor(&mut service, 3).await;
+    let current = service.claim_mock(id).await.unwrap();
+    let mut receiver = MockReceiver::default();
+    assert!(service.deliver_mock(&old, &mut receiver).await.is_err());
+    let revision = sqlx::query_scalar("SELECT revision FROM sessions")
+        .fetch_one(service.db())
+        .await?;
+    let withdraw = request(
+        "withdraw",
+        revision,
+        "queue.cancel",
+        json!({"entryId":target}),
+    );
+    service.flow.submit(&login, &withdraw).await.unwrap();
+    assert!(service.deliver_mock(&current, &mut receiver).await.is_err());
+    let other = service.claim_mock(id).await.unwrap();
+    service.db().execute("DELETE FROM project_members").await?;
+    assert!(service.deliver_mock(&other, &mut receiver).await.is_err());
+    assert_eq!(receiver.calls(), 0);
+    let totals:(i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM dispatch_attempts),count(*) FROM native_leases WHERE holder IS NOT NULL").fetch_one(service.db()).await?;
+    assert_eq!(totals, (0, 0));
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queue_edit_keeps_position_and_uses_editing_device() -> sqlx::Result<()> {
+    let root = Root::new("queue-order");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let author = actor(&mut service, 1).await;
+    let editor = actor(&mut service, 2).await;
+    let binding: String = sqlx::query_scalar("SELECT binding_id FROM bindings")
+        .fetch_one(service.db())
+        .await?;
+    let first = service
+        .flow
+        .submit(&author, &add("first", 1, &binding))
+        .await
+        .unwrap();
+    service
+        .flow
+        .submit(&author, &add("next", 2, &binding))
+        .await
+        .unwrap();
+    let edit = request(
+        "edit",
+        3,
+        "queue.update",
+        json!({"entryId":first.turn_id,"content":[{"type":"text","text":"edited"}]}),
+    );
+    service.flow.submit(&editor, &edit).await.unwrap();
+    service.close().await.unwrap();
+    let mut service = root.open().await;
+    let mut active = None;
+    let open: crate::application::login::playback::Open =
+        |receiver| Some(Box::new(receiver.take_stream()?));
+    for _ in 0..50 {
+        if !service.flow.tick(&mut active, open).await.unwrap() {
+            break;
+        }
+    }
+    let rows: Vec<(String, Vec<u8>, String, String)> = sqlx::query_as(
+        "SELECT c.request_id,c.device_id,c.binding_id,i.body
+        FROM items i JOIN commands c USING(command_id) WHERE i.role='user' ORDER BY i.position",
+    )
+    .fetch_all(service.db())
+    .await?;
+    assert_eq!(
+        rows,
+        vec![
+            ("edit".into(), vec![2; 16], binding.clone(), "edited".into()),
+            ("next".into(), vec![1; 16], binding, "fixture".into())
+        ]
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM queue_events WHERE kind='queue.dispatched'"
+        )
+        .fetch_one(service.db())
+        .await?,
+        2
+    );
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queue_attempt_freezes_later_entries_after_restart() -> sqlx::Result<()> {
+    let root = Root::new("queue-uncertain");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let author = actor(&mut service, 1).await;
+    let id = SessionId::from(3);
+    let binding: String = sqlx::query_scalar("SELECT binding_id FROM bindings")
+        .fetch_one(service.db())
+        .await?;
+    let first = service
+        .flow
+        .submit(&author, &add("first", 1, &binding))
+        .await
+        .unwrap();
+    let next = service
+        .flow
+        .submit(&author, &add("next", 2, &binding))
+        .await
+        .unwrap();
+    let claim = service.claim_mock(id).await.unwrap();
+    let mut receiver = MockReceiver::default();
+    service.deliver_mock(&claim, &mut receiver).await.unwrap();
+    assert_eq!(receiver.calls(), 1);
+    let cancel = request("late", 5, "queue.cancel", json!({"entryId":first.turn_id}));
+    assert!(matches!(
+        service.flow.submit(&author, &cancel).await,
+        Err(Error::Conflict)
+    ));
+    service.close().await.unwrap();
+    let mut service = root.open().await;
+    let login = actor(&mut service, 2).await;
+    let receipt = service.flow.lookup(&login, id, "first").await.unwrap();
+    assert_eq!(receipt.state, "unknown");
+    assert_eq!(
+        service.flow.lookup(&login, id, "next").await.unwrap().state,
+        "blocked"
+    );
+    let resolve = request(
+        "close",
+        7,
+        "dispatch.resolve",
+        json!({"attemptId":receipt.attempt.unwrap().id,"decision":"closeWithoutRetry","acknowledgeRisk":true}),
+    );
+    let closed = service.flow.submit(&login, &resolve).await.unwrap();
+    assert_eq!(closed.attempt.unwrap().operation, "queue.add");
+    assert!(service.claim_mock(id).await.is_err());
+    let cancel = request(
+        "withdraw",
+        8,
+        "queue.cancel",
+        json!({"entryId":next.turn_id}),
+    );
+    service.flow.submit(&login, &cancel).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dispatch_attempts")
+            .fetch_one(service.db())
+            .await?,
+        1
+    );
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queue_revoked_device_cannot_be_replaced_or_dispatched() -> sqlx::Result<()> {
+    let root = Root::new("queue-device");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    let author = actor(&mut service, 1).await;
+    let editor = actor(&mut service, 2).await;
+    let id = SessionId::from(3);
+    let binding: String = sqlx::query_scalar("SELECT binding_id FROM bindings")
+        .fetch_one(service.db())
+        .await?;
+    let first = service
+        .flow
+        .submit(&author, &add("first", 1, &binding))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE device_families SET revoked_at=1000 WHERE login_id=?")
+        .bind(&author.login_id)
+        .execute(service.db())
+        .await?;
+    let edit = request(
+        "edit",
+        2,
+        "queue.update",
+        json!({"entryId":first.turn_id,"content":[{"type":"text","text":"edited"}]}),
+    );
+    assert!(matches!(
+        service.flow.submit(&editor, &edit).await,
+        Err(Error::Forbidden)
+    ));
+    assert!(service.claim_mock(id).await.is_err());
+    assert_eq!(
+        service
+            .flow
+            .lookup(&editor, id, "first")
+            .await
+            .unwrap()
+            .state,
+        "cancelled"
+    );
+    service.close().await.unwrap();
+    Ok(())
+}

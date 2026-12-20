@@ -4,6 +4,7 @@
 mod playback;
 #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
 pub(super) mod probe;
+mod queued;
 mod restart;
 
 use super::{Store, account, membership, step_up::one, writers};
@@ -63,7 +64,7 @@ async fn authorized(
         JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
         JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
         AND f.device_id=c.device_id AND f.client=c.client
-        WHERE c.command_id=? AND c.session_id=? AND c.login_id=? AND c.operation='turn.start'
+        WHERE c.command_id=? AND c.session_id=? AND c.login_id=? AND c.operation IN ('turn.start','queue.add','queue.update')
         AND c.server_id=(SELECT server_id FROM server_meta WHERE singleton=1)
         AND f.revoked_at IS NULL AND f.created_at<=? AND f.expires_at>? AND c.recorded_at<=?
         AND ((b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*')) OR
@@ -120,6 +121,28 @@ async fn authorized(
     Ok(allowed.then_some(Launch::default().apply(settings)))
 }
 
+pub(super) async fn revalidate_edit(
+    db: &mut SqliteConnection,
+    session: SessionId,
+    command: &str,
+    now: i64,
+    exposure: Exposure,
+) -> ProjectResult<()> {
+    let login = sqlx::query_scalar("SELECT login_id FROM commands WHERE command_id=?")
+        .bind(command)
+        .fetch_one(&mut *db)
+        .await?;
+    let job = Job {
+        command: command.into(),
+        session,
+        login,
+    };
+    authorized(db, &job, now, exposure, None)
+        .await?
+        .ok_or(Error::Forbidden)?;
+    Ok(())
+}
+
 enum Step {
     Claim,
     Attempt,
@@ -147,6 +170,9 @@ async fn transition(
         .execute(&mut **tx)
         .await?
         .rows_affected())?;
+    if queued::transition(tx, job, &step, stage, now).await? {
+        return Ok(());
+    }
     let changed = matches!(step, Step::Cancel | Step::Unknown);
     if matches!(step, Step::Unknown) {
         one(sqlx::query("UPDATE turns SET state='unknown' WHERE command_id=? AND state IN ('accepted','running','waiting_approval','waiting_input','cancelling')")
@@ -202,11 +228,7 @@ impl DispatchStore for Store {
         let exposure = self.exposure();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let (command, login) = sqlx::query_as(
-            "SELECT c.command_id,c.login_id FROM commands c JOIN turns t USING(command_id)
-            JOIN outbox o USING(command_id) JOIN dispatch_grants g USING(command_id)
-            WHERE c.session_id=? AND t.session_id=c.session_id AND t.turn_id=c.turn_id
-            AND t.state='accepted' AND o.state='queued' AND c.operation='turn.start'
-            AND NOT EXISTS(SELECT 1 FROM dispatch_attempts a WHERE a.command_id=c.command_id)",
+            "SELECT command_id,login_id FROM dispatch_candidates WHERE session_id=? LIMIT 1",
         )
         .bind(session.encode())
         .fetch_optional(&mut *tx)
@@ -252,12 +274,16 @@ impl DispatchStore for Store {
             login: lease.login.clone(),
         };
         let matches:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM dispatch_claims d
-            JOIN commands c USING(command_id) JOIN turns t USING(command_id) JOIN outbox o USING(command_id)
+            JOIN commands c USING(command_id) LEFT JOIN turns t USING(command_id) JOIN outbox o USING(command_id)
+            LEFT JOIN queue_entries q ON q.command_id=c.command_id AND q.session_id=c.session_id AND q.entry_id=c.turn_id
             JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
             JOIN native_leases n ON n.binding_id=b.binding_id AND n.namespace=b.namespace AND n.native_id=b.native_id
             AND n.generation=d.generation AND n.holder=d.holder
             WHERE d.command_id=? AND d.generation=? AND d.holder=? AND c.session_id=? AND c.login_id=?
-            AND t.state='accepted' AND t.session_id=c.session_id AND t.turn_id=c.turn_id AND o.state='claimed'
+            AND o.state='claimed' AND ((t.state='accepted' AND t.session_id=c.session_id AND t.turn_id=c.turn_id AND c.operation='turn.start')
+            OR (q.entry_id IS NOT NULL AND c.operation IN ('queue.add','queue.update')
+                AND NOT EXISTS(SELECT 1 FROM turns busy WHERE busy.session_id=c.session_id
+                    AND busy.state NOT IN ('completed','interrupted','failed','closed'))))
             AND NOT EXISTS(SELECT 1 FROM dispatch_attempts a WHERE a.command_id=d.command_id))")
             .bind(&job.command).bind(lease.generation).bind(lease.holder.as_slice()).bind(job.session.encode()).bind(&job.login)
             .fetch_one(&mut *tx).await?;
