@@ -99,6 +99,14 @@ pub(crate) enum Output {
 }
 
 pub(crate) trait SessionStore: ProjectStore {
+    type Reader: super::native::ReadOnlyAdapter;
+    async fn native_reader(
+        &mut self,
+        actor: &PasswordSession,
+        session: SessionId,
+        clock: &Clock,
+    ) -> ProjectResult<super::native::Target<Self::Reader>>;
+
     async fn input_plan(
         &mut self,
         actor: &PasswordSession,

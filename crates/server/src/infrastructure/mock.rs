@@ -1,6 +1,8 @@
 //! Fixed Mock frames. No command, filesystem, host or provider input.
 //! The consumer also pumps the bounded producer, so dropping the stream
 //! drops all work without an independent task or process to join.
+pub(crate) mod native;
+
 use crate::application::login::follow_up::{NativeQueue, Observation, Submission};
 use crate::application::{login::dispatch::MockReceiver, stream::StreamEvent};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};

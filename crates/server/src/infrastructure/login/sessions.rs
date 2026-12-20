@@ -28,6 +28,42 @@ struct Access<'a> {
 }
 
 impl SessionStore for Store {
+    type Reader = crate::infrastructure::mock::native::Reader;
+
+    async fn native_reader(
+        &mut self,
+        actor: &PasswordSession,
+        session: SessionId,
+        clock: &Clock,
+    ) -> ProjectResult<crate::application::login::native::Target<Self::Reader>> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin().await?;
+        writers::authorize(&mut tx, actor, session, clock, exposure, self.3).await?;
+        let id = session.encode();
+        let row = sqlx::query(
+            "SELECT b.binding_id,b.profile_id,b.profile_revision,s.revision
+             FROM sessions s JOIN bindings b USING(session_id)
+             WHERE s.session_id=? AND b.namespace='mock-local' AND b.native_id=s.session_id
+             AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)",
+        )
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::Conflict)?;
+        let (launch, _) = parameters::resolve(&mut tx, &id, Default::default()).await?;
+        let target = crate::application::login::native::Target {
+            binding: row.try_get("binding_id")?,
+            revision: row.try_get("revision")?,
+            profile: row.try_get("profile_id")?,
+            profile_revision: row.try_get("profile_revision")?,
+            adapter: crate::infrastructure::mock::native::Reader(launch),
+        };
+        tx.commit()
+            .await
+            .map_err(|e| Failure::Commit(Box::new(e)))?;
+        Ok(target)
+    }
+
     async fn input_plan(
         &mut self,
         actor: &PasswordSession,

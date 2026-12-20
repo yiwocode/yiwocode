@@ -264,6 +264,66 @@ class SubscriptionTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (0,))
 
+    def test_native_catalog_preserves_receipt_path(self):
+        ack = self.request(self.address, self.path, 202, self.member, dict(self.command, id="native"))[0]
+        self.assertEqual(self.request(self.address, self.path + "/native", 200, self.member)[0]["ack"], ack)
+
+    def test_native_catalog_and_status(self):
+        path = f"sessions/{self.session}"
+        endpoint = path + "/native"
+        snapshot = self.request(self.address, path + "/snapshot", 200, self.member)[0]
+        binding = snapshot["binding"]["bindingId"]
+        target = dict(sessionId=self.session, bindingId=binding, revision=snapshot["revision"],
+                      profileId="mock", profileRevision=snapshot["binding"]["profileRevision"])
+        catalog = self.request(self.address, endpoint, 200, self.member)[0]
+        self.assertEqual(catalog, dict(target, owner="adapter", state="available", entries=[
+            dict(kind=kind, name=name, status=status) for kind, name, status in [
+                ("mcp", "fixture", "connected"), ("skill", "summary", "enabled"),
+                ("hook", "before-turn", "enabled"), ("plugin", "sample", "enabled"),
+                ("extension", "metrics", "enabled"), ("command", "/status", "available")]]))
+        query = dict(requestId="query", bindingId=binding, command="/status", expectedRevision=target["revision"])
+        reply = self.request(self.address, endpoint, 200, self.member, query)[0]
+        self.assertEqual(reply, dict(target, owner="adapter", requestId="query", command="/status",
+                                     result=dict(model="deterministic", reasoning="low")))
+        for action in ["/install", "summary", "fixture", "metrics", "sh", "/status extra",
+                       "/status\n", "/status; ignored", "/status && ignored", "/Status"]:
+            self.request(self.address, endpoint, 422, self.member, dict(query, command=action))
+        for extra in [dict(shell="ignored"), dict(arguments=[]), dict(requestId=".."),
+                      dict(actor="admin"), dict(command=0), dict(command=["/status"])]:
+            self.request(self.address, endpoint, 400, self.member, dict(query, **extra))
+        self.request(self.address, endpoint, 409, self.member, dict(query, expectedRevision=0))
+        self.request(self.address, endpoint, 404, self.admin)
+        self.request(self.address, endpoint, 404, self.admin, query)
+
+        def create(key, **settings):
+            body = dict(workspaceId=self.project["workspaceId"], profileId="mock", overrides=settings)
+            sid = self.request(self.address, "sessions", 201, {**self.member, "Idempotency-Key": key}, body)[0]["id"]
+            url = f"sessions/{sid}/native"
+            return url, self.request(self.address, url, 200, self.member)[0]
+
+        second, other = create("other", reasoning="high")
+        self.request(self.address, second, 409, self.member, query)
+        self.request(self.address, endpoint, 409, self.member, dict(query, bindingId=other["bindingId"]))
+        high = self.request(self.address, second, 200, self.member, dict(query, bindingId=other["bindingId"]))[0]
+        self.assertEqual(high["bindingId"], other["bindingId"])
+        self.assertEqual(high["result"], dict(model="deterministic", reasoning="high"))
+        compact, empty = create("compact", model="compact")
+        self.assertEqual((empty["state"], empty["reason"], empty["entries"]), ("unavailable", "unsupported", []))
+        self.request(self.address, compact, 422, self.member, dict(query, bindingId=empty["bindingId"]))
+        self.membership(self.project, "peer", "execute", 2, "member")
+        peer = self.login(self.address, "peer")
+        self.request(self.address, path + "/members/peer", 200,
+                     {**self.member, "If-Match": '"1"', "Idempotency-Key": "share"},
+                     dict(scope="view", approve=False), method="PUT")
+        self.request(self.address, endpoint, 404, peer)
+        self.request(self.address, endpoint, 404, peer, query)
+        self.membership(self.project, "member", "view", 3, "revoke")
+        self.request(self.address, endpoint, 403, self.member)
+        self.request(self.address, endpoint, 403, self.member, query)
+        with closing(sqlite3.connect(self.db)) as db:
+            for table in ("commands", "events", "outbox", "dispatch_attempts", "turns"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))
+
     def test_editable_queue(self):
         path = "sessions/" + self.session
         self.membership(self.project, "peer", "execute", 2, "member")

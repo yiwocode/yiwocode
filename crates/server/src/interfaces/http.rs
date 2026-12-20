@@ -5,6 +5,7 @@ mod assets;
 mod attachments;
 mod commands;
 mod context;
+mod native;
 mod preflight;
 mod projects;
 mod replay;
@@ -261,6 +262,7 @@ where
             (&Method::POST, path)
                 if path.starts_with("sessions/")
                     && (path.ends_with("/commands")
+                        || native::session(path).is_some()
                         || path.ends_with("/parameters")
                         || path.ends_with("/inputs/preflight")) =>
             {
@@ -383,6 +385,19 @@ where
                         || device != hex(&session.binding.device))
                 {
                     return Err(Forbidden);
+                }
+                if matches!(*method, Method::GET | Method::POST)
+                    && let Some(id) = native::session(path)
+                {
+                    let query = (method == Method::POST)
+                        .then(|| native::decode(&data))
+                        .transpose()?;
+                    return state
+                        .flow
+                        .native(&session, id, query)
+                        .await
+                        .map(native::reply)
+                        .map_err(projects::error);
                 }
                 if method == Method::POST && path.ends_with("/inputs/preflight") {
                     let query = preflight::decode(path, &data)?;
