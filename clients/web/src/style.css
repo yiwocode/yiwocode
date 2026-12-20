@@ -257,3 +257,65 @@ select {
 .activity:empty {
   display: none;
 }
+.parameters {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 16px 0;
+  padding: 14px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.parameters summary {
+  color: var(--action);
+  cursor: pointer;
+  font-weight: 650;
+}
+.parameters[open] summary {
+  margin-bottom: 14px;
+}
+.parameters select {
+  min-width: 0;
+}
+.parameters small {
+  font-weight: 400;
+}
+.catalog > .parameters {
+  grid-column: 1 / -1;
+  margin: 0;
+  min-width: 0;
+}
+.profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 26px;
+}
+.profile-grid > div {
+  min-width: 0;
+}
+.profile-grid label:first-child {
+  margin-top: 0;
+}
+.diagnostics button:first-child {
+  margin-top: 0;
+}
+.diagnostics ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.diagnostics li {
+  background: var(--base);
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 8px;
+  line-height: 1.55;
+}
+.turn-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+.turn-options label {
+  margin: 0;
+  min-width: 0;
+}
