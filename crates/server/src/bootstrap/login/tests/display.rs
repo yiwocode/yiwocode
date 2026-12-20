@@ -12,7 +12,10 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("display-stream.json")).unwrap()
+    serde_json::from_str(include_str!(
+        "../../../../../protocol/tests/fixtures/display-stream.json"
+    ))
+    .unwrap()
 }
 fn item(v: &Value) -> Item {
     let content = match v["kind"].as_str().unwrap() {

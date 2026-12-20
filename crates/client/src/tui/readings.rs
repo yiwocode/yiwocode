@@ -230,6 +230,74 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn display_observer_projections_and_compression() {
+        use serde_json::Value;
+        use yiwocode_protocol::events::snapshot::Snapshot;
+        let data: Value = serde_json::from_str(include_str!(
+            "../../../protocol/tests/fixtures/display-stream.json"
+        ))
+        .unwrap();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../protocol/tests/fixtures/events-v1.json"
+        ))
+        .unwrap();
+        let state: Snapshot = serde_json::from_value(fixture["snapshot"].clone()).unwrap();
+        for member in ["A", "B"] {
+            let mut panel = Panel::default();
+            let layout = Layout::default();
+            for (n, projection) in data["projections"].as_array().unwrap().iter().enumerate() {
+                let keys = projection[member].as_array().unwrap();
+                let items = keys
+                    .iter()
+                    .map(|k| data["sources"][k.as_str().unwrap()]["item"].clone())
+                    .collect::<Vec<_>>();
+                let mut body = json!({"display":{"version":1,"kind":"display","type":"display.updated","sessionId":state.session_id.as_str(),"bindingId":state.binding.binding_id.as_str(),"throughSeq":state.through_seq,"serial":n+1,"items":items}});
+                let mut frame = Frame {
+                    width: 114,
+                    height: 28,
+                    title: String::new(),
+                    keys: String::new(),
+                    rows: vec![],
+                };
+                panel.replace(
+                    View::snapshot(&serde_json::to_vec(&body).unwrap(), &state),
+                    false,
+                );
+                panel.render(&mut frame, &layout);
+                let text = frame.rows.join("\n");
+                assert_eq!(text.contains("Unknown"), items.is_empty());
+                for (key, label) in [
+                    ("aNote", "A only"),
+                    ("bNote", "B only"),
+                    ("updated", "Finished"),
+                    ("status", "Reviewing"),
+                    ("tools", "8000 tokens"),
+                    ("zero", "0 USD"),
+                ] {
+                    assert_eq!(text.contains(label), keys.iter().any(|k| k == key));
+                }
+                if n == 0 {
+                    body["display"]["items"] =
+                        json!([{"key":"context.state","kind":"status","text":"compressing"}]);
+                    panel.replace(
+                        View::snapshot(&serde_json::to_vec(&body).unwrap(), &state),
+                        false,
+                    );
+                    frame.rows.clear();
+                    panel.render(&mut frame, &layout);
+                    assert!(frame.rows.iter().any(|r| r.contains("compressing")));
+                    assert!(
+                        !frame
+                            .rows
+                            .iter()
+                            .any(|r| r.contains("tokens") || r.contains("only"))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn display_empty_and_late_replacements() {
         fn view(serial: u64, binding: &str, cleared: bool) -> View {
             let mut items = vec![];

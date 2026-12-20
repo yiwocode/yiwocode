@@ -1,5 +1,6 @@
 // A disposable browser device driven by the local PTY integration harness.
 // Only synthetic commands and public IDs cross the pipe.
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { chromium, expect, type Page } from "@playwright/test";
 
@@ -17,7 +18,7 @@ async function attach(id: string) {
   await page.goto(origin);
   await page.locator("main h2").first().waitFor();
   if (await page.getByLabel("Username").count()) {
-    await page.getByLabel("Username").fill("admin");
+    await page.getByLabel("Username").fill(process.env.YIWO_VIEWER ?? "admin");
     await page.getByLabel("Password", { exact: true }).fill("fixture-password");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
   }
@@ -72,8 +73,164 @@ async function revoke() {
   await page.waitForTimeout(1600);
   expect(reads).toBe(count);
 }
+// Intercept only the live read for this disposable device. Hold one real
+// response past a replacement poll or a revocation to exercise cleanup.
+const snapshots = "**/sessions/*/snapshot";
+let finish: (() => Promise<void>) | undefined;
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+async function delaySnapshot() {
+  const captured = deferred();
+  const release = deferred();
+  const done = deferred();
+  await page.route(
+    snapshots,
+    async (route) => {
+      const response = await route.fetch({
+        headers: {
+          ...route.request().headers(),
+          "Sec-Fetch-Site": "same-origin",
+        },
+      });
+      expect(response.status()).toBe(200);
+      captured.resolve();
+      await release.promise;
+      try {
+        await route.fulfill({ response });
+      } finally {
+        done.resolve();
+      }
+    },
+    { times: 1 },
+  );
+  await captured.promise;
+  finish = async () => {
+    release.resolve();
+    await done.promise;
+    finish = undefined;
+  };
+}
+
+async function replacements(arg: string) {
+  const views = JSON.parse(arg) as {
+    items: { text?: string }[];
+    visible: string[];
+    absent: string[];
+  }[];
+  let index = 0;
+  await page.route(snapshots, async (route) => {
+    const response = await route.fetch({
+      headers: {
+        ...route.request().headers(),
+        "Sec-Fetch-Site": "same-origin",
+      },
+    });
+    const data = await response.json();
+    const frame = views[index]!;
+    data.display.items = frame.items;
+    delete data.display.contextCoverage;
+    await route.fulfill({ response, json: data });
+  });
+  const panel = page.locator(".display-panel");
+  for (const [i, view] of views.entries()) {
+    index = i;
+    await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+    const rows = panel.locator("li");
+    await expect(rows).toHaveCount(view.items.length);
+    for (const name of view.visible) await expect(panel).toContainText(name);
+    for (const name of view.absent) await expect(panel).not.toContainText(name);
+  }
+  await page.unroute(snapshots);
+  await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+  await expect(panel).toContainText("Active");
+}
+
 async function command(op: string, arg: string) {
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const panel = () => page.locator(".display-panel");
   switch (op) {
+    case "private":
+      await expect(panel()).toContainText("Private turn note");
+      await expect(panel()).toContainText("60000 tokens");
+      await expect(panel()).toContainText("Partial composition");
+      break;
+    case "replacements":
+      await replacements(arg);
+      break;
+    case "delay":
+      await delaySnapshot();
+      break;
+    case "restricted":
+      await expect(page.locator("[data-seq]")).not.toHaveCount(0);
+      await expect(panel()).toContainText("Active");
+      await expect(panel()).not.toContainText(
+        /Private turn note|tokens|ext.mock.note/,
+      );
+      expect(await page.locator(".activity").innerText()).not.toContain(
+        "tokens",
+      );
+      break;
+    case "answer":
+      await page.getByLabel(/Requested input/).fill("ordinary");
+      await button("Submit input").click();
+      await expect(page.getByLabel(/Requested input/)).toHaveCount(0);
+      break;
+    case "allow":
+      await button("Allow once").click();
+      await expect(button("Switch provider")).toBeEnabled();
+      await expect(panel()).toContainText("84 tokens");
+      await expect(panel()).not.toContainText("Private turn note");
+      break;
+    case "switch": {
+      await button("Switch provider").click();
+      await page.getByLabel("Target profile").selectOption("mock-alt");
+      await button("Preview transfer").click();
+      const transfer = JSON.parse(
+        await page.getByTestId("transfer").innerText(),
+      );
+      expect(transfer.mode).toBe("Summary");
+      expect(JSON.stringify(transfer)).not.toMatch(
+        /Private turn note|ext.mock|60000/,
+      );
+      await button("Confirm switch").click();
+      await expect(page.getByText(/Transfer received/)).toBeVisible();
+      await expect(panel()).toContainText("Unknown");
+      return createHash("sha256")
+        .update(JSON.stringify(transfer))
+        .digest("hex");
+    }
+    case "totals": {
+      await button("Reconnect").click();
+      await expect(panel()).toContainText("84 tokens");
+      const records = JSON.parse(arg) as string[][];
+      const rows = page
+        .locator("[data-seq]")
+        .filter({ hasText: "turn.completed" });
+      await expect(rows).toHaveCount(records.length);
+      for (const [i, record] of records.entries()) {
+        for (const field of record)
+          await expect(rows.nth(i)).toContainText(field);
+      }
+      await expect(page.locator(".activity")).not.toContainText(
+        "Private turn note",
+      );
+      break;
+    }
+    case "removed":
+      await button("Reconnect").click();
+      await expect(page.getByTestId("session-id")).toHaveCount(0);
+      if (!finish) throw new Error("No held response");
+      await finish();
+      await expect(page.getByTestId("session-id")).toHaveCount(0);
+      await expect(panel()).toHaveCount(0);
+      break;
+
     case "attach":
       await attach(arg);
       break;

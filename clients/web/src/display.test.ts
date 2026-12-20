@@ -1,3 +1,4 @@
+import { historicalUsage } from "./display";
 import { test, expect } from "vitest";
 import { parseDisplay, composition } from "./display";
 
@@ -108,4 +109,22 @@ test("coverage needs an explicit matching partition, including after local hidin
   expect(composition(items.slice(1), "complete")).toBe("partial");
   expect(parse({ items: [state, count] })).toBeUndefined();
   expect(parse({ items: [state] })?.items).toHaveLength(1);
+});
+
+test("history only accepts counters for the original binding and turn", () => {
+  const origin = { execution: { bindingId: "b" } };
+  const data = { bindingId: "b", items: [row] };
+  expect(historicalUsage(data, origin, "t")).toBe("cost turn 0 USD native");
+  expect(historicalUsage(data, origin, "other")).toBe("");
+  expect(historicalUsage(data, {}, "t")).toBe("");
+  expect(historicalUsage({ ...data, bindingId: "old" }, origin, "t")).toBe("");
+  for (const items of [
+    [row, row],
+    [row, note],
+    [{ ...row, text: "extra" }],
+    [{ ...row, unit: "?" }],
+    [{ ...row, key: "ext.cost.value" }],
+  ]) {
+    expect(historicalUsage({ ...data, items }, origin, "t")).toBe("");
+  }
 });

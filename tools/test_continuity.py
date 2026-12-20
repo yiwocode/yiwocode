@@ -1,6 +1,7 @@
 """Match visible Web and TUI effects to receipts on an isolated Mock service."""
 
 from contextlib import closing
+import hashlib
 import json
 import os
 import re
@@ -22,8 +23,12 @@ import test_terminal
 
 
 class Browser:
-    def __init__(self, triple, work, env, address):
-        env["YIWO_CHROMIUM"] = str(web.browser(triple, boot.BUILD / "cache", work / ".tmp"))
+    def __init__(self, triple, work, env, address, *, viewer=False):
+        if viewer:
+            env = dict(env, YIWO_VIEWER="peer")
+        else:
+            env["YIWO_VIEWER"] = "admin"
+            env["YIWO_CHROMIUM"] = str(web.browser(triple, boot.BUILD / "cache", work / ".tmp"))
         env["YIWO_ORIGIN"] = "http://%s:%s" % address
         self.proc = subprocess.Popen(
             [shutil.which("node", path=env["PATH"]), "integration/control.ts"],
@@ -69,6 +74,148 @@ def matches_messages(screen, items):
 
 @unittest.skipUnless(os.name == "posix", "requires PTY and selectable pipes")
 class Continuity(unittest.TestCase):
+    @staticmethod
+    def projections(member):
+        sample = boot.ROOT / "crates/protocol/tests/fixtures/display-stream.json"
+        data = json.loads(sample.read_text())
+        sources = data["sources"]
+        labels = {"A only", "B only", "Reviewing", "Finished", "Unknown origin", "8000 tokens", "0 USD"}
+        replacements = []
+        for projection in data["projections"]:
+            items = [sources[key]["item"] for key in projection[member]]
+            visible = [i["text"] if "text" in i else f"{i['value']} {i['unit']}" for i in items]
+            replacements.append(dict(items=items, visible=visible or ["Unknown"], absent=sorted(labels-set(visible))))
+        replacements.insert(1, dict(items=[dict(key="context.state", kind="status", text="compressing")],
+                                    visible=["Compressing"], absent=sorted(labels)))
+        return json.dumps(replacements)
+
+    def test_display_recovery(self):
+        import fcntl
+        import struct
+        import termios
+        import test_socket
+
+        triple = boot.host()
+        t = self.tui = test_terminal.TerminalTests()
+        t.setUp()
+        self.addCleanup(t.doCleanups)
+        t.run_mock = True
+        project = t.project("--mock-runtime", "interactive")
+        t.request(t.address, f"projects/{project['id']}/profiles/mock-alt", 200,
+                  {**t.admin, "Idempotency-Key": "target"},
+                  dict(name="Other", executable="mock", environment="alternate", model="compact"), method="PUT")
+        test_projects.ProjectTests.membership(t, project, "peer", "execute", 1, "peer")
+        peer = test_projects.ProjectTests.login(t, t.address, "peer")
+        t.start()
+        t.choose()
+        t.profiles()
+        self.sid = t.create()
+        self.path = "sessions/" + self.sid
+        path = self.path + "/members/peer"
+
+        def wide():
+            fcntl.ioctl(t.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 64, 260, 0, 0))
+
+        wide()
+        t.request(t.address, path, 200, {**t.admin, "Idempotency-Key": "grant", "If-Match": '"1"'},
+                  dict(scope="control", approve=False), method="PUT")
+        with web.workspace(triple, boot.environment(boot.BUILD), True) as (work, env, _):
+            with closing(Browser(triple, work, env, t.address)) as owner:
+                owner.call("attach", self.sid)
+                owner.call("send", "first")
+                owner.call("private")
+                t.expect("waiting_approval")
+                t.expect("Private turn note", b"u")
+                t.expect("Esc home", b"\x1b")
+                with closing(Browser(triple, work, env, t.address, viewer=True)) as viewer:
+                    viewer.call("attach", self.sid)
+                    viewer.call("restricted")
+                    owner.call("replacements", self.projections("A"))
+                    viewer.call("replacements", self.projections("B"))
+                    viewer.call("answer")
+                    viewer.call("delay")
+                    shadow = t.request(t.address, self.path+"/snapshot", 200,
+                                       {**peer, "Yiwo-Display-Kinds": "metric,status,widget"})[0]
+                    public = shadow["display"]
+                    self.assertTrue([i["kind"] for i in public["items"]] == ["status"], "Unexpected viewer kinds")
+                    socket = test_socket.Socket(t, t.address)
+                    socket.auth(test_socket.SocketTests.ticket(t, peer))
+                    socket.send(dict(type="session.subscribe", sessionId=self.sid, epoch=shadow["epoch"],
+                                     afterSeq=public["throughSeq"], displayKinds=["widget", "status", "metric"]))
+                    self.assertTrue(socket.read()["type"] == "session.subscribed", "Subscription not acknowledged")
+                    self.assertTrue(socket.read() == public, "Viewer transports disagree")
+                    t.request(t.address, path, 204, {**t.admin, "Idempotency-Key": "stop", "If-Match": '"2"'},
+                              method="DELETE")
+                    self.assertTrue(socket.read() is None, "Delivery after revocation")
+                    t.request(t.address, self.path+"/snapshot", 404, {**peer, "Yiwo-Display-Kinds": "widget"})
+                    viewer.call("removed")
+                owner.call("allow")
+                t.expect("turn.completed")
+                first = self.compare_display(owner, 1, [])
+                digest = owner.call("switch")
+                t.expect("/  mock-alt  /")
+                t.expect("Ctrl-S send", b"e")
+                t.expect("turn.start accepted", b"second\x13")
+                t.expect("waiting_approval")
+                owner.call("private")
+                owner.call("answer")
+                owner.call("allow")
+                t.expect("turn.completed")
+                t.expect("Esc home   q disconnect")
+                both = self.compare_display(owner, 2, first)
+                t.stop()
+                owner.call("close")
+                old = t.server_process
+                self.assertEqual(t.address, t.restart())
+                self.assertTrue(b"Private turn note" not in b"".join(old.communicate()), "Private output in service logs")
+                t.start()
+                t.choose()
+                wide()
+                t.expect("\x1b[64;2H\x1b[7m")
+                t.expect("Enter reopen", b"l")
+                t.expect("Esc home   q disconnect", b"\r")
+                owner.call("attach", self.sid)
+                self.compare_display(owner, 2, both)
+                t.stop()
+                with closing(sqlite3.connect(t.db)) as db:
+                    receipts = db.execute("SELECT lower(hex(received_hash)) FROM handoff_outcomes").fetchall()
+                    self.assertTrue(receipts == [(digest,)], "Transfer receipt mismatch")
+                    self.assertEqual(db.execute("SELECT count(*) FROM events WHERE payload LIKE '%Private turn note%'"
+                                                " OR payload LIKE '%ext.mock.note%'").fetchone(), (0,))
+        print("Display recovery verified two profiles, two channels, one shared response, one revocation and one transfer")
+
+    def compare_display(self, browser, count, prior):
+        t = self.tui
+        snapshot = self.snapshot()
+        page = t.request(t.address, self.path+f"/events?epoch={snapshot['epoch']}&afterSeq=0&limit=100", 200,
+                         {**t.admin, "Yiwo-Display-Kinds": "metric"})[0]
+        rows = [e for e in page["items"] if e["type"] == "turn.completed"]
+        self.assertEqual(len(rows), count)
+        self.assertTrue(rows[:len(prior)] == prior, "Historical completion changed")
+        self.assertEqual(len({e["payload"]["usage"]["bindingId"] for e in rows}), count)
+        # test_http creates the admin fixture with the user ID "first".
+        owner = hashlib.sha256((self.sid + "first").encode()).hexdigest()[:32]
+        self.assertTrue(rows[-1]["attribution"]["execution"]["bindingId"] == snapshot["binding"]["bindingId"],
+                        "Latest completion has the wrong binding")
+        expected = []
+        for event, kind, profile in zip(rows, ["web", "cli"], ["mock", "mock-alt"]):
+            origin = event["attribution"]
+            actor, execution = origin["actor"], origin["execution"]
+            self.assertTrue((actor["actorId"], actor["clientKind"], execution["profileId"], execution["profileRevision"])
+                            == (owner, kind, profile, 1), "Unexpected completion attribution")
+            self.assertTrue(event["payload"]["usage"]["bindingId"] == execution["bindingId"], "Usage binding mismatch")
+            expected.append([owner+"/"+kind, profile+"@1", execution["bindingId"], "output turn 84 tokens native",
+                             "output binding 84 tokens calculated", "cost turn 0 USD native"])
+        self.assertTrue([i["attribution"] for i in snapshot["recentItems"][::2]] == [e["attribution"] for e in rows],
+                        "Message attribution differs from completion")
+        screen = t.expect("Reconnected", b"r")
+        completed = [line for line in re.split(rb"\x1b\[\d+;2H", screen) if b"turn.completed" in line][-count:]
+        self.assertEqual(len(completed), count)
+        for line, fields in zip(completed, expected):
+            self.assertTrue(all(f.encode() in line for f in fields), "Missing terminal history field")
+        browser.call("totals", json.dumps(expected))
+        return rows
+
     def test_handoffs(self):
         triple = boot.host()
         base = boot.environment(boot.BUILD)

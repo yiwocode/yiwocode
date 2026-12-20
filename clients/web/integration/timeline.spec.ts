@@ -70,11 +70,23 @@ test("protocol v1 page overlap resumes from 44 with historical attribution", asy
   );
   const cursors: number[] = [];
   await page.route("**/sessions/*/events?*", (route) => {
-    const after = Number(
-      new URL(route.request().url()).searchParams.get("afterSeq"),
-    );
-    initial = false;
+    const params = new URL(route.request().url()).searchParams;
+    const after = Number(params.get("afterSeq"));
     cursors.push(after);
+    if (after === 0 && params.get("limit") === "44") {
+      // Supply the authorized window preceding the overlapping live pages.
+      const items = Array.from({ length: 44 }, (_, index) => ({
+        version: 1,
+        kind: "event",
+        sessionId: sid,
+        seq: index + 1,
+        timestamp: events.items[0].timestamp,
+        type: "event.redacted",
+        payload: {},
+      }));
+      return route.fulfill({ json: { ...events, items, throughSeq: 44 } });
+    }
+    initial = false;
     const json =
       after === 44
         ? { ...events, items: events.items.slice(0, 1), throughSeq: 45 }
@@ -90,8 +102,7 @@ test("protocol v1 page overlap resumes from 44 with historical attribution", asy
   );
   await expect(page.getByTestId("messages")).toContainText("p_1@2");
   await expect(page.getByTestId("messages")).toContainText("rpi · b_1");
-  expect(cursors).toContain(44);
-  expect(cursors).toContain(45);
+  expect(cursors.slice(0, 3)).toEqual([0, 44, 45]);
 });
 test("lost acknowledgement never resubmits and a draft stays in its own room", async ({
   page,

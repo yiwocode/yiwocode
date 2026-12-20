@@ -83,6 +83,13 @@ export async function request(
     typeof target === "string"
       ? target
       : "sessions/" + id(target.liveSnapshot) + "/snapshot";
+  if (
+    !write &&
+    session?.state === "authenticated" &&
+    path.startsWith("sessions/") &&
+    path.includes("/events?")
+  )
+    headers.set("Yiwo-Display-Kinds", "metric");
   if (typeof target !== "string") {
     if (write || session?.state !== "authenticated") throw new Failure(0);
     headers.set(

@@ -311,6 +311,52 @@ fn eligible(text: &str) -> bool {
             })
 }
 
+// Only completed, attributed counters can enter the activity window.
+// A malformed optional group cannot replace or supplement the live view.
+pub(crate) fn historical_usage(
+    raw: &serde_json::Value,
+    binding: &str,
+    turn: &str,
+) -> Option<String> {
+    if raw.as_object()?.len() != 2 || raw["bindingId"] != binding {
+        return None;
+    }
+    let rows = raw["items"].as_array()?;
+    if rows.len() > 32 || !rows.iter().all(serde_json::Value::is_object) {
+        return None;
+    }
+    let Ok(items) = serde_json::from_value::<Vec<Item>>(raw["items"].clone()) else {
+        return None;
+    };
+    let mut seen = HashSet::new();
+    let mut parts = Vec::new();
+    for item in &items {
+        item.checked_size()?;
+        let (key, scope, id) = item.identity();
+        let name = key.strip_prefix("usage.")?;
+        let value = item.value?;
+        let unit = item.unit.as_deref()?;
+        let source = item.source.as_deref()?;
+        if !seen.insert(item.identity())
+            || item.text.is_some()
+            || item.window_ms.is_some()
+            || value < 0.
+            || !(scope == "binding" || (scope == "turn" && id == Some(turn)))
+        {
+            return None;
+        }
+        if name == "cost" {
+            if unit.len() != 3 || !unit.bytes().all(|c| c.is_ascii_uppercase()) {
+                return None;
+            }
+        } else if unit != "tokens" || value.fract() != 0. || value > MAX as f64 {
+            return None;
+        }
+        parts.push(format!("{name} {scope} {value} {unit} {source}"));
+    }
+    Some(parts.join("  "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,6 +369,24 @@ mod tests {
     fn valid(data: Value) -> bool {
         serde_json::from_value::<View>(data).is_ok_and(|v| v.matches("s", "b", 42))
     }
+    #[test]
+    fn historical_usage_pins_the_original_scope() {
+        let row = json!({"kind":"metric","key":"usage.cost","unit":"USD","scope":"turn","turnId":"t","source":"native","value":0});
+        let data = json!({"bindingId":"b","items":[row]});
+        assert_eq!(
+            historical_usage(&data, "b", "t").as_deref(),
+            Some("cost turn 0 USD native")
+        );
+        assert!(historical_usage(&data, "new", "t").is_none());
+        assert!(historical_usage(&data, "b", "next").is_none());
+        for rows in [
+            json!([row, row]),
+            json!([row,{"key":"ext.mock.note","kind":"widget","text":"private"}]),
+        ] {
+            assert!(historical_usage(&json!({"bindingId":"b","items":rows}), "b", "t").is_none());
+        }
+    }
+
     #[test]
     fn display_checks_identity_provenance_and_limits() {
         assert!(valid(fixture()));
