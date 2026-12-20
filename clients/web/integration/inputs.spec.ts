@@ -107,6 +107,13 @@ test("incompatible targets receive nothing and late or mismatched results stay h
   await paste(page);
   await button(page, "Review files").click({ timeout: 3000 });
   await expect(page.getByRole("alert")).toContainText("does not support");
+  await button(page, "中文").press("Enter");
+  await expect(page.getByRole("alert")).toHaveText("目标不支持所选内容。");
+  await expect(
+    page.getByRole("region", { name: "文件核对" }).getByRole("listitem"),
+  ).toHaveCount(1);
+  await button(page, "English").press("Enter");
+  await expect(page.getByRole("alert")).toContainText("does not support");
   await expect(message(page)).toHaveValue("draft-private");
   expect(sent).toEqual([]);
   await button(page, "Load native catalog").click();
@@ -187,6 +194,9 @@ test("lost upload reply stops the batch and preserves a stable key for explicit 
   await expect(page.getByRole("alert")).toContainText(
     "Some uploads may be stored",
   );
+  await button(page, "中文").press("Enter");
+  await expect(page.getByRole("alert")).toContainText("部分上传可能已保存");
+  await button(page, "English").press("Enter");
   await expect(message(page)).toHaveValue("draft-private");
   await expect(button(page, "Upload and verify")).toHaveCount(0);
   expect(keys).toHaveLength(1);

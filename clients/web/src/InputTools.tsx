@@ -90,6 +90,7 @@ export function InputTools(props: Props) {
   const { t, files: f, disabled, room, options } = props;
   const toggle = useRef<HTMLButtonElement>(null);
   const path = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
   function addPath() {
     if (!f.path || f.pending || disabled) return;
     f.update([...f.items, { path: f.path, key: crypto.randomUUID() }]);
@@ -133,8 +134,22 @@ export function InputTools(props: Props) {
                   maxLength={4096}
                   value={f.path}
                   onChange={(e) => f.edit(e.target.value)}
+                  onCompositionStart={() => {
+                    composing.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    composing.current = false;
+                  }}
+                  onBlur={() => {
+                    composing.current = false;
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    if (
+                      e.key === "Enter" &&
+                      !composing.current &&
+                      !e.nativeEvent.isComposing &&
+                      e.nativeEvent.keyCode !== 229
+                    ) {
                       e.preventDefault();
                       addPath();
                     }
@@ -204,7 +219,9 @@ function Actions({
   const [verified, confirm] = useState("");
   const [entries, list] = useState<Awaited<ReturnType<typeof catalog>>>();
   const [result, report] = useState<Awaited<ReturnType<typeof status>>>();
-  const [error, fail] = useState("");
+  const [error, fail] = useState<
+    "upload" | "unsupported" | "size" | "unknown"
+  >();
   const job = useRef<AbortController | null>(null);
   const controls = useRef<HTMLFieldSetElement>(null);
   const wait = f.wait;
@@ -223,7 +240,7 @@ function Actions({
     job.current = controller;
     const c = { user, room, options, signal: controller.signal };
     const focused = document.activeElement;
-    fail("");
+    fail(undefined);
     wait(true);
     try {
       if (action === "review") {
@@ -252,21 +269,12 @@ function Actions({
       }
       fail(
         action === "upload"
-          ? t(
-              "Could not verify all files. Some uploads may be stored. Check before retrying.",
-              "未能核实全部文件。部分上传可能已保存，请先核对。",
-            )
+          ? "upload"
           : e instanceof Failure && e.status === 422
-            ? t(
-                "This target does not support the selection.",
-                "目标不支持所选内容。",
-              )
+            ? "unsupported"
             : e instanceof Failure && e.status === 413
-              ? t("The selection exceeds 512 KiB.", "所选文件超过 512 KiB。")
-              : t(
-                  "Could not verify the result. Review the target and selection.",
-                  "结果无法核实，请检查目标与选择。",
-                ),
+              ? "size"
+              : "unknown",
       );
     } finally {
       if (!c.signal.aborted) {
@@ -412,7 +420,26 @@ function Actions({
         </section>
       )}
       {f.pending && <p role="status">{t("Checking…", "正在核对…")}</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert">
+          {error === "upload"
+            ? t(
+                "Could not verify all files. Some uploads may be stored. Check before retrying.",
+                "未能核实全部文件。部分上传可能已保存，请先核对。",
+              )
+            : error === "unsupported"
+              ? t(
+                  "This target does not support the selection.",
+                  "目标不支持所选内容。",
+                )
+              : error === "size"
+                ? t("The selection exceeds 512 KiB.", "所选文件超过 512 KiB。")
+                : t(
+                    "Could not verify the result. Review the target and selection.",
+                    "结果无法核实，请检查目标与选择。",
+                  )}
+        </p>
+      )}
     </fieldset>
   );
 }

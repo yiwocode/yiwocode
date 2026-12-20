@@ -1,3 +1,4 @@
+import { localTime } from "./locale";
 import type { Copy } from "./Access";
 import type { Preview } from "./transfer";
 import type { Snapshot } from "./sessions";
@@ -83,7 +84,7 @@ export function TransferReview({
       </h4>
       <pre data-testid="transfer">{JSON.stringify(p.transfer, null, 2)}</pre>
       <small>
-        {t("Expires", "到期时间")} {new Date(p.expires).toLocaleTimeString()}
+        {t("Expires", "到期时间")} {localTime(p.expires, t)}
       </small>
     </section>
   );
