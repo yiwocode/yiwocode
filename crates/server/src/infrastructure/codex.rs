@@ -1,6 +1,7 @@
 //! Native Codex 0.179.0 app-server stdio. One explicit thread and turn per
 //! instance. No native credentials, automatic retries or approval grants.
 mod items;
+mod readings;
 #[cfg(test)]
 mod tests;
 
@@ -99,6 +100,8 @@ pub struct Codex {
     seen: HashSet<String>,
     requests: HashSet<String>,
     pending: HashMap<String, Arc<Request>>,
+    history: HashMap<String, HashSet<String>>,
+    usage: Vec<crate::domain::display::Item>,
     remaining: usize,
 }
 
@@ -131,6 +134,8 @@ impl Codex {
             seen: HashSet::new(),
             requests: HashSet::new(),
             pending: HashMap::new(),
+            history: HashMap::new(),
+            usage: Vec::new(),
             remaining: MAX_TEXT,
         })
     }
@@ -189,6 +194,8 @@ impl Codex {
         self.phase = Phase::Closed;
         self.pending.clear();
         self.items.clear();
+        self.history.clear();
+        self.usage.clear();
     }
 
     /// Decode one bounded, LF-terminated stdout record. The host must cap
@@ -231,6 +238,7 @@ impl Codex {
         match method {
             "turn/started" if p["threadId"] == self.thread => self.begin(&p["turn"], false),
             "turn/completed"
+            | "thread/tokenUsage/updated"
             | "serverRequest/resolved"
             | "item/started"
             | "item/completed"
@@ -284,6 +292,7 @@ impl Codex {
                 {
                     return Err(CodexError::Protocol);
                 }
+                self.restore(&thread["turns"])?;
                 self.phase = Phase::Ready;
             }
             Phase::Starting => return self.begin(&result["turn"], true),
@@ -298,6 +307,7 @@ impl Codex {
             .filter(|s| identifier(s))
             .ok_or(CodexError::Protocol)?;
         if self.phase != Phase::Starting
+            || self.history.contains_key(id)
             || turn["status"] != "inProgress"
             || !turn["items"].as_array().is_some_and(Vec::is_empty)
             || !turn["error"].is_null()

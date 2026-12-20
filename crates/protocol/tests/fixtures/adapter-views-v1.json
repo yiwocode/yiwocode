@@ -63,5 +63,26 @@
     "flags": {"stream":"available","input":"unknown","approval":"unsupported","followUp":"unsupported","display":"unknown"},
     "events": ["turn.started","message.started","message.completed"],
     "items": []
+  },
+  "codex-0.179.0-full": {
+    "flags": {"stream":"available","resume":"available","history":"unsupported","approval":"available","interrupt":"unsupported","cost":"unknown","usage":"available","display":"available"},
+    "events": ["turn.started"],
+    "items": [
+      {"key":"usage.input","kind":"metric","value":12.0,"scope":"binding","source":"native","unit":"tokens"},
+      {"key":"usage.output","kind":"metric","value":4.0,"scope":"binding","source":"native","unit":"tokens"},
+      {"key":"usage.reasoning","kind":"metric","value":1.0,"scope":"binding","source":"native","unit":"tokens"},
+      {"key":"usage.cache_read","kind":"metric","value":0.0,"scope":"binding","source":"native","unit":"tokens"},
+      {"key":"usage.total","kind":"metric","value":16.0,"scope":"binding","source":"native","unit":"tokens"}
+    ]
+  },
+  "codex-0.179.0-reduced": {
+    "flags": {"stream":"available","resume":"available","history":"unsupported","approval":"unknown","interrupt":"unsupported","cost":"unknown","usage":"unknown","display":"unknown"},
+    "events": ["turn.started"],
+    "items": []
+  },
+  "codex-0.179.0-ended": {
+    "flags": {"stream":"unknown","approval":"unknown","display":"unknown","usage":"unknown"},
+    "events": ["turn.started","turn.completed"],
+    "items": []
   }
 }

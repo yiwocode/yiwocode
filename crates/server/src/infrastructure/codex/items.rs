@@ -57,6 +57,60 @@ fn kind(item: &Value) -> Result<Kind> {
 }
 
 impl Codex {
+    /// Check a previously closed tool on this exact thread. Only full
+    /// resumed records supply evidence. No decision ticket can be restored.
+    pub fn resumed_decline(&self, thread: &str, turn: &str, item: &str) -> bool {
+        self.thread == thread && self.history.get(turn).is_some_and(|ids| ids.contains(item))
+    }
+
+    pub(super) fn restore(&mut self, turns: &Value) -> Result<()> {
+        for turn in turns.as_array().ok_or(CodexError::Protocol)? {
+            let turn_id = id(&turn["id"])?;
+            if self.history.contains_key(turn_id)
+                || (!turn["error"].is_null()
+                    && (turn["status"] == "completed" || !turn["error"]["message"].is_string()))
+                || !matches!(
+                    turn["status"].as_str(),
+                    Some("completed" | "interrupted" | "failed")
+                )
+            {
+                return Err(CodexError::Protocol);
+            }
+            let items = turn["items"].as_array().ok_or(CodexError::Protocol)?;
+            let mut declined = HashSet::new();
+            match turn.get("itemsView") {
+                Some(v) if v == "summary" || (v == "notLoaded" && items.is_empty()) => {}
+                Some(v) if v != "full" => return Err(CodexError::Protocol),
+                _ => {
+                    let mut seen = HashSet::new();
+                    for item in items {
+                        let key = id(&item["id"])?;
+                        if !seen.insert(key) {
+                            return Err(CodexError::Protocol);
+                        }
+                        if matches!(kind(item)?, Kind::Command | Kind::File) {
+                            match item["status"].as_str() {
+                                Some("declined") => {
+                                    declined.insert(key.to_owned());
+                                }
+                                Some("completed" | "failed") => {}
+                                _ => return Err(CodexError::Protocol),
+                            }
+                        }
+                    }
+                }
+            }
+            self.history.insert(turn_id.to_owned(), declined);
+        }
+        Ok(())
+    }
+
+    pub(super) fn can_decline(&self) -> bool {
+        self.items
+            .values()
+            .any(|item| item.decision == Decision::Pending)
+    }
+
     pub(super) fn approval(
         &mut self,
         rpc_id: &Value,
@@ -158,6 +212,10 @@ impl Codex {
             return Err(CodexError::Protocol);
         }
         match method {
+            "thread/tokenUsage/updated" => {
+                self.update_usage(&p["tokenUsage"])?;
+                Ok(None)
+            }
             "item/started" if p["startedAtMs"].is_i64() => self.open(&p["item"]),
             "item/completed" if p["completedAtMs"].is_i64() => self.complete(&p["item"]),
             "item/agentMessage/delta" => {
