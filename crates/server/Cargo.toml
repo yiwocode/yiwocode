@@ -45,3 +45,7 @@ rustix.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-permissions.workspace = true
 winsafe.workspace = true
+
+[[test]]
+name = "grok_process"
+harness = false

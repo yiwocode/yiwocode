@@ -2,6 +2,7 @@
 pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod codex;
+pub(crate) mod grok;
 pub(crate) mod login;
 pub(crate) mod mock;
 pub(crate) mod pi;
