@@ -80,6 +80,16 @@ pub(crate) struct Prompt {
     pub approval: bool,
 }
 
+pub(crate) struct Handoff {
+    pub target: String,
+    pub mode: String,
+    pub state: HoldState,
+}
+pub(crate) enum HoldState {
+    Previewed(i64),
+    Unknown(String),
+}
+
 pub(crate) enum Data {
     Snapshot {
         follow_up: Option<Box<super::dispatch::Attempt>>,
@@ -87,7 +97,7 @@ pub(crate) enum Data {
         queue: Vec<Queued>,
         archived: bool,
         shared: bool,
-        handoff: Option<Box<(String, String, i64)>>,
+        handoff: Option<Box<Handoff>>,
         revision: i64,
         binding: Execution,
         active: Option<Box<Active>>,

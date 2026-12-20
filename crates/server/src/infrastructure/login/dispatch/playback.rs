@@ -50,8 +50,8 @@ impl PlaybackStore for Store {
             login: lease.login.clone(),
         };
         let session = job.session.encode();
-        let (turn, state, namespace): (String, String,String) = sqlx::query_as(
-            "SELECT t.turn_id,t.state,b.namespace FROM commands c JOIN turns t USING(command_id)
+        let (turn, state, namespace,native): (String, String,String,String) = sqlx::query_as(
+            "SELECT t.turn_id,t.state,b.namespace,b.native_id FROM commands c JOIN turns t USING(command_id)
              JOIN outbox o USING(command_id) JOIN dispatch_attempts a USING(command_id)
              JOIN dispatch_claims d ON d.command_id=a.command_id AND d.generation=a.generation
              JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
@@ -160,7 +160,7 @@ impl PlaybackStore for Store {
                 WHERE namespace=? AND native_id=? AND generation=? AND holder=?",
             )
             .bind(namespace)
-            .bind(&session)
+            .bind(native)
             .bind(lease.generation)
             .bind(lease.holder.as_slice())
             .execute(&mut *tx)

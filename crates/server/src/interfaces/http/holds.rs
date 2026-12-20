@@ -1,6 +1,7 @@
 //! A random handle identifies an immutable query in this listener only.
 //! No workspace read runs with the service mutex held.
 use super::{Reply, Result, State, handoff, hex, projects, random, response};
+use crate::application::login::{commands::Submission, delivery::Confirmation};
 use crate::{
     PasswordSession,
     application::login::{
@@ -153,12 +154,45 @@ pub(super) async fn handle<S: SessionStore>(
     path: &str,
     data: &[u8],
 ) -> Result<Reply> {
-    let mut state = service.lock().await;
     let revision = if matches!(route, Route::Draft) {
         0
     } else {
         projects::revision(request)?
     };
+    process(service, actor, route, revision, path, data, None).await
+}
+
+pub(super) async fn confirm<S: SessionStore>(
+    service: &Mutex<State<'_, S>>,
+    actor: &PasswordSession,
+    command: &Submission,
+    id: &str,
+) -> Result<Reply> {
+    process(
+        service,
+        actor,
+        Route::Ticket(command.session, id, false),
+        command.expected_revision,
+        "",
+        &[],
+        Some(command),
+    )
+    .await
+}
+
+async fn process<S: SessionStore>(
+    service: &Mutex<State<'_, S>>,
+    actor: &PasswordSession,
+    route: Route<'_>,
+    revision: i64,
+    path: &str,
+    data: &[u8],
+    command: Option<&Submission>,
+) -> Result<Reply> {
+    let mut state = service.lock().await;
+    if command.is_some() {
+        state.sweep().await.map_err(projects::error)?;
+    }
     let query = match route {
         Route::Ticket(session, id, cancel) => {
             let token = Sha256::digest(id).into();
@@ -219,7 +253,31 @@ pub(super) async fn handle<S: SessionStore>(
         state.sweep().await.map_err(projects::error)?;
         let cached = state.ticket(actor, session, token, revision)?;
         return match projection {
-            Ok((view, digest, _)) if digest == cached.digest => held(view, id, cached.expires),
+            Ok((view, digest, current)) if digest == cached.digest => {
+                let Some(command) = command else {
+                    return held(view, id, cached.expires);
+                };
+                let confirmation = Confirmation {
+                    request: Reservation {
+                        query: &query,
+                        current: &current,
+                        token,
+                        digest,
+                    },
+                    command,
+                    deadline: cached.started + Duration::from_secs(TTL as u64),
+                    expires: cached.expires,
+                };
+                let receive = state.receive;
+                let bytes = zeroize::Zeroizing::new(view["transfer"].to_string());
+                let receipt = state
+                    .flow
+                    .deliver(actor, confirmation, bytes.as_bytes(), receive)
+                    .await
+                    .map_err(projects::error)?;
+                state.holds.remove(&token);
+                Ok(super::commands::accepted(&receipt))
+            }
             Err(e @ (StorageUnavailable | OutcomeUnknown | CapacityExceeded | AuthRequired)) => {
                 Err(e)
             }

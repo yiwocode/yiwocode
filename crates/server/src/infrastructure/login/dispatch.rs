@@ -63,7 +63,7 @@ async fn authorized(
         LEFT JOIN turn_parameters t ON t.command_id=c.command_id
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
         JOIN workspaces w ON w.workspace_id=s.workspace_id
-        JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
+        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
         JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
         AND f.device_id=c.device_id AND f.client=c.client
         WHERE c.command_id=? AND c.session_id=? AND c.login_id=? AND c.operation IN ('turn.start','queue.add','queue.update')
@@ -71,7 +71,7 @@ async fn authorized(
         AND f.revoked_at IS NULL AND f.created_at<=? AND f.expires_at>? AND c.recorded_at<=?
         AND ((b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*')) OR
             (b.profile_id='rpi-probe' AND b.namespace='rpi-isolated'))
-        AND b.native_id=c.session_id
+        AND b.native_id=CASE b.since_revision WHEN 1 THEN c.session_id ELSE b.binding_id END
         AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)
         AND NOT EXISTS(SELECT 1 FROM membership_audit a WHERE a.project_id=w.project_id
           AND a.target_id=c.user_id AND a.acl_revision>g.acl_revision
@@ -146,7 +146,7 @@ pub(super) async fn full(
 ) -> ProjectResult<bool> {
     let used: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outbox o JOIN commands c USING(command_id)
-         JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
+         JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
          WHERE b.namespace='mock-local' AND c.operation NOT IN ('turn.follow_up','turn.steer') AND o.state IN ('claimed','attempting','dispatched')",
     )
     .fetch_one(&mut *db)
@@ -304,7 +304,7 @@ impl DispatchStore for Store {
         let matches:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM dispatch_claims d
             JOIN commands c USING(command_id) LEFT JOIN turns t USING(command_id) JOIN outbox o USING(command_id)
             LEFT JOIN queue_entries q ON q.command_id=c.command_id AND q.session_id=c.session_id AND q.entry_id=c.turn_id
-            JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
+            JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
             JOIN native_leases n ON n.binding_id=b.binding_id AND n.namespace=b.namespace AND n.native_id=b.native_id
             AND n.generation=d.generation AND n.holder=d.holder
             WHERE d.command_id=? AND d.generation=? AND d.holder=? AND c.session_id=? AND c.login_id=?

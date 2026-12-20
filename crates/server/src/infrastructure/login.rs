@@ -4,6 +4,7 @@ mod accounts;
 mod audit;
 mod authorization;
 mod commands;
+mod delivery;
 mod device;
 mod dispatch;
 mod history;

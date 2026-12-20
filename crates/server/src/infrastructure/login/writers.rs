@@ -26,7 +26,7 @@ pub(super) async fn authorize(
     let row = sqlx::query(
         "SELECT w.project_id,w.workspace_id,b.profile_id,b.profile_revision,b.model
          FROM sessions s JOIN workspaces w ON w.workspace_id=s.workspace_id
-         JOIN bindings b ON b.session_id=s.session_id
+         JOIN active_bindings b ON b.session_id=s.session_id
          WHERE s.session_id=? AND s.owner_id=?",
     )
     .bind(id.encode())
@@ -84,7 +84,7 @@ impl WriterStore for Store {
         let changed = sqlx::query(
             "UPDATE native_leases SET position=? WHERE position<? AND generation=? AND holder=?
              AND (namespace,native_id,binding_id) IN
-             (SELECT namespace,native_id,binding_id FROM bindings WHERE session_id=?)",
+             (SELECT namespace,native_id,binding_id FROM active_bindings AS binding WHERE session_id=?)",
         )
         .bind(position)
         .bind(position)
@@ -108,7 +108,7 @@ impl WriterStore for Store {
         let changed = sqlx::query(
             "UPDATE native_leases SET holder=NULL,binding_id=NULL WHERE generation=? AND holder=?
              AND (namespace,native_id,binding_id) IN
-             (SELECT namespace,native_id,binding_id FROM bindings WHERE session_id=?)",
+             (SELECT namespace,native_id,binding_id FROM active_bindings AS binding WHERE session_id=?)",
         )
         .bind(lease.generation)
         .bind(lease.holder.as_slice())
@@ -133,10 +133,10 @@ pub(super) async fn reserve(
     super::holds::require_free(db, &id.encode()).await?;
     let row = sqlx::query(
         "INSERT INTO native_leases(namespace,native_id,binding_id,generation,holder)
-             SELECT namespace,native_id,binding_id,1,randomblob(16) FROM bindings WHERE session_id=?
-             AND NOT EXISTS (SELECT 1 FROM archived_sessions a WHERE a.session_id=bindings.session_id)
+             SELECT namespace,native_id,binding_id,1,randomblob(16) FROM active_bindings AS binding WHERE session_id=?
+             AND NOT EXISTS (SELECT 1 FROM archived_sessions a WHERE a.session_id=binding.session_id)
              AND NOT EXISTS (SELECT 1 FROM turns t JOIN bindings other ON other.session_id=t.session_id
-                 WHERE other.namespace=bindings.namespace AND other.native_id=bindings.native_id
+                 WHERE other.namespace=binding.namespace AND other.native_id=binding.native_id
                  AND t.state='unknown')
              ON CONFLICT(namespace,native_id) DO UPDATE SET binding_id=excluded.binding_id,
                 generation=native_leases.generation+1,holder=excluded.holder

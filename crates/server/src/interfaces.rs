@@ -63,6 +63,7 @@ pub(crate) async fn serve<
 >(
     listen: std::net::SocketAddr,
     auto_mock: bool,
+    handoff: crate::application::login::delivery::Receive,
     open: Open,
     login: Option<&mut LoginFlow<S>>,
     verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
@@ -110,7 +111,7 @@ pub(crate) async fn serve<
 
     // Borrow the one service for the lifetime of this listener. Dropping the
     // set cancels every remaining connection before bootstrap closes SQLite.
-    let api = http::Api::new(login, verify);
+    let api = http::Api::new(login, verify, handoff);
     let (shutdown, stopping) = tokio::sync::watch::channel(());
     let mut clients = FuturesUnordered::new();
     // Drop the actual worker, including any held service guard, before

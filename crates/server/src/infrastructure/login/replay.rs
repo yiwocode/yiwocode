@@ -118,10 +118,25 @@ fn execution(session: &Session, row: &SqliteRow) -> ProjectResult<Option<Executi
     if session.shared_revision.is_some() {
         return Ok(None);
     }
+    // These rows join the original command to its immutable binding in
+    // this same session. Only Mock sessions can switch between profiles.
+    if let Some((current, _, _)) = &session.execution
+        && (current == "mock" || current.starts_with("mock-"))
+    {
+        let profile: &str = row.try_get("profile_id")?;
+        if profile == "mock" || profile.starts_with("mock-") {
+            return Ok(Some(Execution {
+                binding: row.try_get("binding_id")?,
+                provider: "mock",
+                profile: profile.into(),
+                revision: row.try_get("profile_revision")?,
+            }));
+        }
+    }
     binding_summary(session, row)
 }
 
-// Shared timelines can identify their fixed binding without exposing
+// Shared timelines can identify their current binding without exposing
 // execution attribution, tool output or dispatch attempts.
 fn binding_summary(session: &Session, row: &SqliteRow) -> ProjectResult<Option<Execution>> {
     let Some((profile, revision, _)) = &session.execution else {
@@ -259,7 +274,7 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session, user: &str) -> P
               WHERE e.session_id=c.session_id AND e.turn_id=c.turn_id AND e.command_id=c.command_id
               AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1 ORDER BY e.seq DESC LIMIT 1)
         END AS live
-         FROM bindings b LEFT JOIN turns t ON t.session_id=b.session_id
+         FROM active_bindings b LEFT JOIN turns t ON t.session_id=b.session_id
          AND t.state NOT IN ('completed','interrupted','failed','closed')
          LEFT JOIN commands c ON c.command_id=t.command_id AND c.binding_id=b.binding_id
          LEFT JOIN dispatch_attempts a ON a.command_id=c.command_id
@@ -366,15 +381,33 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session, user: &str) -> P
     } else {
         None
     };
-    let handoff = if session.shared_revision.is_none() {
+    use crate::application::login::replay::{Handoff, HoldState};
+    let handoff = if session.shared_revision.is_some() {
+        None
+    } else if let Some((target, mode, expiry)) = sqlx::query_as(
+        "SELECT target_profile,mode,expires_at FROM handoff_holds WHERE session_id=?",
+    )
+    .bind(session.id.encode())
+    .fetch_optional(&mut *db)
+    .await?
+    {
+        Some(Handoff {
+            target,
+            mode,
+            state: HoldState::Previewed(expiry),
+        })
+    } else {
         sqlx::query_as(
-            "SELECT target_profile,mode,expires_at FROM handoff_holds WHERE session_id=?",
+            "SELECT target_profile,mode,attempt_id FROM unresolved_handoffs WHERE session_id=?",
         )
         .bind(session.id.encode())
         .fetch_optional(&mut *db)
         .await?
-    } else {
-        None
+        .map(|(target, mode, id)| Handoff {
+            target,
+            mode,
+            state: HoldState::Unknown(id),
+        })
     };
     Ok(Data::Snapshot {
         handoff: handoff.map(Box::new),

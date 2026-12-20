@@ -16,6 +16,9 @@ pub(crate) enum Queue {
 }
 
 pub(crate) enum Intent {
+    Confirm {
+        preview: String,
+    },
     Live {
         turn: String,
         action: super::follow_up::LiveAction,

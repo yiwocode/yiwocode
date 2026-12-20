@@ -246,7 +246,10 @@ async fn connected<S: CommandStore>(
                         let route = yiwocode_protocol::command::Route::WebSocket {
                             negotiated_version: http::VERSION,
                         };
-                        let reply = super::commands::submit(guard.flow, actor, route, bytes).await;
+                        drop(guard);
+                        let reply = super::commands::submit(state, actor, route, bytes).await;
+                        let mut guard = state.lock().await;
+                        guard.flow.server_id(actor).await?;
                         if reply.status().is_success() {
                             // Wake readers after commit even when this writer disconnects.
                             notify.send_replace(());

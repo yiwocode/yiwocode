@@ -22,11 +22,11 @@ pub(super) async fn claim(
          FROM turns t JOIN commands c USING(command_id,turn_id,session_id)
          JOIN outbox o USING(command_id) JOIN dispatch_attempts a USING(command_id)
          JOIN dispatch_claims d USING(command_id,generation)
-         JOIN bindings b ON b.session_id=c.session_id AND b.binding_id=c.binding_id
+         JOIN active_bindings b ON b.session_id=c.session_id AND b.binding_id=c.binding_id
          JOIN native_leases n ON n.binding_id=b.binding_id AND n.namespace=b.namespace AND n.native_id=b.native_id
             AND n.holder=d.holder AND n.generation=a.generation
          WHERE t.session_id=? AND t.turn_id=? AND t.state='running' AND o.state='attempting'
-         AND b.namespace='mock-local' AND b.native_id=t.session_id AND c.user_id=? AND c.server_id=?")
+         AND b.namespace='mock-local' AND b.native_id=CASE b.since_revision WHEN 1 THEN t.session_id ELSE b.binding_id END AND c.user_id=? AND c.server_id=?")
         .bind(action.operation()).bind(&id).bind(turn).bind(&actor.user).bind(server)
         .fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;
     if !capable {

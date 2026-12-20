@@ -61,6 +61,7 @@ struct State<'a, S> {
     contexts: Contexts,
     tickets: tickets::Tickets,
     holds: holds::Cache,
+    receive: crate::application::login::delivery::Receive,
 }
 
 pub(super) struct Api<'a, S, V> {
@@ -74,7 +75,11 @@ where
     S: DeviceStore + AuthorizationStore + ManagementStore + CommandStore + SetupStore,
     V: AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
 {
-    pub(super) fn new(flow: Option<&'a mut LoginFlow<S>>, verify: V) -> Self {
+    pub(super) fn new(
+        flow: Option<&'a mut LoginFlow<S>>,
+        verify: V,
+        receive: crate::application::login::delivery::Receive,
+    ) -> Self {
         Self {
             state: flow.map(|flow| {
                 Mutex::new(State {
@@ -82,6 +87,7 @@ where
                     contexts: Contexts::default(),
                     tickets: tickets::Tickets::default(),
                     holds: holds::Cache::default(),
+                    receive,
                 })
             }),
             verify,
@@ -449,7 +455,8 @@ where
                         .map_err(projects::error);
                 }
                 if path.starts_with("sessions/") && path.contains("/commands") {
-                    return commands::handle(state.flow, &session, &request, path, &data).await;
+                    drop(state);
+                    return commands::handle(service, &session, &request, path, &data).await;
                 }
                 if path == "sessions" || path.starts_with("sessions/") {
                     let op = sessions::decode(&request, path, &data)?;

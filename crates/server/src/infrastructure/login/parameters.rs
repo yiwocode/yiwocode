@@ -44,8 +44,8 @@ pub(super) async fn resolve(
     id: &str,
     turn: Overrides,
 ) -> ProjectResult<(Launch, bool)> {
-    let model: String = sqlx::query_scalar(
-        "SELECT model FROM bindings WHERE session_id=? AND namespace='mock-local'",
+    let (model,since): (String,i64) = sqlx::query_as(
+        "SELECT model,since_revision FROM active_bindings WHERE session_id=? AND namespace='mock-local'",
     )
     .bind(id)
     .fetch_optional(&mut *db)
@@ -54,7 +54,11 @@ pub(super) async fn resolve(
     // Only model and reasoning are projected here. Dispatch independently
     // restores the authorized environment from the pinned launch version.
     let profile = Launch::resolve("mock", &model, "standard").ok_or(Failure::InvalidState)?;
-    let baseline = profile.apply(session(db, id).await?);
+    let baseline = if since == 1 {
+        profile.apply(session(db, id).await?)
+    } else {
+        profile
+    };
     let invocation = baseline.apply(turn);
     let from = if turn == Overrides::default() {
         profile

@@ -16,7 +16,7 @@ pub(crate) struct Reservation<'a> {
     pub digest: [u8; 32],
 }
 
-pub(crate) trait HoldStore {
+pub(crate) trait HoldStore: super::delivery::DeliveryStore {
     async fn reserve_preview(
         &mut self,
         actor: &PasswordSession,
