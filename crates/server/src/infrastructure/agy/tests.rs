@@ -247,3 +247,109 @@ fn mixed_size_records_keep_the_result_and_reject_a_bad_tail() {
     assert!(a.line.is_empty());
     assert!(a.finish(true).is_err());
 }
+
+fn interrupted() -> Value {
+    json!({"event":"result","result":{"conversation_id":ID,"status":"ERROR",
+        "finished_reason":"interrupted","error":"interrupted","response":"partial"}})
+}
+
+fn active() -> Agy {
+    let mut a = local();
+    a.prompt("first").unwrap();
+    let mut partial = step(1, "agent_response", "ACTIVE");
+    partial["step_update"]["text_delta"] = json!("partial");
+    a.feed(1, &lines(&[init(), step(0, "user_input", "DONE"), partial]))
+        .unwrap();
+    a
+}
+
+#[test]
+fn interrupt_needs_bound_receipt_then_explicit_recovery() {
+    for code in [0, 1, 130] {
+        let mut a = active();
+        assert!(a.request_interrupt(2).is_err());
+        a.request_interrupt(1).unwrap();
+        assert!(a.request_interrupt(1).is_err());
+        assert!(a.prompt("duplicate").is_err());
+        let frame = lines(&[interrupted()]);
+        let (head, tail) = frame.split_at(frame.len() - 1);
+        assert!(a.feed(1, head).unwrap().is_empty());
+        assert_eq!(a.feed(1, tail).unwrap(), [StreamEvent::TurnInterrupted]);
+        assert_eq!(a.confirmed_step(), Some(0));
+        assert!(a.step_reading().is_none());
+        assert!(!a.proven_reuse());
+        assert!(a.prompt("duplicate").is_err());
+        let token = a.finish_interrupted(code);
+        if code != 1 {
+            assert!(token.is_err());
+            continue;
+        }
+        let mut b = token
+            .unwrap()
+            .resume(2.try_into().unwrap(), "binding", "/work")
+            .unwrap();
+        assert!(b.args().ends_with(&["--conversation", ID]));
+        assert!(b.prompt("early").is_err());
+        b.feed(2, &lines(&[init()])).unwrap();
+        assert_eq!(b.confirmed_step(), Some(0));
+        b.prompt("new").unwrap();
+        assert!(b.feed(2, &round(1)).is_err());
+    }
+}
+
+#[test]
+fn interrupt_does_not_turn_unrelated_failures_or_exit_into_confirmation() {
+    let mut a = active();
+    assert_eq!(
+        a.feed(1, &lines(&[interrupted()])).unwrap(),
+        [StreamEvent::TurnFailed]
+    );
+    assert!(a.finish_interrupted(1).is_err());
+    for field in [
+        "error",
+        "finished_reason",
+        "response",
+        "conversation_id",
+        "status",
+    ] {
+        let mut row = interrupted();
+        row["result"][field] = json!("other");
+        let mut a = active();
+        a.request_interrupt(1).unwrap();
+        assert!(
+            !a.feed(1, &lines(&[row]))
+                .unwrap_or_default()
+                .contains(&StreamEvent::TurnInterrupted)
+        );
+        assert!(a.finish_interrupted(1).is_err());
+    }
+    for bytes in [
+        vec![],
+        b"{".to_vec(),
+        lines(&[interrupted(), interrupted()]),
+    ] {
+        let mut a = active();
+        a.request_interrupt(1).unwrap();
+        assert!(a.feed(1, &bytes).unwrap_or_default().is_empty());
+        assert!(a.finish_interrupted(1).is_err());
+    }
+}
+
+#[test]
+fn interrupt_can_lose_the_race_to_success() {
+    let mut a = active();
+    a.request_interrupt(1).unwrap();
+    let events = a
+        .feed(
+            1,
+            &lines(&[step(1, "agent_response", "DONE"), result("partial")]),
+        )
+        .unwrap();
+    assert_eq!(
+        events,
+        [StreamEvent::MessageCompleted, StreamEvent::TurnCompleted]
+    );
+    assert!(a.request_interrupt(1).is_err());
+    assert!(a.prompt("again").is_err());
+    assert!(a.finish_interrupted(1).is_err());
+}

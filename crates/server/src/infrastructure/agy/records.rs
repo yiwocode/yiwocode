@@ -62,6 +62,10 @@ impl Agy {
         let index = step["step_index"].as_u64().ok_or(AgyError::Protocol)?;
         if step["conversation_id"] != self.identity.conversation
             || self.identity.last_step.is_some_and(|last| index <= last)
+            || self
+                .identity
+                .interrupted_step
+                .is_some_and(|last| index <= last)
             || !step["tool_info"].is_null()
             || !step["subagent_info"].is_null()
             || !step["error"].is_null()
@@ -128,6 +132,22 @@ impl Agy {
                 self.completed = self.completed.checked_add(1).ok_or(AgyError::Limit)?;
                 self.phase = Phase::Idle;
                 events.push(StreamEvent::TurnCompleted);
+            }
+            // The stream-json CLI reports an interruption as an ERROR,
+            // including the partial text. Never infer one from exit alone.
+            Some("ERROR")
+                if self.interrupt_requested
+                    && result["finished_reason"] == "interrupted"
+                    && result["error"] == "interrupted"
+                    && result["response"] == self.text.as_str() =>
+            {
+                if let Phase::Output(index) = self.phase {
+                    // An active step is already occupied but was never DONE.
+                    self.identity.interrupted_step = Some(index);
+                }
+                self.text.zeroize();
+                self.phase = Phase::Interrupted;
+                events.push(StreamEvent::TurnInterrupted);
             }
             Some("ERROR") if result["error"].as_str().is_some_and(|e| !e.is_empty()) => {
                 self.close();
