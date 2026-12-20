@@ -36,13 +36,17 @@ pub(super) async fn authorize(
     .ok_or(Error::Missing)?;
     let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
     let workspace = membership::workspace(db, &actor.user, role, project).await?;
-    if workspace.id != row.try_get::<&str, _>("workspace_id")?
-        || row.try_get::<i64, _>("profile_revision")? != Profile::REVISION
-    {
+    if workspace.id != row.try_get::<&str, _>("workspace_id")? {
         return Err(Error::Forbidden);
     }
-    workspace
-        .catalog(role, fixture)?
+    let catalog = workspace.catalog(role, fixture)?;
+    if super::profiles::pinned(db, project, &row).await?.is_some() {
+        return Ok(server);
+    }
+    if row.try_get::<i64, _>("profile_revision")? != Profile::REVISION {
+        return Err(Error::Forbidden);
+    }
+    catalog
         .find(row.try_get("profile_id")?, row.try_get("model")?)
         .ok_or(Error::Missing)?
         .ready()

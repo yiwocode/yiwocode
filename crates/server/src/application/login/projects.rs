@@ -4,7 +4,19 @@
 use super::{Clock, Failure, LoginFlow, PasswordSession, authorization::AuthorizationStore};
 use crate::domain::authorization::{ProjectId, Role};
 
+use crate::domain::profiles::{Alias, Launch, Managed};
+
+pub(crate) struct SaveProfile {
+    pub project: ProjectId,
+    pub alias: Alias,
+    pub name: String,
+    pub launch: Launch,
+    pub expected_edit: Option<i64>,
+    pub key: String,
+}
+
 pub(crate) enum Operation {
+    SaveProfile(SaveProfile),
     Register {
         name: String,
         root: String,
@@ -116,7 +128,8 @@ pub(crate) enum Output {
     WriteCheck(bool),
     Granted(i64),
     Revoked,
-    Profiles(crate::domain::profiles::Catalog),
+    Profiles(crate::domain::profiles::Catalog, Vec<Managed>, bool),
+    Managed(Managed, bool),
     Profile(crate::domain::profiles::Profile),
 }
 
@@ -165,7 +178,10 @@ impl Operation {
     pub(crate) fn authorize(&self, role: Role) -> ProjectResult<()> {
         if matches!(
             self,
-            Self::Register { .. } | Self::Remove { .. } | Self::Membership(_)
+            Self::Register { .. }
+                | Self::Remove { .. }
+                | Self::Membership(_)
+                | Self::SaveProfile(_)
         ) && !role.is_admin()
         {
             return Err(Error::Forbidden);
@@ -187,6 +203,11 @@ impl<S: ProjectStore> LoginFlow<S> {
                 || name.chars().count() > 128
                 || name.chars().any(char::is_control)
                 || !valid_root(root))
+        {
+            return Err(Error::Invalid);
+        }
+        if let Operation::SaveProfile(change) = &op
+            && !crate::domain::profiles::valid_name(&change.name)
         {
             return Err(Error::Invalid);
         }

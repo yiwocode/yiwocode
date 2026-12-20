@@ -15,7 +15,7 @@ use crate::application::login::{
 use crate::domain::{
     authorization::{ProjectId, SessionId},
     login::Exposure,
-    profiles::Profile,
+    profiles::{Launch, Profile},
 };
 use sqlx::{Connection, Row, Sqlite, SqliteConnection, Transaction};
 
@@ -53,7 +53,7 @@ async fn authorized(
     now: i64,
     exposure: Exposure,
     fixture: Option<crate::domain::profiles::Fixture>,
-) -> ProjectResult<bool> {
+) -> ProjectResult<Option<Launch>> {
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
         b.profile_id,b.profile_revision,b.model
         FROM commands c JOIN dispatch_grants g USING(command_id)
@@ -65,39 +65,44 @@ async fn authorized(
         WHERE c.command_id=? AND c.session_id=? AND c.login_id=? AND c.operation='turn.start'
         AND c.server_id=(SELECT server_id FROM server_meta WHERE singleton=1)
         AND f.revoked_at IS NULL AND f.created_at<=? AND f.expires_at>? AND c.recorded_at<=?
-        AND ((b.profile_id='mock' AND b.namespace='mock-local') OR
+        AND ((b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*')) OR
             (b.profile_id='rpi-probe' AND b.namespace='rpi-isolated'))
         AND b.native_id=c.session_id
         AND NOT EXISTS(SELECT 1 FROM membership_audit a WHERE a.project_id=w.project_id
           AND a.target_id=c.user_id AND a.acl_revision>g.acl_revision
           AND (a.action='project.revoke' OR a.scope IN ('view','gitWrite')))")
         .bind(&job.command).bind(job.session.encode()).bind(&job.login).bind(now).bind(now).bind(now)
-        .fetch_optional(&mut *db).await? else {return Ok(false)};
+        .fetch_optional(&mut *db).await? else {return Ok(None)};
     let user: &str = row.try_get("user_id")?;
     let Some(identity) = account(&mut *db, None, Some(user)).await? else {
-        return Ok(false);
+        return Ok(None);
     };
     let role = identity.policy.role;
     if identity.version != row.try_get::<i64, _>("credential_version")?
         || role.is_admin() != row.try_get::<bool, _>("admin")?
         || identity.policy.has_factor != row.try_get::<bool, _>("has_factor")?
         || !identity.policy.permits_device(now, exposure)
-        || row.try_get::<i64, _>("profile_revision")? != Profile::REVISION
     {
-        return Ok(false);
+        return Ok(None);
     }
     let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
     let workspace = match membership::workspace(db, user, role, project).await {
         Ok(workspace) => workspace,
-        Err(Error::Missing | Error::Forbidden) => return Ok(false),
+        Err(Error::Missing | Error::Forbidden) => return Ok(None),
         Err(error) => return Err(error),
     };
-    Ok(workspace.execute
-        && workspace.id == row.try_get::<&str, _>("workspace_id")?
+    if !workspace.execute || workspace.id != row.try_get::<&str, _>("workspace_id")? {
+        return Ok(None);
+    }
+    if let Some(launch) = super::profiles::pinned(db, project, &row).await? {
+        return Ok(Some(launch));
+    }
+    let allowed = row.try_get::<i64, _>("profile_revision")? == Profile::REVISION
         && workspace
             .catalog(role, fixture)?
             .find(row.try_get("profile_id")?, row.try_get("model")?)
-            .is_some_and(|p| p.ready().is_ok()))
+            .is_some_and(|p| p.ready().is_ok());
+    Ok(allowed.then_some(Launch::default()))
 }
 
 enum Step {
@@ -198,11 +203,11 @@ impl DispatchStore for Store {
             login,
         };
         let now = clock()?;
-        if !authorized(&mut tx, &job, now, exposure, self.3).await? {
+        let Some(launch) = authorized(&mut tx, &job, now, exposure, self.3).await? else {
             transition(&mut tx, &job, Step::Cancel, now).await?;
             commit(tx).await?;
             return Err(Error::Forbidden);
-        }
+        };
         let writer = writers::reserve(&mut tx, session, job.login.clone()).await?;
         sqlx::query(
             "INSERT INTO dispatch_claims(command_id,generation,holder,claimed_at) VALUES(?,?,?,?)",
@@ -216,6 +221,7 @@ impl DispatchStore for Store {
         transition(&mut tx, &job, Step::Claim, now).await?;
         commit(tx).await?;
         Ok(DispatchClaim {
+            launch,
             writer,
             command: job.command,
         })
@@ -244,7 +250,7 @@ impl DispatchStore for Store {
             return Err(Error::Conflict);
         }
         let now = clock()?;
-        if !authorized(&mut tx, &job, now, exposure, self.3).await? {
+        if authorized(&mut tx, &job, now, exposure, self.3).await? != Some(claim.launch) {
             transition(&mut tx, &job, Step::Cancel, now).await?;
             one(sqlx::query("UPDATE native_leases SET binding_id=NULL,holder=NULL WHERE generation=? AND holder=?
                  AND binding_id=(SELECT binding_id FROM commands WHERE command_id=?)")

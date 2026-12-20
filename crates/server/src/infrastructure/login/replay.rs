@@ -92,6 +92,7 @@ fn execution(session: &Session, row: &SqliteRow) -> ProjectResult<Option<Executi
     }
     let provider = match profile.as_str() {
         "mock" => "mock",
+        id if id.starts_with("mock-") => "mock",
         "rpi-test" | "rpi-probe" => "rpi",
         _ => return Ok(None),
     };

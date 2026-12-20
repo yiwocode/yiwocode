@@ -29,7 +29,7 @@ impl PlaybackStore for Store {
           JOIN turns t USING(command_id) JOIN bindings b ON b.binding_id=c.binding_id
           LEFT JOIN native_leases n ON n.namespace=b.namespace AND n.native_id=b.native_id
           WHERE o.state='queued' AND t.state='accepted' AND n.holder IS NULL
-          AND b.profile_id='mock' AND b.namespace='mock-local' AND c.operation='turn.start'
+          AND b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*') AND c.operation='turn.start'
           ORDER BY o.rowid LIMIT 1",
         )
         .fetch_optional(&mut self.0)
@@ -62,7 +62,7 @@ impl PlaybackStore for Store {
              JOIN native_leases n ON n.namespace=b.namespace AND n.native_id=b.native_id
              AND n.binding_id=b.binding_id AND n.generation=a.generation AND n.holder=d.holder
              WHERE c.session_id=? AND c.command_id=? AND c.login_id=? AND t.session_id=c.session_id
-             AND t.turn_id=c.turn_id AND n.generation=? AND n.holder=? AND ((b.profile_id='mock' AND b.namespace='mock-local') OR (b.profile_id='rpi-probe' AND b.namespace='rpi-isolated'))
+             AND t.turn_id=c.turn_id AND n.generation=? AND n.holder=? AND ((b.namespace='mock-local' AND (b.profile_id='mock' OR b.profile_id GLOB 'mock-*')) OR (b.profile_id='rpi-probe' AND b.namespace='rpi-isolated'))
              AND o.state='attempting' AND t.state IN ('accepted','running','cancelling')",
         )
         .bind(&session)
@@ -73,7 +73,9 @@ impl PlaybackStore for Store {
         .fetch_one(&mut *tx)
         .await?;
         let now = clock()?;
-        if state == "cancelling" || !authorized(&mut tx, &job, now, exposure, self.3).await? {
+        if state == "cancelling"
+            || authorized(&mut tx, &job, now, exposure, self.3).await? != Some(claim.launch)
+        {
             stream.cancel();
         }
         let Some(event) = stream.next() else {

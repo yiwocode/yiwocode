@@ -8,6 +8,7 @@ mod device;
 mod dispatch;
 mod membership;
 mod mfa;
+mod profiles;
 mod projections;
 mod projects;
 pub(crate) mod replay;

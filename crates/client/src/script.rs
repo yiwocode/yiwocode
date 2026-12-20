@@ -175,6 +175,7 @@ async fn execute(
                     token,
                     &body.workspace_id,
                     &body.profile_id,
+                    None,
                     &body.request_id,
                 )
                 .await

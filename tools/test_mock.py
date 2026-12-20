@@ -44,6 +44,92 @@ class MockTests(unittest.TestCase):
     def snapshot(self, headers):
         return self.request(self.address, "sessions/" + self.session + "/snapshot", 200, headers)[0]
 
+    def test_versioned_profiles(self):
+        path = "projects/" + self.project["id"] + "/profiles"
+        first = dict(name="First", executable="mock", environment="standard", model="deterministic")
+        second = dict(name="Second", executable="mock", environment="alternate", model="compact")
+
+        def save(alias, body, key, edit=None, actor=None, status=200):
+            headers = {**(actor or self.admin), "Idempotency-Key": key}
+            if edit is not None:
+                headers["If-Match"] = f'"{edit}"'
+            return self.request(self.address, path + "/" + alias, status, headers, body, method="PUT")[0]
+
+        def start(alias, key):
+            session = self.request(self.address, "sessions", 201, {**self.member, "Idempotency-Key": key},
+                                   dict(workspaceId=self.project["workspaceId"], profileId=alias))[0]
+            self.session = session["id"]
+            self.subscribe["sessionId"] = self.session
+            ws = self.follow(self.member, 0)
+            self.request(self.address, "sessions/" + self.session + "/commands", 202, self.member,
+                         dict(self.command, sessionId=self.session))
+            self.until(ws, "turn.started")
+            return ws, session
+
+        save("mock-a", first, "deny", actor=self.member, status=403)
+        for key in ["credential", "credentialRef", "apiKey", "env"]:
+            bad = save("mock-a", {**first, key: "secret-marker"}, key, status=400)
+            self.assertNotIn("secret-marker", str(bad))
+        save("mock-a", dict(first, executable="/bin/sh"), "deny-path", status=400)
+        save("mock-a", dict(first, environment="secret-marker"), "deny-env", status=400)
+        saved = save("mock-a", first, "one")
+        self.assertEqual(saved, save("mock-a", first, "one"))
+        save("mock-b", second, "one", status=409)
+        save("mock-b", second, "two")
+        rename = save("mock-a", dict(first, name="Renamed"), "rename", 1)
+        self.assertEqual((rename["editRevision"], rename["revision"]), (2, 1))
+        save("mock-a", second, "stale", 1, status=409)
+        save("mock-a", second, "member", 2, actor=self.member, status=403)
+        ws, old = start("mock-a", "old")
+        updated = save("mock-a", dict(second, name="Updated"), "replace", 2)
+        self.assertEqual((updated["editRevision"], updated["revision"]), (3, 2))
+        self.until(ws, "turn.completed")
+        self.assertEqual(self.snapshot(self.member)["recentItems"][-1]["text"], "Mock reply.")
+        detail = self.request(self.address, "sessions/" + old["id"], 200, self.member)[0]
+        self.assertEqual((detail["profileRevision"], detail["model"]), (1, "deterministic"))
+        selected = dict(workspaceId=self.project["workspaceId"], profileId="mock-a",
+                        model="deterministic", profileRevision=1)
+        headers = {**self.member, "Idempotency-Key": "selection"}
+        with closing(sqlite3.connect(self.db)) as db:
+            count = db.execute("SELECT count(*) FROM sessions").fetchone()
+        self.request(self.address, "sessions", 404, headers, selected)
+        self.request(self.address, "sessions", 409, headers, dict(selected, model="compact"))
+        for invalid in (None, 0, -1, 9007199254740992, "2"):
+            self.request(self.address, "sessions", 400, headers, dict(selected, profileRevision=invalid))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sessions").fetchone(), count)
+        self.request(self.address, "sessions", 201, headers, dict(selected, model="compact", profileRevision=2))
+        self.address = self.restart()
+        choices = self.request(self.address, path, 200, self.member)[0]["items"]
+        self.assertEqual([item["id"] for item in choices], ["mock", "mock-a", "mock-b"])
+        self.assertNotIn("environment", str(choices))
+        self.request(self.address, path + "/mock-a/models/deterministic", 404, self.member)
+        self.request(self.address, path + "/mock-a/models/compact", 200, self.member)
+        self.request(self.address, "sessions", 409, {**self.member, "Idempotency-Key": "old"},
+                     dict(workspaceId=self.project["workspaceId"], profileId="mock-a"))
+        (self.parent / "other").mkdir()
+        other = self.register("other", "other")
+        self.request(self.address, "sessions", 404, {**self.admin, "Idempotency-Key": "cross-project"},
+                     dict(workspaceId=other["workspaceId"], profileId="mock-a"))
+        previous = self.snapshot(self.member)
+        watcher = self.follow(self.member, previous["throughSeq"])
+        self.request(self.address, "sessions/" + old["id"] + "/commands", 202, self.member,
+                     dict(self.command, id="after-edit", sessionId=old["id"], expectedRevision=previous["revision"]))
+        self.until(watcher, "turn.completed")
+        self.assertEqual(self.snapshot(self.member)["recentItems"][-1]["text"], "Mock reply.")
+        for alias, revision in [("mock-b", 1), ("mock-a", 2)]:
+            ws, current = start(alias, alias)
+            self.assertEqual((current["profileRevision"], current["model"]), (revision, "compact"))
+            self.until(ws, "turn.completed")
+            self.assertEqual(self.snapshot(self.member)["recentItems"][-1]["text"], "Alt OK.")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM profile_versions").fetchone(), (3,))
+            self.assertEqual(db.execute("SELECT reason FROM profile_edits ORDER BY rowid").fetchall(),
+                             [("create",), ("create",), ("metadata",), ("launch",)])
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE profile_versions SET model='compact'")
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_shutdown_during_pending_observation(self):
         idle = self.connect(self.member)
         watcher = self.follow(self.member, 0)

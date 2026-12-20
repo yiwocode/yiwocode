@@ -110,13 +110,28 @@ impl Access<'_> {
             return Err(Error::Missing);
         }
         let catalog = workspace.catalog(self.role, self.fixture)?;
-        let profile = catalog
-            .profiles()
-            .find(|p| {
-                p.id() == input.profile && input.model.as_ref().is_none_or(|m| m == p.model())
-            })
-            .ok_or(Error::Missing)?;
-        let selected = profile.ready().map_err(|_| Error::Conflict)?;
+        let selected = input.profile.as_str();
+        let (model, revision) =
+            if let Some(profile) = catalog.profiles().find(|p| p.id() == selected) {
+                if input.model.as_ref().is_some_and(|m| m != profile.model()) {
+                    return Err(Error::Missing);
+                }
+                profile.ready().map_err(|_| Error::Conflict)?;
+                (profile.model(), Profile::REVISION)
+            } else {
+                let p = super::profiles::list(db, project)
+                    .await?
+                    .into_iter()
+                    .find(|p| p.alias.id() == selected)
+                    .ok_or(Error::Missing)?;
+                (p.launch.model(), p.revision)
+            };
+        if input.model.as_ref().is_some_and(|m| m != model) {
+            return Err(Error::Missing);
+        }
+        if input.profile_revision.is_some_and(|v| v != revision) {
+            return Err(Error::Conflict);
+        }
         let key = Sha256::digest(input.key.as_bytes());
         if let Some(previous) =
             sqlx::query("SELECT session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq
@@ -128,15 +143,15 @@ impl Access<'_> {
         {
             if previous.try_get::<&str, _>("workspace_id")? != workspace_id
                 || previous.try_get::<&str, _>("title")? != input.title
-                || previous.try_get::<&str, _>("profile_id")? != selected.id()
-                || previous.try_get::<i64, _>("profile_revision")? != Profile::REVISION
-                || previous.try_get::<&str, _>("model")? != selected.model()
+                || previous.try_get::<&str, _>("profile_id")? != selected
+                || previous.try_get::<i64, _>("profile_revision")? != revision
+                || previous.try_get::<&str, _>("model")? != model
             {
                 return Err(Error::Key);
             }
             return project_row(&previous, true);
         }
-        if selected.id() == "rpi-probe"
+        if selected == "rpi-probe"
             && sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM sessions WHERE profile_id='rpi-probe')",
             )
@@ -154,9 +169,9 @@ impl Access<'_> {
         .bind(&self.actor.user)
         .bind(workspace_id)
         .bind(input.title)
-        .bind(selected.id())
-        .bind(Profile::REVISION)
-        .bind(selected.model())
+        .bind(selected)
+        .bind(revision)
+        .bind(model)
         .bind(now)
         .bind(key.as_slice())
         .fetch_one(&mut *db)
@@ -188,7 +203,10 @@ impl Access<'_> {
     ) -> ProjectResult<Vec<Session>> {
         let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
             "SELECT s.session_id,s.workspace_id,s.title,s.profile_id,s.profile_revision,
-             s.model,s.revision,s.last_seq,p.owner_id AS creator,m.scope FROM sessions s
+             s.model,s.revision,s.last_seq,p.owner_id AS creator,m.scope,
+             EXISTS(SELECT 1 FROM profile_versions v WHERE v.project_id=w.project_id AND v.profile_id=s.profile_id
+                 AND v.revision=s.profile_revision AND v.model=s.model AND v.executable='mock') AS managed
+             FROM sessions s
             JOIN workspaces w ON w.workspace_id=s.workspace_id
             JOIN projects p ON p.project_id=w.project_id AND p.removed=0
             LEFT JOIN project_members m ON m.project_id=p.project_id AND m.user_id=s.owner_id
@@ -219,14 +237,18 @@ impl Access<'_> {
                 };
                 let profile: &str = row.try_get("profile_id")?;
                 let model: &str = row.try_get("model")?;
+                let managed = row.try_get::<bool, _>("managed")?;
+                let revision = row.try_get::<i64, _>("profile_revision")?;
                 let visible = Workspace::allowed_profiles(
                     scope.can_execute(self.role),
                     owner,
                     self.role,
                     self.fixture,
                 )
-                .is_ok_and(|catalog| catalog.find(profile, model).is_some())
-                    && row.try_get::<i64, _>("profile_revision")? == Profile::REVISION;
+                .is_ok_and(|catalog| {
+                    managed
+                        || (catalog.find(profile, model).is_some() && revision == Profile::REVISION)
+                });
                 project_row(row, visible)
             })
             .collect()
