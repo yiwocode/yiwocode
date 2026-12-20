@@ -93,7 +93,7 @@ impl Item {
             Content::Text { .. } => &Scope::Binding,
         }
     }
-    fn checked_size(&self) -> Option<usize> {
+    pub(crate) fn checked_size(&self) -> Option<usize> {
         let key = &self.key;
         if key.len() > 128
             || !key.as_bytes().first()?.is_ascii_lowercase()

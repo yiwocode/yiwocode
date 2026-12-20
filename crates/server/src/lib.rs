@@ -35,7 +35,8 @@ pub use infrastructure::grok::{Grok, GrokError, GrokOutcome, GrokResume};
 pub use infrastructure::mock::MockTurn;
 pub use infrastructure::pi::{
     DialogKind as PiDialogKind, Disposition as PiDisposition, Pi, PiDialog, PiError, PiEvent,
-    Reply as PiReply, Route as PiRoute, SteerResult as PiSteerResult, SteerTarget as PiSteerTarget,
+    PiExtensions, Reply as PiReply, Route as PiRoute, SteerResult as PiSteerResult,
+    SteerTarget as PiSteerTarget,
 };
 pub use infrastructure::rpi::{Rpi, RpiError, RpiQuery, RpiResume};
 

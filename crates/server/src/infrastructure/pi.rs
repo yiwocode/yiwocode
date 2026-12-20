@@ -2,6 +2,8 @@
 //! Keep command disposition separate from extension responses and settlement.
 mod dialogs;
 mod events;
+mod extensions;
+pub use extensions::PiExtensions;
 mod steer;
 pub use steer::{SteerResult, SteerTarget};
 #[cfg(test)]
@@ -97,6 +99,7 @@ enum Outcome {
 /// authorization, timeouts, durable dispatch and cleanup. Do not reuse a
 /// generation, route frames between peers or log command bytes.
 pub struct Pi {
+    extensions: extensions::Entries,
     steering: Option<steer::Steering>,
     generation: NonZeroU64,
     phase: Phase,
@@ -129,6 +132,7 @@ impl Pi {
     /// Create a fresh parser for a host-verified process generation.
     pub fn new(generation: NonZeroU64) -> Self {
         Self {
+            extensions: extensions::Entries::default(),
             steering: None,
             generation,
             phase: Phase::Fresh,
@@ -191,12 +195,14 @@ impl Pi {
         )?);
         self.pending = None;
         self.aborting = true;
+        self.extensions = extensions::Entries::default();
         Ok(bytes)
     }
 
     /// Close on process exit, deadline or transport loss. No retry or
     /// synthetic completion. An unfinished dispatch needs reconciliation.
     pub fn close(&mut self) {
+        self.extensions = extensions::Entries::default();
         self.phase = Phase::Closed;
         self.pending = None;
         self.line.zeroize();
