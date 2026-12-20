@@ -1,9 +1,10 @@
+import { parseDisplay, type Display } from "./display";
 import { Failure, record, request, text, type Identity } from "./api";
 import {
   check,
   rows,
   sequence,
-  snapshot,
+  parseSnapshot,
   source,
   type Snapshot,
 } from "./sessions";
@@ -273,7 +274,21 @@ export function hasEvidence(state: Timeline) {
   );
 }
 
-export async function advance(user: Identity, state: Timeline) {
+// Keep private display values outside the replay history and room seed.
+async function pollSnapshot(user: Identity, sid: string) {
+  const data = await request({ liveSnapshot: sid }, user);
+  const next = parseSnapshot(data, user.serverId, sid);
+  return {
+    next,
+    display: next.archived
+      ? undefined
+      : parseDisplay(data.display, sid, next.bindingId, next.through),
+  };
+}
+export async function advance(
+  user: Identity,
+  state: Timeline,
+): Promise<{ next: Timeline; display?: Display | undefined }> {
   try {
     // A grant can narrow after a decision without moving either cursor.
     // Replace the authorized history window before appending any new rows.
@@ -295,8 +310,9 @@ export async function advance(user: Identity, state: Timeline) {
       check(next.through > state.through);
     }
     // An empty events response alone cannot prove execution visibility.
-    const visible = await snapshot(user, state.sid);
-    if (visible.epoch !== next.epoch) return initial(visible);
+    const { next: visible, display } = await pollSnapshot(user, state.sid);
+    if (visible.epoch !== next.epoch)
+      return { next: initial(visible), display };
     check(visible.through >= next.through);
     if (
       visible.shared !== next.shared ||
@@ -313,25 +329,28 @@ export async function advance(user: Identity, state: Timeline) {
         visible.active.turnId === next.active.turnId &&
         visible.active.source !== next.active.source)
     )
-      return initial(visible);
+      return { next: initial(visible), display };
     // Archive transitions advance the revision without a new message.
     if (visible.through === next.through && visible.revision >= next.revision)
       return {
-        ...next,
-        active: visible.active,
-        controls: visible.controls,
-        archived: visible.archived,
-        handoff: visible.handoff,
-        revision: visible.revision,
+        display,
+        next: {
+          ...next,
+          active: visible.active,
+          controls: visible.controls,
+          archived: visible.archived,
+          handoff: visible.handoff,
+          revision: visible.revision,
+        },
       };
     // Do not arm an action until its snapshot and the event cursor agree.
     check(visible.through > next.through);
-    return { ...next, high: Math.max(next.high, visible.through) };
+    return { next: { ...next, high: Math.max(next.high, visible.through) } };
   } catch (error) {
     if (!(error instanceof Failure) || ![0, 410].includes(error.status))
       throw error;
-    const fresh = await snapshot(user, state.sid);
+    const { next: fresh, display } = await pollSnapshot(user, state.sid);
     check(fresh.epoch !== state.epoch || fresh.through >= state.through);
-    return initial(fresh);
+    return { next: initial(fresh), display };
   }
 }
