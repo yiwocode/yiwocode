@@ -234,7 +234,7 @@ fn pi_deadline_notification_and_unknown_method() {
 #[test]
 fn pi_queue_update_in_same_read_has_no_second_effect() {
     let mut pi = Pi::new(NonZeroU64::new(7).unwrap());
-    pi.prompt("one", Route::Steer).unwrap();
+    pi.prompt("one", Route::Direct).unwrap();
     let batch=b"{\"type\":\"response\",\"id\":\"7-1\",\"command\":\"prompt\",\"success\":true,\"data\":{\"disposition\":\"queued\"}}\n{\"type\":\"queue_update\",\"steering\":[\"private\"],\"followUp\":[]}\n";
     assert!(matches!(
         pi.feed(7, batch).unwrap().as_slice(),

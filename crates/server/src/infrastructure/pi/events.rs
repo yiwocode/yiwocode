@@ -1,6 +1,6 @@
 //! Normalize one text-only Pi run. Retries, tools, and compaction are
 //! unsupported in this subset and cannot manufacture terminal success.
-use super::{MAX_TEXT, Outcome, Phase, Pi, PiError, Result, StreamEvent, Value};
+use super::{Outcome, Phase, Pi, PiError, Result, StreamEvent, Value};
 
 impl Pi {
     fn matches_assistant(&self, msg: &Value) -> bool {
@@ -60,6 +60,9 @@ impl Pi {
             }
             (Phase::Message, "message_start" | "message_end") if msg["role"] == "user" => (),
             (Phase::Message, "message_start") if msg["role"] == "assistant" => {
+                if self.assistant.is_some() && !self.matches_assistant(msg) {
+                    return Err(PiError::Protocol);
+                }
                 let identity = |key: &str| {
                     msg[key]
                         .as_str()
@@ -84,9 +87,10 @@ impl Pi {
                 match update["type"].as_str() {
                     Some("text_delta") => {
                         let delta = update["delta"].as_str().ok_or(PiError::Protocol)?;
-                        if self.text.len() + delta.len() > MAX_TEXT {
-                            return Err(PiError::Limit);
-                        }
+                        self.remaining_output = self
+                            .remaining_output
+                            .checked_sub(delta.len())
+                            .ok_or(PiError::Limit)?;
                         self.text.push_str(delta);
                         result = Some(StreamEvent::Text(delta.into()));
                     }
@@ -108,7 +112,8 @@ impl Pi {
             {
                 self.phase = Phase::AgentEnd
             }
-            (Phase::AgentEnd, "agent_end") if v["willRetry"] == false => {
+            (Phase::AgentEnd, "turn_start") => self.continue_after_steer()?,
+            (Phase::AgentEnd, "agent_end") if v["willRetry"] == false && !self.pending_steer() => {
                 let last = v["messages"]
                     .as_array()
                     .and_then(|items| items.last())
