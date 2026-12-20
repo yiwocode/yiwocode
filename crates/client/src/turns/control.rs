@@ -1,9 +1,11 @@
 //! The retained target belongs to the snapshot the user reviewed.
 //! Only the original command is posted. Verification is a separate read.
+use super::reconcile::Frozen;
 use super::{Error, Lookup, Outcome, Receipt, VERSION, Value, Wire, http, id, json};
 
 #[derive(PartialEq, Eq)]
 pub(crate) enum Control {
+    Resolve(Frozen),
     Add(String),
     Replace(String),
     Cancel(String),
@@ -23,6 +25,7 @@ pub(crate) enum Control {
 impl Control {
     pub(crate) fn operation(&self) -> &'static str {
         match self {
+            Self::Resolve(_) => "dispatch.resolve",
             Self::Add(_) => "queue.add",
             Self::Replace(_) => "queue.update",
             Self::Cancel(_) => "queue.cancel",
@@ -35,6 +38,7 @@ impl Control {
 
     pub(crate) fn reference(&self) -> &str {
         match self {
+            Self::Resolve(f) => &f.attempt,
             Self::Add(id)
             | Self::Replace(id)
             | Self::Cancel(id)
@@ -46,6 +50,7 @@ impl Control {
 
     pub(super) fn target(&self) -> Option<String> {
         match self {
+            Self::Resolve(f) => Some(f.turn.clone()),
             Self::Add(_) => None,
             Self::Input { turn, .. } | Self::Approval { turn, .. } => Some(turn.clone()),
             _ => Some(self.reference().into()),
@@ -58,6 +63,10 @@ impl Control {
         }
         let content = || json!([{"type":"text","text":value}]);
         Ok(match self {
+            Self::Resolve(f) if value == f.attempt => {
+                json!({"attemptId":f.attempt,"decision":"closeWithoutRetry","acknowledgeRisk":true})
+            }
+            Self::Resolve(_) => return Err(Error::ScriptUsage),
             Self::Add(binding) => json!({"bindingId":binding,"content":content()}),
             Self::Replace(entry) => json!({"entryId":entry,"content":content()}),
             Self::Cancel(entry) => json!({"entryId":entry}),
@@ -77,13 +86,18 @@ impl Wire {
         lookup: &Lookup,
         accepted: &Outcome,
         binding: &str,
+        action: &Control,
     ) -> Result<String, Error> {
         let path = format!(
             "sessions/{}/commands/{}",
             lookup.session_id, lookup.request_id
         );
         let raw = self.request(&path, None, Some(token), 200).await?;
-        http::decode::<Receipt>(VERSION, &raw)?.control_status(lookup, accepted, binding)
+        let receipt = http::decode::<Receipt>(VERSION, &raw)?;
+        match action {
+            Control::Resolve(target) => receipt.closure(lookup, accepted, target),
+            _ => receipt.control_status(lookup, accepted, binding),
+        }
     }
 }
 

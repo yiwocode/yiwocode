@@ -7,7 +7,10 @@ use super::{
 };
 use crate::connections::Position;
 use crate::profiles::{Overrides, Parameters};
-use crate::turns::{Intent, Lookup};
+use crate::turns::{
+    Control, Intent, Lookup,
+    reconcile::{Evidence, Frozen, evidence},
+};
 use crossterm::event::{Event, KeyModifiers};
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -15,8 +18,6 @@ use yiwocode_protocol::events::{
     Replay, activity_attribution,
     snapshot::{Attribution, Snapshot},
 };
-
-const WINDOW: u64 = 64;
 
 pub(super) struct Room {
     replay: Replay,
@@ -51,32 +52,16 @@ fn source(origin: Option<&Attribution>) -> String {
 struct Activity {
     rows: Vec<String>,
     decisions: bool,
+    evidence: Vec<Evidence>,
 }
 
-fn activity(state: &Snapshot, page: Value) -> Result<Activity, Error> {
-    let after = state.through_seq.saturating_sub(WINDOW);
-    let events = page["items"].as_array().ok_or(Error::Protocol)?;
-    if page["sessionId"] != state.session_id.as_str()
-        || page["serverId"] != state.server_id.as_str()
-        || page["epoch"] != state.epoch.as_str()
-        || page["throughSeq"] != state.through_seq
-        || page["highSeq"]
-            .as_u64()
-            .is_none_or(|n| n < state.through_seq)
-        || events.len() as u64 != state.through_seq - after
-    {
-        return Err(Error::Protocol);
-    }
-    let mut activity = Activity::default();
-    for (i, event) in events.iter().enumerate() {
-        let seq = after + i as u64 + 1;
-        if event["version"] != 1
-            || event["kind"] != "event"
-            || event["sessionId"] != state.session_id.as_str()
-            || event["seq"] != seq
-        {
-            return Err(Error::Protocol);
-        }
+fn activity(events: &[Value]) -> Result<Activity, Error> {
+    let mut activity = Activity {
+        evidence: evidence(events),
+        ..Activity::default()
+    };
+    for event in events {
+        let seq = event["seq"].as_u64().ok_or(Error::Protocol)?;
         let kind = event["type"].as_str().ok_or(Error::Protocol)?;
         let body = &event["payload"];
         let detail = match kind {
@@ -136,18 +121,7 @@ impl Room {
     }
 
     async fn recent(wire: &Wire, token: &str, state: &Snapshot) -> Result<Activity, Error> {
-        if state.through_seq == 0 {
-            return Ok(Activity::default());
-        }
-        let after = state.through_seq.saturating_sub(WINDOW);
-        let path = format!(
-            "sessions/{}/events?epoch={}&afterSeq={after}&limit={}",
-            state.session_id.as_str(),
-            state.epoch.as_str(),
-            state.through_seq - after
-        );
-        let raw = wire.request(&path, None, Some(token), 200).await?;
-        activity(state, yiwocode_protocol::http::decode(1, &raw)?)
+        activity(&wire.recent_events(token, state).await?)
     }
 
     fn schedule(&mut self) {
@@ -180,6 +154,7 @@ impl Room {
         let mut changed = force
             || previous.shared != state.shared
             || previous.active_turn != state.active_turn
+            || Frozen::current(previous) != Frozen::current(state)
             || previous.inputs != state.inputs
             || previous.approvals != state.approvals
             || previous.queue != state.queue
@@ -216,7 +191,13 @@ impl Room {
 
     pub(super) fn render(&self, frame: &mut Frame) -> bool {
         if let Some(actions) = &self.actions {
-            return actions.render(frame, self.replay.snapshot(), &self.position, &self.notice);
+            return actions.render(
+                frame,
+                self.replay.snapshot(),
+                &self.position,
+                &self.notice,
+                &self.activity.evidence,
+            );
         }
         if let Some(tools) = &self.tools {
             return tools.render(frame, self.id());
@@ -504,13 +485,24 @@ impl Room {
         match wire.submit_turn(token, &lookup, submission).await {
             Ok(outcome) => {
                 let status = wire
-                    .verify_control(token, &lookup, &outcome, state.binding.binding_id.as_str())
+                    .verify_control(
+                        token,
+                        &lookup,
+                        &outcome,
+                        state.binding.binding_id.as_str(),
+                        &p.action,
+                    )
                     .await?;
                 self.notice = format!(
                     "{} verified   {}   {}",
                     outcome.operation, status, lookup.request_id
                 );
-                if let crate::turns::Control::Add(_) = p.action {
+                if let Control::Resolve(_) = p.action {
+                    self.notice = format!(
+                        "Tracking closed. Original outcome unknown.   {}",
+                        lookup.request_id
+                    );
+                } else if let Control::Add(_) = p.action {
                     self.position.selected = Some(outcome.turn);
                 }
             }

@@ -1,6 +1,7 @@
 //! Each editor and confirmation pins its original snapshot and target.
 //! A stale editor remains modal so typing cannot become a room shortcut.
 use super::{Frame, Key, history::confirm};
+use crate::turns::reconcile::{Evidence, Frozen, RISK};
 use crate::{connections::Position, turns::Control};
 use crossterm::event::Event;
 use yiwocode_protocol::events::snapshot::Snapshot;
@@ -66,6 +67,7 @@ fn select(state: &Snapshot, selected: Option<&str>, key: char) -> Option<Control
         return None;
     }
     match key {
+        'r' => Frozen::current(state).map(Control::Resolve),
         'n' if state.queue.len() < 64 && !turn.is_some_and(|t| t.state.as_str() == "unknown") => {
             Some(Control::Add(state.binding.binding_id.as_str().into()))
         }
@@ -131,6 +133,7 @@ impl Actions {
         state: &Snapshot,
         pos: &Position,
         notice: &str,
+        evidence: &[Evidence],
     ) -> bool {
         frame.title = "Work controls".into();
         frame
@@ -152,6 +155,9 @@ impl Actions {
             Self::List => {
                 if !notice.is_empty() {
                     frame.rows.push(notice.into());
+                }
+                if Frozen::current(state).is_some() {
+                    frame.rows.push("r review unknown dispatch".into());
                 }
                 if !state.shared {
                     frame
@@ -221,6 +227,31 @@ impl Actions {
             }
             Self::Review(p) => {
                 frame.rows.push(format!("Target  {}", p.action.reference()));
+                if let Control::Resolve(target) = &p.action {
+                    frame
+                        .rows
+                        .push(format!("Binding {}   {}", target.binding, target.operation));
+                    frame.rows.push(format!(
+                        "Through {}   epoch {}",
+                        target.through,
+                        state.epoch.as_str()
+                    ));
+                    for row in evidence {
+                        frame.rows.push(format!("#{} {}", row.seq, row.kind));
+                    }
+                    frame.rows.push(RISK.into());
+                    frame
+                        .rows
+                        .push("Close tracking only. No retry. Outcome stays unknown.".into());
+                    frame
+                        .rows
+                        .push("Type the target ID to accept this risk.".into());
+                    frame.rows.push(format!("> {}", p.text.as_str()));
+                    if !notice.is_empty() {
+                        frame.rows.push(notice.into());
+                    }
+                    return confirm(frame, " Enter close tracking   Esc cancel ".into());
+                }
                 let detail = match &p.action {
                     Control::Approval { allow: true, .. } => {
                         "Allow fixture tool once in the active Mock turn"
@@ -272,7 +303,11 @@ impl Actions {
         self.refresh(state, pos);
         if matches!(event, Event::Key(k) if k.code == Key::Esc) {
             *self = match std::mem::take(self) {
-                Self::Review(p) if !p.text.is_empty() => Self::Edit(p),
+                Self::Review(p)
+                    if !matches!(p.action, Control::Resolve(_)) && !p.text.is_empty() =>
+                {
+                    Self::Edit(p)
+                }
                 _ => Self::List,
             };
             notice.clear();
@@ -312,7 +347,10 @@ impl Actions {
                     action,
                     text: Zeroizing::new(String::new()),
                 };
-                *self = if matches!(p.action, Control::Approval { .. } | Control::Cancel(_)) {
+                *self = if matches!(
+                    p.action,
+                    Control::Approval { .. } | Control::Cancel(_) | Control::Resolve(_)
+                ) {
                     Self::Review(p)
                 } else {
                     Self::Edit(p)
@@ -342,6 +380,40 @@ impl Actions {
                     p.text.push_str(text);
                 } else {
                     *notice = "Input limit reached".into();
+                }
+            }
+            Self::Review(p) if matches!(p.action, Control::Resolve(_)) => {
+                if matches!(event, Event::Paste(_)) {
+                    p.text.clear();
+                    *notice = "Type the target ID manually.".into();
+                    return None;
+                }
+                let Event::Key(k) = event else { return None };
+                let plain = k.modifiers.is_empty();
+                match k.code {
+                    Key::Char(c) if plain && c.is_ascii_hexdigit() && p.text.len() < 32 => {
+                        notice.clear();
+                        p.text.push(c);
+                    }
+                    Key::Char(_) => {
+                        // Preserve invalid input as a bounded mismatch.
+                        if p.text.len() <= 32 {
+                            p.text.push('?');
+                        }
+                    }
+                    Key::Backspace if plain => {
+                        p.text.pop();
+                    }
+                    Key::Enter if plain && confirmed && p.text.as_str() == p.action.reference() => {
+                        if let Self::Review(current) = std::mem::take(self) {
+                            return Some(current);
+                        }
+                    }
+                    Key::Enter if plain && confirmed => {
+                        p.text.clear();
+                        *notice = "ID mismatch. Nothing sent.".into();
+                    }
+                    _ => (),
                 }
             }
             Self::Review(_)
