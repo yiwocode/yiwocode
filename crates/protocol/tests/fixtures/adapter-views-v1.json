@@ -21,5 +21,47 @@
     "flags": {"stream":"unknown","model":"unknown","history":"unknown","interrupt":"unknown","usage":"unknown","display":"unknown"},
     "events": ["turn.started","message.started","message.delta"],
     "items": []
+  },
+  "pi-1.10.0-queued": {
+    "flags": {"stream":"unknown","input":"unknown","approval":"unsupported","followUp":"unsupported","resume":"unsupported","history":"unsupported","usage":"unknown","display":"available"},
+    "events": [],
+    "items": [
+      {"key":"ext.pi.queue.steering","kind":"metric","scope":"binding","value":0.0,"source":"native","unit":"messages"},
+      {"key":"ext.pi.queue.follow_up","kind":"metric","scope":"binding","value":2.0,"source":"native","unit":"messages"}
+    ]
+  },
+  "pi-1.10.0-closed": {
+    "flags": {"stream":"unknown","followUp":"unknown","display":"unknown"},
+    "events": [],
+    "items": []
+  },
+  "pi-1.10.0-compressing": {
+    "flags": {"stream":"unknown","input":"unknown","approval":"unsupported","followUp":"unsupported","resume":"unsupported","history":"unsupported","usage":"unknown","display":"available"},
+    "events": [],
+    "items": [
+      {"key":"ext.pi.queue.steering","kind":"metric","scope":"binding","value":0.0,"source":"native","unit":"messages"},
+      {"key":"ext.pi.queue.follow_up","kind":"metric","scope":"binding","value":2.0,"source":"native","unit":"messages"},
+      {"key":"ext.pi.widget.0","kind":"widget","text":"Latest"},
+      {"key":"context.state","kind":"status","text":"compressing"}
+    ]
+  },
+  "pi-1.10.0-full": {
+    "flags": {"stream":"available","input":"available","approval":"unsupported","followUp":"unsupported","resume":"unsupported","history":"unsupported","usage":"unknown","display":"available","interrupt":"available"},
+    "events": ["turn.started"],
+    "items": [
+      {"key":"ext.pi.queue.steering","kind":"metric","scope":"binding","value":0.0,"source":"native","unit":"messages"},
+      {"key":"ext.pi.queue.follow_up","kind":"metric","scope":"binding","value":2.0,"source":"native","unit":"messages"},
+      {"key":"ext.pi.widget.0","kind":"widget","text":"Latest"}
+    ]
+  },
+  "pi-1.10.0-reduced": {
+    "flags": {"stream":"available","input":"available","approval":"unsupported","followUp":"unsupported","resume":"unsupported","history":"unsupported","usage":"unknown","display":"unknown","interrupt":"available"},
+    "events": [],
+    "items": []
+  },
+  "pi-1.10.0-settling": {
+    "flags": {"stream":"available","input":"unknown","approval":"unsupported","followUp":"unsupported","display":"unknown"},
+    "events": ["turn.started","message.started","message.completed"],
+    "items": []
   }
 }

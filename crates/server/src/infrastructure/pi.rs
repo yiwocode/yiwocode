@@ -3,6 +3,7 @@
 mod dialogs;
 mod events;
 mod extensions;
+mod readings;
 pub use extensions::PiExtensions;
 mod steer;
 pub use steer::{SteerResult, SteerTarget};
@@ -100,6 +101,7 @@ enum Outcome {
 /// generation, route frames between peers or log command bytes.
 pub struct Pi {
     extensions: extensions::Entries,
+    readings: readings::Readings,
     steering: Option<steer::Steering>,
     generation: NonZeroU64,
     phase: Phase,
@@ -133,6 +135,7 @@ impl Pi {
     pub fn new(generation: NonZeroU64) -> Self {
         Self {
             extensions: extensions::Entries::default(),
+            readings: readings::Readings::default(),
             steering: None,
             generation,
             phase: Phase::Fresh,
@@ -181,6 +184,7 @@ impl Pi {
             return Err(PiError::State);
         }
         if self.aborting
+            || self.readings.busy()
             || matches!(self.phase, Phase::Fresh | Phase::Closed | Phase::Detached)
             || !self.line.is_empty()
         {
@@ -203,6 +207,7 @@ impl Pi {
     /// synthetic completion. An unfinished dispatch needs reconciliation.
     pub fn close(&mut self) {
         self.extensions = extensions::Entries::default();
+        self.readings = readings::Readings::default();
         self.phase = Phase::Closed;
         self.pending = None;
         self.line.zeroize();
@@ -244,10 +249,16 @@ impl Pi {
             self.line.clear();
             let kind = frame["type"].as_str().ok_or(PiError::Protocol)?;
             let event = match kind {
-                "queue_update" if frame["steering"].is_array() && frame["followUp"].is_array() => {
+                "queue_update" => {
+                    self.readings.queue(&frame)?;
                     None
                 }
                 _ if self.phase == Phase::Detached => return Err(PiError::Protocol),
+                "compaction_start" | "compaction_end" => {
+                    self.compression(kind, &frame)?;
+                    None
+                }
+                _ if self.readings.busy() => return Err(PiError::Protocol),
                 "extension_ui_request" => self.inquiry(&frame)?,
                 "response" => self.response(&frame)?,
                 _ if self.pending.is_some() => return Err(PiError::Protocol),
@@ -305,7 +316,9 @@ impl Pi {
                 Disposition::Started
             }
             Some("queued") => {
+                let queue = self.readings.counts;
                 self.close();
+                self.readings.counts = queue;
                 self.phase = Phase::Detached;
                 Disposition::Queued
             }
