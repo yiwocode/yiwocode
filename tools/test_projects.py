@@ -208,10 +208,30 @@ class ProjectTests(unittest.TestCase):
         self.membership(project, "member", None, 3, "remove")
         self.request(self.address, path + "/mock/models/deterministic", 404, self.member)
 
+    def test_discovery(self):
+        (self.parent / "aliases").mkdir()
+        project = self.register("aliases", "register")
+        path = "projects/" + project["id"] + "/profiles"
+        route = path + "/discovery"
+        self.request(self.address, route, 401, {})
+        self.request(self.address, route, 404, self.member)
+        self.membership(project, "member", "execute", 1, "run")
+        self.request(self.address, route, 403, self.member)
+        settings = dict(name="Private name", executable="mock", environment="alternate", model="compact")
+        self.request(self.address, path + "/mock-alt", 200, {**self.admin, "Idempotency-Key": "add"},
+                     settings, method="PUT")
+        mock = dict(id="mock", revision=1, fixture=True, version="1.0.0", login="notRequired",
+                    account=None, quota=None, model="deterministic", remedy=None)
+        expected = [mock, dict(mock, id="mock-alt", model="compact")]
+        self.assertEqual(self.request(self.address, route, 200, self.admin)[0], dict(items=expected))
+        self.request(self.address, route + "/extra", 404, self.admin)
+
     def test_profile_fixtures(self):
         (self.parent / "fixture").mkdir()
         for state, remedy in [("ready", None), ("missing-login", "signInOnHost"),
                               ("missing-model", "configureModelOnHost"),
+                              ("incompatible", "checkVersionOnHost"),
+                              ("unresponsive", "retryProbeOnHost"),
                               ("unknown-login", "verifyLoginOnHost"),
                               ("missing-executable", "verifyExecutableOnHost")]:
             with self.subTest(state=state):
@@ -238,6 +258,20 @@ class ProjectTests(unittest.TestCase):
                 self.assertEqual(self.request(self.address, path + "/mock/models/deterministic",
                                               200, member)[0], mock)
                 self.assertTrue(mock["available"])
+                self.request(self.address, path + "/discovery", 403, member)
+                peer, report = self.request(self.address, path + "/discovery", 200, self.admin)[0]["items"]
+                self.assertEqual((peer["model"], peer["remedy"]), ("deterministic", None))
+                signed_in = state in ("ready", "missing-model")
+                version = {"missing-executable": None, "incompatible": "2.0.0", "unresponsive": None}
+                login = "signedIn" if signed_in else "signedOut" if state == "missing-login" else "unknown"
+                expected = dict(id="rpi-test", revision=1, fixture=True, version=version.get(state, "1.0.0"),
+                                login=login, account="fixture-user" if signed_in else None,
+                                quota=dict(remaining=5, unit="requests") if signed_in else None,
+                                model="model-a" if state == "ready" else None, remedy=remedy)
+                self.assertEqual(report, expected)
+                if remedy:
+                    self.request(self.address, "sessions", 409, {**self.admin, "Idempotency-Key": "blocked"},
+                                 dict(workspaceId=project["workspaceId"], profileId="rpi-test"))
 
     def test_membership(self):
         peer = self.login(self.address, "peer")

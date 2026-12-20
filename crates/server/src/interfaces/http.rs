@@ -368,6 +368,31 @@ where
                         .map_err(projects::error)
                         .and_then(sessions::reply);
                 }
+                if method == Method::GET
+                    && let Some(project) = path
+                        .strip_prefix("projects/")
+                        .and_then(|p| p.strip_suffix("/profiles/discovery"))
+                {
+                    use crate::domain::authorization::ProjectId;
+                    let id = ProjectId::decode(project).ok_or(NotFound)?;
+                    let plan = state
+                        .flow
+                        .discovery(&session, id)
+                        .await
+                        .map_err(projects::error)?;
+                    drop(state);
+                    let reports = plan.probe().await;
+                    let mut state = service.lock().await;
+                    let current = state
+                        .flow
+                        .discovery(&session, id)
+                        .await
+                        .map_err(projects::error)?;
+                    return plan
+                        .release(current, reports)
+                        .map(projects::discovery)
+                        .map_err(projects::error);
+                }
                 if path != "server" {
                     let op = projects::decode(&request, path, &data)?;
                     return state

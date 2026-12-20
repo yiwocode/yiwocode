@@ -1,8 +1,9 @@
 //! Decode project routes and emit the caller's public metadata only.
 
 use super::{Result, public, request::single, response::Reply};
+use crate::application::login::discovery::{Login, Report};
 use crate::application::login::projects::{Change, Error, Operation, Output, Project, Scope};
-use crate::domain::authorization::ProjectId;
+use crate::domain::{authorization::ProjectId, profiles::Blocked};
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -189,14 +190,41 @@ fn view(project: Project) -> Value {
     json!({"id":project.id.encode(),"name":project.name,"revision":project.revision,"aclRevision":project.acl_revision,"workspaceId":project.workspace})
 }
 
-fn profile_view(profile: crate::domain::profiles::Profile) -> Value {
-    use crate::domain::profiles::{Blocked, Profile};
-    let remedy = profile.ready().err().map(|e| match e {
+fn guidance(reason: Blocked) -> &'static str {
+    match reason {
+        Blocked::Version => "checkVersionOnHost",
+        Blocked::Timeout => "retryProbeOnHost",
         Blocked::Executable => "verifyExecutableOnHost",
         Blocked::Login => "signInOnHost",
         Blocked::VerifyLogin => "verifyLoginOnHost",
         Blocked::Model => "configureModelOnHost",
-    });
+    }
+}
+
+pub(super) fn discovery(reports: Vec<Report>) -> Reply {
+    let items = reports
+        .into_iter()
+        .map(|r| {
+            let login = match r.login {
+                Login::SignedIn => "signedIn",
+                Login::SignedOut => "signedOut",
+                Login::NotRequired => "notRequired",
+                Login::Unknown => "unknown",
+            };
+            json!({
+                "id": r.target.id, "revision": r.target.revision, "fixture": true,
+                "version": r.version, "login": login, "account": r.account,
+                "quota": r.remaining.map(|n|json!({"remaining":n,"unit":"requests"})),
+                "model": r.model, "remedy": r.blocked.map(guidance)
+            })
+        })
+        .collect::<Vec<_>>();
+    Response::new(json!({"items": items}).to_string())
+}
+
+fn profile_view(profile: crate::domain::profiles::Profile) -> Value {
+    use crate::domain::profiles::Profile;
+    let remedy = profile.ready().err().map(guidance);
     let adapter = match profile {
         Profile::Mock => "mock",
         Profile::RpiFixture(_) => "rpi",
