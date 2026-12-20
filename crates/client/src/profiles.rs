@@ -219,7 +219,7 @@ impl Wire {
         }
         let body = json!({"name":edit.name,"model":edit.model,"executable":"mock","environment":edit.environment});
         let raw = self
-            .put_profile(
+            .put(
                 &format!("projects/{project}/profiles/{}", edit.alias),
                 body.to_string(),
                 token,

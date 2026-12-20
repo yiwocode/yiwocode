@@ -55,7 +55,7 @@ pub enum Error {
     ProfileUsage,
     /// Invalid session operation.
     #[error(
-        "usage: yiwo session <list|create --workspace ID --profile ID --key KEY|attach ID> [--server SELECTED] [--json]"
+        "usage: yiwo session <list|create --workspace ID --profile ID --key KEY|attach ID|histories PROJECT|import PROJECT SELECTOR --workspace ID --key KEY|members ID|(archive|reopen|resume) ID --revision REV --key KEY|(share|revoke) ID USER --revision REV --key KEY> [--server SELECTED] [--json]"
     )]
     SessionUsage,
     /// A fresh authorized recovery view is required.
@@ -91,7 +91,7 @@ pub enum Error {
     )]
     Usage,
     /// Duplicate or unconfirmed target.
-    #[error("connection conflict or identity mismatch")]
+    #[error("conflict: check identity, revision and external use")]
     Conflict,
     /// Unsafe directory or inconsistent metadata.
     #[error("invalid client directory or record")]

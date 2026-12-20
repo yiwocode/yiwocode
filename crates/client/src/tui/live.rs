@@ -1,5 +1,6 @@
 //! Refresh a bounded, authorized projection atomically. Activity lines are
 //! descriptive. Only the validated snapshot controls writes and revision.
+use super::history::Settings;
 use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire, navigation::command_id};
 use crate::profiles::{Overrides, Parameters};
 use crate::turns::{Intent, Lookup};
@@ -16,6 +17,7 @@ const WINDOW: u64 = 64;
 pub(super) struct Room {
     replay: Replay,
     activity: Vec<String>,
+    tools: Option<Settings>,
     editing: bool,
     notice: String,
     pending: Option<String>,
@@ -93,6 +95,7 @@ impl Room {
         let mut room = Box::new(Self {
             activity: Self::recent(wire, token, state).await?,
             replay,
+            tools: None,
             editing: false,
             notice: String::new(),
             pending: None,
@@ -138,7 +141,18 @@ impl Room {
         {
             return Err(Error::Conflict);
         }
+        // Never route a partially typed member ID to room shortcuts on a
+        // background update. Keep the original confirmation revisions.
+        if self.tools.is_some()
+            && (state.shared
+                || state.epoch != previous.epoch
+                || state.binding.binding_id != previous.binding.binding_id)
+        {
+            return Err(Error::Conflict);
+        }
         let changed = force
+            || previous.shared != state.shared
+            || previous.state != state.state
             || previous.epoch != state.epoch
             || previous.through_seq != state.through_seq
             || previous.revision != state.revision;
@@ -146,12 +160,27 @@ impl Room {
             let rows = Self::recent(wire, token, state).await?;
             self.activity = rows;
             self.replay = replay;
+            if self.read_only() {
+                self.editing = false;
+                self.preview = None;
+                self.settings = Overrides::default();
+            }
         }
         self.schedule();
         Ok(changed)
     }
 
-    pub(super) fn render(&self, frame: &mut Frame) {
+    fn read_only(&self) -> bool {
+        let state = self.replay.snapshot();
+        state.shared
+            || state.state.as_str() == "archived"
+            || state.binding.profile_id.as_str() == "rpi-history"
+    }
+
+    pub(super) fn render(&self, frame: &mut Frame) -> bool {
+        if let Some(tools) = &self.tools {
+            return tools.render(frame, self.id());
+        }
         let state = self.replay.snapshot();
         frame.title = format!(
             "Session  {}  /  {}  /  Through {}",
@@ -180,7 +209,18 @@ impl Room {
             let impact = if p.restart_required { " (restart)" } else { "" };
             footer.push(format!("{scope}: {} / {}{impact}", p.model, p.reasoning));
         }
-        if self.editing {
+        if self.read_only() {
+            let label = if state.shared {
+                "Shared view"
+            } else if state.state.as_str() == "archived" {
+                "Archived"
+            } else {
+                "Imported history"
+            };
+            footer.push(format!("{label}   Read only"));
+            let manage = if state.shared { "" } else { "a settings   " };
+            frame.keys = format!(" {manage}r reconnect   Esc home   q disconnect ");
+        } else if self.editing {
             let mut lines: Vec<_> = self
                 .draft
                 .rsplit('\n')
@@ -196,8 +236,9 @@ impl Room {
             } else {
                 ""
             };
-            frame.keys =
-                format!(" e edit   i interrupt   r reconnect  {extras}   Esc home   q disconnect ");
+            frame.keys = format!(
+                " e edit   i interrupt   r reconnect   a settings {extras}   Esc home   q disconnect "
+            );
         }
         let available = frame.height.saturating_sub(footer.len());
         // Keep the most recent message lines and their source as a unit.
@@ -228,6 +269,7 @@ impl Room {
             .rows
             .extend_from_slice(&self.activity[self.activity.len() - activity..]);
         frame.rows.extend(footer);
+        false
     }
 
     fn insert(&mut self, text: &str) {
@@ -312,6 +354,7 @@ impl Room {
         wire: &Wire,
         token: &str,
         event: Event,
+        confirmed: bool,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
         let key = match event {
@@ -322,6 +365,20 @@ impl Room {
             }
             _ => return Ok(()),
         };
+        if let Some(tools) = &mut self.tools {
+            if key.code == Key::Esc && tools.at_list() {
+                self.tools = None;
+            } else if let Some(change) = tools.input(key.code, confirmed) {
+                let revision = tools.revision(&change);
+                prompts.check().await?;
+                wire.change_session(token, self.id(), &change, revision, &command_id()?)
+                    .await?;
+                self.refresh(wire, token, true).await?;
+                self.tools = None;
+                self.notice = format!("{} confirmed", change.name());
+            }
+            return Ok(());
+        }
         if self.editing {
             match key.code {
                 Key::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -337,6 +394,11 @@ impl Room {
             }
         } else {
             match key.code {
+                Key::Char('a') if !self.replay.snapshot().shared => {
+                    let access = wire.members(token, self.id()).await?;
+                    self.tools = Some(Settings::new(access, self.replay.snapshot()));
+                }
+                _ if self.read_only() && key.code != Key::Char('r') => (),
                 Key::Char(c @ ('m' | 'h' | '0')) if self.configurable() => {
                     self.configure(wire, token, c).await?
                 }
@@ -363,6 +425,7 @@ impl Desk {
     pub(super) async fn live(
         &mut self,
         event: Option<Event>,
+        confirmed: bool,
         prompts: &mut Prompts,
     ) -> Result<bool, Error> {
         let wire = Wire::new(self.target()?);
@@ -373,11 +436,14 @@ impl Desk {
         let token = session.token().ok_or(Error::Denied)?;
         let result = match event {
             None => room.refresh(&wire, token, false).await,
-            Some(Event::Key(k)) if !room.editing && k.code == Key::Esc => {
+            Some(Event::Key(k)) if !room.editing && room.tools.is_none() && k.code == Key::Esc => {
                 self.panel = Panel::Home;
                 return Ok(true);
             }
-            Some(e) => room.input(&wire, token, e, prompts).await.map(|_| true),
+            Some(e) => room
+                .input(&wire, token, e, confirmed, prompts)
+                .await
+                .map(|_| true),
         };
         session.view("", room.id()).draft.clone_from(&room.draft);
         match result {
@@ -395,6 +461,6 @@ impl Desk {
     }
 
     pub(super) fn quitting(&self) -> bool {
-        matches!(&self.panel,Panel::Room(room) if !room.editing)
+        matches!(&self.panel,Panel::Room(room) if !room.editing && !room.tools.as_ref().is_some_and(Settings::typing))
     }
 }

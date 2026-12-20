@@ -1,6 +1,7 @@
-//! Private session operations. Keep each projection within the authenticated
+//! Authorized session operations. Keep each projection within the authenticated
 //! invocation. Never reissue writes or expose partially recovered pages.
 
+pub(crate) mod history;
 mod recovery;
 
 use crate::{Error, auth, wire::Wire};
@@ -28,6 +29,7 @@ enum Request<'a> {
     },
     List,
     Attach(&'a str),
+    History(history::Command<'a>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -38,6 +40,9 @@ struct Summary {
     title: String,
     revision: u64,
     last_seq: u64,
+    state: String,
+    #[serde(default)]
+    shared: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     profile_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,6 +55,7 @@ impl Summary {
     fn check(&self) -> Result<(), Error> {
         if !id(&self.id)
             || !id(&self.workspace_id)
+            || !matches!(self.state.as_str(), "archived" | "active")
             || self.title.chars().count() > 256
             || self.revision > 9_007_199_254_740_991
             || self.last_seq > 9_007_199_254_740_991
@@ -168,9 +174,10 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         },
         ["list"] => Request::List,
         ["attach", session] if id(session) => Request::Attach(session),
-        _ => return Err(Error::SessionUsage),
+        _ => Request::History(history::Command::parse(args)?),
     };
     let result = auth::once(name, async |wire, token, prompts| match request {
+        Request::History(op) => op.run(wire, token).await,
         Request::List => wire.sessions(token, prompts).await,
         Request::Create {
             workspace,

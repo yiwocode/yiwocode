@@ -53,7 +53,7 @@ impl Wire {
         self.transmit(request, path, post, token, status).await
     }
 
-    pub(crate) async fn put_profile(
+    pub(crate) async fn put(
         &self,
         path: &str,
         body: String,
@@ -69,6 +69,21 @@ impl Wire {
         }
         self.transmit(request, path, Some(body), Some(token), 200)
             .await
+    }
+
+    pub(crate) async fn delete(
+        &self,
+        path: &str,
+        token: &str,
+        key: &str,
+        revision: u64,
+    ) -> Result<(), Error> {
+        let request = Request::builder()
+            .method("DELETE")
+            .header("idempotency-key", key)
+            .header("if-match", format!(r#""{revision}""#));
+        self.transmit(request, path, None, Some(token), 204).await?;
+        Ok(())
     }
 
     async fn transmit(

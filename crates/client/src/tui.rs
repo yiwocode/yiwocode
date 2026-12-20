@@ -1,4 +1,5 @@
 //! Keyboard-only workbench. The active view exists only after verification.
+mod history;
 mod live;
 mod navigation;
 mod screen;
@@ -16,6 +17,7 @@ enum Panel {
     Confirm,
     Home,
     Menu(navigation::Menu),
+    Import(history::Import),
     Create(navigation::Choice),
     Edit(navigation::Change),
     Room(Box<live::Room>),
@@ -123,9 +125,11 @@ impl Desk {
                 }
                 .into();
             }
-            Panel::Menu(_) | Panel::Edit(_) | Panel::Create(_) | Panel::Room(_) => {
-                confirm = self.navigation(&mut frame)
-            }
+            Panel::Import(_)
+            | Panel::Menu(_)
+            | Panel::Edit(_)
+            | Panel::Create(_)
+            | Panel::Room(_) => confirm = self.navigation(&mut frame),
             Panel::Home => {
                 let target = self.target()?;
                 frame.title = format!("{}   /   Online", target.name());
@@ -159,7 +163,7 @@ impl Desk {
             let confirm = self.render()?;
             prompts.check().await?;
             loop {
-                if self.due() && self.live(None, prompts).await? {
+                if self.due() && self.live(None, false, prompts).await? {
                     continue 'drive;
                 }
                 if event::poll(Duration::ZERO)? {
@@ -180,7 +184,7 @@ impl Desk {
                 }
             }
             if matches!(self.panel, Panel::Room(_)) {
-                self.live(Some(event), prompts).await?;
+                self.live(Some(event), confirm, prompts).await?;
                 continue;
             }
             let key = match event {
@@ -245,7 +249,7 @@ impl Desk {
                     self.panel = Panel::Services;
                     self.notice.clear();
                 }
-                (Panel::Menu(_) | Panel::Edit(_) | Panel::Create(_), _)
+                (Panel::Import(_) | Panel::Menu(_) | Panel::Edit(_) | Panel::Create(_), _)
                 | (Panel::Home, Key::Char('p' | 'l')) => {
                     if let Err(error) = self.navigate(key, confirm, prompts).await {
                         if matches!(&error,Error::Io(e) if e.kind()==io::ErrorKind::Interrupted) {

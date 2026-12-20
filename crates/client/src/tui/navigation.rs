@@ -1,5 +1,6 @@
 //! Menus hold public identities only. Reopen a server-stored session by ID
 //! with fresh authorization. A failed attach never falls back to creation.
+use super::history::Import;
 use super::live::Room;
 use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire};
 use crate::{profiles::Edit, sessions::id};
@@ -88,6 +89,9 @@ impl Choice {
 
 pub(super) enum Action {
     Projects,
+    Histories(Project),
+    Preview(Import),
+    Import(Import),
     Workspace(Project),
     Profiles(Project),
     Probe(Project),
@@ -107,6 +111,7 @@ pub(super) struct Menu {
     entries: Vec<(String, Action)>,
     index: usize,
     probe: Option<Project>,
+    history: Option<Project>,
 }
 
 impl Menu {
@@ -118,11 +123,15 @@ impl Menu {
             entries: Vec::new(),
             index: 0,
             probe: None,
+            history: None,
         }
     }
     fn render(&self, frame: &mut Frame) {
         frame.title = self.title.into();
         frame.keys = format!(" j/k move   Enter {}   Esc home ", self.keys);
+        if self.history.is_some() {
+            frame.keys.push_str("  h histories (admin)");
+        }
         if self.probe.is_some() {
             frame.keys.push_str("  d probe (admin)");
             if matches!(
@@ -149,6 +158,7 @@ impl Menu {
     }
     fn select(&mut self, key: Key) -> Option<Action> {
         match key {
+            Key::Char('h') => return self.history.take().map(Action::Histories),
             Key::Char('d') => return self.probe.take().map(Action::Probe),
             Key::Char('m') => {
                 if let Some((_, Action::Check(choice))) = self.entries.get_mut(self.index) {
@@ -185,7 +195,8 @@ impl Desk {
             Panel::Menu(menu) => menu.render(frame),
             Panel::Edit(change) => return change.confirm(frame),
             Panel::Create(choice) => return choice.confirm(frame),
-            Panel::Room(room) => room.render(frame),
+            Panel::Room(room) => return room.render(frame),
+            Panel::Import(p) => return p.render(frame),
             _ => (),
         }
         false
@@ -208,6 +219,12 @@ impl Desk {
                 Some(action) => action,
                 None => return Ok(()),
             },
+            (Panel::Import(_), Key::Char('y')) if confirmed => {
+                let Panel::Import(p) = std::mem::replace(&mut self.panel, Panel::Home) else {
+                    return Err(Error::Conflict);
+                };
+                Action::Import(p)
+            }
             (Panel::Edit(_), Key::Char('y')) if confirmed => {
                 let Panel::Edit(change) = std::mem::replace(&mut self.panel, Panel::Home) else {
                     return Err(Error::Conflict);
@@ -343,6 +360,48 @@ impl Wire {
         prompts: &mut Prompts,
     ) -> Result<Panel, Error> {
         let menu = match action {
+            Action::Histories(project) => {
+                let mut menu = Menu::new(
+                    "Offline histories (admin)",
+                    "history",
+                    "No authorized histories",
+                );
+                for h in self.histories(token, &project.id).await?.items {
+                    let available = h.state == "available";
+                    let label = format!(
+                        "{}   {}   {}   {}",
+                        h.source,
+                        &h.id[..12],
+                        h.state,
+                        if available {
+                            "review import"
+                        } else {
+                            "read only"
+                        }
+                    );
+                    let action = if available {
+                        Action::Preview(Import {
+                            project: project.id.clone(),
+                            workspace: project.workspace_id.clone(),
+                            selector: h.id,
+                        })
+                    } else {
+                        Action::Disabled
+                    };
+                    menu.entries.push((label, action));
+                }
+                menu
+            }
+            Action::Preview(p) => return Ok(Panel::Import(p)),
+            Action::Import(p) => {
+                let receipt = self
+                    .import(token, &p.project, &p.selector, &p.workspace, &command_id()?)
+                    .await?;
+                prompts.check().await?;
+                return Ok(Panel::Room(
+                    Room::open(self, token, &receipt.session_id).await?,
+                ));
+            }
             Action::Projects => self.projects(token, prompts).await?,
             Action::Workspace(project) => {
                 let page: Page<Workspace> = self
@@ -356,6 +415,7 @@ impl Wire {
                 }
                 let mut menu = Menu::new("Workspace", "workspace", "No workspace");
                 menu.entries.push(if ws.execute {
+                    menu.history = Some(project.clone());
                     (format!("Default   {}", ws.id), Action::Profiles(project))
                 } else {
                     (
@@ -410,8 +470,15 @@ impl Wire {
                     let sid = row["id"].as_str().ok_or(Error::Protocol)?;
                     let profile = row["profileId"].as_str().unwrap_or("restricted");
                     let title = row["title"].as_str().ok_or(Error::Protocol)?;
+                    let label = if row["shared"] == true {
+                        "Shared view   "
+                    } else if row["state"] == "archived" {
+                        "Archived   "
+                    } else {
+                        ""
+                    };
                     menu.entries.push((
-                        format!("{sid}   {profile}   {title}"),
+                        format!("{label}{sid}   {profile}   {title}"),
                         Action::Attach(sid.into()),
                     ));
                 }
