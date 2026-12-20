@@ -1,4 +1,4 @@
-//! Traverse at most one directory level. Only a bounded page survives the scan.
+//! Shared checked reads for one-level directory pages, text ranges and search.
 use super::{Node, Workspace, invalid, valid_path};
 use crate::application::login::workspace::{Page, Query, Reader};
 use std::{
@@ -7,34 +7,83 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn check_time(start: Instant) -> io::Result<()> {
-    if start.elapsed() > Duration::from_secs(2) {
-        return Err(io::ErrorKind::TimedOut.into());
+mod search;
+
+#[derive(Clone, Copy)]
+struct Budget<'a> {
+    start: Instant,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl Budget<'_> {
+    fn check(self) -> io::Result<()> {
+        if (self.cancelled)() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if self.start.elapsed() > Duration::from_secs(2) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 impl Reader for Workspace {
-    fn page(&self, query: Query) -> io::Result<Page> {
-        let start = Instant::now();
-        let (path, directory) = match &query {
-            Query::Tree { path, limit, .. } if (1..=100).contains(limit) => (path, true),
-            Query::File { path, limit, .. } if (4..=65536).contains(limit) => (path, false),
-            _ => return Err(invalid()),
+    fn page(&self, query: Query, cancelled: &dyn Fn() -> bool) -> io::Result<Page> {
+        let budget = Budget {
+            start: Instant::now(),
+            cancelled,
         };
+        match query {
+            Query::Tree { path, after, limit } if (1..=100).contains(&limit) => {
+                self.checked(&path, true, budget, |node, _| {
+                    self.tree(
+                        node,
+                        &path,
+                        Listing::Page {
+                            after: after.as_deref(),
+                            limit,
+                        },
+                        budget,
+                    )
+                })
+            }
+            Query::File {
+                path,
+                offset,
+                limit,
+            } if (4..=65536).contains(&limit) => {
+                self.checked(&path, false, budget, |node, size| {
+                    content(&mut node.file, size, offset, limit, budget)
+                })
+            }
+            Query::Search {
+                path,
+                needle,
+                after,
+                limit,
+            } if (1..=100).contains(&limit) => {
+                search::run(self, &path, &needle, after.as_deref(), limit, budget)
+            }
+            _ => Err(invalid()),
+        }
+    }
+}
+
+impl Workspace {
+    fn checked<T>(
+        &self,
+        path: &str,
+        directory: bool,
+        budget: Budget<'_>,
+        read: impl FnOnce(&mut Node, u64) -> io::Result<T>,
+    ) -> io::Result<T> {
+        budget.check()?;
         if !valid_path(&self.root) || !(directory && path.is_empty() || valid_path(path)) {
             return Err(invalid());
         }
         let mut node = self.open_node(path, directory)?;
         let before = node.file.metadata()?;
-        let page = match &query {
-            Query::Tree { after, limit, .. } => {
-                self.tree(&node, path, after.as_deref(), *limit, start)?
-            }
-            Query::File { offset, limit, .. } => {
-                content(&mut node.file, before.len(), *offset, *limit, start)?
-            }
-        };
+        let page = read(&mut node, before.len())?;
         let current = self.open_node(path, directory)?;
         let after = current.file.metadata()?;
         if node.identity != current.identity
@@ -43,7 +92,7 @@ impl Reader for Workspace {
         {
             return Err(invalid());
         }
-        check_time(start)?;
+        budget.check()?;
         Ok(page)
     }
 }
@@ -67,19 +116,32 @@ pub(super) fn entry_type(
     Ok(Some(kind))
 }
 
+enum Listing<'a> {
+    Page {
+        after: Option<&'a str>,
+        limit: usize,
+    },
+    Search {
+        remaining: usize,
+    },
+}
+
 impl Workspace {
     fn tree(
         &self,
         node: &Node,
         path: &str,
-        after: Option<&str>,
-        limit: usize,
-        start: Instant,
+        listing: Listing<'_>,
+        budget: Budget<'_>,
     ) -> io::Result<Page> {
+        let (after, limit) = match listing {
+            Listing::Page { after, limit } => (after, limit),
+            Listing::Search { remaining } => (None, remaining),
+        };
         let mut entries = BTreeMap::<String, bool>::new();
         let mut scanned = 0;
         let mut visit = |name: &str, directory: bool| -> io::Result<()> {
-            check_time(start)?;
+            budget.check()?;
             scanned += 1;
             if scanned > 100_000 {
                 return Err(invalid());
@@ -112,6 +174,9 @@ impl Workspace {
                     }
                     Err(error) => return Err(error),
                 }
+                if matches!(listing, Listing::Search { .. }) && entries.len() == limit {
+                    return Err(invalid());
+                }
                 entries.insert(name.to_owned(), directory);
                 if entries.len() > limit + 1 {
                     entries.pop_last();
@@ -123,7 +188,7 @@ impl Workspace {
         {
             use rustix::fs::{Dir, FileType};
             for entry in Dir::read_from(&node.file)? {
-                check_time(start)?;
+                budget.check()?;
                 let entry = entry?;
                 if let Ok(name) = entry.file_name().to_str() {
                     match entry_type(node, name, entry.file_type())? {
@@ -139,7 +204,7 @@ impl Workspace {
             // The node and every ancestor deny write/delete sharing while enumerating.
             let _guards = node;
             for entry in std::fs::read_dir(self.parent.directory.join(&self.root).join(path))? {
-                check_time(start)?;
+                budget.check()?;
                 let entry = entry?;
                 let kind = entry.file_type()?;
                 if (kind.is_dir() || kind.is_file())
@@ -169,7 +234,7 @@ fn content(
     size: u64,
     offset: u64,
     limit: usize,
-    start: Instant,
+    budget: Budget<'_>,
 ) -> io::Result<Page> {
     if size > 9_007_199_254_740_991 || offset > size {
         return Err(invalid());
@@ -179,7 +244,7 @@ fn content(
     let mut carried = 0;
     let mut pos = 0;
     while pos < size {
-        check_time(start)?;
+        budget.check()?;
         let count = (size - pos).min((block.len() - carried) as u64) as usize;
         file.read_exact(&mut block[carried..carried + count])?;
         let end = carried + count;
@@ -217,6 +282,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workspace_search_stops_at_first_excess_entry() {
+        use std::cell::Cell;
+        let (fixture, workspace) = super::super::tests::setup("early-stop");
+        for i in 0..64 {
+            std::fs::write(fixture.0.join(format!("allowed/project/entry-{i}")), b"x").unwrap();
+        }
+        for remaining in [0, 1] {
+            let node = workspace.open_node("", true).unwrap();
+            let calls = Cell::new(0);
+            let stop = || {
+                calls.set(calls.get() + 1);
+                calls.get() >= 32
+            };
+            let budget = Budget {
+                start: Instant::now(),
+                cancelled: &stop,
+            };
+            // Excess must be detected before the cancellation checkpoint.
+            let result = workspace.tree(&node, "", Listing::Search { remaining }, budget);
+            assert!(matches!(result,Err(e) if e.kind()==io::ErrorKind::InvalidInput));
+        }
+    }
+
+    #[test]
     fn workspace_pages_stream_with_bounded_reads() {
         struct Large;
         impl Read for Large {
@@ -227,11 +316,15 @@ mod tests {
             }
         }
         let size = 16 * 1024 * 1024;
-        let part = content(&mut Large, size, size - 5, 4, Instant::now()).unwrap();
+        let budget = Budget {
+            start: Instant::now(),
+            cancelled: &|| false,
+        };
+        let part = content(&mut Large, size, size - 5, 4, budget).unwrap();
         assert!(matches!(part, Page::Text {text, ..} if text=="aaaa" && text.capacity()<=4));
         let mut short = &b"aaa"[..];
         assert!(
-            matches!(content(&mut short, size, 0, 4, Instant::now()), Err(e) if e.kind()==io::ErrorKind::UnexpectedEof)
+            matches!(content(&mut short, size, 0, 4, budget), Err(e) if e.kind()==io::ErrorKind::UnexpectedEof)
         );
     }
 }

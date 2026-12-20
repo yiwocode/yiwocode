@@ -240,7 +240,7 @@ mod tests {
     use super::*;
     use std::{fs, path::PathBuf};
 
-    struct Fixture(PathBuf);
+    pub(super) struct Fixture(pub(super) PathBuf);
 
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -248,7 +248,7 @@ mod tests {
         }
     }
 
-    fn setup(label: &str) -> (Fixture, Workspace) {
+    pub(super) fn setup(label: &str) -> (Fixture, Workspace) {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../build/tmp")
             .join(format!("workspace-{label}-{}", std::process::id()));
@@ -287,6 +287,94 @@ mod tests {
         assert_eq!(lookup(&root, "link"), Some(FileType::Symlink));
         assert_eq!(lookup(&root, "."), None);
         assert_eq!(lookup(&root, ".."), None);
+    }
+
+    #[tokio::test]
+    async fn workspace_search_cancellation_reaches_the_running_scan() {
+        use crate::application::login::workspace::{Page, Plan, Query, Reader, Scope};
+        use crate::domain::authorization::{ProjectId, WorkspaceId};
+        use std::{
+            cell::Cell,
+            time::{Duration, Instant},
+        };
+        use tokio::{sync::mpsc, time::timeout};
+
+        struct Observed {
+            workspace: Workspace,
+            events: mpsc::Sender<&'static str>,
+        }
+
+        impl Reader for Observed {
+            fn page(&self, query: Query, cancelled: &dyn Fn() -> bool) -> io::Result<Page> {
+                let count = Cell::new(0);
+                let result = self.workspace.page(query, &|| {
+                    count.set(count.get() + 1);
+                    if count.get() == 100 {
+                        self.events.try_send("scanning").unwrap();
+                        let start = Instant::now();
+                        while !cancelled() && start.elapsed() < Duration::from_secs(1) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                    cancelled()
+                });
+                let interrupted =
+                    matches!(&result, Err(e) if e.kind() == io::ErrorKind::Interrupted);
+                self.events
+                    .try_send(if interrupted {
+                        "stopped"
+                    } else {
+                        "unexpected result"
+                    })
+                    .unwrap();
+                result
+            }
+        }
+
+        let (fixture, workspace) = setup("search-cancel");
+        for i in 0..256 {
+            fs::write(
+                fixture.0.join(format!("allowed/project/file-{i}")),
+                b"needle",
+            )
+            .unwrap();
+        }
+        let (events, mut observed) = mpsc::channel(2);
+        let plan = Plan {
+            scope: Scope {
+                server: "fixture".into(),
+                project: ProjectId::decode("00000000000000000000000000000001").unwrap(),
+                workspace: WorkspaceId::decode("00000000000000000000000000000002").unwrap(),
+                parent: workspace.parent.identity.clone(),
+                root: workspace.root.clone(),
+                identity: workspace.identity.clone(),
+                revision: 1,
+                acl: 1,
+            },
+            reader: Arc::new(Observed { workspace, events }),
+        };
+        let owner = tokio::spawn(async move {
+            plan.inspect(Query::Search {
+                path: String::new(),
+                needle: "needle".into(),
+                after: None,
+                limit: 5,
+            })
+            .await
+        });
+        let wait = Duration::from_secs(3);
+        assert_eq!(
+            timeout(wait, observed.recv()).await.unwrap(),
+            Some("scanning")
+        );
+        owner.abort();
+        assert!(matches!(owner.await,Err(e) if e.is_cancelled()));
+        assert_eq!(
+            timeout(wait, observed.recv()).await.unwrap(),
+            Some("stopped")
+        );
+        // Both the request and the worker released their last reader references.
+        assert_eq!(timeout(wait, observed.recv()).await.unwrap(), None);
     }
 
     #[test]

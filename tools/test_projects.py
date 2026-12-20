@@ -712,6 +712,90 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(db.execute("SELECT count(*) FROM project_audit").fetchone()[0], 3)
 
+    def test_workspace_search(self):
+        from urllib.parse import urlencode
+
+        root = self.parent / "search"
+        nested = root / "子目录"
+        nested.mkdir(parents=True)
+        (root / ".hidden").mkdir()
+        files = [".hidden/a", ".name", "a + b", "子目录/测试", "子目录/隐藏"]
+        needle = "测 试+&"
+        data = ("词" + needle + "\n" + needle).encode()
+        for name in files:
+            (root / name).write_bytes(data)
+        (root / "binary").write_bytes(data + b"\0")
+        (root / "large").write_bytes(data + b"x" * 262144)
+        (root / "absent").write_text("other", encoding="utf-8")
+        deep = root.joinpath(*["sub"] * 9)
+        deep.mkdir(parents=True)
+        (deep / "unseen").write_bytes(data)
+        external = self.parent / "outside"
+        external.mkdir()
+        (external / "unseen").write_bytes(data)
+        if os.name == "posix":
+            (root / "alias").symlink_to(external)
+            (root / "link").hardlink_to(external / "unseen")
+        project = self.register("search", "search")
+        base = f"workspaces/{project['workspaceId']}/search"
+
+        def find(status=200, **params):
+            query = urlencode({"q": needle, **params})
+            return self.request(self.address, base + "?" + query, status, self.member)[0]
+
+        find(404)
+        self.membership(project, "member", "view", 1, "grant")
+        expected = [dict(path=name, offset=3) for name in files]
+        self.assertEqual(find(), dict(items=expected, nextCursor=None))
+        self.assertEqual(find(path="子目录"), dict(items=expected[-2:], nextCursor=None))
+        self.assertEqual(find(path="子目录", limit=1)["items"], expected[-2:-1])
+        first = find(limit=2)
+        self.assertEqual(first["items"], expected[:2])
+        second = find(limit=2, cursor=first["nextCursor"])
+        self.assertEqual(second["items"], expected[2:4])
+        self.assertEqual(find(limit=2, cursor=second["nextCursor"]), dict(items=expected[4:], nextCursor=None))
+        for values in (dict(path="../outside"), dict(limit=0), dict(limit=101),
+                       dict(cursor="!"), dict(offset=0), dict(q="x" * 257), dict(q="")):
+            find(400, **values)
+        if os.name == "posix":
+            find(400, path="alias")
+        self.membership(project, "member", None, 2, "revoke")
+        find(404, cursor=first["nextCursor"])
+
+    @unittest.skipUnless(sys.platform == "linux", "Needs Linux long-path support")
+    def test_workspace_search_long_cursor(self):
+        from urllib.parse import urlencode
+
+        root = self.parent / "long"
+        nested = "/".join(["界" * 80] * 16)
+        folder = root / nested
+        folder.mkdir(parents=True)
+        for name in ("a", "b"):
+            (folder / name).write_bytes(b"hit")
+        project = self.register("long", "long")
+        route = f"workspaces/{project['workspaceId']}/search?"
+        args = dict(path=nested, q="hit", limit=1)
+        first = self.request(self.address, route + urlencode(args), 200, self.admin)[0]
+        self.assertEqual(first["items"], [dict(path=nested + "/a", offset=0)])
+        args["cursor"] = first["nextCursor"]
+        self.assertLess(len(args["cursor"]), 4)
+        last = self.request(self.address, route + urlencode(args), 200, self.admin)[0]
+        self.assertEqual(last, dict(items=[dict(path=nested + "/b", offset=0)], nextCursor=None))
+
+    def test_workspace_search_budget(self):
+        root = self.parent / "budget"
+        root.mkdir()
+        (root / "first").write_bytes(b"hit")
+        for i in range(256):
+            (root / f"part-{i}").write_bytes(b"x" * 262144)
+        project = self.register("budget", "budget")
+        path = f"workspaces/{project['workspaceId']}/search?q=hit"
+        denied, _ = self.request(self.address, path, 400, self.admin)
+        self.assertNotIn("items", denied)
+        (root / "part-0").unlink()
+        result, _ = self.request(self.address, path, 200, self.admin)
+        self.assertEqual(result, dict(items=[dict(path="first", offset=0)], nextCursor=None))
+
     def test_browser_registration_requires_current_csrf(self):
         origin = {"Origin": f"http://{self.address[0]}:{self.address[1]}"}
         pre, jar = self.request(self.address, "auth/csrf", 200, origin)
