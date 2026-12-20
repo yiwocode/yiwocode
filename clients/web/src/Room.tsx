@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { TurnPreview, TurnSettings, useSettings } from "./TurnSettings";
 import type { Copy } from "./Access";
 import { Failure, IdentityChanged, request, text, type Identity } from "./api";
 import { advance, initial } from "./replay";
@@ -20,6 +21,7 @@ function lost(error: unknown) {
 export function Room({ drafts, user, room, t, denied }: Props) {
   const [state, set] = useState(() => initial(room));
   const latest = useRef(state);
+  const configurable = /^mock(-[a-z0-9]{1,24})?$/.test(state.profile);
   const [draft, edit] = useState(() => drafts.get(room.sid) ?? "");
   useEffect(() => {
     if (draft) drafts.set(room.sid, draft);
@@ -32,6 +34,7 @@ export function Room({ drafts, user, room, t, denied }: Props) {
   const [ack, accepted] = useState(0);
   const mounted = useRef(false);
   const failure = useRef(denied);
+  const settings = useSettings(user, room.sid, failure);
   const activity = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const log = activity.current;
@@ -91,7 +94,12 @@ export function Room({ drafts, user, room, t, denied }: Props) {
 
   const ready = connected && !pending && state.revision >= ack;
   async function submit() {
-    if (!ready || !navigator.onLine) return;
+    if (
+      !ready ||
+      !navigator.onLine ||
+      (!state.active && settings.changed && (!configurable || !settings.valid))
+    )
+      return;
     const command = crypto.randomUUID();
     const turn = state.active;
     const value = draft;
@@ -107,7 +115,10 @@ export function Room({ drafts, user, room, t, denied }: Props) {
         type: turn ? "turn.interrupt" : "turn.start",
         payload: turn
           ? { turnId: turn.turnId }
-          : { content: [{ type: "text", text: value }] },
+          : {
+              content: [{ type: "text", text: value }],
+              ...(settings.changed ? { overrides: settings.options } : {}),
+            },
       });
       if (!mounted.current) return;
       check(
@@ -131,6 +142,7 @@ export function Room({ drafts, user, room, t, denied }: Props) {
       notify(command);
     } finally {
       if (mounted.current) {
+        if (!turn && settings.changed) settings.set({});
         wait(false);
         online(false);
         wake((n) => n + 1);
@@ -204,6 +216,16 @@ export function Room({ drafts, user, room, t, denied }: Props) {
           onChange={(e) => edit(e.target.value)}
         />
       </label>
+      {configurable && (
+        <>
+          <TurnSettings
+            settings={settings}
+            t={t}
+            disabled={!ready || !!state.active}
+          />
+          <TurnPreview settings={settings} t={t} />
+        </>
+      )}
       {state.active ? (
         <button
           key={"interrupt-" + state.active.turnId}
@@ -220,7 +242,12 @@ export function Room({ drafts, user, room, t, denied }: Props) {
         <button
           key={"send-" + state.revision}
           className="primary"
-          disabled={!ready || !draft.trim()}
+          disabled={
+            !ready ||
+            !draft.trim() ||
+            !settings.valid ||
+            (!configurable && settings.changed)
+          }
           onClick={submit}
         >
           {t("Send", "发送")}

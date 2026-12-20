@@ -1,20 +1,25 @@
+import { Profiles } from "./ProfileEditor";
+import { catalog, saveProfile, type Catalog } from "./profiles";
 import { Room } from "./Room";
 import { useEffect, useRef, useState } from "react";
 import type { Copy } from "./Access";
 import { id, type Identity, Failure, IdentityChanged, current } from "./api";
 import {
   library,
-  choices,
   create,
   snapshot,
   type Library,
-  type Choices,
   type Snapshot,
 } from "./sessions";
 
 type Props = { expired: () => void; user: Identity; t: Copy; busy: boolean };
 type View =
-  | { catalog: Library; project?: string; options?: Choices }
+  | {
+      catalog: Library;
+      project?: string;
+      options?: Catalog;
+      action?: "saved" | "probed";
+    }
   | { room: Snapshot };
 
 function slot(user: Identity) {
@@ -45,9 +50,9 @@ function NewSession({
   t,
   submit,
 }: {
-  options: Choices;
+  options: Catalog;
   t: Copy;
-  submit: (space: string, profile: Choices["profiles"][number]) => void;
+  submit: (space: string, profile: Catalog["profiles"][number]) => void;
 }) {
   const [space, setSpace] = useState("");
   const [profile, setProfile] = useState("");
@@ -74,6 +79,7 @@ function NewSession({
           <option value="">{t("Choose a profile", "选择配置")}</option>
           {options.profiles.map((p) => (
             <option key={p.id} value={p.id} disabled={!p.model}>
+              {p.name && p.name + " · "}
               {p.id} · {p.model ?? t("Unavailable", "不可用")}
             </option>
           ))}
@@ -161,7 +167,10 @@ export function Desk({ user, t, busy, expired }: Props) {
     };
   }, [user.deviceId]);
   useEffect(() => {
-    if (!pending) panel.current?.focus();
+    if (!pending) {
+      const host = panel.current;
+      (host?.querySelector<HTMLElement>("[data-after-save]") ?? host)?.focus();
+    }
   }, [pending]);
   const refresh = (
     <button onClick={home}>{t("Refresh projects", "刷新项目")}</button>
@@ -222,16 +231,22 @@ export function Desk({ user, t, busy, expired }: Props) {
                         show(async () => ({
                           catalog: view.catalog,
                           project: project.id,
-                          options: await choices(user, project.id),
+                          options: await catalog(user, project.id),
                         }))
                       }
                     >
                       {project.name} · {project.id.slice(0, 10)}
                     </button>
                   ))}
-                  {view.options && (
+                  {view.options && view.project && (
                     <NewSession
-                      key={view.project}
+                      key={
+                        view.project +
+                        ":" +
+                        view.options.profiles
+                          .map((p) => p.id + "@" + p.revision)
+                          .join(",")
+                      }
                       t={t}
                       options={view.options}
                       submit={(space, profile) =>
@@ -260,6 +275,27 @@ export function Desk({ user, t, busy, expired }: Props) {
                   ))}
                   {refresh}
                 </div>
+                {view.options && view.project && (
+                  <Profiles
+                    key={view.project}
+                    t={t}
+                    options={view.options}
+                    action={view.action}
+                    reload={(change) => {
+                      const project = view.project;
+                      if (!project) return;
+                      void show(async () => {
+                        if (change) await saveProfile(user, project, change);
+                        return {
+                          catalog: view.catalog,
+                          project,
+                          options: await catalog(user, project),
+                          action: change ? "saved" : "probed",
+                        };
+                      });
+                    }}
+                  />
+                )}
               </div>
             ))}
         </div>

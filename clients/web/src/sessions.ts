@@ -20,14 +20,37 @@ function workspace(data: Data) {
   check(typeof data.execute === "boolean");
   return { id: id(data.id), execute: data.execute };
 }
-function profile(data: Data) {
+export function profile(data: Data) {
   const models = data.models;
   check(typeof data.available === "boolean" && Array.isArray(models));
   const revision = sequence(data.revision);
   check(revision > 0);
   check(!data.available || models.length === 1);
+  const name = data.name === undefined ? null : text(data.name);
+  let edit = null;
+  if (data.editRevision !== undefined) {
+    const editRevision = sequence(data.editRevision);
+    check(
+      editRevision >= revision &&
+        name &&
+        data.adapter === "mock" &&
+        data.executable === "mock" &&
+        data.available &&
+        (models[0] === "compact" || models[0] === "deterministic") &&
+        /^mock-[a-z0-9]{1,24}$/.test(text(data.id)) &&
+        (data.environment === "standard" || data.environment === "alternate"),
+    );
+    edit = {
+      editRevision,
+      name,
+      environment: text(data.environment),
+      model: text(models[0]),
+    };
+  }
   return {
     id: text(data.id),
+    name,
+    edit,
     revision,
     model: data.available ? text(models[0]) : null,
     remedy: data.available ? null : text(data.remedy),
