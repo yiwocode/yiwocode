@@ -2,8 +2,12 @@
 //! Keep command disposition separate from extension responses and settlement.
 mod dialogs;
 mod events;
+mod steer;
+pub use steer::{SteerResult, SteerTarget};
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_steer;
 
 use crate::StreamEvent;
 pub use dialogs::{DialogKind, PiDialog, Reply};
@@ -19,6 +23,8 @@ type Result<T> = std::result::Result<T, PiError>;
 /// actions on a failed read, timeout, uncertain write or protocol error.
 #[derive(thiserror::Error)]
 pub enum PiError {
+    #[error("uncertain Pi steer write")]
+    SteerWrite(#[source] std::io::Error),
     #[error("invalid Pi operation")]
     State,
     #[error("invalid Pi record")]
@@ -41,6 +47,7 @@ impl std::fmt::Debug for PiError {
 /// How Pi should handle a prompt if it is already streaming.
 pub enum Route {
     Direct,
+    /// Retained for callers migrating to Pi::steer. Always rejected.
     Steer,
     FollowUp,
 }
@@ -56,6 +63,7 @@ pub enum Disposition {
 
 /// Host-only observations. Never serialize raw extension state to a client.
 pub enum PiEvent {
+    Steer(SteerResult),
     Accepted(Disposition),
     Rejected,
     Dialog(PiDialog),
@@ -88,10 +96,12 @@ enum Outcome {
 /// authorization, timeouts, durable dispatch and cleanup. Do not reuse a
 /// generation, route frames between peers or log command bytes.
 pub struct Pi {
+    steering: Option<steer::Steering>,
     generation: NonZeroU64,
     phase: Phase,
     line: Zeroizing<Vec<u8>>,
     text: Zeroizing<String>,
+    remaining_output: usize,
     assistant: Option<(String, String)>,
     outcome: Option<Outcome>,
     pending: Option<PiDialog>,
@@ -99,6 +109,10 @@ pub struct Pi {
     aborting: bool,
     abort_ack: bool,
     settled: bool,
+}
+
+fn valid_text(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= MAX_TEXT && !text.trim_start().starts_with('/')
 }
 
 fn line(value: Value) -> Result<Zeroizing<Vec<u8>>> {
@@ -114,10 +128,12 @@ impl Pi {
     /// Create a fresh parser for a host-verified process generation.
     pub fn new(generation: NonZeroU64) -> Self {
         Self {
+            steering: None,
             generation,
             phase: Phase::Fresh,
             line: Zeroizing::default(),
             text: Zeroizing::default(),
+            remaining_output: MAX_TEXT,
             assistant: None,
             outcome: None,
             pending: None,
@@ -131,18 +147,14 @@ impl Pi {
     /// Consume one dispatch after the host has authorized it. Never recreate
     /// a platform action after native queue acceptance or an ambiguous write.
     pub fn prompt(&mut self, text: &str, route: Route) -> Result<Zeroizing<Vec<u8>>> {
-        if self.phase != Phase::Fresh
-            || text.trim().is_empty()
-            || text.len() > MAX_TEXT
-            || text.trim_start().starts_with('/')
-        {
+        if self.phase != Phase::Fresh || !valid_text(text) {
             return Err(PiError::State);
         }
         let mut request =
             json!({"type":"prompt","id":format!("{}-1",self.generation),"message":text});
         match route {
             Route::Direct => (),
-            Route::Steer => request["streamingBehavior"] = json!("steer"),
+            Route::Steer => return Err(PiError::Unsupported),
             Route::FollowUp => request["streamingBehavior"] = json!("followUp"),
         }
         let bytes = line(request)?;
@@ -248,6 +260,9 @@ impl Pi {
         // A receipt cannot leave a preflight question actionable.
         if self.pending.is_some() || v["success"] == true && v.get("error").is_some() {
             return Err(PiError::Protocol);
+        }
+        if v["command"] == "steer" {
+            return self.steer_response(v);
         }
         if self.aborting
             && !self.abort_ack
