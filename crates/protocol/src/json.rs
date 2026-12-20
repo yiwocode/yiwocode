@@ -80,3 +80,12 @@ impl<'de, const N: bool> Visitor<'de> for Json<N> {
         Ok(n.into())
     }
 }
+
+/// Decode one size-bounded JSON record with distinct keys at every depth
+/// and finite safe numbers. The caller owns framing and semantic validation.
+/// Never log the result. Rejected fields are omitted from the error.
+pub fn checked_json(bytes: &[u8]) -> Result<Value, crate::DecodeError> {
+    serde_json::from_slice::<Checked>(bytes)
+        .map(|v| v.0)
+        .map_err(|_| crate::DecodeError::InvalidPayload)
+}

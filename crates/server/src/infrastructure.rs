@@ -1,6 +1,7 @@
 //! OS resources and persistence owned by the local instance.
 pub(crate) mod login;
 pub(crate) mod mock;
+pub(crate) mod pi;
 pub(crate) mod rpi;
 
 pub(crate) mod admin;

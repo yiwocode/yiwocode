@@ -8,6 +8,7 @@ pub mod http;
 mod json;
 mod value;
 
+pub use json::checked_json;
 pub use value::{Id, Text, Timestamp};
 
 use error::ErrorCode;
