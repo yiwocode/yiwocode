@@ -25,6 +25,10 @@ pub use bootstrap::login::PasswordService;
 pub use domain::authorization::Role;
 pub use domain::login::{Action, Binding, Client, Exposure, Next, Purpose};
 pub use infrastructure::mock::MockTurn;
+pub use infrastructure::pi::{
+    DialogKind as PiDialogKind, Disposition as PiDisposition, Pi, PiDialog, PiError, PiEvent,
+    Reply as PiReply, Route as PiRoute,
+};
 pub use infrastructure::rpi::{Rpi, RpiError, RpiQuery, RpiResume};
 
 /// Run the loopback service until shutdown. Report only sanitized startup failures.
