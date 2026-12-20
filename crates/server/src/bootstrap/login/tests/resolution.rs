@@ -15,7 +15,7 @@ use crate::{
 use sqlx::Connection;
 use yiwocode_protocol::command::Route;
 
-fn resolve(key: &str, attempt: &str, revision: i64) -> Submission {
+pub(super) fn resolve(key: &str, attempt: &str, revision: i64) -> Submission {
     let value = serde_json::json!({"version":1,"kind":"command","id":key,"sessionId":SessionId::from(3).encode(),
         "type":"dispatch.resolve","expectedRevision":revision,
         "payload":{"attemptId":attempt,"decision":"closeWithoutRetry","acknowledgeRisk":true}});

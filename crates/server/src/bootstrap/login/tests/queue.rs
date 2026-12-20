@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sqlx::Connection;
 use yiwocode_protocol::command::Route;
 
-fn request(key: &str, revision: i64, operation: &str, payload: Value) -> Submission {
+pub(super) fn request(key: &str, revision: i64, operation: &str, payload: Value) -> Submission {
     let input = json!({"kind":"command","version":1,"id":key,"sessionId":SessionId::from(3).encode(),
         "expectedRevision":revision,"type":operation,"payload":payload});
     crate::interfaces::commands::decode(
@@ -26,7 +26,7 @@ fn request(key: &str, revision: i64, operation: &str, payload: Value) -> Submiss
     )
     .unwrap()
 }
-fn add(key: &str, revision: i64, binding: &str) -> Submission {
+pub(super) fn add(key: &str, revision: i64, binding: &str) -> Submission {
     request(
         key,
         revision,
