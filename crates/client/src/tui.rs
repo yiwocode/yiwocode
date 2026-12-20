@@ -1,4 +1,5 @@
 //! Keyboard-only workbench. The active view exists only after verification.
+mod actions;
 mod history;
 mod live;
 mod navigation;

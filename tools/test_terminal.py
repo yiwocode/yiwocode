@@ -316,6 +316,248 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(b"No sessions", self.expect("Enter reopen", b"l"))
         self.stop()
 
+    def start_controls(self, mode):
+        self.run_mock = True
+        self.project("--mock-runtime", mode)
+        self.start()
+        self.choose()
+        self.profiles()
+        sid = self.create()
+        self.expect("Ctrl-S send", b"e")
+        self.expect("turn.start accepted", b"begin\x13")
+        return sid
+
+    def test_switch_pending_sessions(self):
+        first = self.start_controls("interactive")
+        self.expect("waiting_approval")
+
+        def snapshot(sid):
+            return self.request(self.address, f"sessions/{sid}/snapshot", 200, self.admin)[0]
+
+        def save(sid, draft):
+            self.expect("Ctrl-S send", b"e")
+            self.expect("> " + draft, draft.encode())
+            self.expect("Esc home   q disconnect", b"\x1b")
+            item = snapshot(sid)["recentItems"][-1]["itemId"]
+            self.expect("Reading from " + item, b"\x1b[5~")
+            self.expect("s switch", b"\x1b")
+            return item
+
+        first_item = save(first, "draft-one")
+        self.profiles()
+        self.expect("y create private", b"\r")
+        self.expect("Esc home   q disconnect", b"y")
+        second, = [s["id"] for s in self.sessions() if s["id"] != first]
+        self.expect("Ctrl-S send", b"e")
+        self.expect("turn.start accepted", b"other\x13")
+        self.expect("waiting_approval")
+        second_item = save(second, "draft-two")
+
+        def reopen(sid, other, item, draft):
+            frame = self.expect("Enter reopen", b"l")
+            if frame.index(sid.encode()) > frame.index(other.encode()):
+                self.expect("Enter reopen", b"j")
+            self.expect("Reading from " + item, b"\r")
+            self.expect("> " + draft, b"e")
+            self.expect("Esc home   q disconnect", b"\x1b")
+            self.expect("Work controls", b"w")
+
+        reopen(first, second, first_item, "draft-one")
+        self.expect("y confirm approval.respond", b"a")
+        state = snapshot(first)
+        self.request(self.address, f"sessions/{first}/commands", 202, self.admin,
+                     dict(kind="command", version=1, id="elsewhere", sessionId=first,
+                          expectedRevision=state["revision"], type="approval.respond",
+                          payload=dict(approvalId=state["approvals"][0]["approvalId"], decision="deny")))
+        self.expect("Request changed. Nothing sent.")
+        self.expect("Request changed. Nothing sent.", b"y")
+        self.expect("Esc back to timeline", b"\x1b")
+        self.expect("Esc home   q disconnect", b"\x1b")
+        self.expect("s switch", b"\x1b")
+        reopen(second, first, second_item, "draft-two")
+        self.expect("Deny and interrupt", b"d")
+        self.expect("approval.respond verified", b"y")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM commands WHERE operation='approval.respond'").fetchone(), (2,))
+        self.expect("Esc home   q disconnect", b"\x1b")
+        self.stop()
+
+    def test_shared_approval_resize_and_revocation(self):
+        import fcntl
+        import struct
+        import termios
+        import test_projects
+
+        self.run_mock = True
+        project = self.project("--mock-runtime", "interactive")
+        self.register("member", self.address, self.db, "member")
+        test_projects.ProjectTests.membership(self, project, "member", "execute", 1, "allow")
+        sid = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "new"},
+                           dict(workspaceId=project["workspaceId"], profileId="mock"))[0]["id"]
+        path = "sessions/" + sid
+        def grant(revision, approve):
+            self.request(self.address, path + "/members/member", 200,
+                         {**self.admin, "Idempotency-Key": f"grant-{revision}", "If-Match": f'"{revision}"'},
+                         dict(scope="control", approve=approve), method="PUT")
+
+        grant(1, True)
+        self.request(self.address, path + "/commands", 202, self.admin,
+                     dict(kind="command", version=1, id="begin", sessionId=sid, expectedRevision=1,
+                          type="turn.start", payload=dict(content=[dict(type="text", text="begin")])))
+        self.start()
+        self.choose(b"j")
+        self.expect("Enter reopen", b"l")
+        self.expect("waiting_approval", b"\r")
+        self.expect("Work controls", b"w")
+        self.expect("y confirm approval.respond", b"a")
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 10, 34, 0, 0))
+        self.expect("Enlarge terminal")
+        self.expect("Enlarge terminal", b"y")
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 114, 0, 0))
+        self.expect("y confirm approval.respond")
+        grant(2, False)
+        self.expect("Request changed. Nothing sent.")
+        self.expect("Esc back to timeline", b"\x1b")
+        self.expect("Action unavailable", b"d")
+        self.expect("Requested input", b"p")
+        self.expect("y confirm input.respond", b"reply\r")
+        self.expect("input.respond verified", b"y")
+        self.expect("Esc home   q disconnect", b"\x1b")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM commands WHERE operation='approval.respond'").fetchone(), (0,))
+        self.stop()
+
+
+    def test_receipt_survives_refresh_failure(self):
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict):
+                self.refresh_failure(conflict)
+
+    def refresh_failure(self, conflict):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import json
+        import threading
+
+        server, sid = "a" * 32, "b" * 32
+        posts, reads = [], []
+        snap = dict(serverId=server, sessionId=sid, epoch="e_1", throughSeq=0, revision=1,
+                    state="active", activeTurn=None, handoff=None, openItems=[], recentItems=[],
+                    approvals=[], inputs=[], queue=[], dispatches=[],
+                    binding=dict(bindingId="c" * 32, profileId="mock", profileRevision=1))
+
+        class Fixture(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, obj=None):
+                body = json.dumps(obj).encode() if obj else b""
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path.endswith("/auth/login"):
+                    expiry = "2030-01-01T00:00:00Z"
+                    return self.reply(200, dict(state="authenticated", clientKind="cli", deviceId="device",
+                                                accessToken="token", refreshToken="refresh", accessExpiresAt=expiry,
+                                                refreshExpiresAt=expiry))
+                if self.path.endswith("/commands") and body["type"] == "queue.add":
+                    posts.append(dict(version=1, kind="ack", status="accepted", requestId=body["id"],
+                                      revision=2, entryId="d" * 32))
+                    return self.reply(409) if conflict else self.reply(202, posts[-1])
+                self.reply(400)
+
+            def do_GET(self):
+                if self.path.endswith("/auth/target"):
+                    return self.reply(204)
+                if self.path.endswith("/server"):
+                    return self.reply(200, dict(serverId=server, epoch="e_1"))
+                if self.path.endswith("/sessions?limit=100"):
+                    return self.reply(200, dict(items=[dict(id=sid, workspaceId="e"*32, title="Review",
+                                                            revision=1, lastSeq=0, state="active")]))
+                if self.path.endswith("/snapshot"):
+                    return self.reply(503) if reads or (conflict and posts) else self.reply(200, snap)
+                if posts and self.path.endswith("/commands/" + posts[-1]["requestId"]):
+                    reads.append(1)
+                    return self.reply(200, dict(ack=posts[-1], operation="queue.add", state="queued"))
+                self.reply(400)
+
+        with HTTPServer(("127.0.0.1", 0), Fixture) as fixture:
+            loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
+            loop.start()
+            try:
+                self.env["YIWO_CLIENT_DIR"] = str(self.root / f"loss-{conflict}")
+                subprocess.run([CLI, "connection", "add", "test", "http://%s:%s" % fixture.server_address,
+                                server, "admin"], env=self.env, check=True, capture_output=True, timeout=5)
+                self.start()
+                self.choose()
+                self.expect("Enter reopen", b"l")
+                self.expect("w work controls", b"\r")
+                self.expect("Work controls", b"w")
+                self.expect("Queue text", b"n")
+                self.expect("y confirm queue.add", b"pending\r")
+                notice = self.expect("Enter choose", b"y")
+                self.stop()
+                self.assertEqual((len(posts), len(reads)), (1, 0 if conflict else 1))
+                self.assertIn(posts[0]["requestId"].encode(), notice)
+                self.assertIn(b"Conflict" if conflict else b"queue.add verified   queued", notice)
+            finally:
+                fixture.shutdown()
+                loop.join(timeout=3)
+
+
+    def test_queue_keys(self):
+        sid = self.start_controls("interactive")
+        self.expect("waiting_approval")
+        self.expect("Work controls", b"w")
+        self.expect("Guidance unavailable", b"s")
+        self.expect("Queue text", b"n")
+        self.expect("y confirm queue.add", b"queued\r")
+        self.expect("queue.add verified", b"y")
+        self.expect("Replacement text", b"e")
+        self.expect("y confirm queue.update", b"changed\r")
+        self.expect("queue.update verified", b"y")
+        self.expect("y confirm queue.cancel", b"x")
+        self.expect("queue.cancel verified", b"y")
+        self.expect("Requested input", b"p")
+        self.expect("y confirm input.respond", b"reply\r")
+        self.expect("input.respond verified", b"y")
+        self.expect("Allow fixture tool once", b"a")
+        self.expect("approval.respond verified", b"y")
+        self.expect("Esc home   q disconnect", b"\x1b")
+        self.expect("turn.completed")
+        snap = self.request(self.address, "sessions/" + sid + "/snapshot", 200, self.admin)[0]
+        self.assertEqual(snap["queue"] + snap["approvals"] + snap["inputs"], [])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM interaction_requests WHERE state='completed'").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (6,))
+        self.stop()
+
+    def test_keyboard_steer(self):
+        self.live_key(b"s", "turn.steer")
+
+    def test_keyboard_follow_up(self):
+        self.live_key(b"f", "turn.follow_up")
+
+    def live_key(self, key, operation):
+        self.start_controls("follow-up")
+        self.expect("running")
+        self.expect("Work controls", b"w")
+        self.expect("Live text", key)
+        self.expect("y confirm " + operation, b"live\r")
+        self.expect(operation + " verified", b"y")
+        self.expect("Esc home   q disconnect", b"\x1b")
+        self.expect("turn.completed")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM queue_entries").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT operation,o.state FROM commands JOIN outbox o USING(command_id) "
+                                        "WHERE operation=?", (operation,)).fetchall(), [(operation, "completed")])
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (2,))
+        self.stop()
+
     def test_live_and_reconnect(self):
         import re
 

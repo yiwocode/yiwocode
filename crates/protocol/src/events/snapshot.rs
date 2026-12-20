@@ -56,11 +56,14 @@ pub struct Binding {
 }
 
 /// Active turn at the snapshot position.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Turn {
     /// Active turn reference.
     pub turn_id: Id,
+    /// Optional live actions offered to this viewer for this running turn.
+    #[serde(default)]
+    pub live_actions: Vec<Text>,
     /// Nonterminal lifecycle state.
     pub state: Text,
     /// Authorized historical origin.
@@ -89,7 +92,7 @@ pub struct Item {
 }
 
 /// Pending approval projected for this viewer.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Approval {
     /// Pending approval.
@@ -104,7 +107,7 @@ pub struct Approval {
 }
 
 /// Pending ordinary input.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Input {
     /// Prompt identifier.
@@ -116,7 +119,7 @@ pub struct Input {
 }
 
 /// Queued work visible to the viewer.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueEntry {
     /// Entry reference.
@@ -178,7 +181,7 @@ pub struct Snapshot {
     pub through_seq: u64,
     /// Control revision independent of sequence.
     pub revision: u64,
-    /// Explicit read-only recipient. Sharing cannot grant execution.
+    /// Shared recipient. Check independently authorized prompts before responding.
     #[serde(default)]
     pub shared: bool,
     /// Session lifecycle state.
@@ -269,6 +272,22 @@ impl Snapshot {
                     "previewed" | "confirmed" | "unknown"
                 ) && matches!(handoff.mode.as_str(), "Empty" | "Summary" | "Full"),
             )?;
+        }
+        if let Some(turn) = &snapshot.active_turn {
+            let mut actions = HashSet::new();
+            check(
+                turn.live_actions.is_empty()
+                    || (!snapshot.shared
+                        && turn.state.as_str() == "running"
+                        && turn.live_actions.iter().all(|action| {
+                            matches!(action.as_str(), "turn.steer" | "turn.follow_up")
+                                && actions.insert(action.as_str())
+                        })),
+            )?;
+        }
+        let mut entries = HashSet::new();
+        for entry in &snapshot.queue {
+            check(entries.insert(entry.entry_id.as_str()))?;
         }
         let mut ids = HashSet::new();
         for item in snapshot.open_items.iter().chain(&snapshot.recent_items) {

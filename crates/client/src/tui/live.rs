@@ -1,7 +1,11 @@
 //! Refresh a bounded, authorized projection atomically. Activity lines are
 //! descriptive. Only the validated snapshot controls writes and revision.
-use super::history::Settings;
 use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire, navigation::command_id};
+use super::{
+    actions::{Actions, Pending},
+    history::Settings,
+};
+use crate::connections::Position;
 use crate::profiles::{Overrides, Parameters};
 use crate::turns::{Intent, Lookup};
 use crossterm::event::{Event, KeyModifiers};
@@ -19,8 +23,10 @@ pub(super) struct Room {
     activity: Vec<String>,
     tools: Option<Settings>,
     editing: bool,
+    actions: Option<Actions>,
+    position: Position,
     notice: String,
-    pending: Option<String>,
+    recovery_notice: Option<String>,
     draft: String,
     settings: Overrides,
     preview: Option<Parameters>,
@@ -85,7 +91,8 @@ impl Room {
     pub(super) fn id(&self) -> &str {
         self.replay.snapshot().session_id.as_str()
     }
-    pub(super) fn resume(&mut self, draft: &str) {
+    pub(super) fn resume(&mut self, draft: &str, position: Position) {
+        self.position = position;
         self.draft = draft.to_owned();
     }
 
@@ -96,9 +103,11 @@ impl Room {
             activity: Self::recent(wire, token, state).await?,
             replay,
             tools: None,
+            actions: None,
+            position: Position::default(),
             editing: false,
             notice: String::new(),
-            pending: None,
+            recovery_notice: None,
             draft: String::new(),
             settings: Overrides::default(),
             preview: None,
@@ -143,8 +152,8 @@ impl Room {
         }
         // Never route a partially typed member ID to room shortcuts on a
         // background update. Keep the original confirmation revisions.
-        if self.tools.is_some()
-            && (state.shared
+        if (self.tools.is_some() || self.actions.is_some())
+            && (state.shared != previous.shared
                 || state.epoch != previous.epoch
                 || state.binding.binding_id != previous.binding.binding_id)
         {
@@ -152,12 +161,19 @@ impl Room {
         }
         let changed = force
             || previous.shared != state.shared
+            || previous.active_turn != state.active_turn
+            || previous.inputs != state.inputs
+            || previous.approvals != state.approvals
+            || previous.queue != state.queue
             || previous.state != state.state
             || previous.epoch != state.epoch
             || previous.through_seq != state.through_seq
             || previous.revision != state.revision;
         if changed {
             let rows = Self::recent(wire, token, state).await?;
+            if let Some(actions) = &mut self.actions {
+                actions.refresh(state, &mut self.position);
+            }
             self.activity = rows;
             self.replay = replay;
             if self.read_only() {
@@ -178,6 +194,9 @@ impl Room {
     }
 
     pub(super) fn render(&self, frame: &mut Frame) -> bool {
+        if let Some(actions) = &self.actions {
+            return actions.render(frame, self.replay.snapshot(), &self.position, &self.notice);
+        }
         if let Some(tools) = &self.tools {
             return tools.render(frame, self.id());
         }
@@ -209,6 +228,22 @@ impl Room {
             let impact = if p.restart_required { " (restart)" } else { "" };
             footer.push(format!("{scope}: {} / {}{impact}", p.model, p.reasoning));
         }
+        if !self.editing {
+            let actions = if self.work_controls() {
+                "w work controls   "
+            } else {
+                ""
+            };
+            footer.push(format!("{actions}PgUp/PgDn messages   End latest"));
+            if !state.inputs.is_empty() || !state.approvals.is_empty() || !state.queue.is_empty() {
+                footer.push(format!(
+                    "Queue {}   Inputs {}   Approvals {}",
+                    state.queue.len(),
+                    state.inputs.len(),
+                    state.approvals.len()
+                ));
+            }
+        }
         if self.read_only() {
             let label = if state.shared {
                 "Shared view"
@@ -217,7 +252,11 @@ impl Room {
             } else {
                 "Imported history"
             };
-            footer.push(format!("{label}   Read only"));
+            if state.shared && (!state.inputs.is_empty() || !state.approvals.is_empty()) {
+                footer.push("Shared view   Respond to listed requests only".into());
+            } else {
+                footer.push(format!("{label}   Read only"));
+            }
             let manage = if state.shared { "" } else { "a settings   " };
             frame.keys = format!(" {manage}r reconnect   Esc home   q disconnect ");
         } else if self.editing {
@@ -241,6 +280,37 @@ impl Room {
             );
         }
         let available = frame.height.saturating_sub(footer.len());
+        if let Some(anchor) = &self.position.anchor
+            && !self.editing
+        {
+            let mut items = state
+                .recent_items
+                .iter()
+                .chain(&state.open_items)
+                .skip_while(|m| m.item_id.as_str() != anchor)
+                .peekable();
+            if items.peek().is_some() {
+                frame.rows.push(format!("Reading from {anchor}"));
+                for item in items {
+                    if frame.rows.len() >= available {
+                        break;
+                    }
+                    frame.rows.push(format!(
+                        "{}   {}",
+                        item.role.as_ref().map_or("message", |r| r.as_str()),
+                        source(item.attribution.as_ref())
+                    ));
+                    frame.rows.extend(
+                        item.text
+                            .split('\n')
+                            .take(available.saturating_sub(frame.rows.len()))
+                            .map(|s| format!("  {s}")),
+                    );
+                }
+                frame.rows.extend(footer);
+                return false;
+            }
+        }
         // Keep the most recent message lines and their source as a unit.
         // Reserve space for activity without orphaning a message body.
         let mut rows = Vec::new();
@@ -306,9 +376,11 @@ impl Room {
             other => other?,
         };
         prompts.check().await?;
-        self.pending = Some(lookup.request_id.clone());
+        self.recovery_notice = Some(format!(
+            "Check request {} before retrying.",
+            lookup.request_id
+        ));
         let outcome = wire.submit_turn(token, &lookup, submission).await?;
-        self.pending = None;
         self.notice = format!("{} accepted   {}", outcome.operation, lookup.request_id);
         if self.editing {
             self.draft.clear();
@@ -316,8 +388,23 @@ impl Room {
             self.settings = Overrides::default();
             self.editing = false;
         }
+        self.refresh_after_write(wire, token).await
+    }
+
+    async fn refresh_after_write(&mut self, wire: &Wire, token: &str) -> Result<(), Error> {
+        // A failed refresh discards the room before its result can be drawn.
+        // Preserve only the command notice, never the message or prompt.
+        self.recovery_notice = Some(self.notice.clone());
         self.refresh(wire, token, true).await?;
+        self.recovery_notice = None;
         Ok(())
+    }
+
+    fn work_controls(&self) -> bool {
+        let state = self.replay.snapshot();
+        self.configurable()
+            && state.state.as_str() == "active"
+            && (!state.shared || !state.approvals.is_empty() || !state.inputs.is_empty())
     }
 
     fn configurable(&self) -> bool {
@@ -349,6 +436,71 @@ impl Room {
         Ok(())
     }
 
+    fn scroll(&mut self, key: Key) {
+        let state = self.replay.snapshot();
+        let items: Vec<_> = state
+            .recent_items
+            .iter()
+            .chain(&state.open_items)
+            .map(|m| m.item_id.as_str())
+            .collect();
+        let index = items
+            .iter()
+            .position(|id| Some(*id) == self.position.anchor.as_deref())
+            .unwrap_or(items.len());
+        let next = match key {
+            Key::PageUp => index.saturating_sub(1),
+            Key::PageDown => index + 1,
+            _ => items.len(),
+        };
+        self.position.anchor = items.get(next).map(|s| (*s).to_owned());
+    }
+
+    async fn control(
+        &mut self,
+        wire: &Wire,
+        token: &str,
+        prompts: &mut Prompts,
+        p: Pending,
+    ) -> Result<(), Error> {
+        let lookup = Lookup {
+            session_id: self.id().into(),
+            request_id: command_id()?,
+        };
+        let state = self.replay.snapshot();
+        let submission = match lookup.command(state.revision, Intent::Control(&p.action, &p.text)) {
+            Err(Error::ScriptUsage) => {
+                self.notice = "Invalid action or input size. Nothing sent.".into();
+                return Ok(());
+            }
+            other => other?,
+        };
+        prompts.check().await?;
+        self.recovery_notice = Some(format!(
+            "Check request {} before retrying.",
+            lookup.request_id
+        ));
+        match wire.submit_turn(token, &lookup, submission).await {
+            Ok(outcome) => {
+                let status = wire
+                    .verify_control(token, &lookup, &outcome, state.binding.binding_id.as_str())
+                    .await?;
+                self.notice = format!(
+                    "{} verified   {}   {}",
+                    outcome.operation, status, lookup.request_id
+                );
+                if let crate::turns::Control::Add(_) = p.action {
+                    self.position.selected = Some(outcome.turn);
+                }
+            }
+            Err(Error::Conflict) => {
+                self.notice = format!("Conflict. Check request {}. No retry.", lookup.request_id)
+            }
+            Err(error) => return Err(error),
+        }
+        self.refresh_after_write(wire, token).await
+    }
+
     async fn input(
         &mut self,
         wire: &Wire,
@@ -357,6 +509,20 @@ impl Room {
         confirmed: bool,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
+        if let Some(actions) = &mut self.actions {
+            if actions.list() && matches!(event,Event::Key(k) if k.code==Key::Esc) {
+                self.actions = None;
+            } else if let Some(p) = actions.input(
+                self.replay.snapshot(),
+                &mut self.position,
+                event,
+                confirmed,
+                &mut self.notice,
+            ) {
+                self.control(wire, token, prompts, p).await?;
+            }
+            return Ok(());
+        }
         let key = match event {
             Event::Key(k) => k,
             Event::Paste(s) if self.editing => {
@@ -394,6 +560,13 @@ impl Room {
             }
         } else {
             match key.code {
+                Key::PageUp | Key::PageDown | Key::End => self.scroll(key.code),
+                Key::Char('w') if self.work_controls() => {
+                    self.notice.clear();
+                    let mut actions = Actions::default();
+                    actions.refresh(self.replay.snapshot(), &mut self.position);
+                    self.actions = Some(actions);
+                }
                 Key::Char('a') if !self.replay.snapshot().shared => {
                     let access = wire.members(token, self.id()).await?;
                     self.tools = Some(Settings::new(access, self.replay.snapshot()));
@@ -436,7 +609,12 @@ impl Desk {
         let token = session.token().ok_or(Error::Denied)?;
         let result = match event {
             None => room.refresh(&wire, token, false).await,
-            Some(Event::Key(k)) if !room.editing && room.tools.is_none() && k.code == Key::Esc => {
+            Some(Event::Key(k))
+                if !room.editing
+                    && room.actions.is_none()
+                    && room.tools.is_none()
+                    && k.code == Key::Esc =>
+            {
                 self.panel = Panel::Home;
                 return Ok(true);
             }
@@ -446,13 +624,14 @@ impl Desk {
                 .map(|_| true),
         };
         session.view("", room.id()).draft.clone_from(&room.draft);
+        session.position(room.id()).clone_from(&room.position);
         match result {
             Ok(redraw) => Ok(redraw),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => Err(e.into()),
             Err(error) => {
                 self.notice = format!("Reconnect and check history before retrying. {error}");
-                if let Some(id) = &room.pending {
-                    self.notice = format!("Check request {id} before retrying. {error}");
+                if let Some(notice) = &room.recovery_notice {
+                    self.notice = format!("{notice}   {error}");
                 }
                 self.panel = Panel::Services;
                 Ok(true)
@@ -461,6 +640,6 @@ impl Desk {
     }
 
     pub(super) fn quitting(&self) -> bool {
-        matches!(&self.panel,Panel::Room(room) if !room.editing && !room.tools.as_ref().is_some_and(Settings::typing))
+        matches!(&self.panel,Panel::Room(room) if !room.editing && room.actions.is_none() && !room.tools.as_ref().is_some_and(Settings::typing))
     }
 }
