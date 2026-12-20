@@ -1,6 +1,7 @@
 //! Refresh a bounded, authorized projection atomically. Activity lines are
 //! descriptive. Only the validated snapshot controls writes and revision.
 use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire, navigation::command_id};
+use crate::profiles::{Overrides, Parameters};
 use crate::turns::{Intent, Lookup};
 use crossterm::event::{Event, KeyModifiers};
 use serde_json::Value;
@@ -19,6 +20,8 @@ pub(super) struct Room {
     notice: String,
     pending: Option<String>,
     draft: String,
+    settings: Overrides,
+    preview: Option<Parameters>,
     next: Instant,
 }
 
@@ -94,6 +97,8 @@ impl Room {
             notice: String::new(),
             pending: None,
             draft: String::new(),
+            settings: Overrides::default(),
+            preview: None,
             next: Instant::now(),
         });
         room.schedule();
@@ -166,6 +171,15 @@ impl Room {
         if !self.notice.is_empty() {
             footer.push(self.notice.clone());
         }
+        if let Some(p) = &self.preview {
+            let scope = if self.settings.changed() {
+                "Only this turn"
+            } else {
+                "Session defaults"
+            };
+            let impact = if p.restart_required { " (restart)" } else { "" };
+            footer.push(format!("{scope}: {} / {}{impact}", p.model, p.reasoning));
+        }
         if self.editing {
             let mut lines: Vec<_> = self
                 .draft
@@ -177,7 +191,13 @@ impl Room {
             footer.extend(lines);
             frame.keys = " Enter newline   Ctrl-S send   Esc keep draft ".into();
         } else {
-            frame.keys = " e edit   i interrupt   r reconnect   Esc home   q disconnect ".into();
+            let extras = if self.configurable() {
+                " m model   h reasoning   0 defaults"
+            } else {
+                ""
+            };
+            frame.keys =
+                format!(" e edit   i interrupt   r reconnect  {extras}   Esc home   q disconnect ");
         }
         let available = frame.height.saturating_sub(footer.len());
         // Keep the most recent message lines and their source as a unit.
@@ -226,7 +246,9 @@ impl Room {
     ) -> Result<(), Error> {
         let state = self.replay.snapshot();
         let intent = match (&state.active_turn, self.editing) {
-            (None, true) if !self.draft.trim().is_empty() => Intent::Send(&self.draft),
+            (None, true) if !self.draft.trim().is_empty() => {
+                Intent::Send(&self.draft, &self.settings)
+            }
             (Some(turn), false) => Intent::Interrupt(turn.turn_id.as_str()),
             _ => return Ok(()),
         };
@@ -248,9 +270,40 @@ impl Room {
         self.notice = format!("{} accepted   {}", outcome.operation, lookup.request_id);
         if self.editing {
             self.draft.clear();
+            self.preview = None;
+            self.settings = Overrides::default();
             self.editing = false;
         }
         self.refresh(wire, token, true).await?;
+        Ok(())
+    }
+
+    fn configurable(&self) -> bool {
+        let profile = self.replay.snapshot().binding.profile_id.as_str();
+        profile == "mock" || profile.starts_with("mock-")
+    }
+
+    async fn configure(&mut self, wire: &Wire, token: &str, key: char) -> Result<(), Error> {
+        let mut next = std::mem::take(&mut self.settings);
+        match key {
+            'm' => {
+                next.model = match next.model.as_deref() {
+                    None => Some("compact".into()),
+                    Some("compact") => Some("deterministic".into()),
+                    _ => None,
+                }
+            }
+            'h' => {
+                next.reasoning = match next.reasoning.as_deref() {
+                    None => Some("high".into()),
+                    Some("high") => Some("low".into()),
+                    _ => None,
+                }
+            }
+            _ => next = Overrides::default(),
+        }
+        self.preview = Some(wire.preview(token, self.id(), &next).await?);
+        self.settings = next;
         Ok(())
     }
 
@@ -284,6 +337,9 @@ impl Room {
             }
         } else {
             match key.code {
+                Key::Char(c @ ('m' | 'h' | '0')) if self.configurable() => {
+                    self.configure(wire, token, c).await?
+                }
                 Key::Char('e') => self.editing = true,
                 Key::Char('i') => self.submit(wire, token, prompts).await?,
                 Key::Char('r') => {

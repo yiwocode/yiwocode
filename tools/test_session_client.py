@@ -16,16 +16,16 @@ import test_subscriptions
 
 
 class Device:
-    def connect_client(self, address, server):
+    def connect_client(self, address, server, account="member"):
         root = tempfile.TemporaryDirectory(dir=os.environ["TMP"])
         self.addCleanup(root.cleanup)
         self.env = dict(os.environ, YIWO_CLIENT_DIR=root.name)
         host = "{}:{}".format(*address)
-        for args in (["add", "local", "http://" + host, server, "member"],
-                     ["use", "local", "--confirm", server + "/member@" + host]):
+        for args in (["add", "local", "http://" + host, server, account],
+                     ["use", "local", "--confirm", server + "/" + account + "@" + host]):
             subprocess.run([CLI, "connection", *args], env=self.env, timeout=4, check=True, capture_output=True)
 
-    def call(self, *args, status=0):
+    def call(self, *args, status=0, group="session"):
         import fcntl
         import pty
         import select
@@ -37,7 +37,7 @@ class Device:
 
         master, slave = pty.openpty()
         try:
-            proc = subprocess.Popen([CLI, "session", *args, "--json"], env=self.env, preexec_fn=control,
+            proc = subprocess.Popen([CLI, group, *args, "--json"], env=self.env, preexec_fn=control,
                                     stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 deadline = time.monotonic() + 6
@@ -58,7 +58,8 @@ class Device:
         finally:
             os.close(master)
             os.close(slave)
-        self.assertFalse(b"fixture-password" in out + err or b"\x1b" in out + err)
+        self.assertFalse(b"fixture-password" in out + err or b"\x1b" in out + err
+                         or b"accessToken" in out + err or b"refreshToken" in out + err)
         self.assertEqual(proc.returncode, status, err)
         if status:
             self.assertFalse(out)
@@ -78,6 +79,49 @@ class LiveTests(Device, unittest.TestCase):
     register = base.register
     membership = base.membership
     run_mock = True
+
+    def test_probe_login_guidance(self):
+        self.address, _ = self.instance("--project-root", self.parent, "--rpi-fixture", "missing-login")
+        self.admin = self.login(self.address, "admin")
+        server = self.request(self.address, "server", 200, self.admin)[0]["serverId"]
+        self.connect_client(self.address, server, "admin")
+        project = self.register("timeline", "create")
+        report = self.call("probe", project["id"], group="profile")["items"][-1]
+        self.assertEqual(report["login"], "signedOut")
+        self.assertIn("Sign in on the host", report["guidance"])
+        self.assertNotIn("account", report)
+
+    def test_profile_commands(self):
+        project = self.project["id"]
+        server = self.request(self.address, "server", 200, self.admin)[0]["serverId"]
+        self.connect_client(self.address, server, "admin")
+
+        def profile(*args, status=0):
+            return self.call(*args, group="profile", status=status)
+
+        save = ("save", project, "mock-blue", "--name", "Blue", "--model", "compact",
+                "--environment", "standard", "--key")
+        created = profile(*save, "save1")
+        self.assertEqual(created["editRevision"], 1)
+        self.assertEqual(profile(*save, "save1"), created)
+        updated = profile(*save, "save2", "--revision", "1")
+        self.assertEqual(updated["editRevision"], 2)
+        profile(*save, "stale", "--revision", "1", status=4)
+        self.assertIn(updated, profile("list", project)["items"])
+        self.assertEqual(profile("probe", project)["items"][-1]["model"], "compact")
+        self.connect_client(self.address, server)
+        profile(*save, "denied", "--revision", "2", status=3)
+        profile("probe", project, status=3)
+        member = profile("list", project)["items"][-1]
+        self.assertNotIn("editRevision", member)
+        self.assertNotIn("environment", member)
+        item = self.call("create", "--workspace", self.project["workspaceId"], "--profile", member["id"],
+                         "--key", "use-blue")
+        self.assertEqual(item["model"], "compact")
+        result = profile("preview", item["id"], "--model", "deterministic", "--reasoning", "high")
+        self.assertTrue(result["restartRequired"])
+        self.assertEqual(result["reasoning"], "high")
+        self.assertEqual(profile("preview", item["id"])["model"], "compact")
 
     def test_create_list_attach(self):
         server = self.request(self.address, "server", 200, self.member)[0]["serverId"]

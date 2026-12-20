@@ -2,7 +2,7 @@
 //! with fresh authorization. A failed attach never falls back to creation.
 use super::live::Room;
 use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire};
-use crate::sessions::{id, key};
+use crate::{profiles::Edit, sessions::id};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -26,14 +26,31 @@ struct Workspace {
     execute: bool,
 }
 
-#[derive(Deserialize)]
-struct Profile {
-    id: String,
-    revision: u64,
-    available: bool,
-    models: Vec<String>,
-    remedy: Option<String>,
-    fixture: bool,
+pub(super) struct Change {
+    project: Project,
+    edit: Edit,
+}
+
+impl Change {
+    fn confirm(&self, frame: &mut Frame) -> bool {
+        frame.title = "Change default for new sessions".into();
+        frame.rows = vec![
+            format!("Project  {}", self.project.id),
+            format!("Profile  {}", self.edit.alias),
+            format!("Model    {}", self.edit.model),
+            format!("Environment  {}", self.edit.environment),
+            "Existing sessions keep their settings.".into(),
+        ];
+        let fits =
+            frame.rows.len() <= frame.height && frame.rows.iter().all(|s| s.len() <= frame.width);
+        frame.keys = if fits {
+            " y save default   Esc cancel "
+        } else {
+            " Enlarge terminal "
+        }
+        .into();
+        fits
+    }
 }
 
 pub(super) struct Choice {
@@ -42,6 +59,7 @@ pub(super) struct Choice {
     revision: u64,
     model: String,
     fixture: bool,
+    edit: Option<Edit>,
 }
 
 impl Choice {
@@ -72,6 +90,9 @@ pub(super) enum Action {
     Projects,
     Workspace(Project),
     Profiles(Project),
+    Probe(Project),
+    Edit(Change),
+    Save(Change),
     Check(Choice),
     Create(Choice),
     Sessions,
@@ -85,6 +106,7 @@ pub(super) struct Menu {
     empty: &'static str,
     entries: Vec<(String, Action)>,
     index: usize,
+    probe: Option<Project>,
 }
 
 impl Menu {
@@ -95,11 +117,21 @@ impl Menu {
             empty,
             entries: Vec::new(),
             index: 0,
+            probe: None,
         }
     }
     fn render(&self, frame: &mut Frame) {
         frame.title = self.title.into();
         frame.keys = format!(" j/k move   Enter {}   Esc home ", self.keys);
+        if self.probe.is_some() {
+            frame.keys.push_str("  d probe (admin)");
+            if matches!(
+                self.entries.get(self.index),
+                Some((_, Action::Check(Choice { edit: Some(_), .. })))
+            ) {
+                frame.keys.push_str("  m change default");
+            }
+        }
         if self.entries.is_empty() {
             frame.rows.push(self.empty.into());
         }
@@ -117,6 +149,22 @@ impl Menu {
     }
     fn select(&mut self, key: Key) -> Option<Action> {
         match key {
+            Key::Char('d') => return self.probe.take().map(Action::Probe),
+            Key::Char('m') => {
+                if let Some((_, Action::Check(choice))) = self.entries.get_mut(self.index) {
+                    let mut edit = choice.edit.take()?;
+                    edit.model = if edit.model == "compact" {
+                        "deterministic"
+                    } else {
+                        "compact"
+                    }
+                    .into();
+                    return Some(Action::Edit(Change {
+                        project: choice.project.clone(),
+                        edit,
+                    }));
+                }
+            }
             Key::Down | Key::Char('j') if self.index + 1 < self.entries.len() => self.index += 1,
             Key::Up | Key::Char('k') => self.index = self.index.saturating_sub(1),
             Key::Enter
@@ -135,6 +183,7 @@ impl Desk {
     pub(super) fn navigation(&self, frame: &mut Frame) -> bool {
         match &self.panel {
             Panel::Menu(menu) => menu.render(frame),
+            Panel::Edit(change) => return change.confirm(frame),
             Panel::Create(choice) => return choice.confirm(frame),
             Panel::Room(room) => room.render(frame),
             _ => (),
@@ -159,6 +208,12 @@ impl Desk {
                 Some(action) => action,
                 None => return Ok(()),
             },
+            (Panel::Edit(_), Key::Char('y')) if confirmed => {
+                let Panel::Edit(change) = std::mem::replace(&mut self.panel, Panel::Home) else {
+                    return Err(Error::Conflict);
+                };
+                Action::Save(change)
+            }
             (Panel::Create(_), Key::Char('y')) if confirmed => {
                 let Panel::Create(choice) = std::mem::replace(&mut self.panel, Panel::Home) else {
                     return Err(Error::Conflict);
@@ -232,6 +287,55 @@ impl Wire {
         Err(Error::Protocol)
     }
 
+    async fn profile_menu(&self, token: &str, project: Project) -> Result<Menu, Error> {
+        let mut menu = Menu::new(
+            "Profile and model",
+            "profile",
+            "Ask an administrator to configure a model.",
+        );
+        menu.probe = Some(project.clone());
+        for p in self.profiles(token, &project.id).await? {
+            if let Some(reason) = p.remedy {
+                menu.entries.push((
+                    format!("{}   Unavailable   {}", p.id, reason.help()),
+                    Action::Disabled,
+                ));
+                continue;
+            }
+            let [model] = p.models.as_slice() else {
+                return Err(Error::Protocol);
+            };
+            let label = format!(
+                "{}   {}{}",
+                p.id,
+                model,
+                if p.fixture { "   (fixture)" } else { "" }
+            );
+            let edit = match (p.edit_revision, p.name, p.environment) {
+                (Some(revision), Some(name), Some(environment)) => Some(Edit {
+                    alias: p.id.clone(),
+                    name,
+                    environment,
+                    model: model.clone(),
+                    revision: Some(revision),
+                }),
+                _ => None,
+            };
+            menu.entries.push((
+                label,
+                Action::Check(Choice {
+                    project: project.clone(),
+                    profile: p.id,
+                    revision: p.revision,
+                    model: model.clone(),
+                    fixture: p.fixture,
+                    edit,
+                }),
+            ));
+        }
+        Ok(menu)
+    }
+
     async fn open_panel(
         &self,
         action: Action,
@@ -261,59 +365,26 @@ impl Wire {
                 });
                 menu
             }
-            Action::Profiles(project) => {
-                let page: Page<Profile> = self
-                    .menu_data(token, &format!("projects/{}/profiles", project.id))
-                    .await?;
-                if page.next_cursor.is_some() || page.items.len() > 100 {
-                    return Err(Error::Protocol);
-                }
-                let mut menu = Menu::new(
-                    "Profile and model",
-                    "profile",
-                    "Ask an administrator to configure a model.",
-                );
-                for p in page.items {
-                    if !key(&p.id) || !(1..=9_007_199_254_740_991).contains(&p.revision) {
-                        return Err(Error::Protocol);
-                    }
-                    if !p.available || p.models.is_empty() {
-                        menu.entries.push((
-                            format!(
-                                "{}   Unavailable   {}",
-                                p.id,
-                                p.remedy.as_deref().unwrap_or("Configure a model on host")
-                            ),
-                            Action::Disabled,
-                        ));
-                        continue;
-                    }
-                    // v1 creation accepts a profile with exactly one pinned model.
-                    let [model] = p.models.as_slice() else {
-                        return Err(Error::Protocol);
-                    };
-                    if !key(model) {
-                        return Err(Error::Protocol);
-                    }
-                    let label = format!(
-                        "{}   {}{}",
-                        p.id,
-                        model,
-                        if p.fixture { "   (fixture)" } else { "" }
-                    );
+            Action::Probe(project) => {
+                let mut menu =
+                    Menu::new("Offline probe (admin)", "return to profiles", "No profiles");
+                for report in self.probe(token, &project.id).await? {
+                    let guidance = report.remedy.map_or("Ready", |r| r.help());
                     menu.entries.push((
-                        label,
-                        Action::Check(Choice {
-                            project: project.clone(),
-                            profile: p.id,
-                            revision: p.revision,
-                            model: model.clone(),
-                            fixture: p.fixture,
-                        }),
+                        format!("{}  {}  {}", report.id, report.login, guidance),
+                        Action::Profiles(project.clone()),
                     ));
                 }
                 menu
             }
+            Action::Edit(change) => return Ok(Panel::Edit(change)),
+            Action::Save(change) => {
+                self.save(token, &change.project.id, &change.edit, &command_id()?)
+                    .await?;
+                prompts.check().await?;
+                self.profile_menu(token, change.project).await?
+            }
+            Action::Profiles(project) => self.profile_menu(token, project).await?,
             Action::Check(choice) => return Ok(Panel::Create(choice)),
             Action::Create(choice) => {
                 let result = self

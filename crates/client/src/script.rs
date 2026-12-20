@@ -41,6 +41,17 @@ struct SendRequest {
     request_id: String,
     expected_revision: u64,
     text: String,
+    #[serde(default, deserialize_with = "turn_settings")]
+    overrides: crate::profiles::Overrides,
+}
+
+// Decode the nested object independently. A derived struct alone also
+// accepts positional arrays, and a JSON value would lose duplicate keys.
+fn turn_settings<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<crate::profiles::Overrides, D::Error> {
+    let raw = <&serde_json::value::RawValue>::deserialize(d)?;
+    http::decode(VERSION, raw.get().as_bytes()).map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize)]
@@ -76,7 +87,10 @@ fn operation(name: &str, request: &str, wait: bool) -> Result<Operation, Error> 
                 session_id: body.session_id,
                 request_id: body.request_id,
             };
-            let cmd = lookup.command(body.expected_revision, Intent::Send(&body.text))?;
+            let cmd = lookup.command(
+                body.expected_revision,
+                Intent::Send(&body.text, &body.overrides),
+            )?;
             Operation::Turn(lookup, Some(cmd))
         }
         "interrupt" => {
@@ -263,5 +277,20 @@ mod tests {
         assert!(operation("watch", &format!(r#"["{id}","first"]"#), false).is_err());
         assert!(operation("interrupt", "{}", true).is_err());
         assert!(operation("create", "{}", true).is_err());
+        for invalid in [
+            "[]",
+            r#"["compact","high"]"#,
+            "null",
+            r#"{"model":"compact","mod\u0065l":"compact"}"#,
+            r#"{"reasoning":null}"#,
+        ] {
+            let request = format!(
+                r#"{{"sessionId":"{id}","requestId":"send","text":"x","expectedRevision":1,"overrides":{invalid}}}"#
+            );
+            assert!(matches!(
+                operation("send", &request, false),
+                Err(Error::ScriptUsage)
+            ));
+        }
     }
 }

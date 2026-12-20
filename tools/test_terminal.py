@@ -123,6 +123,59 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(b"mock", screen)
         return session["id"]
 
+    def test_edit_profile_with_keys(self):
+        project = self.project()
+        path = "projects/" + project["id"] + "/profiles"
+        settings = dict(name="Example", executable="mock", model="deterministic", environment="alternate")
+        self.request(self.address, path + "/mock-alt", 200, {**self.admin, "Idempotency-Key": "add"},
+                     settings, method="PUT")
+        self.start()
+        self.choose()
+        self.profiles()
+        self.expect("m change default", b"j")
+        self.assertIn(b"compact", self.expect("y save default", b"m"))
+        self.assertIn(b"compact", self.expect("Enter profile", b"y"))
+        self.expect("m change default", b"j")
+        self.expect("y save default", b"m")
+        self.request(self.address, path + "/mock-alt", 200,
+                     {**self.admin, "If-Match": '"2"', "Idempotency-Key": "replace"},
+                     dict(settings, name="Updated", model="compact"), method="PUT")
+        self.assertIn(b"Check sessions and profiles", self.expect("Enter choose", b"y"))
+        saved = self.request(self.address, path, 200, self.admin)[0]["items"][-1]
+        self.assertEqual((saved["name"], saved["models"], saved["editRevision"]), ("Updated", ["compact"], 3))
+        self.stop()
+
+    def test_probe_and_override(self):
+        self.run_mock = True
+        project = self.project("--rpi-fixture", "missing-login")
+        path = "projects/" + project["id"] + "/profiles"
+        self.request(self.address, path + "/mock-alt", 200, {**self.admin, "Idempotency-Key": "add"},
+                     dict(name="Alt", executable="mock", model="deterministic", environment="standard"),
+                     method="PUT")
+        self.start()
+        self.choose()
+        self.profiles()
+        self.expect("Offline probe (admin)", b"d")
+        self.expect("Sign in on the host")
+        self.expect("Enter profile", b"\r")
+        sid = self.create()
+        self.expect("Only this turn: compact / high", b"mh")
+        self.expect("Ctrl-S send", b"e")
+        self.expect("Mock deep OK.", b"first\x13")
+        self.expect("turn.completed")
+        self.expect("Ctrl-S send", b"e")
+        self.expect("Mock reply.", b"second\x13")
+        self.expect("s switch", b"\x1b")
+        self.profiles()
+        self.expect("Enter profile", b"j")
+        self.expect("Enter profile", b"j")
+        self.assertIn(b"mock-alt", self.expect("y create private", b"\r"))
+        self.expect("Esc home   q disconnect", b"y")
+        self.assertEqual({s["profileId"] for s in self.sessions()}, {"mock", "mock-alt"})
+        self.assertEqual(self.request(self.address, "sessions/" + sid + "/parameters", 200,
+                                      self.admin, dict(overrides={}))[0]["model"], "deterministic")
+        self.stop()
+
     def test_navigate_and_reopen(self):
         self.project("--rpi-fixture", "missing-model")
         self.start()
