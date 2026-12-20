@@ -1,6 +1,8 @@
 //! Grok Build 1.0.116 local streaming-json. One process per submission.
 //! The host verifies the binding, version, permissions and process identity.
+mod readings;
 mod records;
+pub use readings::GrokReport;
 #[cfg(test)]
 mod tests;
 
@@ -93,6 +95,7 @@ pub struct Grok {
     line: Zeroizing<Vec<u8>>,
     text: Zeroizing<String>,
     remaining: usize,
+    counters: readings::Counters,
 }
 
 impl Grok {
@@ -121,6 +124,7 @@ impl Grok {
             line: Zeroizing::default(),
             text: Zeroizing::default(),
             remaining: 1024 * 1024,
+            counters: Default::default(),
         }
     }
     /// Version-specific argument subset. Additional host enforcement is
@@ -206,22 +210,32 @@ impl Grok {
     pub fn close(&mut self) {
         self.line.zeroize();
         self.text.zeroize();
+        self.counters = Default::default();
         self.phase = Phase::Closed;
     }
     /// Consume after stdout EOF and observed process exit. Reject even a
     /// complete end frame on abnormal exit or after local cancellation.
-    pub fn finish(mut self, successful_exit: bool) -> Result<GrokOutcome> {
+    pub fn finish(self, successful_exit: bool) -> Result<GrokOutcome> {
+        Ok(self.finish_report(successful_exit)?.outcome)
+    }
+
+    /// Same exit checks as finish, including the process-scoped observation.
+    pub fn finish_report(mut self, successful_exit: bool) -> Result<GrokReport> {
         if !successful_exit || !self.line.is_empty() {
             return Err(GrokError::Uncertain);
         }
-        match self.phase {
-            Phase::End => Ok(GrokOutcome::Completed {
+        let outcome = match self.phase {
+            Phase::End => GrokOutcome::Completed {
                 text: std::mem::take(&mut self.text),
                 resume: self.identity,
-            }),
-            Phase::Denied => Ok(GrokOutcome::Denied),
-            Phase::Cancelled => Ok(GrokOutcome::Cancelled),
-            _ => Err(GrokError::Uncertain),
-        }
+            },
+            Phase::Denied => GrokOutcome::Denied,
+            Phase::Cancelled => GrokOutcome::Cancelled,
+            _ => return Err(GrokError::Uncertain),
+        };
+        Ok(GrokReport {
+            outcome,
+            counters: self.counters,
+        })
     }
 }

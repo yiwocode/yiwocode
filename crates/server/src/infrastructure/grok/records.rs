@@ -4,6 +4,7 @@ use super::*;
 impl Grok {
     pub(super) fn record(&mut self, v: &Value) -> Result<()> {
         if !v["error"].is_null()
+            || (v["type"] != "end" && v.get("requestId").is_some())
             || v.get("sessionId")
                 .is_some_and(|id| *id != self.identity.session)
             || v.get("cwd").is_some_and(|cwd| *cwd != self.identity.cwd)
@@ -11,7 +12,8 @@ impl Grok {
             return Err(GrokError::Protocol);
         }
         match v["type"].as_str() {
-            Some("available_commands" | "usage") => Ok(()),
+            Some("available_commands") => Ok(()),
+            Some("usage") => self.counters.observe(&v["usage"], false),
             Some("text") if self.phase == Phase::Streaming => {
                 let part = v["data"].as_str().ok_or(GrokError::Protocol)?;
                 if self.text.len() + part.len() > MAX_TEXT {
@@ -90,6 +92,7 @@ impl Grok {
             (Phase::Refused, Some("cancelled")) => Phase::Denied,
             _ => return Err(GrokError::Protocol),
         };
+        self.counters.observe(&v["usage"], true)?;
         self.identity.request = Some(request.into());
         Ok(())
     }
