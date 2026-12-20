@@ -2,7 +2,7 @@
 
 [English](README.md) · [文档中心](https://github.com/yiwocode/yiwocode-docs/blob/main/README.md) · [贡献指南](CONTRIBUTING.md)
 
-[项目主页仓库](https://github.com/yiwocode/yiwocode-pages)独立维护官网和版本公告，后续通过 Cloudflare Pages 对外发布。
+YiwoCode 的主域名为 `yiwocode.com`。[官网](https://yiwocode.com/)由 Cloudflare Pages 从 GitHub 上独立的[主页仓库](https://github.com/yiwocode/yiwocode-pages)发布。
 
 YiwoCode 是可自托管的多 Agent 编程工作台。Agent 在开发机上执行。用户可以从浏览器创建会话，用 CLI 接续操作，在同一条时间线上查看执行结果、处理审批和审查代码变更。
 
