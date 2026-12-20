@@ -3,6 +3,7 @@
 use super::{Result, projects::key, response::Reply};
 use crate::application::login::sessions::{Create, Operation, Output, Session};
 use crate::domain::authorization::{SessionId, WorkspaceId};
+use crate::interfaces::commands::overrides;
 use hyper::{Method, Request, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,6 +18,8 @@ struct Input {
     model: Option<String>,
     #[serde(default, deserialize_with = "present")]
     profile_revision: Option<i64>,
+    #[serde(default, deserialize_with = "present")]
+    overrides: Option<http::OverrideFields>,
     #[serde(default = "default_title")]
     title: String,
 }
@@ -48,9 +51,28 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
                 profile: input.profile_id,
                 model: input.model,
                 profile_revision: input.profile_revision,
+                overrides: input
+                    .overrides
+                    .as_ref()
+                    .map(|fields| overrides(&fields.0))
+                    .transpose()?,
                 title: input.title,
                 key: key(request)?,
             }))
+        }
+        (&Method::POST, path) if path.ends_with("/parameters") => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Preview {
+                overrides: http::OverrideFields,
+            }
+            let id = path
+                .strip_prefix("sessions/")
+                .and_then(|p| p.strip_suffix("/parameters"))
+                .and_then(SessionId::decode)
+                .ok_or(NotFound)?;
+            let body: Preview = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
+            Ok(Operation::Preview(id, overrides(&body.overrides.0)?))
         }
         (&Method::GET, "sessions") => {
             let (mut after, mut workspace, mut limit) = (None, None, None);
@@ -120,6 +142,12 @@ fn view(item: Session) -> Value {
 pub(super) fn reply(output: Output) -> Result<Reply> {
     let (status, data) = match output {
         Output::Recovery(recovery) => (StatusCode::OK, super::replay::view(*recovery)?),
+        Output::Preview(launch, restart) => (
+            StatusCode::OK,
+            json!({
+                "model":launch.model(), "reasoning":launch.reasoning(), "restartFields":["model"], "restartRequired":restart
+            }),
+        ),
         Output::Created(item) => (StatusCode::CREATED, view(item)),
         Output::Detail(item) => (StatusCode::OK, view(item)),
         Output::Listed(page, next) => (

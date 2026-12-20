@@ -136,6 +136,13 @@ impl MockTurn {
                     Phase::Text,
                     Text(
                         match (self.phase, self.launch.environment(), self.launch.model()) {
+                            (Phase::FirstText, env, _) if self.launch.reasoning() == "high" => {
+                                if env == "alternate" {
+                                    "Alt deep ".into()
+                                } else {
+                                    "Mock deep ".into()
+                                }
+                            }
                             (Phase::FirstText, "alternate", _) => "Alt ".into(),
                             (Phase::Text, _, "compact") => "OK.".into(),
                             _ => std::str::from_utf8(text).ok()?.to_owned(),

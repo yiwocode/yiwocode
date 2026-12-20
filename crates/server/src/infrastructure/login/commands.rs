@@ -4,7 +4,7 @@
 mod interrupt;
 mod resolve;
 
-use super::{Store, projections, step_up::client, writers};
+use super::{Store, parameters, projections, step_up::client, writers};
 use crate::application::login::{
     Clock, Failure, PasswordSession,
     commands::{CommandStore, Intent, Receipt, Submission},
@@ -91,9 +91,9 @@ impl CommandStore for Store {
                     .map_err(|e| Failure::Commit(Box::new(e)))?;
                 return Ok(receipt);
             }
-            if !matches!(input.intent, Intent::TextStart) {
+            let Intent::TextStart(overrides) = input.intent else {
                 return Err(Error::Unsupported);
-            }
+            };
             let expected = input.expected_revision;
             let revision = expected
                 .checked_add(1)
@@ -110,6 +110,9 @@ impl CommandStore for Store {
             .await?
             .ok_or(Error::Unsupported)?;
             if profile == "rpi-probe" {
+                if overrides.is_some() {
+                    return Err(Error::Unsupported);
+                }
                 if sqlx::query_scalar::<_, i64>(
                     "SELECT count(*) FROM commands WHERE session_id=? AND operation='turn.start'",
                 )
@@ -157,6 +160,11 @@ impl CommandStore for Store {
                 .bind(input.device_bound).bind(client(actor.binding)).bind(&actor.login_id)
                 .bind(binding).bind(digest.as_slice()).bind(body.as_slice()).bind(revision).bind(&turn).bind(now)
                 .fetch_one(&mut *tx).await?;
+            if profile != "rpi-probe" {
+                let (launch, _) =
+                    parameters::resolve(&mut tx, &id, overrides.unwrap_or_default()).await?;
+                parameters::snapshot(&mut tx, &command, launch).await?;
+            }
             projections::accept(&mut tx, session, &command, &turn, revision, now).await?;
             Receipt {
                 request_id: request.into(),

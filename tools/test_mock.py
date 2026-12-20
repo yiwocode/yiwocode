@@ -44,6 +44,92 @@ class MockTests(unittest.TestCase):
     def snapshot(self, headers):
         return self.request(self.address, "sessions/" + self.session + "/snapshot", 200, headers)[0]
 
+    def test_duplicate_parameters(self):
+        from http.client import HTTPConnection
+        import json
+
+        headers = {**self.member, "Idempotency-Key": "duplicate", "Content-Type": "application/json"}
+        session = "sessions/" + self.session
+        create = dict(workspaceId=self.project["workspaceId"], profileId="mock", overrides="replace")
+        preview = dict(overrides="replace")
+        command = dict(self.command, payload=dict(self.command["payload"], overrides="replace"))
+        with closing(sqlite3.connect(self.db)) as db:
+            tables = ("sessions", "session_creation_audit", "bindings", "session_parameters", "commands",
+                      "turn_parameters", "turns", "events", "outbox")
+            def counts():
+                return [db.execute("SELECT count(*) FROM " + table).fetchone()[0] for table in tables]
+
+            before = counts()
+            for path, data in [("sessions", create), (session + "/parameters", preview), (self.path, command)]:
+                for raw in ['{"model":null,"model":"compact"}', '{"reasoning":"low","reasoning":"high"}',
+                            r'{"model":"compact","m\u006fdel":"deterministic"}', '[]']:
+                    body = json.dumps(data).replace('"replace"', raw).encode()
+                    with closing(HTTPConnection(*self.address, timeout=5)) as conn:
+                        conn.request("POST", "/api/v1/" + path, body, headers if path != self.path else
+                                     {**self.member, "Content-Type": "application/json"})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, 400, path)
+                        self.assertEqual(json.loads(response.read())["code"], "INVALID_ARGUMENT")
+            self.assertEqual(counts(), before)
+
+    def test_parameters(self):
+        initial = dict(workspaceId=self.project["workspaceId"], profileId="mock",
+                       overrides=dict(model="compact", reasoning="high"))
+        headers = {**self.member, "Idempotency-Key": "configured"}
+        created = self.request(self.address, "sessions", 201, headers, initial)[0]
+        self.assertEqual(self.request(self.address, "sessions", 201, headers, initial)[0], created)
+        self.request(self.address, "sessions", 409, headers, dict(initial, overrides={}))
+        self.session = created["id"]
+        self.subscribe["sessionId"] = self.session
+        path = "sessions/" + self.session
+        preview = path + "/parameters"
+        commands = path + "/commands"
+        self.request(self.address, preview, 404, self.admin, dict(overrides={}))
+        payload = self.command["payload"]
+
+        def settings(overrides):
+            return self.request(self.address, preview, 200, self.member, dict(overrides=overrides))[0]
+
+        baseline = dict(model="compact", reasoning="high", restartFields=["model"], restartRequired=True)
+        self.assertEqual(settings({}), baseline)
+        self.assertEqual(settings(dict(model="deterministic")), dict(baseline, model="deterministic"))
+        self.assertEqual(settings(dict(reasoning="low")), dict(baseline, reasoning="low", restartRequired=False))
+        for bad in [dict(model="other"), dict(reasoning=None), dict(reasoning="max"),
+                    dict(tools=["shell"]), dict(sandbox="off"), dict(permissions="all"),
+                    dict(executable="secret-marker"), dict(model=1), dict(reasoning={"x": True})]:
+            self.request(self.address, "sessions", 400, headers, dict(initial, overrides=bad))
+            self.request(self.address, preview, 400, self.member, dict(overrides=bad))
+            response = self.request(self.address, commands, 400, self.member,
+                                    dict(self.command, sessionId=self.session, payload=dict(payload, overrides=bad)))[0]
+            self.assertNotIn("secret-marker", str(response))
+        with closing(sqlite3.connect(self.db)) as db:
+            for table in ("commands", "turns", "outbox", "turn_parameters"):
+                self.assertEqual(db.execute("SELECT count(*) FROM " + table).fetchone(), (0,))
+
+        self.address = self.restart()
+        for index, (overrides, expected) in enumerate([
+                (dict(model="deterministic", reasoning="low"), "Mock reply."),
+                (None, "Mock deep OK."), (dict(reasoning="low"), "Mock OK.")]):
+            state = self.snapshot(self.member)
+            ws = self.follow(self.member, state["throughSeq"])
+            turn = dict(self.command, sessionId=self.session, id="params-" + str(index),
+                        expectedRevision=state["revision"])
+            if overrides is not None:
+                turn["payload"] = dict(payload, overrides=overrides)
+            ack = self.request(self.address, commands, 202, self.member, turn)[0]
+            self.assertEqual(self.request(self.address, commands, 202, self.member, turn)[0], ack)
+            self.until(ws, "turn.completed")
+            self.assertEqual(self.snapshot(self.member)["recentItems"][-1]["text"], expected)
+            self.assertEqual(settings({}), baseline)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT model,reasoning FROM turn_parameters ORDER BY rowid").fetchall(),
+                             [("deterministic", "low"), ("compact", "high"), ("compact", "low")])
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE turn_parameters SET model='compact'")
+        self.membership(self.project, "member", "view", 2, "read")
+        self.request(self.address, preview, 403, self.member, dict(overrides={}))
+        self.request(self.address, commands, 403, self.member, turn)
+
     def test_versioned_profiles(self):
         path = "projects/" + self.project["id"] + "/profiles"
         first = dict(name="First", executable="mock", environment="standard", model="deterministic")

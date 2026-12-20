@@ -649,3 +649,43 @@ async fn versioned_profiles_preserve_existing_bindings_and_recovery_point() -> s
     assert!(after == fs::read(fixture.file()).unwrap());
     Ok(())
 }
+
+#[tokio::test]
+async fn parameters_migrate_prior_commands_without_changing_the_binding() -> sqlx::Result<()> {
+    let fixture = Fixture::new("parameters");
+    let previous = &super::PLAN[..20];
+    fixture.run(previous).await.unwrap();
+    let data = fixture.0.join("data");
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = options(&fixture.file()).connect().await?;
+        db.execute("INSERT INTO users VALUES ('owner','owner','Admin','$argon2id$fixture',1);
+          INSERT INTO projects(project_id,owner_id,name,parent_identity,root,root_identity,create_key)
+            VALUES(printf('%032d',1),'owner','test','parent','demo','root','request');
+          INSERT INTO workspaces VALUES(printf('%032d',2),printf('%032d',1),1);
+          INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
+            VALUES(printf('%032d',3),'owner',printf('%032d',2),'test','mock',1,'deterministic',0,zeroblob(32));
+          INSERT INTO commands SELECT printf('%032d',4),'server','owner',session_id,'start',zeroblob(16),0,'cli',zeroblob(16),
+            binding_id,'turn.start',zeroblob(32),zeroblob(8),2,printf('%032d',5),1 FROM bindings").await?;
+        close(db).await.unwrap();
+    }
+    let before = fs::read(fixture.file()).unwrap();
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = super::open(prepare(&data).unwrap()).await.unwrap();
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM turn_parameters p JOIN commands c USING(command_id)
+             JOIN bindings b USING(binding_id) WHERE b.model=p.model AND p.model='deterministic' AND p.reasoning='low'",
+        )
+        .fetch_one(&mut db)
+        .await?;
+        assert_eq!(n, 1);
+        assert!(db.execute("DELETE FROM turn_parameters").await.is_err());
+        close(db).await.unwrap();
+    }
+    assert!(before == fs::read(data.join("yiwocode.v20.recovery")).unwrap());
+    let after = fs::read(fixture.file()).unwrap();
+    assert!(fixture.run(previous).await.is_err());
+    assert!(after == fs::read(fixture.file()).unwrap());
+    Ok(())
+}

@@ -6,18 +6,21 @@ use super::{
     projects::{Error, ProjectResult, ProjectStore},
 };
 use crate::domain::authorization::{SessionId, WorkspaceId};
+use crate::domain::profiles::{Launch, Overrides};
 
 pub(crate) struct Create {
     pub workspace: WorkspaceId,
     pub profile: String,
     pub model: Option<String>,
     pub profile_revision: Option<i64>,
+    pub overrides: Option<Overrides>,
     pub title: String,
     pub key: String,
 }
 
 pub(crate) enum Operation {
     Create(Create),
+    Preview(SessionId, Overrides),
     List {
         workspace: Option<WorkspaceId>,
         after: Option<SessionId>,
@@ -38,6 +41,7 @@ pub(crate) struct Session {
 
 pub(crate) enum Output {
     Created(Session),
+    Preview(Launch, bool),
     Detail(Session),
     Recovery(Box<super::replay::Recovery>),
     Listed(Vec<Session>, Option<SessionId>),
