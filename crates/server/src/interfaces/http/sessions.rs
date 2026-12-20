@@ -35,7 +35,51 @@ fn default_title() -> String {
 }
 
 pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<Operation> {
+    if let Some((id, target)) = path
+        .strip_prefix("sessions/")
+        .and_then(|p| p.split_once("/members/"))
+    {
+        use crate::application::login::sessions::Share;
+        if target.is_empty()
+            || target.len() > 128
+            || !target
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(InvalidArgument);
+        }
+        let grant = match *request.method() {
+            Method::PUT => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct View {
+                    scope: String,
+                    approve: bool,
+                }
+                let view: View = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
+                if view.scope != "view" || view.approve {
+                    return Err(InvalidArgument);
+                }
+                true
+            }
+            Method::DELETE => false,
+            _ => return Err(NotFound),
+        };
+        return Ok(Operation::Share(Share {
+            session: SessionId::decode(id).ok_or(NotFound)?,
+            target: target.into(),
+            grant,
+            key: key(request)?,
+            revision: super::projects::revision(request)?,
+        }));
+    }
     match (request.method(), path) {
+        (&Method::GET, path) if path.ends_with("/members") => Ok(Operation::Members(
+            path.strip_prefix("sessions/")
+                .and_then(|p| p.strip_suffix("/members"))
+                .and_then(SessionId::decode)
+                .ok_or(NotFound)?,
+        )),
         (&Method::PUT, path) => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -157,6 +201,9 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
 fn view(item: Session) -> Value {
     let mut value = json!({"id":item.id.encode(),"workspaceId":item.workspace.encode(),"title":item.title,"revision":item.revision,"lastSeq":item.last_seq});
     value["state"] = json!(if item.archived { "archived" } else { "active" });
+    if item.shared_revision.is_some() {
+        value["shared"] = json!(true);
+    }
     if let Some((profile, revision, model)) = item.execution {
         value["profileId"] = json!(profile);
         value["profileRevision"] = json!(revision);
@@ -167,6 +214,17 @@ fn view(item: Session) -> Value {
 
 pub(super) fn reply(output: Output) -> Result<Reply> {
     let (status, data) = match output {
+        Output::Members(revision, ids) => (
+            StatusCode::OK,
+            json!({"aclRevision":revision,
+            "items":ids.into_iter().map(|id|json!({"userId":id,"scope":"view","approve":false})).collect::<Vec<_>>() }),
+        ),
+        Output::Granted(revision) => (StatusCode::OK, json!({"aclRevision":revision})),
+        Output::Revoked => {
+            let mut reply = Response::new(String::new());
+            *reply.status_mut() = StatusCode::NO_CONTENT;
+            return Ok(reply);
+        }
         Output::Changed(action, revision) => (
             StatusCode::OK,
             json!({"revision":revision,

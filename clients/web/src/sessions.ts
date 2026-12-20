@@ -166,6 +166,7 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
       data.state === "active" ||
       data.state === "archived",
   );
+  check(data.shared === undefined || typeof data.shared === "boolean");
   const binding = record(data.binding);
   const active = data.activeTurn === null ? null : record(data.activeTurn);
   const messages = [
@@ -177,6 +178,7 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
   return {
     sid,
     archived: data.state === "archived",
+    shared: data.shared === true,
     epoch: text(data.epoch),
     profile: text(binding.profileId),
     bindingId: text(binding.bindingId),

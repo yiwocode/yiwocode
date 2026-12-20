@@ -40,6 +40,92 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual(client.auth(self.ticket(actor))["type"], "auth.authenticated")
         return client
 
+    def test_session_share(self):
+        path = "sessions/" + self.session
+        peer = self.login(self.address, "peer")
+        first = self.connect(peer)
+        second = self.connect(self.login(self.address, "peer"))
+
+        def change(revision, key, grant=True, status=None, actor=None, target="peer", **fields):
+            headers = {**(actor or self.member), "Idempotency-Key": key, "If-Match": f'"{revision}"'}
+            body = {"scope": "view", "approve": False, **fields} if grant else None
+            return self.request(self.address, path + "/members/" + target,
+                                status or (200 if grant else 204), headers, body,
+                                method="PUT" if grant else "DELETE")[0]
+
+        def denied(actor):
+            self.assertEqual(self.request(self.address, "sessions", 200, actor)[0]["items"], [])
+            for suffix in ("", "/snapshot", "/events?epoch=initial&afterSeq=0", "/members"):
+                self.request(self.address, path + suffix, 404, actor)
+
+        self.assertEqual(self.request(self.address, path + "/members", 200, self.member)[0],
+                         dict(aclRevision=1, items=[]))
+        denied(self.admin)
+        denied(peer)
+        change(1, "no-membership", status=404)
+        self.membership(self.project, "peer", "view", 2, "member")
+        change(1, "control", scope="control", status=400)
+        change(1, "approve", approve=True, status=400)
+        change(1, "not-owner", actor=self.admin, status=404)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TRIGGER block_share BEFORE INSERT ON session_shares "
+                       "BEGIN SELECT RAISE(ABORT,'private-detail'); END")
+            self.assertNotIn("private-detail", str(change(1, "grant", status=503)))
+            self.assertEqual(self.request(self.address, path + "/members", 200, self.member)[0],
+                             dict(aclRevision=1, items=[]))
+            denied(peer)
+            db.execute("DROP TRIGGER block_share")
+        self.assertEqual(change(1, "grant"), dict(aclRevision=2))
+        self.assertEqual(change(1, "grant"), dict(aclRevision=2))
+        change(1, "stale", status=409)
+        change(2, "delegate", actor=peer, status=404, target="first")
+        self.request(self.address, path + "/members", 404, peer)
+        self.request(self.address, path + "/state", 404,
+                     {**peer, "Idempotency-Key": "hide", "If-Match": '"1"'}, dict(action="archive"), method="PUT")
+        self.request(self.address, self.path, 404, peer, self.command)
+        self.assertTrue(self.request(self.address, path, 200, peer)[0]["shared"])
+        self.assertTrue(self.request(self.address, path + "/snapshot", 200, peer)[0]["shared"])
+        listed = self.request(self.address, "sessions", 200, peer)[0]["items"]
+        self.assertEqual([item["id"] for item in listed], [self.session])
+        for ws in (first, second):
+            ws.send(self.subscribe)
+            self.assertEqual(ws.read()["highSeq"], 0)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        for ws in (first, second):
+            self.assertEqual(ws.read()["seq"], 1)
+        self.request(self.address, self.path + "/send", 404, peer)
+        replay = self.request(self.address, path + "/events?epoch=initial&afterSeq=0", 200, peer)[0]
+        self.assertEqual(replay["items"][0]["seq"], 1)
+        self.assertNotIn("execution", replay["items"][0]["attribution"])
+        change(2, "revoke", False)
+        change(2, "revoke", False)
+        change(1, "grant", status=409)
+        denied(peer)
+        self.assertEqual(change(3, "again"), dict(aclRevision=4))
+        self.append(2, 3)
+        for ws in (first, second):
+            self.assertIsNone(ws.read())
+        fresh = self.connect(peer)
+        fresh.send(dict(self.subscribe, afterSeq=1))
+        self.assertEqual(fresh.read()["highSeq"], 3)
+        self.assertEqual([fresh.read()["seq"], fresh.read()["seq"]], [2, 3])
+        self.membership(self.project, "peer", None, 3, "remove")
+        self.membership(self.project, "peer", "execute", 4, "rejoin")
+        denied(peer)
+        self.assertIsNone(fresh.read())
+        change(4, "explicit")
+        self.request(self.address, self.path, 404, peer, self.command)
+        self.membership(self.project, "member", "view", 5, "lower-owner")
+        denied(peer)
+        change(5, "leak", status=403)
+        self.membership(self.project, "member", "execute", 6, "raise-owner")
+        denied(peer)
+        change(5, "confirm")
+        self.membership(self.project, "member", None, 7, "remove-owner")
+        self.membership(self.project, "member", "execute", 8, "return-owner")
+        denied(peer)
+        denied(self.admin)
+
     def test_http_ack_lost_then_socket_retry(self):
         from http.client import HTTPConnection
         import json
@@ -139,6 +225,12 @@ class SubscriptionTests(unittest.TestCase):
         attempt = original["attempt"]["attemptId"]
         root = "sessions/" + self.session
         snapshot = self.request(self.address, root + "/snapshot", 200, self.member)[0]
+        self.request(self.address, root + "/members/first", 200,
+                     {**self.member, "Idempotency-Key": "read", "If-Match": '"1"'},
+                     dict(scope="view", approve=False), method="PUT")
+        shared = self.request(self.address, root + "/snapshot", 200, self.admin)[0]
+        self.assertEqual(shared["dispatches"], [])
+        self.assertNotIn("execution", shared["activeTurn"]["attribution"])
         payload = dict(attemptId=attempt, decision="closeWithoutRetry", acknowledgeRisk=True)
         close = dict(self.command, id="resolve", type="dispatch.resolve", payload=payload,
                      expectedRevision=snapshot["revision"])
@@ -159,6 +251,8 @@ class SubscriptionTests(unittest.TestCase):
             self.assertEqual(receipt["attempt"], dict(original["attempt"], state="closed"))
         events = self.request(self.address, root + "/events?epoch=initial&afterSeq=1", 200, self.member)[0]["items"]
         self.assertEqual([e["type"] for e in events], ["dispatch.unknown", "dispatch.resolved"])
+        redacted = self.request(self.address, root + "/events?epoch=initial&afterSeq=1", 200, self.admin)[0]["items"]
+        self.assertEqual([e["type"] for e in redacted], ["event.redacted"] * 2)
         self.assertEqual(events[-1]["requestId"], "resolve")
         self.assertEqual(events[-1]["payload"]["attemptId"], attempt)
         self.assertEqual(events[-1]["payload"]["operation"], "turn.start")

@@ -261,7 +261,7 @@ export function Desk({ user, t, busy, expired }: Props) {
                   )}
                 </div>
                 <div>
-                  <h3>{t("Private sessions", "私有会话")}</h3>
+                  <h3>{t("Sessions", "会话")}</h3>
                   {!view.catalog.sessions.length && (
                     <p>{t("No private sessions", "暂无私有会话")}</p>
                   )}

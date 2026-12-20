@@ -2,6 +2,7 @@
 //! Creation never launches a process or submits conversation content.
 
 mod archive;
+mod shares;
 
 use super::{
     Store, authorization::current_authority, membership, parameters, step_up::one, writers,
@@ -45,6 +46,8 @@ impl SessionStore for Store {
             fixture: self.3,
         };
         let result = match op {
+            Operation::Share(input) => access.share(&mut tx, &server, now, input).await?,
+            Operation::Members(id) => access.members(&mut tx, id).await?,
             Operation::Transition(input) => access.transition(&mut tx, &server, now, input).await?,
             Operation::Create(input) => {
                 Output::Created(access.create(&mut tx, &server, now, input).await?)
@@ -148,7 +151,7 @@ impl Access<'_> {
         let settings = input.overrides.unwrap_or_default();
         let key = Sha256::digest(input.key.as_bytes());
         if let Some(previous) =
-            sqlx::query("SELECT session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq,
+            sqlx::query("SELECT session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq,NULL AS shared_revision,
                 EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=sessions.session_id) AS archived
                 FROM sessions WHERE owner_id=? AND create_key=?")
                 .bind(&self.actor.user)
@@ -180,7 +183,7 @@ impl Access<'_> {
             "INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,
              profile_revision,model,created_at,create_key)
             VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?,?,?) RETURNING
-             session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq,0 AS archived",
+             session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq,0 AS archived,NULL AS shared_revision",
         )
         .bind(&self.actor.user)
         .bind(workspace_id)
@@ -218,28 +221,28 @@ impl Access<'_> {
         after: Option<SessionId>,
         limit: u8,
     ) -> ProjectResult<Vec<Session>> {
-        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT s.session_id,s.workspace_id,s.title,s.profile_id,s.profile_revision,
-             s.model,s.revision,s.last_seq,p.owner_id AS creator,m.scope,
-             EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id) AS archived,
-             EXISTS(SELECT 1 FROM profile_versions v WHERE v.project_id=w.project_id AND v.profile_id=s.profile_id
-                 AND v.revision=s.profile_revision AND v.model=s.model AND v.executable='mock') AS managed
-             FROM sessions s
-            JOIN workspaces w ON w.workspace_id=s.workspace_id
-            JOIN projects p ON p.project_id=w.project_id AND p.removed=0
-            LEFT JOIN project_members m ON m.project_id=p.project_id AND m.user_id=s.owner_id
-            WHERE (p.owner_id=s.owner_id OR m.user_id IS NOT NULL) AND s.owner_id=",
-        );
-        query.push_bind(&self.actor.user);
-        // This synthetic source grants its archived content only to the
-        // administrator who owns the project while the grant is installed.
-        query
-            .push(" AND (s.profile_id<>'rpi-history' OR (p.owner_id=s.owner_id AND ")
-            .push_bind(self.role.is_admin() && self.fixture.is_some_and(Fixture::has_history))
-            .push("))");
-        if let Some(id) = id {
-            query.push(" AND s.session_id=").push_bind(id.encode());
+        // The common exact owner read needs no grant history. Fall back
+        // within this transaction and merge both sources before list paging.
+        let rows = if let Some(id) = id {
+            let owned = self
+                .query(false)
+                .push(" AND s.session_id=")
+                .push_bind(id.encode())
+                .build()
+                .fetch_all(&mut *db)
+                .await?;
+            if owned.is_empty() {
+                self.query(true)
+                    .push(" AND s.session_id=")
+                    .push_bind(id.encode())
+                    .build()
+                    .fetch_all(db)
+                    .await?
+            } else {
+                owned
+            }
         } else {
+            let mut query = self.query(true);
             if let Some(workspace) = workspace {
                 query
                     .push(" AND s.workspace_id=")
@@ -249,8 +252,8 @@ impl Access<'_> {
                 .push(" AND s.session_id>")
                 .push_bind(after.map(SessionId::encode).unwrap_or_default());
             query.push(" ORDER BY s.session_id LIMIT ").push_bind(limit);
-        }
-        let rows = query.build().fetch_all(db).await?;
+            query.build().fetch_all(db).await?
+        };
         rows.iter()
             .map(|row| {
                 let owner = row.try_get::<&str, _>("creator")? == self.actor.user;
@@ -263,23 +266,64 @@ impl Access<'_> {
                 let model: &str = row.try_get("model")?;
                 let managed = row.try_get::<bool, _>("managed")?;
                 let revision = row.try_get::<i64, _>("profile_revision")?;
-                let visible = Workspace::allowed_profiles(
-                    scope.can_execute(self.role),
-                    owner,
-                    self.role,
-                    self.fixture,
-                )
-                .is_ok_and(|catalog| {
-                    managed
-                        || (profile == "rpi-history"
-                            && model == "model-a"
-                            && revision == 1
-                            && catalog.fixture.is_some_and(Fixture::has_history))
-                        || (catalog.find(profile, model).is_some() && revision == Profile::REVISION)
-                });
+                // A view includes the session's immutable binding summary.
+                // It grants no catalog or execution access.
+                let visible = row.try_get::<Option<i64>, _>("shared_revision")?.is_some()
+                    || Workspace::allowed_profiles(
+                        scope.can_execute(self.role),
+                        owner,
+                        self.role,
+                        self.fixture,
+                    )
+                    .is_ok_and(|catalog| {
+                        managed
+                            || (profile == "rpi-history"
+                                && model == "model-a"
+                                && revision == 1
+                                && catalog.fixture.is_some_and(Fixture::has_history))
+                            || (catalog.find(profile, model).is_some()
+                                && revision == Profile::REVISION)
+                    });
                 project_row(row, visible)
             })
             .collect()
+    }
+
+    fn query(&self, include_views: bool) -> sqlx::QueryBuilder<sqlx::Sqlite> {
+        let mut query = sqlx::QueryBuilder::new(
+            "WITH permitted(session_id,shared_revision) AS (
+                SELECT session_id,NULL FROM sessions WHERE owner_id=",
+        );
+        query.push_bind(&self.actor.user);
+        if include_views {
+            query.push(" UNION ALL SELECT session_id,acl_revision FROM current_session_views WHERE target_id=")
+                .push_bind(&self.actor.user);
+        }
+        query.push(")
+            SELECT s.session_id,s.workspace_id,s.title,s.profile_id,s.profile_revision,
+             s.model,s.revision,s.last_seq,p.owner_id AS creator,m.scope,permitted.shared_revision,
+             EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id) AS archived,
+             EXISTS(SELECT 1 FROM profile_versions v WHERE v.project_id=w.project_id AND v.profile_id=s.profile_id
+                 AND v.revision=s.profile_revision AND v.model=s.model AND v.executable='mock') AS managed
+             FROM permitted JOIN sessions s USING(session_id)
+            JOIN workspaces w ON w.workspace_id=s.workspace_id
+            JOIN projects p ON p.project_id=w.project_id AND p.removed=0
+            LEFT JOIN project_members m ON m.project_id=p.project_id AND m.user_id=",
+        );
+        query
+            .push_bind(&self.actor.user)
+            .push(" WHERE (p.owner_id=")
+            .push_bind(&self.actor.user)
+            .push(" OR m.user_id IS NOT NULL)");
+        // Imported content requires the installed host grant in addition
+        // to administrator ownership or a current explicit session view.
+        query
+            .push(" AND (s.profile_id<>'rpi-history' OR (p.owner_id=s.owner_id AND ")
+            .push_bind(self.fixture.is_some_and(Fixture::has_history))
+            .push(" AND (permitted.shared_revision IS NOT NULL OR ")
+            .push_bind(self.role.is_admin())
+            .push(")))");
+        query
     }
 }
 
@@ -292,6 +336,7 @@ fn project_row(row: &SqliteRow, visible: bool) -> ProjectResult<Session> {
         revision: row.try_get("revision")?,
         last_seq: row.try_get("last_seq")?,
         archived: row.try_get("archived")?,
+        shared_revision: row.try_get("shared_revision")?,
         execution: if visible {
             Some((
                 row.try_get("profile_id")?,

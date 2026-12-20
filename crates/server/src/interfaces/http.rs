@@ -261,6 +261,14 @@ where
                 true
             }
             (&Method::GET, path) if path.starts_with("sessions/") => false,
+            (&Method::PUT, path) if path.starts_with("sessions/") && path.contains("/members/") => {
+                true
+            }
+            (&Method::DELETE, path)
+                if path.starts_with("sessions/") && path.contains("/members/") =>
+            {
+                false
+            }
             (&Method::PUT, path) if path.starts_with("sessions/") && path.ends_with("/state") => {
                 true
             }
