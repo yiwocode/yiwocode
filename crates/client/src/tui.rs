@@ -17,6 +17,7 @@ enum Panel {
     Home,
     Menu(navigation::Menu),
     Create(navigation::Choice),
+    Edit(navigation::Change),
     Room(Box<live::Room>),
     Draft(String),
     Attachment(String),
@@ -122,7 +123,7 @@ impl Desk {
                 }
                 .into();
             }
-            Panel::Menu(_) | Panel::Create(_) | Panel::Room(_) => {
+            Panel::Menu(_) | Panel::Edit(_) | Panel::Create(_) | Panel::Room(_) => {
                 confirm = self.navigation(&mut frame)
             }
             Panel::Home => {
@@ -244,13 +245,15 @@ impl Desk {
                     self.panel = Panel::Services;
                     self.notice.clear();
                 }
-                (Panel::Menu(_) | Panel::Create(_), _) | (Panel::Home, Key::Char('p' | 'l')) => {
+                (Panel::Menu(_) | Panel::Edit(_) | Panel::Create(_), _)
+                | (Panel::Home, Key::Char('p' | 'l')) => {
                     if let Err(error) = self.navigate(key, confirm, prompts).await {
                         if matches!(&error,Error::Io(e) if e.kind()==io::ErrorKind::Interrupted) {
                             return Err(error);
                         }
                         self.panel = Panel::Services;
-                        self.notice = format!("Check sessions before retrying. {error}");
+                        self.notice =
+                            format!("Check sessions and profiles before retrying. {error}");
                     }
                 }
                 (Panel::Home, Key::Char('d')) => {

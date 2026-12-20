@@ -179,11 +179,15 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         } => wire.create(token, workspace, profile, None, key).await,
         Request::Attach(session) => wire.attach(token, session, prompts).await,
     })?;
+    output(&result, machine)
+}
+
+pub(crate) fn output(result: &Value, machine: bool) -> Result<(), Error> {
     let mut out = std::io::stdout().lock();
     if machine {
         writeln!(out, "{result}")?;
     } else {
-        let pretty = serde_json::to_string_pretty(&result)?;
+        let pretty = serde_json::to_string_pretty(result)?;
         for line in pretty.lines() {
             let line: String = line.chars().filter(|c| !c.is_control()).collect();
             writeln!(out, "{line}")?;

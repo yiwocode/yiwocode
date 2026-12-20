@@ -49,6 +49,24 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         self.assertEqual(len(proc.stdout.splitlines()), 1)
         return json.loads(proc.stdout)
 
+    def test_reject_positional_settings_before_connection_lookup(self):
+        self.env["YIWO_CLIENT_DIR"] = "invalid-relative-dir"
+        for settings in [[], ["compact", "high"]]:
+            self.pipe("send", dict(sessionId=self.session, requestId="options", expectedRevision=1,
+                                   text="private-prompt", overrides=settings), status=2)
+
+    def test_one_turn_settings(self):
+        body = dict(sessionId=self.session, requestId="options", expectedRevision=1, text="private-prompt")
+        for bad in [[], ["compact", "high"], dict(secret="private-prompt"), None, dict(model=None), dict(reasoning="private-prompt")]:
+            self.pipe("send", dict(body, overrides=bad), status=2)
+        result = self.pipe("send", dict(body, overrides=dict(model="compact", reasoning="high")), wait=True)
+        self.assertEqual(result["state"], "completed")
+        path = "sessions/" + self.session
+        snap = self.request(self.address, path + "/snapshot", 200, self.member)[0]
+        self.assertEqual(snap["recentItems"][-1]["text"], "Mock deep OK.")
+        default = self.request(self.address, path + "/parameters", 200, self.member, dict(overrides={}))[0]
+        self.assertEqual((default["model"], default["reasoning"]), ("deterministic", "low"))
+
     def test_redirected_workflow(self):
         created = self.pipe("create", dict(workspaceId=self.project["workspaceId"], profileId="mock",
                                            requestId="script-create"))

@@ -42,10 +42,13 @@ impl Lookup {
     pub fn command(&self, revision: u64, intent: Intent<'_>) -> Result<Submission, Error> {
         self.validate()?;
         let (kind, payload) = match intent {
-            Intent::Send(text) if !text.is_empty() => (
-                "turn.start",
-                json!({"content":[{"type":"text","text":text}]}),
-            ),
+            Intent::Send(text, settings) if !text.is_empty() && settings.valid() => {
+                let mut payload = json!({"content":[{"type":"text","text":text}]});
+                if settings.changed() {
+                    payload["overrides"] = serde_json::to_value(settings)?;
+                }
+                ("turn.start", payload)
+            }
             Intent::Interrupt(turn) if id(turn) => ("turn.interrupt", json!({"turnId":turn})),
             _ => return Err(Error::ScriptUsage),
         };
@@ -63,7 +66,7 @@ impl Lookup {
         Command::decode(route, (), body.as_bytes()).map_err(|_| Error::ScriptUsage)?;
         let target = match intent {
             Intent::Interrupt(id) => Some(id.to_owned()),
-            Intent::Send(_) => None,
+            Intent::Send(..) => None,
         };
         Ok(Submission {
             body,
@@ -75,7 +78,7 @@ impl Lookup {
 }
 
 pub(crate) enum Intent<'a> {
-    Send(&'a str),
+    Send(&'a str, &'a crate::profiles::Overrides),
     Interrupt(&'a str),
 }
 

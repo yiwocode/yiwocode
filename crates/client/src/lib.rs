@@ -3,6 +3,7 @@
 mod auth;
 mod connections;
 mod directory;
+mod profiles;
 mod prompt;
 mod script;
 mod sessions;
@@ -28,7 +29,7 @@ pub enum Error {
     #[error("terminal restore failed")]
     Restore(#[source] std::io::Error),
     /// Interactive shell requires a terminal on both streams.
-    #[error("usage: yiwo on a terminal, or yiwo connection|login|session|script")]
+    #[error("usage: yiwo on a terminal, or yiwo connection|login|profile|session|script")]
     TerminalUsage,
     /// Confirmed v1 cursor expiry, permitting a fresh authorized snapshot.
     #[error("cursor expired")]
@@ -47,6 +48,11 @@ pub enum Error {
         "usage: yiwo script <create|send|watch|interrupt> [--wait] with a scoped JSON request on stdin"
     )]
     ScriptUsage,
+    /// Invalid profile command or unsupported parameter.
+    #[error(
+        "usage: yiwo profile <list PROJECT|probe PROJECT|preview SESSION [--model MODEL] [--reasoning LEVEL]|save PROJECT ALIAS --name NAME --model MODEL --environment ENV --key KEY [--revision EDIT]> [--server SELECTED] [--json]"
+    )]
+    ProfileUsage,
     /// Invalid session operation.
     #[error(
         "usage: yiwo session <list|create --workspace ID --profile ID --key KEY|attach ID> [--server SELECTED] [--json]"
@@ -116,6 +122,12 @@ pub fn login(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(auth::run(args))
 }
 
+/// Query or save a project profile with a single-use platform login.
+/// Never request or retain native credentials.
+pub fn profile(args: impl Iterator<Item = OsString>) -> ExitCode {
+    report(profiles::run(args))
+}
+
 /// Execute one command using fresh authentication and a disposable device
 /// login. Emit only verified results and attempt logout on every exit.
 pub fn session(args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -144,6 +156,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 Error::TerminalUsage
                 | Error::Usage
                 | Error::LoginUsage
+                | Error::ProfileUsage
                 | Error::SessionUsage
                 | Error::ScriptUsage => 2,
                 Error::Denied | Error::RateLimited | Error::Status(404) => 3,

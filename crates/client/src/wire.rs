@@ -46,17 +46,45 @@ impl Wire {
         status: u16,
         key: Option<&str>,
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
-        let write = post.is_some();
+        let mut request = Request::builder().method(if post.is_some() { "POST" } else { "GET" });
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
+        }
+        self.transmit(request, path, post, token, status).await
+    }
+
+    pub(crate) async fn put_profile(
+        &self,
+        path: &str,
+        body: String,
+        token: &str,
+        key: &str,
+        edit: Option<u64>,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
         let mut request = Request::builder()
-            .method(if write { "POST" } else { "GET" })
+            .method("PUT")
+            .header("idempotency-key", key);
+        if let Some(version) = edit {
+            request = request.header("if-match", format!(r#""{version}""#));
+        }
+        self.transmit(request, path, Some(body), Some(token), 200)
+            .await
+    }
+
+    async fn transmit(
+        &self,
+        builder: hyper::http::request::Builder,
+        path: &str,
+        post: Option<String>,
+        token: Option<&str>,
+        status: u16,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let mut request = builder
             .uri(format!("/api/v1/{path}"))
             .header("host", self.address.to_string())
             .header("connection", "close")
             .header("x-yiwo-server", &self.server);
-        if let Some(key) = key {
-            request = request.header("idempotency-key", key);
-        }
-        if write {
+        if post.is_some() {
             request = request.header("content-type", "application/json");
         }
         if path == "auth/target" && token.is_some() {
