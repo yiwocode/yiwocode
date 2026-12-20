@@ -532,3 +532,80 @@ select {
 .input-tools bdi {
   white-space: pre-wrap;
 }
+.handoff {
+  margin: 12px 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.transfer-panel {
+  background: var(--base);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: clamp(12px, 3vw, 22px);
+}
+.transfer-panel h4 {
+  font-size: 16px;
+  margin: 0 0 12px;
+}
+.transfer-panel small {
+  color: var(--muted);
+  font-weight: 500;
+}
+.transfer-panel .route {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  gap: 12px;
+}
+.transfer-panel .route > div,
+.transfer-choice,
+.transfer-panel pre {
+  background: var(--panel);
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.transfer-panel .route > div:last-child {
+  border-color: var(--action);
+}
+.transfer-panel strong {
+  display: block;
+  margin: 6px 0;
+  color: var(--action);
+}
+.transfer-panel label {
+  min-width: 0;
+}
+.transfer-choice {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  white-space: pre-wrap;
+  cursor: pointer;
+}
+.transfer-choice input {
+  flex: none;
+  width: auto;
+}
+.transfer-panel summary {
+  cursor: pointer;
+  color: var(--action);
+}
+.transfer-panel details {
+  margin: 12px 0 20px;
+}
+.transfer-panel pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+.handoff .session-actions button.primary,
+.handoff button {
+  width: auto;
+  margin: 4px 0;
+}
+.transfer-panel .session-actions {
+  flex-wrap: wrap;
+}
+.handoff-result {
+  overflow-wrap: anywhere;
+}

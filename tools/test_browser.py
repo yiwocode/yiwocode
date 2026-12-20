@@ -104,6 +104,16 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(changed, 1)
         return f"http://127.0.0.1:{self.address[1]}", db, review, stale
 
+    def handoff_service(self, projects):
+        self.address, db = self.instance("--project-root", projects)
+        self.admin = self.login(self.address, "admin")
+        project = self.register("studio", "transfer", name="Studio")
+        self.membership(project, "member", "execute", 1, "grant")
+        self.request(self.address, f"projects/{project['id']}/profiles/mock-other", 200,
+                     {**self.admin, "Idempotency-Key": "alias"},
+                     dict(name="Second", environment="alternate", executable="mock", model="compact"), method="PUT")
+        return dict(YIWO_SWITCH=f"http://127.0.0.1:{self.address[1]}", YIWO_SWITCH_DB=str(db))
+
     def verify_reconciliation(self, db, review, stale):
         with closing(sqlite3.connect(db)) as conn:
             self.assertEqual(conn.execute("SELECT session_id, state FROM turns ORDER BY state").fetchall(),
@@ -167,10 +177,11 @@ class BrowserTests(unittest.TestCase):
                 if mode == "interactive":
                     self.blocked_queue(project)
                 actions[mode] = (f"http://127.0.0.1:{self.address[1]}", db)
+            handoff = self.handoff_service(projects)
             recovery = self.reconciliation(projects)
             race = self.contention(projects) if os.name == "posix" else {}
             with web.workspace(triple, base, True) as (work, env, run):
-                env.update(race, YIWO_RECOVERY=recovery[0])
+                env.update(race, **handoff, YIWO_RECOVERY=recovery[0])
                 env.update(YIWO_INTERACTIVE=actions["interactive"][0], YIWO_LIVE=actions["follow-up"][0])
                 env["YIWO_EVENTS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/events-v1.json")
                 env.update(YIWO_A=origins[0], YIWO_B=origins[1],

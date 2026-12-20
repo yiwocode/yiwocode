@@ -321,6 +321,7 @@ export async function advance(user: Identity, state: Timeline) {
         active: visible.active,
         controls: visible.controls,
         archived: visible.archived,
+        handoff: visible.handoff,
         revision: visible.revision,
       };
     // Do not arm an action until its snapshot and the event cursor agree.
