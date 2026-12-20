@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Handoff, type Result } from "./Handoff";
 import { SessionTools } from "./SessionTools";
 import { TurnPreview, TurnSettings, useSettings } from "./TurnSettings";
 import type { Copy } from "./Access";
@@ -23,7 +24,37 @@ function lost(error: unknown) {
     (error instanceof Failure && [401, 403, 404].includes(error.status))
   );
 }
-export function Room({ drafts, user, room, t, denied }: Props) {
+export function Room(props: Props) {
+  const [room, replace] = useState(props.room);
+  const [result, report] = useState<Result>();
+  return (
+    <BoundRoom
+      {...props}
+      key={JSON.stringify([room.epoch, room.bindingId])}
+      room={room}
+      replace={replace}
+      result={result}
+      report={report}
+    />
+  );
+}
+
+function BoundRoom({
+  drafts,
+  user,
+  room,
+  t,
+  denied,
+  replace,
+  result,
+  report,
+}: Props & {
+  replace: (room: Snapshot) => void;
+  result: Result | undefined;
+  report: (result: Result) => void;
+}) {
+  const [switching, show] = useState(false);
+  const [working, pause] = useState(false);
   const [state, set] = useState(() => initial(room));
   const latest = useRef(state);
   const configurable = /^mock(-[a-z0-9]{1,24})?$/.test(state.profile);
@@ -40,6 +71,10 @@ export function Room({ drafts, user, room, t, denied }: Props) {
     command: string;
     conflict: boolean;
   } | null>(null);
+  const outcome = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (result) outcome.current?.focus();
+  }, [result]);
   const composer = useRef<HTMLTextAreaElement>(null);
   const sending = useRef(false);
   const [ack, accepted] = useState(0);
@@ -69,6 +104,7 @@ export function Room({ drafts, user, room, t, denied }: Props) {
     };
   }, []);
   useEffect(() => {
+    if (working) return;
     let live = true;
     let timer: number;
     async function poll() {
@@ -79,7 +115,12 @@ export function Room({ drafts, user, room, t, denied }: Props) {
       try {
         const next = await advance(user, latest.current);
         if (!live) return;
+        if (next.bindingId !== room.bindingId || next.epoch !== room.epoch) {
+          replace(next);
+          return;
+        }
         latest.current = next;
+        if (next.archived || next.shared || next.active) show(false);
         set(next);
         online(next.high === next.through);
         timer = window.setTimeout(
@@ -101,11 +142,13 @@ export function Room({ drafts, user, room, t, denied }: Props) {
       live = false;
       clearTimeout(timer);
     };
-  }, [user, retry]);
+  }, [user, retry, working, room.bindingId, room.epoch, replace]);
 
   const readOnly =
     state.shared || state.archived || state.profile === "rpi-history";
-  const synced = !managing && connected && !pending && state.revision >= ack;
+  const current = !managing && connected && !pending && state.revision >= ack;
+  const frozen = switching || working || !!state.handoff;
+  const synced = current && !frozen;
   const ready = synced && !readOnly;
   const files = useFiles(configurable && ready);
   const selected = files.items.length > 0;
@@ -200,12 +243,51 @@ export function Room({ drafts, user, room, t, denied }: Props) {
           room={state}
           busy={managing}
           lock={lock}
-          disabled={!connected || pending || state.revision < ack}
+          key={state.bindingId}
+          disabled={frozen || !connected || pending || state.revision < ack}
           denied={denied}
           refresh={() => {
             online(false);
             wake((n) => n + 1);
           }}
+        />
+      )}
+      {result && !readOnly && (
+        <p role="status" ref={outcome} tabIndex={-1} className="handoff-result">
+          {result.state === "completed"
+            ? t("Transfer received", "交接已接收")
+            : result.state === "failed"
+              ? t(
+                  "Transfer rejected. The original target remains active.",
+                  "交接被拒绝，仍使用原目标。",
+                )
+              : result.state === "closed"
+                ? t("Attempt closed without retry", "尝试已关闭，未重发")
+                : t(
+                    "Delivery unknown. Do not resend. Check the receipt.",
+                    "交付结果未知，请勿重发，先核对回执。",
+                  )}{" "}
+          · {t("Request", "请求号")} <code>{result.key}</code>
+        </p>
+      )}
+      {configurable && !readOnly && (!state.active || switching) && (
+        <Handoff
+          t={t}
+          user={user}
+          room={state}
+          open={switching}
+          show={show}
+          ready={current && !files.pending && !state.active}
+          busy={working}
+          wait={(flag) => {
+            pause(flag);
+            if (!flag) {
+              online(false);
+              wake((n) => n + 1);
+            }
+          }}
+          report={report}
+          denied={denied}
         />
       )}
       <div data-testid="messages">

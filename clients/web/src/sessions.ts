@@ -72,6 +72,7 @@ async function list<T extends { id: string }>(
   user: Identity,
   path: string,
   parse: (data: Data) => T,
+  signal?: AbortSignal,
 ) {
   let cursor = "";
   const seen = new Set<string>();
@@ -80,6 +81,10 @@ async function list<T extends { id: string }>(
     const page = await request(
       path + (cursor ? "?cursor=" + cursor : ""),
       user,
+      undefined,
+      undefined,
+      undefined,
+      signal,
     );
     for (const entry of rows(page.items)) {
       const item = parse(entry);
@@ -131,6 +136,50 @@ export async function create(
   );
   return result.id;
 }
+export async function destinations(
+  user: Identity,
+  room: Snapshot,
+  signal: AbortSignal,
+) {
+  const session = card(
+    await request(
+      "sessions/" + id(room.sid),
+      user,
+      undefined,
+      undefined,
+      undefined,
+      signal,
+    ),
+  );
+  check(
+    session.id === room.sid &&
+      !session.shared &&
+      session.profileId === room.profile &&
+      session.profileRevision === room.profileRevision,
+  );
+  const projects = await list(
+    user,
+    "projects",
+    (data) => ({ id: id(data.id), workspace: id(data.workspaceId) }),
+    signal,
+  );
+  const match = projects.filter((p) => p.workspace === session.workspaceId);
+  const target = match[0];
+  check(match.length === 1 && target);
+  const options = await list(
+    user,
+    "projects/" + target.id + "/profiles",
+    profile,
+    signal,
+  );
+  return options.filter(
+    (p) =>
+      p.model &&
+      /^mock(-[a-z0-9]{1,24})?$/.test(p.id) &&
+      (p.id !== room.profile || p.revision !== room.profileRevision),
+  );
+}
+
 function token(value: unknown) {
   const string = text(value);
   check(/^[A-Za-z0-9._~-]+$/.test(string));
@@ -229,7 +278,8 @@ function controls(data: Data, active: Data | null, binding: string) {
   const queue = rows(data.queue === undefined ? [] : data.queue).map((row) => {
     const state = token(row.state);
     check(
-      row.bindingId === binding &&
+      (row.bindingId === binding ||
+        (state === "blocked" && id(row.bindingId))) &&
         ["queued", "claimed", "attempting", "blocked", "unknown"].includes(
           state,
         ),
@@ -282,6 +332,12 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
   );
   check(data.shared === undefined || typeof data.shared === "boolean");
   const binding = record(data.binding);
+  const handoff = data.handoff == null ? null : record(data.handoff);
+  if (handoff)
+    check(
+      !data.shared &&
+        ["previewed", "confirmed", "unknown"].includes(text(handoff.state)),
+    );
   const active = data.activeTurn === null ? null : record(data.activeTurn);
   const messages = [
     ...rows(data.recentItems).map((x) => message(x, false)),
@@ -291,6 +347,14 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
   check(messages.every((m) => !m.open || m.turnId === active?.turnId));
   return {
     sid,
+    handoff: handoff
+      ? {
+          state: text(handoff.state),
+          target: text(handoff.targetProfileId),
+          attempt:
+            handoff.attemptId === undefined ? null : id(handoff.attemptId),
+        }
+      : null,
     archived: data.state === "archived",
     controls: controls(data, active, text(binding.bindingId)),
     shared: data.shared === true,

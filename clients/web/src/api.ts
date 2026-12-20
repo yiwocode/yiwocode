@@ -66,7 +66,11 @@ export async function request(
   session?: Login,
   body?: object | null,
   key?: string,
-  mutation?: { editRevision: number | null; method?: "PUT" | "DELETE" },
+  mutation?: {
+    editRevision: number | null;
+    method?: "PUT" | "DELETE" | "POST";
+    returnsBody?: boolean;
+  },
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
@@ -100,7 +104,10 @@ export async function request(
     body: body ? JSON.stringify(body) : null,
   });
   if (!reply.ok) throw new Failure(reply.status);
-  if (mutation?.method === "DELETE" && reply.status !== 204)
+  if (
+    mutation?.method === "DELETE" &&
+    reply.status !== (mutation.returnsBody ? 200 : 204)
+  )
     throw new Failure(0);
   return reply.status === 204 ? {} : record(await reply.json());
 }
