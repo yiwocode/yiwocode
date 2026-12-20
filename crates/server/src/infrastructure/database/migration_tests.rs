@@ -627,6 +627,11 @@ async fn archive_preserves_bindings_and_recovery_point() -> sqlx::Result<()> {
 }
 
 #[tokio::test]
+async fn handoff_preserves_bindings_and_recovery_point() -> sqlx::Result<()> {
+    assert_preserved_bindings("handoff", 27).await
+}
+
+#[tokio::test]
 async fn share_preserves_bindings_and_recovery_point() -> sqlx::Result<()> {
     assert_preserved_bindings("share", 23).await
 }

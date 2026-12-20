@@ -1,6 +1,6 @@
 //! A comparison draft cannot be submitted as consent. Project only the
 //! reviewed transfer, public target policy and source coordinates.
-use super::{Result, response::Reply};
+use super::Result;
 use crate::{
     application::login::{
         handoff::{Preview, Query},
@@ -43,7 +43,10 @@ struct Draft {
 pub(super) fn decode(path: &str, body: &[u8]) -> Result<Query> {
     let session = path
         .strip_prefix("sessions/")
-        .and_then(|v| v.strip_suffix("/handoffs/preview"))
+        .and_then(|v| {
+            v.strip_suffix("/handoffs/preview")
+                .or_else(|| v.strip_suffix("/handoffs"))
+        })
         .and_then(SessionId::decode)
         .ok_or(NotFound)?;
     let d: Draft = http::decode(http::VERSION, body).map_err(|_| InvalidArgument)?;
@@ -78,7 +81,7 @@ pub(super) fn decode(path: &str, body: &[u8]) -> Result<Query> {
     })
 }
 
-pub(super) fn reply(p: Preview) -> Result<Reply> {
+pub(super) fn project(p: Preview) -> Result<(Value, [u8; 32])> {
     let mut transfer = match p.content {
         Content::Empty => json!({"mode":"Empty"}),
         Content::Summary(summary) => {
@@ -131,6 +134,7 @@ pub(super) fn reply(p: Preview) -> Result<Reply> {
     digest.update(b"yiwo.handoff.draft.v1\0");
     digest.update(p.inputs.digest);
     digest.update(view.to_string().as_bytes());
-    view["digest"] = json!(HEXLOWER.encode(&digest.finalize()));
-    Ok(Reply::new(view.to_string()))
+    let digest: [u8; 32] = digest.finalize().into();
+    view["digest"] = json!(HEXLOWER.encode(&digest));
+    Ok((view, digest))
 }

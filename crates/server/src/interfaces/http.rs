@@ -6,6 +6,7 @@ mod attachments;
 mod commands;
 mod context;
 mod handoff;
+mod holds;
 mod native;
 mod preflight;
 mod projects;
@@ -59,6 +60,7 @@ struct State<'a, S> {
     flow: &'a mut LoginFlow<S>,
     contexts: Contexts,
     tickets: tickets::Tickets,
+    holds: holds::Cache,
 }
 
 pub(super) struct Api<'a, S, V> {
@@ -79,10 +81,25 @@ where
                     flow,
                     contexts: Contexts::default(),
                     tickets: tickets::Tickets::default(),
+                    holds: holds::Cache::default(),
                 })
             }),
             verify,
             changes: tokio::sync::watch::channel(()).0,
+        }
+    }
+
+    pub(super) async fn expire_previews(
+        &self,
+    ) -> crate::application::login::projects::ProjectResult<()> {
+        let Some(state) = &self.state else {
+            return std::future::pending().await;
+        };
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if state.lock().await.sweep().await? {
+                self.changes.send_replace(());
+            }
         }
     }
 
@@ -252,7 +269,11 @@ where
             return Ok(response);
         }
         let upload = method == Method::POST && attachments::collection(path).is_some();
+        let handoff = holds::route(method, path);
         let json = match (method, path) {
+            _ if handoff.is_some() => {
+                matches!(handoff, Some(holds::Route::Create | holds::Route::Draft))
+            }
             _ if upload => true,
             (
                 &Method::POST,
@@ -265,7 +286,6 @@ where
                     && (path.ends_with("/commands")
                         || native::session(path).is_some()
                         || path.ends_with("/parameters")
-                        || path.ends_with("/handoffs/preview")
                         || path.ends_with("/inputs/preflight")) =>
             {
                 true
@@ -382,6 +402,9 @@ where
             "auth/logout" => state.logout(transport).await,
             _ => {
                 let session = state.authenticate(transport, method != Method::GET).await?;
+                if state.sweep().await.map_err(projects::error)? {
+                    self.changes.send_replace(());
+                }
                 if let Some(device) = request::single(request.headers(), "x-yiwo-device")?
                     && (session.binding.client != Client::Web
                         || device != hex(&session.binding.device))
@@ -401,29 +424,9 @@ where
                         .map(native::reply)
                         .map_err(projects::error);
                 }
-                if method == Method::POST && path.ends_with("/handoffs/preview") {
-                    let query = handoff::decode(path, &data)?;
-                    let plan = state
-                        .flow
-                        .handoff_plan(&session, &query)
-                        .await
-                        .map_err(projects::error)?;
+                if let Some(route) = handoff {
                     drop(state);
-                    let files = plan
-                        .inputs
-                        .inspect(&query.inputs)
-                        .await
-                        .map_err(projects::error)?;
-                    let mut state = service.lock().await;
-                    let current = state
-                        .flow
-                        .handoff_plan(&session, &query)
-                        .await
-                        .map_err(projects::error)?;
-                    return handoff::reply(
-                        plan.release(current, query, files)
-                            .map_err(projects::error)?,
-                    );
+                    return holds::handle(service, &session, &request, route, path, &data).await;
                 }
                 if method == Method::POST && path.ends_with("/inputs/preflight") {
                     let query = preflight::decode(path, &data)?;

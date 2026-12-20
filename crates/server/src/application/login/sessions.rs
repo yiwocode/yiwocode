@@ -98,7 +98,7 @@ pub(crate) enum Output {
     Listed(Vec<Session>, Option<SessionId>),
 }
 
-pub(crate) trait SessionStore: ProjectStore {
+pub(crate) trait SessionStore: ProjectStore + super::holds::HoldStore {
     type Reader: super::native::ReadOnlyAdapter;
     async fn native_reader(
         &mut self,

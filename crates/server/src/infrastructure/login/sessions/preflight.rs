@@ -24,14 +24,14 @@ pub(super) async fn plan(
     Ok(plan)
 }
 
-pub(super) struct Context {
+pub(in crate::infrastructure::login) struct Context {
     exposure: crate::domain::login::Exposure,
     fixture: Option<crate::domain::profiles::Fixture>,
     parent: Option<Arc<crate::infrastructure::roots::Parent>>,
 }
 
 impl Context {
-    pub(super) fn new(store: &Store) -> Self {
+    pub(in crate::infrastructure::login) fn new(store: &Store) -> Self {
         Self {
             exposure: store.exposure(),
             fixture: store.3,

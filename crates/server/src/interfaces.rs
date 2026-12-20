@@ -121,12 +121,14 @@ pub(crate) async fn serve<
             #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
             probe,
         );
-        tokio::pin!(worker);
+        let expiry = api.expire_previews();
+        tokio::pin!(worker, expiry);
         loop {
             tokio::select! {
                 biased;
                 _ = interrupt.recv() => break,
                 _ = terminate.recv() => break,
+                result=&mut expiry=>return result.map_err(ListenerError::Playback),
                 result=&mut worker, if auto_mock=>return result.map_err(ListenerError::Playback),
                 Some(()) = clients.next(), if !clients.is_empty() => {}
                 accepted = listener.accept(), if clients.len() < MAX_CONNECTIONS => {

@@ -24,7 +24,7 @@ impl PlaybackStore for Store {
     }
     async fn pending(&mut self, after: Option<SessionId>) -> ProjectResult<Option<SessionId>> {
         let next: Option<String> = sqlx::query_scalar(
-            "SELECT session_id FROM dispatch_candidates WHERE namespace='mock-local'
+            "SELECT session_id FROM available_dispatch WHERE namespace='mock-local'
           AND (profile_id='mock' OR profile_id GLOB 'mock-*') ORDER BY session_id<=?, session_id LIMIT 1",
         )
         .bind(after.map(|id|id.encode()).unwrap_or_default())

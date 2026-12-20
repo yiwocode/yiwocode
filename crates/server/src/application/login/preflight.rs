@@ -23,6 +23,7 @@ pub(crate) enum Source {
     Project(String),
 }
 
+#[derive(Clone)]
 pub(crate) struct Query {
     pub session: SessionId,
     pub sources: Vec<Source>,
@@ -158,20 +159,31 @@ impl Plan {
         files: Vec<ProjectFile>,
     ) -> ProjectResult<Preview> {
         let receiver = self.target.launch;
-        self.release_for(current, query, files, receiver)
+        self.release_for(&current, query, files, receiver, false)
     }
 
     // The source remains pinned. A handoff reviews a separate receiver
     // whose capabilities have been checked in both authorized reads.
     pub(super) fn release_for(
-        self,
-        current: Self,
+        mut self,
+        current: &Self,
         query: Query,
         files: Vec<ProjectFile>,
         receiver: Launch,
+        reserve: bool,
     ) -> ProjectResult<Preview> {
         if self.target != current.target || self.uploads != current.uploads {
             return Err(Error::Conflict);
+        }
+        // The reservation CAS commits the next revision. Compute its
+        // projection only after matching both actual source reads.
+        if reserve {
+            self.target.revision = self
+                .target
+                .revision
+                .checked_add(1)
+                .filter(|v| *v < 9_007_199_254_740_991)
+                .ok_or(Error::Conflict)?;
         }
         let mut hash = Sha256::new();
         hash.update(self.target.scope);

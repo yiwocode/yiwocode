@@ -10,7 +10,9 @@ use crate::domain::{
     handoff::{Content, Message, Mode, eligible},
     profiles::{Alias, Launch},
 };
+use sha2::{Digest, Sha256};
 
+#[derive(Clone)]
 pub(crate) struct Query {
     pub inputs: preflight::Query,
     pub target: String,
@@ -39,8 +41,26 @@ impl Destination {
 pub(crate) struct History {
     pub destination: Destination,
     pub messages: Vec<Message>,
+    pub share_revision: i64,
     pub through: i64,
     pub queue: Vec<String>,
+}
+
+impl History {
+    // An extractive summary can hide a changed suffix or an older item.
+    // Bind the complete ordered input privately, outside the public draft.
+    pub(crate) fn hold_digest(&self, draft: [u8; 32]) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(b"yiwo.handoff.hold.v1\0");
+        hash.update(draft);
+        for message in &self.messages {
+            for field in [&message.id, &message.role, &message.text] {
+                hash.update((field.len() as u64).to_be_bytes());
+                hash.update(field.as_bytes());
+            }
+        }
+        hash.finalize().into()
+    }
 }
 
 pub(crate) struct Plan {
@@ -95,18 +115,20 @@ impl<S: SessionStore> LoginFlow<S> {
 impl Plan {
     pub(crate) fn release(
         self,
-        current: Self,
+        current: &Self,
         q: Query,
         files: Vec<preflight::ProjectFile>,
+        reserve: bool,
     ) -> ProjectResult<Preview> {
         if self.history != current.history {
             return Err(Error::Conflict);
         }
         let inputs = self.inputs.release_for(
-            current.inputs,
+            &current.inputs,
             q.inputs,
             files,
             self.history.destination.launch,
+            reserve,
         )?;
         let content = q
             .mode
