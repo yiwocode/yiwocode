@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod git;
 mod search;
 
 #[derive(Clone, Copy)]
@@ -34,6 +35,7 @@ impl Reader for Workspace {
             cancelled,
         };
         match query {
+            Query::Git(selection) => git::read(self, selection, budget),
             Query::Tree { path, after, limit } if (1..=100).contains(&limit) => {
                 self.checked(&path, true, budget, |node, _| {
                     self.tree(

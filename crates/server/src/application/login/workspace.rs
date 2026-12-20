@@ -21,7 +21,20 @@ pub(crate) struct Scope {
     pub acl: i64,
 }
 
+pub(crate) struct GitChange {
+    pub path: String,
+    pub original: Option<String>,
+    pub change: char,
+    pub digest: String,
+}
+
+pub(crate) struct GitSelection {
+    pub staged: bool,
+    pub path: String,
+}
+
 pub(crate) enum Query {
+    Git(Option<GitSelection>),
     Search {
         path: String,
         needle: String,
@@ -41,6 +54,18 @@ pub(crate) enum Query {
 }
 
 pub(crate) enum Page {
+    GitStatus {
+        revision: u64,
+        head: Option<String>,
+        branch: Option<String>,
+        staged: Vec<GitChange>,
+        changes: Vec<GitChange>,
+    },
+    GitDiff {
+        revision: u64,
+        selected: GitSelection,
+        patch: Option<String>,
+    },
     Matches {
         hits: Vec<(String, usize)>,
         next: Option<String>,
@@ -90,9 +115,13 @@ impl Plan {
         let (signal, _owner) = tokio::sync::oneshot::channel::<()>();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            reader
-                .page(query, &|| signal.is_closed())
-                .map_err(Error::Directory)
+            reader.page(query, &|| signal.is_closed()).map_err(|e| {
+                if e.kind() == io::ErrorKind::Unsupported {
+                    Error::Unsupported
+                } else {
+                    Error::Directory(e)
+                }
+            })
         })
         .await
         .map_err(|e| Failure::Storage(Box::new(e)))?

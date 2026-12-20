@@ -648,6 +648,134 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM membership_audit").fetchone()[0], 4)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    @unittest.skipUnless(os.name == "posix", "Legacy directory name requires POSIX")
+    def test_git_legacy_root(self):
+        plain = self.parent / "legacy"
+        plain.mkdir()
+        project = self.register("legacy", "legacy")
+        plain.rename(self.parent / "legacy*")
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE projects SET root='legacy*' WHERE root='legacy'")
+            db.commit()
+        base = f"workspaces/{project['workspaceId']}/git/"
+        for route in ("status", "diff?scope=staged&path=hello"):
+            self.request(self.address, base + route, 400, self.admin)
+        self.assertFalse(list(self.db.parent.glob("git-read-*")))
+
+    def test_git_diff_selection(self):
+        from urllib.parse import urlencode
+
+        repo = self.parent / "selection"
+        repo.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*args):
+            subprocess.run(["git", *args], cwd=repo, env=env, check=True, timeout=5, capture_output=True)
+
+        git("init", "--quiet", "--template=")
+        (repo / "prefix").write_bytes(b"first\n")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+        (repo / "prefix").unlink()
+        (repo / "prefix").mkdir()
+        (repo / "prefix/another").write_bytes(b"other content\n")
+        git("add", ".")
+        (repo / "-").write_bytes(b"dash filename\n")
+        project = self.register("selection", "diff-selection")
+        base = f"workspaces/{project['workspaceId']}/git/"
+
+        def diff(path, scope, status=200):
+            query = urlencode(dict(path=path, scope=scope))
+            return self.request(self.address, base + "diff?" + query, status, self.admin)[0]
+
+        with self.subTest("no directory expansion"):
+            diff("prefix", "staged", 400)
+        with self.subTest("dash is a file"):
+            self.assertIn("+dash filename", diff("-", "worktree")["patch"])
+        self.assertIn("+other content", diff("prefix/another", "staged")["patch"])
+        before = self.request(self.address, base + "status", 200, self.admin)[0]
+        (repo / "-").write_bytes(b"other content\n")
+        after = self.request(self.address, base + "status", 200, self.admin)[0]
+        self.assertNotEqual(before["revision"], after["revision"])
+        if os.name == "posix":
+            (repo / "unsafe").symlink_to(self.parent)
+            self.request(self.address, base + "status", 400, self.admin)
+        self.assertFalse(list(self.db.parent.glob("git-read-*")))
+
+    def test_git_status_and_diff(self):
+        from urllib.parse import urlencode
+
+        root = self.parent / "repo"
+        root.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=root, env=env, check=True, timeout=5,
+                                  capture_output=True).stdout
+
+        git("init", "--quiet", "--template=", "--initial-branch=main")
+        odd = "-[one] +#文.txt"
+        (root / odd).write_bytes(b"base line\n")
+        (root / "rename me").write_bytes(b"original\n")
+        (root / "binary").write_bytes(b"a\x00b")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+            "commit", "--quiet", "-m", "Fixture")
+        (root / odd).write_bytes(b"staged line\n")
+        (root / "rename me").rename(root / "new name")
+        git("add", "-A")
+        (root / odd).write_bytes(b"working line\n")
+        (root / "binary").write_bytes(b"x\x00y")
+        (root / "untracked").write_bytes(b"new file\n")
+        project = self.register("repo", "repo")
+        self.membership(project, "member", "view", 1, "grant")
+        base = f"workspaces/{project['workspaceId']}/git/"
+
+        def source():
+            return {f: f.read_bytes() for f in root.rglob("*") if f.is_file()}
+
+        def get(route, status=200, **query):
+            path = base + route + ("?" + urlencode(query) if query else "")
+            return self.request(self.address, path, status, self.member)[0]
+
+        # No host-side helper should be required to display a read-only diff.
+        git("config", "diff.external", "missing-fixture-program")
+        git("config", "core.fsmonitor", "missing-fixture-program")
+        original = source()
+        status = get("status")
+        self.assertEqual(status["branch"], "main")
+        self.assertEqual(status["head"].encode(), git("rev-parse", "HEAD").strip())
+        staged = {item["path"]: item for item in status["staged"]}
+        self.assertEqual(set(staged), {odd, "new name"})
+        self.assertEqual(staged["new name"]["originalPath"], "rename me")
+        self.assertEqual({item["path"] for item in status["changes"]}, {odd, "binary", "untracked"})
+        self.assertEqual(get("status"), status)
+        first = get("diff", path=odd, scope="staged")
+        self.assertIn("+staged line", first["patch"])
+        self.assertNotIn("working line", first["patch"])
+        second = get("diff", path=odd, scope="worktree")
+        self.assertIn("-staged line", second["patch"])
+        self.assertIn("+working line", second["patch"])
+        self.assertIn("rename from", get("diff", path="new name", scope="staged")["patch"])
+        binary = get("diff", path="binary", scope="worktree")
+        self.assertTrue(binary["binary"])
+        self.assertNotIn("patch", binary)
+        self.assertIn("+new file", get("diff", path="untracked", scope="worktree")["patch"])
+        get("diff", 400, path="../outside", scope="worktree")
+        get("diff", 400, path="binary", scope="other")
+        get("diff", 400, path=".", scope="staged")
+        self.assertEqual(source(), original)
+        self.membership(project, "member", None, 2, "remove")
+        get("status", 404)
+        get("diff", 404, path=odd, scope="staged")
+        plain = self.parent / "plain"
+        plain.mkdir()
+        other = self.register("plain", "plain")
+        self.request(self.address, f"workspaces/{other['workspaceId']}/git/status", 422, self.admin)
+        self.assertEqual(list(plain.iterdir()), [])
+
     def test_registration(self):
         plain = self.parent / "plain"
         plain.mkdir()

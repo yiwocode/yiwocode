@@ -1,7 +1,7 @@
 //! Strict form decoding. Cursors only describe order, never access.
 use super::{Result, response::Reply};
 use crate::{
-    application::login::workspace::{Page, Query},
+    application::login::workspace::{GitChange, GitSelection, Page, Query},
     domain::{authorization::WorkspaceId, workspace::valid_path},
 };
 use data_encoding::BASE64URL_NOPAD;
@@ -10,7 +10,11 @@ use yiwocode_protocol::error::ErrorCode::InvalidArgument;
 
 pub(super) fn route(path: &str) -> Option<(WorkspaceId, &str)> {
     let (id, resource) = path.strip_prefix("workspaces/")?.split_once('/')?;
-    matches!(resource, "tree" | "file" | "search").then_some((WorkspaceId::decode(id)?, resource))
+    matches!(
+        resource,
+        "tree" | "file" | "search" | "git/status" | "git/diff"
+    )
+    .then_some((WorkspaceId::decode(id)?, resource))
 }
 
 fn form(value: &str) -> Result<String> {
@@ -35,6 +39,33 @@ fn form(value: &str) -> Result<String> {
 }
 
 pub(super) fn decode(resource: &str, query: Option<&str>) -> Result<Query> {
+    if resource == "git/status" {
+        return query
+            .is_none()
+            .then_some(Query::Git(None))
+            .ok_or(InvalidArgument);
+    }
+    if resource == "git/diff" {
+        let (mut path, mut staged) = (None, None);
+        for pair in query.ok_or(InvalidArgument)?.split('&') {
+            match pair.split_once('=') {
+                Some(("scope", "staged")) if staged.is_none() => staged = Some(true),
+                Some(("scope", "worktree")) if staged.is_none() => staged = Some(false),
+                Some(("path", raw)) if path.is_none() => {
+                    let name = form(raw)?;
+                    if !valid_path(&name) {
+                        return Err(InvalidArgument);
+                    }
+                    path = Some(name);
+                }
+                _ => return Err(InvalidArgument),
+            }
+        }
+        return Ok(Query::Git(Some(GitSelection {
+            staged: staged.ok_or(InvalidArgument)?,
+            path: path.ok_or(InvalidArgument)?,
+        })));
+    }
     let mut needle = None;
     let (mut path, mut after, mut offset, mut limit) = (None, None, None, None);
     for pair in query.into_iter().flat_map(|q| q.split('&')) {
@@ -93,8 +124,45 @@ pub(super) fn decode(resource: &str, query: Option<&str>) -> Result<Query> {
     })
 }
 
+fn changes(list: Vec<GitChange>) -> Vec<serde_json::Value> {
+    list.into_iter()
+        .map(|entry| {
+            let mut item = json!({"path":entry.path,"change":entry.change,"digest":entry.digest});
+            if let Some(old) = entry.original {
+                item["originalPath"] = json!(old);
+            }
+            item
+        })
+        .collect()
+}
+
 pub(super) fn reply(page: Page) -> Reply {
     let data = match page {
+        Page::GitStatus {
+            revision,
+            head,
+            branch,
+            staged,
+            changes: working,
+        } => {
+            json!({"revision":revision,"head":head,"branch":branch,"staged":changes(staged),"changes":changes(working)})
+        }
+        Page::GitDiff {
+            revision,
+            selected,
+            patch,
+        } => {
+            let scope = if selected.staged {
+                "staged"
+            } else {
+                "worktree"
+            };
+            let mut reply = json!({"revision":revision,"scope":scope,"path":selected.path,"binary":patch.is_none()});
+            if let Some(text) = patch {
+                reply["patch"] = json!(text);
+            }
+            reply
+        }
         Page::Matches { hits, next } => {
             let items: Vec<_> = hits
                 .into_iter()
