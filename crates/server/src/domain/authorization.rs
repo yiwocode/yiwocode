@@ -34,6 +34,10 @@ macro_rules! canonical_id {
     };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AttachmentId(u128);
+
+canonical_id!(AttachmentId);
 canonical_id!(ProjectId);
 canonical_id!(SessionId);
 canonical_id!(WorkspaceId);

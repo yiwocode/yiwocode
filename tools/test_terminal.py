@@ -153,7 +153,9 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(self.sessions()[0]["revision"], 4)
         self.expect("Session settings", b"a")
         self.expect("Project member ID", b"g")
-        self.expect("y confirm share", b"member\r")
+        disclosure = self.expect("y confirm share", b"member\r")
+        self.assertIn(b"Known attachment IDs allow reads before sending.", disclosure)
+        self.assertIn(b"No upload, control or approval.", disclosure)
         self.expect("Esc home", b"y")
         path = "sessions/" + sid + "/members"
         self.assertEqual(self.request(self.address, path, 200, self.admin)[0]["items"][0]["userId"], "member")

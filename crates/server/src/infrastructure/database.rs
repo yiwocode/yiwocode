@@ -274,6 +274,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const ATTACHMENTS_SCHEMA: &str = include_str!("database/027_attachments.sql");
 const INTERACTIONS_SCHEMA: &str = include_str!("database/026_interactions.sql");
 const QUEUE_SCHEMA: &str = include_str!("database/025_queue.sql");
 const SHARES_SCHEMA: &str = include_str!("database/024_shares.sql");
@@ -340,6 +341,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
             SHARES_SCHEMA,
             QUEUE_SCHEMA,
             INTERACTIONS_SCHEMA,
+            ATTACHMENTS_SCHEMA,
         ]
         .into_iter()
         .flat_map(|schema| {
@@ -365,7 +367,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
              'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items',
-             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests')
+             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -481,6 +483,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 26,
         sql: INTERACTIONS_SCHEMA,
+    },
+    migrations::Migration {
+        version: 27,
+        sql: ATTACHMENTS_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

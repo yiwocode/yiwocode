@@ -5,7 +5,8 @@ use super::{
     Clock, LoginFlow, PasswordSession,
     projects::{Error, ProjectResult, ProjectStore},
 };
-use crate::domain::authorization::{SessionId, WorkspaceId};
+use crate::domain::attachments::Object;
+use crate::domain::authorization::{AttachmentId, SessionId, WorkspaceId};
 use crate::domain::profiles::{Launch, Overrides};
 
 pub(crate) struct Create {
@@ -52,6 +53,8 @@ pub(crate) struct Share {
 }
 
 pub(crate) enum Operation {
+    Upload(SessionId, Object, String),
+    Download(SessionId, AttachmentId, usize),
     Members(SessionId),
     Share(Share),
     Transition(Transition),
@@ -78,6 +81,12 @@ pub(crate) struct Session {
 }
 
 pub(crate) enum Output {
+    Attachment {
+        session: SessionId,
+        id: AttachmentId,
+        object: Object,
+        offset: Option<usize>,
+    },
     Members(i64, Vec<(String, Option<bool>)>),
     Granted(i64),
     Revoked,

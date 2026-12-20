@@ -2,6 +2,9 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import base64
+import hashlib
+import json
 import threading
 import sqlite3
 from pathlib import Path
@@ -39,6 +42,128 @@ class SubscriptionTests(unittest.TestCase):
         client = Socket(self, self.address)
         self.assertEqual(client.auth(self.ticket(actor))["type"], "auth.authenticated")
         return client
+
+    @staticmethod
+    def attachment(name, data, media="text/plain"):
+        return dict(name=name, mediaType=media, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                    data=base64.b64encode(data).decode())
+
+    def test_attachment_pages_and_revocation(self):
+        path = f"sessions/{self.session}/attachments"
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        for bad in (png[:-1], png[:-1]+bytes([png[-1]^1]), png+b"extra"):
+            self.request(self.address, path, 400, {**self.member, "Idempotency-Key": "png"},
+                         self.attachment("broken.png", bad, "image/png"))
+        files = [self.attachment("message.txt", b"synthetic"),
+                 self.attachment("pixel.png", png, "image/png"),
+                 self.attachment("data.bin", bytes(range(256))*1024, "application/octet-stream")]
+        ids = []
+        for i, body in enumerate(files):
+            headers = {**self.member, "Idempotency-Key": f"upload-{i}"}
+            item = self.request(self.address, path, 201, headers, body)[0]
+            self.assertEqual(item, self.request(self.address, path, 201, headers, body)[0])
+            self.request(self.address, path, 409, headers, dict(body, name="other"+body["name"]))
+            ids.append(item["attachmentId"])
+            self.assertEqual(item, dict(sessionId=self.session, attachmentId=ids[-1], state="ready",
+                                        **{k: v for k, v in body.items() if k != "data"}))
+        self.assertEqual(len(set(ids)), len(files))
+        self.address = self.restart()
+        for aid, body in zip(ids, files):
+            buf = bytearray()
+            while len(buf) < body["size"]:
+                page = self.request(self.address, f"{path}/{aid}?offset={len(buf)}", 200, self.member)[0]
+                self.assertEqual(page["attachmentId"], aid)
+                self.assertEqual(page["sessionId"], self.session)
+                self.assertEqual(page["sha256"], body["sha256"])
+                self.assertEqual(page["offset"], len(buf))
+                chunk = base64.b64decode(page["data"], validate=True)
+                self.assertEqual(len(chunk), min(8192, body["size"]-len(buf)))
+                buf.extend(chunk)
+            self.assertEqual(hashlib.sha256(buf).hexdigest(), body["sha256"])
+        first = f"{path}/{ids[-1]}?offset=0"
+        second = f"{path}/{ids[-1]}?offset=8192"
+        for offset in ("1", "-1", "8192&offset=0", "262144", "18446744073709551615"):
+            self.request(self.address, f"{path}/{ids[-1]}?offset={offset}", 400, self.member)
+        self.request(self.address, first, 404, self.admin)
+        grant = f"sessions/{self.session}/members/first"
+        self.request(self.address, grant, 200, {**self.member, "If-Match": '"1"', "Idempotency-Key": "share"},
+                     dict(scope="view", approve=False), method="PUT")
+        self.request(self.address, path, 404, {**self.admin, "Idempotency-Key": "viewer"}, files[0])
+        self.request(self.address, first, 200, self.admin)
+        foreign = self.request(self.address, "sessions", 201, {**self.member, "Idempotency-Key": "private"},
+                               dict(workspaceId=self.project["workspaceId"], profileId="mock"))[0]["id"]
+        other = f"sessions/{foreign}/attachments"
+        secret = self.request(self.address, other, 201, {**self.member, "Idempotency-Key": "upload-0"}, files[0])[0]
+        for base in (path, other):
+            self.request(self.address, f"{base}/{secret['attachmentId']}?offset=0", 404, self.admin)
+        self.request(self.address, f"{path}/{secret['attachmentId']}?offset=0", 404, self.member)
+        self.request(self.address, grant, 204, {**self.member, "If-Match": '"2"', "Idempotency-Key": "stop"},
+                     method="DELETE")
+        for page in (second, first, second):
+            self.request(self.address, page, 404, self.admin)
+        self.request(self.address, second, 200, self.member)
+        self.membership(self.project, "member", "view", 2, "downgrade")
+        self.request(self.address, path, 403, {**self.member, "Idempotency-Key": "upload-0"}, files[0])
+        self.request(self.address, first, 200, self.member)
+
+    def test_attachment_authority_at_publication(self):
+        from http.client import HTTPConnection
+
+        path = f"sessions/{self.session}/attachments"
+        body = self.attachment("report.txt", b"test"*5000)
+        headers = {**self.member, "Idempotency-Key": "one"}
+        with closing(HTTPConnection(*self.address, timeout=5)) as client:
+            payload = json.dumps(body).encode()
+            client.request("POST", "/api/v1/"+path, payload[:1024],
+                           {**headers, "Content-Type": "application/json", "Content-Length": str(len(payload))})
+            self.membership(self.project, "member", "view", 2, "downgrade")
+            client.send(payload[1024:])
+            response = client.getresponse()
+            self.assertEqual(response.status, 403)
+            self.assertNotIn(b"report.txt", response.read())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM attachments").fetchone(), (0,))
+        self.membership(self.project, "member", "execute", 3, "restore")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [pool.submit(self.request, self.address, path, 201, headers, body) for _ in range(2)]
+        self.assertEqual(results[0].result()[0], results[1].result()[0])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM attachments").fetchone(), (1,))
+            for table in ("events", "commands", "outbox"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))
+
+    def test_attachment_rejection_and_interrupted_upload(self):
+        from http.client import HTTPConnection
+
+        path = f"sessions/{self.session}/attachments"
+        headers = {**self.member, "Idempotency-Key": "partial"}
+        body = self.attachment("file.txt", b"synthetic"*5000)
+        with closing(HTTPConnection(*self.address, timeout=5)) as client:
+            payload = json.dumps(body).encode()
+            client.request("POST", "/api/v1/"+path, payload[:len(payload)//2],
+                           {**headers, "Content-Type": "application/json", "Content-Length": str(len(payload))})
+        for invalid in [dict(size=1), dict(sha256="a"*64), dict(data="!"), dict(name="../escape"),
+                        dict(name="a\\b"), dict(name="a\n.txt"), dict(mediaType="text/html"),
+                        dict(mediaType="image/png", name="fake.png"), dict(owner="admin")]:
+            self.request(self.address, path, 400, headers, dict(body, **invalid))
+        self.request(self.address, path, 413, headers, self.attachment("limit.txt", b"x"*262145))
+        self.request(self.address, path, 413, headers, self.attachment("limit.txt", b"x"*300000))
+        self.address = self.restart()
+        with closing(sqlite3.connect(self.db)) as db, db:
+            self.assertEqual(db.execute("SELECT count(*) FROM attachments").fetchone(), (0,))
+            db.execute("CREATE TRIGGER abort_attachment AFTER INSERT ON attachments "
+                       "BEGIN SELECT RAISE(ABORT,'test'); END")
+        self.request(self.address, path, 503, headers, body)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            self.assertEqual(db.execute("SELECT count(*) FROM attachments").fetchone(), (0,))
+            db.execute("DROP TRIGGER abort_attachment")
+        item = self.request(self.address, path, 201, headers, body)[0]
+        with closing(sqlite3.connect(self.db)) as db, db:
+            # Simulate storage damage only inside the disposable test instance.
+            db.execute("DROP TRIGGER attachment_immutable")
+            db.execute("UPDATE attachments SET content=zeroblob(size)")
+        self.request(self.address, f"{path}/{item['attachmentId']}?offset=0", 503, self.member)
+        self.request(self.address, path, 503, headers, body)
 
     def test_editable_queue(self):
         path = "sessions/" + self.session

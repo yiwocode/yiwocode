@@ -2,6 +2,7 @@
 //! Creation never launches a process or submits conversation content.
 
 mod archive;
+mod attachments;
 mod shares;
 
 use super::{
@@ -33,7 +34,7 @@ impl SessionStore for Store {
         clock: &Clock,
     ) -> ProjectResult<Output> {
         let exposure = self.exposure();
-        let mut tx = if matches!(op, Operation::Recovery(..)) {
+        let mut tx = if matches!(op, Operation::Recovery(..) | Operation::Download(..)) {
             self.0.begin().await?
         } else {
             self.0.begin_with("BEGIN IMMEDIATE").await?
@@ -46,6 +47,15 @@ impl SessionStore for Store {
             fixture: self.3,
         };
         let result = match op {
+            Operation::Upload(session, object, key) => {
+                writers::authorize(&mut tx, actor, session, clock, exposure, self.3).await?;
+                access
+                    .upload(&mut tx, &server, now, session, object, key)
+                    .await?
+            }
+            Operation::Download(session, id, offset) => {
+                access.download(&mut tx, session, id, offset).await?
+            }
             Operation::Share(input) => access.share(&mut tx, &server, now, input).await?,
             Operation::Members(id) => access.members(&mut tx, id).await?,
             Operation::Transition(input) => access.transition(&mut tx, &server, now, input).await?,
