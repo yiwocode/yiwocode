@@ -131,3 +131,36 @@ test("completion requires a matching source and closed message", () => {
       ),
     ).toThrow();
 });
+
+test("only closed messages may omit attribution", () => {
+  const item = {
+    turnId: "t",
+    itemId: "m",
+    kind: "message",
+    text: "Historical",
+    role: "assistant",
+  };
+  const snapshot = {
+    ...scope,
+    binding: { profileId: "rpi-history", bindingId: "b", profileRevision: 1 },
+    throughSeq: 0,
+    revision: 1,
+    activeTurn: null,
+    recentItems: [item],
+    openItems: [],
+  };
+  expect(parseSnapshot(snapshot, "a", "s").messages[0]?.source).toBeNull();
+  for (const value of [null, {}, { actor: {} }]) {
+    const recentItems = [{ ...item, attribution: value }];
+    expect(() =>
+      parseSnapshot({ ...snapshot, recentItems }, "a", "s"),
+    ).toThrow();
+  }
+  const live = {
+    ...snapshot,
+    activeTurn: { turnId: "t", state: "running", attribution },
+    recentItems: [],
+    openItems: [item],
+  };
+  expect(() => parseSnapshot(live, "a", "s")).toThrow();
+});

@@ -613,8 +613,17 @@ async fn probe_upgrade_replaces_only_the_binding_initializer() -> sqlx::Result<(
 
 #[tokio::test]
 async fn versioned_profiles_preserve_existing_bindings_and_recovery_point() -> sqlx::Result<()> {
-    let fixture = Fixture::new("profiles");
-    let previous = &super::PLAN[..19];
+    assert_preserved_bindings("profiles", 19).await
+}
+
+#[tokio::test]
+async fn history_import_preserves_existing_bindings_and_recovery_point() -> sqlx::Result<()> {
+    assert_preserved_bindings("history-import", 21).await
+}
+
+async fn assert_preserved_bindings(label: &str, version: usize) -> sqlx::Result<()> {
+    let fixture = Fixture::new(label);
+    let previous = &super::PLAN[..version];
     fixture.run(previous).await.unwrap();
     let data = fixture.0.join("data");
     {
@@ -643,7 +652,7 @@ async fn versioned_profiles_preserve_existing_bindings_and_recovery_point() -> s
             VALUES(printf('%032d',4),'owner',printf('%032d',2),'test','mock-missing',1,'deterministic',0,randomblob(32))").await.is_err());
         close(db).await.unwrap();
     }
-    assert!(before == fs::read(data.join("yiwocode.v19.recovery")).unwrap());
+    assert!(before == fs::read(data.join(format!("yiwocode.v{version}.recovery"))).unwrap());
     let after = fs::read(fixture.file()).unwrap();
     assert!(fixture.run(previous).await.is_err());
     assert!(after == fs::read(fixture.file()).unwrap());

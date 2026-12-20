@@ -61,12 +61,22 @@ fn read(project: ProjectId, scope: &Namespace, data: &str) -> ProjectResult<Vec<
 
 pub(super) fn list(project: ProjectId, catalog: &Catalog) -> ProjectResult<Vec<Metadata>> {
     let mut items = Vec::new();
-    if catalog.fixture == Some(Fixture::Histories) {
+    if catalog.fixture.is_some_and(Fixture::has_history) {
         for (scope, data) in &INDEXES {
             items.extend(read(project, scope, data)?);
         }
     }
     Ok(items)
+}
+
+pub(super) fn content_source(
+    project: ProjectId,
+    selector: &str,
+    native: &str,
+) -> Option<&'static str> {
+    let scope = &INDEXES[0].0;
+    let expected = scope.metadata(project, native, true, Some(false))?;
+    (selector == expected.id).then_some(scope.alias)
 }
 
 #[cfg(test)]

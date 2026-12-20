@@ -208,6 +208,97 @@ class ProjectTests(unittest.TestCase):
         self.membership(project, "member", None, 3, "remove")
         self.request(self.address, path + "/mock/models/deterministic", 404, self.member)
 
+    def test_history_import_keys(self):
+        (self.parent / "history").mkdir()
+        self.address, self.db = self.instance("--project-root", self.parent, "--rpi-fixture", "histories")
+        self.admin = self.login(self.address, "admin")
+        project = self.register("history", "register")
+        route = "projects/" + project["id"] + "/histories"
+        selector = self.request(self.address, route, 200, self.admin)[0]["items"][0]["id"]
+        target = dict(workspaceId=project["workspaceId"])
+        headers = {**self.admin, "Idempotency-Key": "yiwo/import/1" + selector}
+        normal = self.request(self.address, "sessions", 201, headers, dict(target, profileId="mock"))[0]
+        imported = self.request(self.address, route + "/" + selector, 200, headers, target, method="PUT")[0]
+        self.assertNotEqual(normal["id"], imported["sessionId"])
+        self.assertEqual(normal, self.request(self.address, "sessions", 201, headers,
+                                              dict(target, profileId="mock"))[0])
+        self.assertEqual(imported, self.request(self.address, route + "/" + selector, 200,
+                                                headers, target, method="PUT")[0])
+
+    def test_history_import(self):
+        (self.parent / "history").mkdir()
+        self.address, self.db = self.instance("--project-root", self.parent, "--rpi-fixture", "histories")
+        self.admin = self.login(self.address, "admin")
+        self.member = self.login(self.address, "member")
+        project = self.register("history", "register")
+        self.membership(project, "member", "execute", 1, "run")
+        route = "projects/" + project["id"] + "/histories"
+        items = self.request(self.address, route, 200, self.admin)[0]["items"]
+        path = route + "/" + items[0]["id"]
+
+        def associate(url=path, key="pick", actor=None, status=200, workspace=project["workspaceId"]):
+            return self.request(self.address, url, status, {**(actor or self.admin), "Idempotency-Key": key},
+                                dict(workspaceId=workspace), method="PUT")[0]
+
+        associate(actor=self.member, status=403)
+        associate(workspace="0" * 32, status=404)
+        associate(route + "/" + "0" * 64, status=404)
+        for other in items[1:]:
+            associate(route + "/" + other["id"], status=409)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TRIGGER fail_import BEFORE INSERT ON history_items "
+                       "WHEN NEW.position=1 BEGIN SELECT RAISE(ABORT,'private-marker'); END")
+            self.assertNotIn("private-marker", str(associate(status=503)))
+            self.assertEqual(db.execute("SELECT count(*) FROM sessions").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM history_imports").fetchone(), (0,))
+            db.execute("DROP TRIGGER fail_import")
+        receipt = associate()
+        associate(actor=self.member, status=403)
+        self.assertEqual(associate(), receipt)
+        self.assertEqual(associate(key="repeat"), receipt)
+        self.assertEqual(receipt["itemCount"], 2)
+        session = "sessions/" + receipt["sessionId"]
+        self.request(self.address, session + "/snapshot", 404, self.member)
+        snapshot = self.request(self.address, session + "/snapshot", 200, self.admin)[0]
+        self.assertEqual([(i["role"], i["text"]) for i in snapshot["recentItems"]],
+                         [("user", "Imported question"), ("assistant", "Imported reply")])
+        self.assertTrue(all("attribution" not in i for i in snapshot["recentItems"]))
+        self.assertIsNone(snapshot["activeTurn"])
+        for name in ("approvals", "queue", "inputs", "dispatches", "openItems"):
+            self.assertEqual(snapshot[name], [])
+        self.assertEqual(snapshot["throughSeq"], 0)
+        command = dict(version=1, kind="command", sessionId=receipt["sessionId"], id="no-replay",
+                       type="turn.start", expectedRevision=1,
+                       payload={"content": [{"type": "text", "text": "synthetic"}]})
+        self.request(self.address, session + "/commands", 404, self.admin, command)
+        self.address = self.restart()
+        self.admin = self.login(self.address, "admin")
+        self.assertEqual(associate(), receipt)
+        self.assertEqual(self.request(self.address, session + "/snapshot", 200, self.admin)[0], snapshot)
+        self.address = self.restart("--project-root", self.parent, "--rpi-fixture", "histories-truncated")
+        self.admin = self.login(self.address, "admin")
+        associate(status=409)
+        associate(status=409, key="changed")
+        self.assertEqual(self.request(self.address, session + "/snapshot", 200, self.admin)[0], snapshot)
+        self.address = self.restart("--project-root", self.parent, "--rpi-fixture", "ready")
+        self.admin = self.login(self.address, "admin")
+        associate(status=404)
+        self.request(self.address, session + "/snapshot", 404, self.admin)
+        self.request(self.address, session + "/events?epoch=initial&afterSeq=0", 404, self.admin)
+        self.assertEqual(self.request(self.address, "sessions", 200, self.admin)[0]["items"], [])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sessions").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM history_items").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT count(*) FROM history_imports").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM native_leases").fetchone(), (0,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("DELETE FROM history_items")
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE history_imports SET item_count=1")
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_history_discovery(self):
         (self.parent / "history").mkdir()
         default = self.register("history", "register")

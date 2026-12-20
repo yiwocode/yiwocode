@@ -104,7 +104,7 @@ async fn rpi_profile_resume_is_exact_and_fenced() -> sqlx::Result<()> {
         .execute("UPDATE users SET role='Admin'")
         .await?;
     projects::seed_session(service.db()).await?;
-    let (_, initializer) = include_str!("../../../infrastructure/database/020_profiles.sql")
+    let (_, initializer) = include_str!("../../../infrastructure/database/022_history.sql")
         .split_once("DROP TRIGGER session_initial_binding;")
         .unwrap();
     // Substitute pre-existing history bindings only in this disposable DB.

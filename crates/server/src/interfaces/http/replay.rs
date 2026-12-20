@@ -59,7 +59,12 @@ fn attribution(origin: &Origin) -> Value {
 }
 
 fn item(i: &Item) -> Value {
-    json!({"turnId":i.turn,"itemId":i.id,"role":i.role,"kind":"message","text":i.text,"attribution":attribution(&i.origin)})
+    let mut result =
+        json!({"turnId":i.turn,"itemId":i.id,"role":i.role,"kind":"message","text":i.text});
+    if let Some(origin) = &i.origin {
+        result["attribution"] = attribution(origin);
+    }
+    result
 }
 
 pub(super) fn event(id: &str, e: &Event) -> Result<Value> {

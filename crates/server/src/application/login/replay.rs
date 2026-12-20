@@ -53,7 +53,7 @@ pub(crate) struct Item {
     pub id: String,
     pub role: String,
     pub text: String,
-    pub origin: Origin,
+    pub origin: Option<Origin>,
 }
 
 pub(crate) struct Active {

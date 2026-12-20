@@ -7,6 +7,7 @@ mod commands;
 mod device;
 mod dispatch;
 mod history;
+mod imports;
 mod membership;
 mod mfa;
 mod parameters;

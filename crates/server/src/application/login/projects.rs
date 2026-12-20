@@ -2,7 +2,7 @@
 //! administrator authority under the same writer lock as the audit and change.
 
 use super::{Clock, Failure, LoginFlow, PasswordSession, authorization::AuthorizationStore};
-use crate::domain::authorization::{ProjectId, Role};
+use crate::domain::authorization::{ProjectId, Role, SessionId, WorkspaceId};
 
 use crate::domain::profiles::{Alias, Launch, Managed};
 
@@ -15,7 +15,15 @@ pub(crate) struct SaveProfile {
     pub key: String,
 }
 
+pub(crate) struct Import {
+    pub project: ProjectId,
+    pub workspace: WorkspaceId,
+    pub selector: String,
+    pub key: String,
+}
+
 pub(crate) enum Operation {
+    Import(Import),
     SaveProfile(SaveProfile),
     Register {
         name: String,
@@ -122,6 +130,7 @@ pub(crate) struct Project {
 }
 
 pub(crate) enum Output {
+    Imported(SessionId, i64),
     Registered(Project),
     Removed,
     Listed(Vec<Project>, Option<ProjectId>),
@@ -182,6 +191,7 @@ impl Operation {
             self,
             Self::Register { .. }
                 | Self::Remove { .. }
+                | Self::Import(_)
                 | Self::Histories(_)
                 | Self::Membership(_)
                 | Self::SaveProfile(_)
