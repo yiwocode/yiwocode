@@ -37,6 +37,7 @@ impl Access<'_> {
             }
             return Ok(Output::Changed(action, revision));
         }
+        super::super::holds::require_free(db, &id).await?;
         if session.revision != input.expected || session.archived != (action == Action::Reopen) {
             return Err(Error::Conflict);
         }

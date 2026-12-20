@@ -26,7 +26,7 @@ pub(super) async fn plan(
     Ok(plan)
 }
 
-async fn load(
+pub(in crate::infrastructure::login) async fn load(
     db: &mut SqliteConnection,
     actor: &PasswordSession,
     q: &Query,
@@ -36,12 +36,17 @@ async fn load(
     let (inputs, project) = preflight::load(db, actor, &q.inputs, clock, context).await?;
     let session = q.inputs.session.encode();
     let row=sqlx::query("SELECT s.last_seq,
+        coalesce((SELECT max(acl_revision) FROM session_shares WHERE session_id=s.session_id),1) AS shares,
         EXISTS(SELECT 1 FROM turns WHERE session_id=s.session_id AND state NOT IN ('completed','interrupted','failed','closed'))
         OR EXISTS(SELECT 1 FROM native_leases n WHERE n.namespace=b.namespace AND n.native_id=b.native_id AND n.holder IS NOT NULL)
         OR EXISTS(SELECT 1 FROM interaction_requests r JOIN commands c USING(command_id) WHERE c.session_id=s.session_id
-        AND r.state IN ('pending','accepted','attempting','unknown'))
+        AND (r.state IN ('pending','accepted','attempting') OR (r.state='unknown' AND NOT EXISTS(
+            SELECT 1 FROM dispatch_attempts a JOIN dispatch_resolutions d USING(attempt_id)
+            WHERE a.command_id=r.command_id))))
         OR EXISTS(SELECT 1 FROM outbox o JOIN commands c USING(command_id) WHERE c.session_id=s.session_id
-        AND o.state IN ('claimed','attempting','dispatched','unknown')) AS busy
+        AND (o.state IN ('claimed','attempting','dispatched') OR (o.state='unknown' AND NOT EXISTS(
+            SELECT 1 FROM dispatch_attempts a JOIN dispatch_resolutions d USING(attempt_id)
+            WHERE a.command_id=o.command_id)))) AS busy
         FROM sessions s JOIN bindings b USING(session_id) WHERE s.session_id=? AND b.namespace='mock-local'")
         .bind(&session).fetch_optional(&mut *db).await?.ok_or(Error::Unsupported)?;
     if row.try_get::<bool, _>("busy")? {
@@ -134,6 +139,7 @@ async fn load(
         inputs,
         history: History {
             destination,
+            share_revision: row.try_get("shares")?,
             through,
             queue,
             messages,

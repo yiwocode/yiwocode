@@ -108,6 +108,7 @@ impl CommandStore for Store {
             }
         } else {
             let input = submission.ok_or(Error::Missing)?;
+            super::holds::require_free(&mut tx, &id).await?;
             if sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM archived_sessions WHERE session_id=?)",
             )

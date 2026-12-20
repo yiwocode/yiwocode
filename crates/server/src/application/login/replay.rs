@@ -87,6 +87,7 @@ pub(crate) enum Data {
         queue: Vec<Queued>,
         archived: bool,
         shared: bool,
+        handoff: Option<Box<(String, String, i64)>>,
         revision: i64,
         binding: Execution,
         active: Option<Box<Active>>,

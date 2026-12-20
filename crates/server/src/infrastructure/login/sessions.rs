@@ -3,8 +3,8 @@
 
 mod archive;
 mod attachments;
-mod handoff;
-mod preflight;
+pub(super) mod handoff;
+pub(super) mod preflight;
 mod shares;
 
 use super::{

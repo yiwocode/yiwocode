@@ -145,6 +145,7 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
             queue,
             archived,
             shared,
+            handoff,
             revision,
             binding: execution,
             active,
@@ -204,7 +205,11 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                     .ok_or(StorageUnavailable)?
                     .push(value);
             }
-            result["handoff"] = Value::Null;
+            result["handoff"] = if let Some((profile, mode, expiry)) = handoff.as_deref() {
+                json!({"state":"previewed","targetProfileId":profile,"mode":mode,"expiresAt":super::response::timestamp(*expiry)?})
+            } else {
+                Value::Null
+            };
         }
     }
     Ok(result)

@@ -130,6 +130,7 @@ pub(super) async fn reserve(
     id: SessionId,
     login: Vec<u8>,
 ) -> ProjectResult<WriterLease> {
+    super::holds::require_free(db, &id.encode()).await?;
     let row = sqlx::query(
         "INSERT INTO native_leases(namespace,native_id,binding_id,generation,holder)
              SELECT namespace,native_id,binding_id,1,randomblob(16) FROM bindings WHERE session_id=?

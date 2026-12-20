@@ -156,7 +156,7 @@ pub(super) async fn full(
         return Ok(used >= capacity);
     }
     let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM (SELECT 1 FROM dispatch_candidates
+        "SELECT count(*) FROM (SELECT 1 FROM available_dispatch
         WHERE namespace='mock-local' LIMIT ?)",
     )
     .bind(capacity - used)
@@ -253,7 +253,7 @@ impl DispatchStore for Store {
         let exposure = self.exposure();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let (command, login,namespace):(String,Vec<u8>,String) = sqlx::query_as(
-            "SELECT command_id,login_id,namespace FROM dispatch_candidates WHERE session_id=? LIMIT 1",
+            "SELECT command_id,login_id,namespace FROM available_dispatch WHERE session_id=? LIMIT 1",
         )
         .bind(session.encode())
         .fetch_optional(&mut *tx)

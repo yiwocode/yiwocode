@@ -332,6 +332,7 @@ pub(super) fn error(error: Error) -> ErrorCode {
         Error::TransferTooLarge => PayloadTooLarge,
         Error::Unsupported => UnsupportedCapability,
         Error::Busy => SessionBusy,
+        Error::Expired => PreviewExpired,
         Error::Cursor => CursorExpired,
         Error::Conflict => Conflict,
         Error::Key => IdempotencyConflict,

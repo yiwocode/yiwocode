@@ -54,6 +54,220 @@ class MockTests(unittest.TestCase):
                          method="PUT")
         return f"sessions/{self.session}/handoffs/preview"
 
+    def hold_request(self, route, revision, status=200, body=None, actor=None, method="POST"):
+        headers = {**(actor or self.member), "If-Match": f'"{revision}"'}
+        return self.request(self.address, route, status, headers, body, method=method)[0]
+
+    def test_preview_hold_cancel_and_restart(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused")
+        self.member = self.login(self.address, "member")
+        binding = self.snapshot(self.member)["binding"]["bindingId"]
+        queue = dict(self.command, type="queue.add", payload=dict(bindingId=binding,
+                     content=[dict(type="text", text="queue-private")]))
+        ack = self.request(self.address, self.path, 202, self.member, queue)[0]
+        body = dict(targetProfileId="mock-wide", summary="review-only", firstMessage="first-only")
+        held = self.hold_request(route, ack["revision"], body=body)
+        self.assertEqual(held["state"], "previewed")
+        self.assertEqual(held["heldEntryIds"], [ack["entryId"]])
+        self.assertNotIn("queue-private", json.dumps(held))
+        rev = held["revision"]
+        self.assertEqual(rev, ack["revision"]+1)
+        preview = route + "/" + held["previewId"]
+        state = self.snapshot(self.member)
+        self.assertEqual(state["handoff"]["mode"], "Summary")
+        self.assertEqual(state["revision"], rev)
+        for private in (held["previewId"], "review-only", "first-only"):
+            self.assertNotIn(private, json.dumps(state))
+            self.assertFalse(private.encode() in self.db.read_bytes())
+        self.hold_request(route, rev, 409, dict(body, summary="edit"))
+        self.hold_request(preview, rev-1, 409, method="DELETE")
+        other = self.login(self.address, "member")
+        self.hold_request(preview, rev, 404, actor=other, method="DELETE")
+        self.hold_request(preview+"/verify", rev, 404, actor=other)
+        self.assertEqual(self.hold_request(preview+"/verify", rev), held)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_candidates").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM available_dispatch").fetchone(), (0,))
+        for kind, payload in [("turn.start", self.command["payload"]), ("queue.cancel", dict(entryId=ack["entryId"]))]:
+            self.request(self.address, self.path, 409, self.member,
+                         dict(self.command, type=kind, id="blocked", expectedRevision=rev, payload=payload))
+        self.assertEqual(self.request(self.address, self.path, 202, self.member, queue)[0], ack)
+        self.assertEqual(self.snapshot(self.member), state)
+        cancelled = self.hold_request(preview, rev, method="DELETE")
+        self.assertEqual(cancelled["revision"], rev+1)
+        self.assertEqual(cancelled["state"], "cancelled")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM available_dispatch").fetchone(), (1,))
+        self.hold_request(preview+"/verify", rev, 410)
+        new = self.hold_request(route, rev+1, body=dict(body, summary="edit"))
+        self.assertNotEqual(new["previewId"], held["previewId"])
+        self.hold_request(preview+"/verify", rev, 410)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (0,))
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused")
+        self.member = self.login(self.address, "member")
+        recovered = self.snapshot(self.member)
+        self.assertIsNone(recovered["handoff"])
+        self.assertEqual(recovered["revision"], new["revision"]+1)
+        self.assertEqual(recovered["queue"], state["queue"])
+        self.hold_request(route+"/"+new["previewId"]+"/verify", new["revision"], 410)
+
+    def test_preview_hold_revalidate(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        path = self.parent / "timeline" / "ref.txt"
+        path.write_text("original")
+        def reserve():
+            rev = self.snapshot(self.member)["revision"]
+            held = self.hold_request(route, rev, body=dict(targetProfileId="mock-wide", references=["ref.txt"]))
+            return route+"/"+held["previewId"]+"/verify", rev+1
+        verify, rev = reserve()
+        path.rename(path.with_suffix(".old"))
+        path.write_text("original")
+        self.hold_request(verify, rev, 410)
+        self.assertIsNone(self.snapshot(self.member)["handoff"])
+        verify, rev = reserve()
+        path.unlink()
+        self.hold_request(verify, rev, 410)
+        path.write_text("new")
+        verify, rev = reserve()
+        alias = f"projects/{self.project['id']}/profiles/mock-wide"
+        self.request(self.address, alias, 200, {**self.admin, "Idempotency-Key":"change", "If-Match":'"1"'},
+                     dict(name="Other", environment="standard", executable="mock", model="compact"), method="PUT")
+        self.hold_request(verify, rev, 410)
+        verify, rev = reserve()
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE handoff_holds SET expires_at=expires_at-120, created_at=created_at-120")
+        self.hold_request(verify, rev, 410)
+        verify, rev = reserve()
+        self.membership(self.project, "member", "view", 2, "revoke")
+        self.hold_request(verify, rev, 410)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM handoff_holds").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (0,))
+
+    def test_preview_hold_history_and_rollback(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        watch = self.follow(self.member, 0)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        self.until(watch, "turn.completed")
+        state = self.snapshot(self.member)
+        rev = state["revision"]
+        item = state["recentItems"][0]["itemId"]
+        body = dict(targetProfileId="mock-alt", mode="Full", selection=[item])
+
+        def execute(sql, *args):
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute(sql, args)
+
+        fail = "CREATE TRIGGER reject_log BEFORE INSERT ON handoff_log BEGIN SELECT RAISE(ABORT,'test'); END"
+        execute(fail)
+        self.hold_request(route, rev, 503, body)
+        self.assertEqual(self.snapshot(self.member), state)
+        execute("DROP TRIGGER reject_log")
+        held = self.hold_request(route, rev, body=body)
+        preview = route+"/"+held["previewId"]
+        execute(fail)
+        self.hold_request(preview, rev+1, 503, method="DELETE")
+        execute("DROP TRIGGER reject_log")
+        self.assertEqual(self.hold_request(preview+"/verify", rev+1), held)
+        execute("UPDATE items SET body='changed' WHERE item_id=?", item)
+        self.hold_request(preview+"/verify", rev+1, 410)
+        self.assertIsNone(self.snapshot(self.member)["handoff"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT action FROM handoff_log ORDER BY revision").fetchall(),
+                             [("previewed",), ("invalidated",)])
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (1,))
+
+    def test_preview_hold_offline_expiry(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused")
+        self.member = self.login(self.address, "member")
+        rev = self.snapshot(self.member)["revision"]
+        held = self.hold_request(route, rev, body=dict(targetProfileId="mock-alt", mode="Empty"))
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE handoff_holds SET expires_at=expires_at-120, created_at=created_at-120")
+        with closing(sqlite3.connect(self.db)) as db:
+            deadline = time.monotonic()+6
+            while time.monotonic() < deadline:
+                if not db.execute("SELECT 1 FROM handoff_holds").fetchone():
+                    break
+                time.sleep(.1)
+            self.assertEqual(db.execute("SELECT action FROM handoff_log ORDER BY revision").fetchall(),
+                             [("previewed",), ("expired",)])
+        self.hold_request(route+"/"+held["previewId"]+"/verify", rev+1, 410)
+        self.assertEqual(self.snapshot(self.member)["revision"], rev+2)
+
+    def test_preview_hold_control_change(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        self.membership(self.project, "peer", "execute", 2, "permit")
+        share = f"sessions/{self.session}/members/peer"
+        def grant(rev, approve):
+            self.request(self.address, share, 200,
+                         {**self.member, "If-Match": f'"{rev}"', "Idempotency-Key": f"grant-{rev}"},
+                         dict(scope="control", approve=approve), method="PUT")
+        grant(1, False)
+        rev = self.snapshot(self.member)["revision"]
+        held = self.hold_request(route, rev, body=dict(targetProfileId="mock-alt", summary="private"))
+        peer = self.login(self.address, "peer")
+        self.assertIsNone(self.snapshot(peer)["handoff"])
+        verify = route+"/"+held["previewId"]+"/verify"
+        self.hold_request(verify, rev+1, 404, actor=peer)
+        grant(2, True)
+        self.hold_request(verify, rev+1, 410)
+        self.assertIsNone(self.snapshot(self.member)["handoff"])
+
+    def test_preview_hold_resolved_attempt(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused")
+        self.request(self.address, self.path, 202, self.member, self.command)
+        # Inject the same lost Mock attempt used by explicit resolution.
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("INSERT INTO native_leases SELECT namespace,native_id,binding_id,1,randomblob(16),0 FROM bindings")
+            db.execute("INSERT INTO dispatch_claims SELECT command_id,1,holder,1000 FROM commands JOIN native_leases USING(binding_id)")
+            db.execute("INSERT INTO dispatch_attempts SELECT command_id,1,lower(hex(randomblob(16))),1000 FROM commands")
+            db.execute("UPDATE outbox SET state='attempting'")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused")
+        state = self.snapshot(self.member)
+        rev = state["revision"]
+        body = dict(targetProfileId="mock-alt")
+        self.hold_request(route, rev, 409, body)
+        payload = dict(attemptId=state["dispatches"][0]["attemptId"], decision="closeWithoutRetry", acknowledgeRisk=True)
+        resolve = dict(self.command, id="resolve", type="dispatch.resolve", expectedRevision=rev, payload=payload)
+        ack = self.request(self.address, self.path, 202, self.member, resolve)[0]
+        held = self.hold_request(route, ack["revision"], body=body)
+        self.hold_request(route+"/"+held["previewId"], held["revision"], method="DELETE")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT state FROM outbox").fetchall(), [("unknown",)])
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (1,))
+
+    def test_preview_hold_summary_tail(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        watch = self.follow(self.member, 0)
+        command = dict(self.command, payload=dict(content=[dict(type="text", text="x"*300)]))
+        self.request(self.address, self.path, 202, self.member, command)
+        self.until(watch, "turn.completed")
+        rev = self.snapshot(self.member)["revision"]
+        held = self.hold_request(route, rev, body=dict(targetProfileId="mock-alt"))
+        self.assertIn("x"*256+"…", held["transfer"]["summary"])
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE items SET body=? WHERE role='user'", ("x"*299+"y",))
+        self.hold_request(route+"/"+held["previewId"]+"/verify", rev+1, 410)
+        self.assertIsNone(self.snapshot(self.member)["handoff"])
+
+    def test_preview_hold_approval(self):
+        route = self.handoff_targets().removesuffix("/preview")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
+        self.member = self.login(self.address, "member")
+        self.request(self.address, self.path, 202, self.member, self.command)
+        self.until(self.follow(self.member, 0), "input.requested")
+        state = self.snapshot(self.member)
+        self.assertTrue(state["approvals"])
+        self.hold_request(route, state["revision"], 409, dict(targetProfileId="mock-alt"))
+        self.assertEqual(self.snapshot(self.member), state)
+
     def test_handoff_preview(self):
         endpoint = self.handoff_targets()
         remote = self.parent / "timeline" / "example.txt"

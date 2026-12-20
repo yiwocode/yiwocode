@@ -366,7 +366,18 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session, user: &str) -> P
     } else {
         None
     };
+    let handoff = if session.shared_revision.is_none() {
+        sqlx::query_as(
+            "SELECT target_profile,mode,expires_at FROM handoff_holds WHERE session_id=?",
+        )
+        .bind(session.id.encode())
+        .fetch_optional(&mut *db)
+        .await?
+    } else {
+        None
+    };
     Ok(Data::Snapshot {
+        handoff: handoff.map(Box::new),
         follow_up: follow_up.map(Box::new),
         prompts,
         queue,

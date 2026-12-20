@@ -5,6 +5,7 @@ use super::{Clock, Failure, Job, ProjectResult, SessionId, Step, commit, one, tr
 use sqlx::{Connection, Row, SqliteConnection};
 
 pub(super) async fn recover(db: &mut SqliteConnection, clock: &Clock) -> ProjectResult<()> {
+    super::super::holds::restart(db, clock).await?;
     // Reconcile one claim per transaction. A second interruption leaves a
     // committed prefix. No listener exists until the entire scan succeeds.
     loop {
