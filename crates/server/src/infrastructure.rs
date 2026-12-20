@@ -1,4 +1,5 @@
 //! OS resources and persistence owned by the local instance.
+pub(crate) mod acp;
 pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod codex;
