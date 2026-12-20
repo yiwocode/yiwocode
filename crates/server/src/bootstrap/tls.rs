@@ -13,6 +13,7 @@ use tokio_rustls::rustls::{
 use zeroize::Zeroizing;
 
 pub(super) struct Files {
+    pub proxy: Option<(crate::interfaces::Proxy, PathBuf)>,
     pub host: String,
     pub cert: PathBuf,
     pub key: PathBuf,
@@ -31,6 +32,10 @@ pub(crate) enum Error {
     Host(#[from] rustls::pki_types::InvalidDnsNameError),
     #[error("tls: certificate, host or key verification failed")]
     Identity(#[from] rustls::Error),
+    #[error("proxy: require a dedicated client CA")]
+    ProxyTrust,
+    #[error("proxy: invalid client trust settings")]
+    Verifier(#[from] rustls::server::VerifierBuilderError),
 }
 
 impl std::fmt::Debug for Error {
@@ -60,10 +65,14 @@ impl Files {
         let chain =
             CertificateDer::pem_slice_iter(&read(&self.cert)?).collect::<Result<Vec<_>, _>>()?;
         let (leaf, intermediates) = chain.split_first().ok_or(Error::Invalid)?;
-        let mut roots = RootCertStore::empty();
-        for certificate in CertificateDer::pem_slice_iter(&read(&self.ca)?) {
-            roots.add(certificate?)?;
-        }
+        let authorities = |path: &Path| -> Result<RootCertStore, Error> {
+            let mut roots = RootCertStore::empty();
+            for certificate in CertificateDer::pem_slice_iter(&read(path)?) {
+                roots.add(certificate?)?;
+            }
+            Ok(roots)
+        };
+        let roots = authorities(&self.ca)?;
         let parsed = ParsedCertificate::try_from(leaf)?;
         let provider = aws_lc_rs::default_provider();
         client::verify_server_cert_signed_by_trust_anchor(
@@ -75,11 +84,36 @@ impl Files {
         )?;
         client::verify_server_name(&parsed, &name)?;
         let key = PrivateKeyDer::from_pem_slice(&read(&self.key)?)?;
-        let server = ServerConfig::builder_with_provider(provider.into())
-            .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_no_client_auth()
-            .with_single_cert(chain, key)?;
+        let provider = std::sync::Arc::new(provider);
+        let builder = ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])?;
+        let (builder, proxy) = match self.proxy {
+            Some((proxy, path)) => {
+                // Trust only a dedicated proxy issuer, never the external server CA.
+                let issuers = authorities(&path)?;
+                if issuers.roots.iter().any(|client| {
+                    roots.roots.iter().any(|server| {
+                        client.subject_public_key_info == server.subject_public_key_info
+                    })
+                }) {
+                    return Err(Error::ProxyTrust);
+                }
+                let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+                    issuers.into(),
+                    provider,
+                )
+                .build()?;
+                (builder.with_client_cert_verifier(verifier), Some(proxy))
+            }
+            None => (builder.with_no_client_auth(), None),
+        };
+        let mut server = builder.with_single_cert(chain, key)?;
+        if proxy.is_some() {
+            // Require fresh proxy authentication on every upstream connection.
+            server.send_tls13_tickets = 0;
+        }
         Ok(Tls {
+            proxy,
             host,
             acceptor: std::sync::Arc::new(server).into(),
         })

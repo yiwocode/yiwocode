@@ -5,6 +5,7 @@ use super::Result;
 use hyper::body::{Body, Incoming};
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, HOST, ORIGIN};
 use hyper::{HeaderMap, Method, Request};
+use std::net::IpAddr;
 use std::pin::Pin;
 use yiwocode_protocol::error::ErrorCode::*;
 use zeroize::Zeroizing;
@@ -20,13 +21,57 @@ pub(super) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'
     first.to_str().map(Some).map_err(|_| Forbidden)
 }
 
+// Only the mutually authenticated loopback hop can assert one client IP.
+// Forwarding fields never grant account, device or project authority.
+fn client_ip(
+    headers: &HeaderMap,
+    endpoint: Endpoint<'_>,
+    peer: IpAddr,
+    host: &str,
+) -> Result<IpAddr> {
+    let proxied = matches!(endpoint, Endpoint::Proxy(..));
+    for name in headers.keys().map(|field| field.as_str()) {
+        if matches!(name, "forwarded" | "x-real-ip")
+            || (name.starts_with("x-forwarded-")
+                && !(proxied
+                    && matches!(
+                        name,
+                        "x-forwarded-host" | "x-forwarded-proto" | "x-forwarded-for"
+                    )))
+        {
+            return Err(Forbidden);
+        }
+    }
+    if !proxied {
+        return Ok(peer);
+    }
+    if single(headers, "x-forwarded-host")? != Some(host)
+        || single(headers, "x-forwarded-proto")? != Some("https")
+    {
+        return Err(Forbidden);
+    }
+    let ip = single(headers, "x-forwarded-for")?
+        .ok_or(Forbidden)?
+        .parse::<IpAddr>()
+        .map_err(|_| Forbidden)?
+        .to_canonical();
+    if ip.is_unspecified() || ip.is_multicast() {
+        return Err(Forbidden);
+    }
+    Ok(ip)
+}
+
 pub(super) struct Source<'a> {
     pub host: &'a str,
     pub browser: bool,
 }
 
 impl<'a> Source<'a> {
-    pub fn check(req: &'a Request<()>, endpoint: Endpoint<'_>) -> Result<Self> {
+    pub fn check(
+        req: &'a Request<()>,
+        endpoint: Endpoint<'_>,
+        peer: IpAddr,
+    ) -> Result<(Self, IpAddr)> {
         let headers = req.headers();
         let host = single(headers, HOST.as_str())?.ok_or(Forbidden)?;
         let scheme = match endpoint {
@@ -36,7 +81,7 @@ impl<'a> Source<'a> {
             {
                 "http"
             }
-            Endpoint::Secure(name, port)
+            Endpoint::Secure(name, port) | Endpoint::Proxy(name, port)
                 if (port == 443 && host == name) || host == format!("{name}:{port}") =>
             {
                 "https"
@@ -70,7 +115,10 @@ impl<'a> Source<'a> {
         // Browsers commonly omit Origin on same-origin GET requests.
         let browser =
             origin.is_some() || (req.method() == Method::GET && site == Some("same-origin"));
-        Ok(Self { host, browser })
+        Ok((
+            Self { host, browser },
+            client_ip(headers, endpoint, peer, host)?,
+        ))
     }
 
     pub fn transport(&self, headers: &'a HeaderMap) -> Result<Transport<'a>> {

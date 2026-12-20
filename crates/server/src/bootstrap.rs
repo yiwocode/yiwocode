@@ -132,7 +132,7 @@ pub(crate) fn run_server() -> StartupResult<()> {
     if args.len() == 1 {
         let message = match args.peek().and_then(|arg| arg.to_str()) {
             Some("--help") => Some(
-                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|interactive|follow-up|paused] [--mock-handoff accept|reject|lose-reply] [--mock-turns N] [--mock-residents N] [--mfa-key-file PATH]\nNetwork TLS requires --allow-non-loopback --listen IP:PORT --tls-host HOST --tls-cert-file PATH --tls-key-file PATH --tls-ca-file PATH --mfa-key-file PATH",
+                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|interactive|follow-up|paused] [--mock-handoff accept|reject|lose-reply] [--mock-turns N] [--mock-residents N] [--mfa-key-file PATH]\nNetwork TLS requires --allow-non-loopback --listen IP:PORT --tls-host HOST --tls-cert-file PATH --tls-key-file PATH --tls-ca-file PATH --mfa-key-file PATH\nTrusted proxy additionally requires loopback TLS, --trusted-proxy IP --proxy-port PORT --proxy-ca-file PATH",
             ),
             Some("--version") => Some(crate::VERSION),
             _ => None,

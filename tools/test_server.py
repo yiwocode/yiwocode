@@ -67,6 +67,7 @@ class ServerTests(unittest.TestCase):
         output, errors = proc.communicate(timeout=5)
         self.assertEqual(proc.returncode, 0, errors)
         self.assertEqual(json.loads(output), {"event": "stopped"})
+        return errors
 
     def test_network_requires_explicit_process_consent(self):
         self.env["YIWO_LISTEN"] = "192.0.2.1:0"
@@ -80,6 +81,10 @@ class ServerTests(unittest.TestCase):
         flag = "--allow-non-loopback"
         self.reject(flag, flag, reason="duplicate")
         self.reject(flag, reason="tls")
+        self.reject(flag, "--trusted-proxy", "secret-ip", reason="numeric peer IP")
+        for invalid in ("secret-port", "0", "65536"):
+            self.reject(flag, "--trusted-proxy", "127.0.0.1", "--proxy-port", invalid,
+                        reason="nonzero port")
         self.reject("--tls-host", "example.test", reason="listen")
         self.assertFalse(self.data.exists())
 
