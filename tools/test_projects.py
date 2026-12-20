@@ -41,6 +41,93 @@ class ProjectTests(unittest.TestCase):
         return self.request(self.address, path, status or (200 if scope else 204), headers,
                             dict(scope=scope) if scope else None, method="PUT" if scope else "DELETE")[0]
 
+    def test_workspace_pages(self):
+        from urllib.parse import urlencode
+
+        root = self.parent / "deep"
+        nested = "/".join(["sub"] * 20)
+        folder = root / nested
+        folder.mkdir(parents=True)
+        (folder / "empty").mkdir()
+        (folder / "zero").touch()
+        name = "a + #&文.txt"
+        data = ("0123456789😀文" * 65536).encode()
+        (folder / name).write_bytes(data)
+        for filename, tail in [("bad", b"\xff"), ("nullbyte", b"\0"), ("short", b"\xe2\x82")]:
+            (folder / filename).write_bytes(data + tail)
+        project = self.register("deep", "deep")
+        base = f"workspaces/{project['workspaceId']}/"
+
+        def page(route, status=200, actor=None, **params):
+            query = "?" + urlencode(params) if params else ""
+            return self.request(self.address, base + route + query, status, actor or self.member)[0]
+
+        page("tree", 404)
+        self.request(self.address, base + "tree", 426, self.member, version=2)
+        self.request(self.address, base + "file?path=x", 426, self.member, version=2)
+        self.request(self.address, base + "tree?limit=1", 426, self.member, version=2)
+        self.request(self.address, base + "tree", 401)
+        self.membership(project, "member", "view", 1, "grant")
+        self.assertEqual(page("tree")["items"], [dict(name="sub", kind="directory")])
+        self.assertEqual(page("tree", path=nested + "/empty"), dict(items=[], nextCursor=None))
+        first = page("tree", path=nested, limit=2)
+        self.assertEqual(first, page("tree", path=nested, limit=2))
+        self.assertEqual(first["items"], [dict(name=n, kind="file") for n in (name, "bad")])
+        (folder / "0").touch()
+        cursor = first["nextCursor"]
+        second = page("tree", path=nested, limit=2, cursor=cursor)
+        self.assertEqual(second["items"], [dict(name="empty", kind="directory"), dict(name="nullbyte", kind="file")])
+        last = page("tree", path=nested, limit=2, cursor=second["nextCursor"])
+        self.assertEqual([item["name"] for item in last["items"]], ["short", "zero"])
+        self.assertIsNone(last["nextCursor"])
+        path = nested + "/" + name
+        offset = 0
+        while offset is not None:
+            part = page("file", path=path, offset=offset, limit=65536)
+            chunk = part["text"].encode()
+            self.assertTrue(0 < len(chunk) <= 65536)
+            self.assertEqual(chunk, data[offset:offset + len(chunk)])
+            end = offset + len(chunk)
+            self.assertEqual(part["nextOffset"], end if end < len(data) else None)
+            offset = part["nextOffset"]
+        self.assertEqual(page("file", path=path, limit=11)["nextOffset"], 10)
+        self.assertEqual(page("file", path=nested + "/zero")["text"], "")
+        for filename in ("bad", "nullbyte", "short"):
+            self.assertEqual(page("file", path=nested + "/" + filename, limit=4),
+                             dict(kind="binary", size=(folder / filename).stat().st_size))
+        for query in ("tree?limit=0", "tree?limit=101", "tree?cursor=!", "tree?offset=0",
+                      "tree?path=%FF", "tree?path=%", "file", "file?path=sub&path=sub"):
+            page(query, 400)
+        for query in (dict(limit=0), dict(limit=65537), dict(offset=-1),
+                      dict(offset=len(data) + 1), dict(offset=11), dict(cursor="a")):
+            page("file", 400, path=path, **query)
+        for unsafe in ("../deep", "/sub", "sub//sub", "sub/../sub", "NUL"):
+            page("tree", 400, path=unsafe)
+            page("file", 400, path=unsafe)
+        if os.name == "posix":
+            (root / "alias").symlink_to(folder)
+            (root / "link").hardlink_to(folder / "zero")
+            page("tree", 400, path="alias")
+            page("file", 400, path="alias/" + name)
+            page("file", 400, path="link")
+            self.assertEqual(page("tree")["items"], [dict(name="sub", kind="directory")])
+        rest = self.parent / "original"
+        root.rename(rest)
+        root.mkdir()
+        page("tree", 400)
+        page("file", 400, path=path)
+        root.rmdir()
+        rest.rename(root)
+        self.membership(project, "member", None, 2, "revoke")
+        page("tree", 404, path=nested, cursor=cursor)
+        page("file", 404, path=path, offset=10)
+        page("file", actor=self.admin, path=path, offset=10)
+        self.request(self.address, "projects/" + project["id"], 204,
+                     {**self.admin, "If-Match": '"1"', "Idempotency-Key": "remove"}, method="DELETE")
+        page("tree", 404, self.admin, path=nested, cursor=cursor)
+        page("file", 404, self.admin, path=path, offset=10)
+        self.assertEqual((folder / name).read_bytes(), data)
+
     def test_snapshot_and_events(self):
         (self.parent / "history").mkdir()
         p = self.register("history", "history")

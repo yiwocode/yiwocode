@@ -1,12 +1,14 @@
 //! Transactions cover the complete registration, default workspace and audit.
-//! Only directory identity lookup happens outside SQLite. No source writes.
+//! Filesystem lookups and page reads run outside SQLite. No source writes.
 
 use super::{Store, authorization::current_authority, membership, step_up::one};
+use crate::application::login::workspace::{Plan, Scope};
 use crate::application::login::{
     Clock, Failure, PasswordSession,
     projects::{Error, Operation, Output, Project, ProjectResult, ProjectStore},
 };
-use crate::domain::authorization::ProjectId;
+use crate::domain::authorization::{ProjectId, WorkspaceId};
+use crate::infrastructure::roots::inputs::Workspace;
 use sqlx::{Connection, Row, sqlite::SqliteRow};
 use tokio::sync::Semaphore;
 
@@ -31,6 +33,48 @@ fn project(row: &SqliteRow) -> ProjectResult<Project> {
 static LOOKUPS: Semaphore = Semaphore::const_new(2);
 
 impl ProjectStore for Store {
+    async fn workspace_plan(
+        &mut self,
+        actor: &PasswordSession,
+        workspace: WorkspaceId,
+        clock: &Clock,
+    ) -> ProjectResult<Plan> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin().await?;
+        let (server, role) = current_authority(&mut tx, actor, clock()?, exposure).await?;
+        let row = sqlx::query(
+            "SELECT p.project_id,p.parent_identity,p.root,p.root_identity,p.revision,
+            coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl
+            FROM projects p JOIN workspaces w ON w.project_id=p.project_id
+            WHERE w.workspace_id=? AND w.is_default=1 AND p.removed=0",
+        ).bind(workspace.encode()).fetch_optional(&mut *tx).await?.ok_or(Error::Missing)?;
+        let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
+        let access = membership::workspace(&mut tx, &actor.user, role, project).await?;
+        let parent = self.2.clone().ok_or(Error::Forbidden)?;
+        let scope = Scope {
+            server,
+            project,
+            workspace,
+            parent: row.try_get("parent_identity")?,
+            root: row.try_get("root")?,
+            identity: row.try_get("root_identity")?,
+            revision: row.try_get("revision")?,
+            acl: row.try_get("acl")?,
+        };
+        if scope.parent != parent.identity || access.id != workspace.encode() {
+            return Err(Error::Forbidden);
+        }
+        tx.commit()
+            .await
+            .map_err(|e| Failure::Commit(Box::new(e)))?;
+        let reader = std::sync::Arc::new(Workspace {
+            parent,
+            root: scope.root.clone(),
+            identity: scope.identity.clone(),
+        });
+        Ok(Plan { scope, reader })
+    }
+
     async fn project(
         &mut self,
         actor: &PasswordSession,

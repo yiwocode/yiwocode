@@ -22,6 +22,7 @@ pub(crate) mod revocation;
 pub(crate) mod rpi;
 pub(crate) mod sessions;
 pub(crate) mod step_up;
+pub(crate) mod workspace;
 pub(crate) mod writers;
 
 use crate::domain::login::{Action, Binding, Denial, Next, Policy, Purpose};

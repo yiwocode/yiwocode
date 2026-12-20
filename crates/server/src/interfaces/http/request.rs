@@ -98,6 +98,13 @@ impl<'a> Source<'a> {
                     || req
                         .uri()
                         .path()
+                        .strip_prefix("/api/v")
+                        .and_then(|rest| rest.split_once('/'))
+                        .and_then(|(_, path)| super::workspace::route(path))
+                        .is_some()
+                    || req
+                        .uri()
+                        .path()
                         .strip_prefix("/api/v1/")
                         .and_then(super::attachments::item)
                         .is_some()
