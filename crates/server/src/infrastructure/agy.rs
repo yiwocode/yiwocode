@@ -183,7 +183,9 @@ impl Agy {
             self.line.extend_from_slice(part);
             if part.ends_with(b"\n") {
                 let frame = yiwocode_protocol::checked_json(&self.line)?;
-                self.line.zeroize();
+                // Wipe this record without revisiting unused capacity after a large frame.
+                self.line.as_mut_slice().zeroize();
+                self.line.clear();
                 self.record(&frame, &mut events)?;
             }
         }

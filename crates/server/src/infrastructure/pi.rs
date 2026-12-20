@@ -222,7 +222,9 @@ impl Pi {
                 continue;
             }
             let frame = yiwocode_protocol::checked_json(&self.line)?;
-            self.line.zeroize();
+            // Wipe this record without revisiting unused capacity after a large frame.
+            self.line.as_mut_slice().zeroize();
+            self.line.clear();
             let kind = frame["type"].as_str().ok_or(PiError::Protocol)?;
             let event = match kind {
                 "queue_update" if frame["steering"].is_array() && frame["followUp"].is_array() => {
