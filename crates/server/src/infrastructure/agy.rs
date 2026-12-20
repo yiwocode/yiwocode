@@ -47,16 +47,18 @@ enum Phase {
     Input,
     Output(u64),
     Response,
+    Interrupted,
     Closed,
 }
 
-/// Single-use conversation selector obtained after confirmed turns and exit.
+/// Single-use selector obtained after confirmed completion or interruption and exit.
 pub struct AgyResume {
     generation: NonZeroU64,
     binding: String,
     cwd: String,
     conversation: String,
     last_step: Option<u64>,
+    interrupted_step: Option<u64>,
 }
 impl AgyResume {
     /// Require the same verified local account, namespace, profile and project
@@ -76,6 +78,7 @@ pub struct Agy {
     initialized: bool,
     phase: Phase,
     completed: u32,
+    interrupt_requested: bool,
     line: Zeroizing<Vec<u8>>,
     text: Zeroizing<String>,
 }
@@ -96,6 +99,7 @@ impl Agy {
                 cwd: cwd.into(),
                 conversation: String::new(),
                 last_step: None,
+                interrupted_step: None,
             },
             false,
         ))
@@ -108,6 +112,7 @@ impl Agy {
             initialized: false,
             phase: Phase::Idle,
             completed: 0,
+            interrupt_requested: false,
             line: Zeroizing::default(),
             text: Zeroizing::default(),
         }
@@ -132,7 +137,10 @@ impl Agy {
     /// Evidence for this process only. The host may explicitly test the second
     /// input after a confirmed first turn without advertising reuse beforehand.
     pub fn proven_reuse(&self) -> bool {
-        self.phase == Phase::Idle && self.completed >= 2 && self.line.is_empty()
+        !self.interrupt_requested
+            && self.phase == Phase::Idle
+            && self.completed >= 2
+            && self.line.is_empty()
     }
 
     /// Last native DONE step in an accepted batch, for host reconciliation.
@@ -147,7 +155,7 @@ impl Agy {
 
     /// Authorize the current binding before projecting this observation.
     pub fn step_reading(&self) -> Option<Item> {
-        if self.phase == Phase::Closed {
+        if matches!(self.phase, Phase::Closed | Phase::Interrupted) {
             return None;
         }
         Some(Item {
@@ -166,7 +174,7 @@ impl Agy {
     /// The native tool list and permission mode do not establish support
     /// for interactive actions. Only a matching init confirms resume.
     pub fn capabilities(&self) -> Offer {
-        if !self.initialized || self.phase == Phase::Closed {
+        if !self.initialized || matches!(self.phase, Phase::Closed | Phase::Interrupted) {
             return Offer::support(&[], &[]);
         }
         let mut available = vec!["stream"];
@@ -193,7 +201,8 @@ impl Agy {
 
     /// Encode one previously authorized, recorded submission for a single write.
     pub fn prompt(&mut self, text: &str) -> Result<Zeroizing<Vec<u8>>> {
-        if self.phase != Phase::Idle
+        if self.interrupt_requested
+            || self.phase != Phase::Idle
             || (self.resumed && !self.initialized)
             || !self.line.is_empty()
             || text.trim().is_empty()
@@ -227,7 +236,9 @@ impl Agy {
         result
     }
     fn batch(&mut self, generation: u64, bytes: &[u8]) -> Result<Vec<StreamEvent>> {
-        if self.phase == Phase::Closed || generation != self.identity.generation.get() {
+        if matches!(self.phase, Phase::Closed | Phase::Interrupted)
+            || generation != self.identity.generation.get()
+        {
             return Err(AgyError::State);
         }
         if bytes.len() > MAX_FRAME {
@@ -235,7 +246,9 @@ impl Agy {
         }
         let mut events = Vec::new();
         for part in bytes.split_inclusive(|b| *b == b'\n') {
-            if self.phase == Phase::Closed || (self.phase == Phase::Idle && self.initialized) {
+            if matches!(self.phase, Phase::Closed | Phase::Interrupted)
+                || (self.phase == Phase::Idle && self.initialized)
+            {
                 return Err(AgyError::Protocol);
             }
             if self.line.len() + part.len() > MAX_FRAME {
@@ -253,7 +266,34 @@ impl Agy {
         Ok(events)
     }
 
-    /// Call on cancellation, deadline, write error or transport loss. Stop
+    /// Reserve one authorized host interrupt for this live generation. Signal
+    /// only the owned CLI and keep draining stdout under a deadline. This
+    /// records intent only. On transport failure close without retry.
+    pub fn request_interrupt(&mut self, generation: u64) -> Result<()> {
+        if generation != self.identity.generation.get()
+            || self.interrupt_requested
+            || !matches!(
+                self.phase,
+                Phase::Input | Phase::Output(_) | Phase::Response
+            )
+        {
+            return Err(AgyError::State);
+        }
+        self.interrupt_requested = true;
+        Ok(())
+    }
+
+    /// After stdout EOF, require both a validated native interruption and
+    /// the observed AGY 1.5.30 exit code. Never substitute a signal number.
+    /// The selector permits explicit reattachment only, never a replay.
+    pub fn finish_interrupted(self, exit_code: i32) -> Result<AgyResume> {
+        if self.phase != Phase::Interrupted || exit_code != 1 || !self.line.is_empty() {
+            return Err(AgyError::Uncertain);
+        }
+        Ok(self.identity)
+    }
+
+    /// Call on deadline, write error or transport loss. Stop
     /// the owned process and reconcile any outstanding input without retry.
     pub fn close(&mut self) {
         self.phase = Phase::Closed;
