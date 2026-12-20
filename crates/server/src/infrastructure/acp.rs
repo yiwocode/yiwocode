@@ -1,6 +1,7 @@
 //! Server-side ACP v1 stdio. One local peer, session and prompt per instance.
 //! No native-agent fallback, file operations, terminal or credential handling.
 mod callbacks;
+mod readings;
 mod records;
 #[cfg(test)]
 mod tests;
@@ -61,6 +62,8 @@ pub struct AcpFeatures {
     pub embedded: bool,
     pub permission: bool,
     pub cancel: bool,
+    /// Host opt-in to v1 context updates. An actual reading is required.
+    pub context: bool,
 }
 impl AcpFeatures {
     fn intersect(self, other: Self) -> Self {
@@ -69,6 +72,7 @@ impl AcpFeatures {
             embedded: self.embedded && other.embedded,
             permission: self.permission && other.permission,
             cancel: self.cancel && other.cancel,
+            context: self.context && other.context,
         }
     }
 }
@@ -137,6 +141,8 @@ pub struct Acp {
     pending: Option<Arc<Decision>>,
     seen: HashSet<String>,
     history: Vec<AcpHistory>,
+    peer_load: bool,
+    context: Option<(u64, u64)>,
     remaining: usize,
     records: usize,
 }
@@ -203,6 +209,8 @@ impl Acp {
             pending: None,
             seen: HashSet::new(),
             history: Vec::new(),
+            peer_load: false,
+            context: None,
             remaining: MAX_TEXT,
             records: 0,
         })
@@ -296,6 +304,7 @@ impl Acp {
             bytes.extend_from_slice(&callbacks::cancelled(&r.id)?);
         }
         self.phase = Phase::Cancel;
+        self.context = None;
         self.pending = None;
         Ok(bytes)
     }
@@ -311,5 +320,6 @@ impl Acp {
         }
         self.pending = None;
         self.history.clear();
+        self.context = None;
     }
 }
