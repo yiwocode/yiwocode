@@ -125,12 +125,16 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
         }
         Data::Snapshot {
             archived,
+            shared,
             revision,
             binding: execution,
             active,
             open,
             recent,
         } => {
+            if shared {
+                result["shared"] = json!(true);
+            }
             result["revision"] = json!(revision);
             result["state"] = json!(if archived { "archived" } else { "active" });
             result["binding"] = binding(&execution);

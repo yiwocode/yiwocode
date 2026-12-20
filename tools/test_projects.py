@@ -351,6 +351,20 @@ class ProjectTests(unittest.TestCase):
                        type="turn.start", expectedRevision=1,
                        payload={"content": [{"type": "text", "text": "synthetic"}]})
         self.request(self.address, session + "/commands", 404, self.admin, command)
+        viewer = self.login(self.address, "peer")
+        self.membership(project, "peer", "view", 2, "viewer")
+        def share(grant, rev):
+            self.request(self.address, session + "/members/peer", 200 if grant else 204,
+                         {**self.admin, "Idempotency-Key": f"share-{rev}", "If-Match": f'"{rev}"'},
+                         dict(scope="view", approve=False) if grant else None,
+                         method="PUT" if grant else "DELETE")
+        share(True, 1)
+        viewed = self.request(self.address, session + "/snapshot", 200, viewer)[0]
+        self.assertEqual(viewed["recentItems"], snapshot["recentItems"])
+        self.request(self.address, route, 403, viewer)
+        associate(actor=viewer, status=403)
+        share(False, 2)
+        self.request(self.address, session + "/snapshot", 404, viewer)
         self.address = self.restart()
         self.admin = self.login(self.address, "admin")
         self.assertEqual(associate(), receipt)

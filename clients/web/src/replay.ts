@@ -224,6 +224,7 @@ export async function advance(user: Identity, state: Timeline) {
     if (visible.epoch !== next.epoch) return initial(visible);
     check(visible.through >= next.through);
     if (
+      visible.shared !== next.shared ||
       visible.bindingId !== next.bindingId ||
       visible.profile !== next.profile ||
       visible.profileRevision !== next.profileRevision ||

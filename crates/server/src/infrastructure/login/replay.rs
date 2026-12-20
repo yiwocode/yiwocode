@@ -73,7 +73,9 @@ pub(crate) async fn read(
     .fetch_one(&mut **db)
     .await?;
     Ok(Recovery {
-        revoked_at,
+        // A new session grant has a different revision even if both
+        // project memberships stayed in place during revoke and regrant.
+        revoked_at: session.shared_revision.unwrap_or(revoked_at),
         server,
         session: session.id,
         high,
@@ -82,6 +84,15 @@ pub(crate) async fn read(
 }
 
 fn execution(session: &Session, row: &SqliteRow) -> ProjectResult<Option<Execution>> {
+    if session.shared_revision.is_some() {
+        return Ok(None);
+    }
+    binding_summary(session, row)
+}
+
+// Shared timelines can identify their fixed binding without exposing
+// execution attribution, tool output or dispatch attempts.
+fn binding_summary(session: &Session, row: &SqliteRow) -> ProjectResult<Option<Execution>> {
     let Some((profile, revision, _)) = &session.execution else {
         return Ok(None);
     };
@@ -201,7 +212,11 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session) -> ProjectResult
     .await?;
     let active = if let Some(turn) = row.try_get::<Option<String>, _>("turn_id")? {
         Some(Box::new(Active {
-            attempt: super::dispatch::projection(&row)?,
+            attempt: if session.shared_revision.is_none() {
+                super::dispatch::projection(&row)?
+            } else {
+                None
+            },
             turn,
             state: row.try_get("state")?,
             origin: origin(session, &row)?,
@@ -209,7 +224,7 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session) -> ProjectResult
     } else {
         None
     };
-    let binding = execution(session, &row)?.ok_or(Error::Forbidden)?;
+    let binding = binding_summary(session, &row)?.ok_or(Error::Forbidden)?;
     let mut open = Vec::new();
     let mut recent = Vec::new();
     for complete in [false, true] {
@@ -242,6 +257,7 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session) -> ProjectResult
     }
     Ok(Data::Snapshot {
         archived: session.archived,
+        shared: session.shared_revision.is_some(),
         revision: session.revision,
         binding,
         active,

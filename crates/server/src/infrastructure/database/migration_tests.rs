@@ -626,6 +626,11 @@ async fn archive_preserves_bindings_and_recovery_point() -> sqlx::Result<()> {
     assert_preserved_bindings("archive", 22).await
 }
 
+#[tokio::test]
+async fn share_preserves_bindings_and_recovery_point() -> sqlx::Result<()> {
+    assert_preserved_bindings("share", 23).await
+}
+
 async fn assert_preserved_bindings(label: &str, version: usize) -> sqlx::Result<()> {
     let fixture = Fixture::new(label);
     let previous = &super::PLAN[..version];

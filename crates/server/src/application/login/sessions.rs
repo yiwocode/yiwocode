@@ -42,7 +42,17 @@ pub(crate) struct Transition {
     pub key: String,
 }
 
+pub(crate) struct Share {
+    pub session: SessionId,
+    pub target: String,
+    pub grant: bool,
+    pub revision: i64,
+    pub key: String,
+}
+
 pub(crate) enum Operation {
+    Members(SessionId),
+    Share(Share),
     Transition(Transition),
     Create(Create),
     Preview(SessionId, Overrides),
@@ -63,9 +73,13 @@ pub(crate) struct Session {
     pub revision: i64,
     pub last_seq: i64,
     pub archived: bool,
+    pub shared_revision: Option<i64>,
 }
 
 pub(crate) enum Output {
+    Members(i64, Vec<String>),
+    Granted(i64),
+    Revoked,
     Changed(Action, i64),
     Created(Session),
     Preview(Launch, bool),

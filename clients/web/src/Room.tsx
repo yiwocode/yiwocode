@@ -92,7 +92,8 @@ export function Room({ drafts, user, room, t, denied }: Props) {
     };
   }, [user, retry]);
 
-  const readOnly = state.archived || state.profile === "rpi-history";
+  const readOnly =
+    state.shared || state.archived || state.profile === "rpi-history";
   const ready = !readOnly && connected && !pending && state.revision >= ack;
   async function submit() {
     if (
@@ -153,7 +154,8 @@ export function Room({ drafts, user, room, t, denied }: Props) {
   return (
     <>
       <h3>
-        {t("Private session", "私有会话")} · {state.profile}
+        {state.shared ? t("Shared session", "共享会话") : t("Session", "会话")}{" "}
+        · {state.profile}
       </h3>
       <div className="bar">
         <p data-testid="cursor">
@@ -212,7 +214,9 @@ export function Room({ drafts, user, room, t, denied }: Props) {
         <p>
           {state.archived
             ? t("Archived session", "已归档会话")
-            : t("Read-only history", "只读历史")}
+            : state.shared
+              ? t("View only", "仅可查看")
+              : t("Read-only history", "只读历史")}
         </p>
       )}
       <label>
@@ -225,7 +229,7 @@ export function Room({ drafts, user, room, t, denied }: Props) {
           onChange={(e) => edit(e.target.value)}
         />
       </label>
-      {configurable && (
+      {configurable && !state.shared && (
         <>
           <TurnSettings
             settings={settings}

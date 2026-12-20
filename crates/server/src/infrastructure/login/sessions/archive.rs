@@ -16,6 +16,9 @@ impl Access<'_> {
             .await?
             .pop()
             .ok_or(Error::Missing)?;
+        if session.shared_revision.is_some() {
+            return Err(Error::Missing);
+        }
         let (profile, _, _) = session.execution.as_ref().ok_or(Error::Forbidden)?;
         let key = Sha256::digest(input.key);
         let id = input.session.encode();

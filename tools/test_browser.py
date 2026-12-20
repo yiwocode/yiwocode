@@ -51,6 +51,13 @@ class BrowserTests(unittest.TestCase):
             selected = self.request(self.address, route, 200, self.admin)[0]["items"][0]["id"]
             self.request(self.address, route + "/" + selected, 200, {**self.admin, "Idempotency-Key": "pick"},
                          dict(workspaceId=project["workspaceId"]), method="PUT")
+            self.membership(project, "member", "view", 1, "history-viewer")
+            shared = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "read"},
+                                  dict(workspaceId=project["workspaceId"], profileId="mock",
+                                       title="Review notes"))[0]
+            self.request(self.address, f"sessions/{shared['id']}/members/member", 200,
+                         {**self.admin, "If-Match": '"1"', "Idempotency-Key": "show"},
+                         dict(scope="view", approve=False), method="PUT")
             with web.workspace(triple, base, True) as (work, env, run):
                 env["YIWO_EVENTS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/events-v1.json")
                 env.update(YIWO_A=origins[0], YIWO_B=origins[1],
