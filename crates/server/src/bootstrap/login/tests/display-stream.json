@@ -1,0 +1,72 @@
+{
+  "sessionId": "ses_1",
+  "bindingId": "bind_1",
+  "subscriptions": {
+    "a1": {"member": "A", "connection": "web1", "generation": 1},
+    "a2": {"member": "A", "connection": "web1", "generation": 2},
+    "a3": {"member": "A", "connection": "web2", "generation": 1},
+    "b1": {"member": "B", "connection": "cli1", "generation": 1}
+  },
+  "sources": {
+    "zero": {"shared": true, "item": {"key": "usage.cost", "kind": "metric", "scope": "binding", "source": "native", "value": 0, "unit": "USD"}},
+    "tools": {"shared": true, "item": {"key": "context.part.tools", "kind": "metric", "scope": "binding", "source": "estimated", "value": 8000, "unit": "tokens"}},
+    "status": {"initiator": "A", "item": {"key": "ext.pi.phase", "kind": "status", "text": "Reviewing"}},
+    "updated": {"initiator": "A", "item": {"key": "ext.pi.phase", "kind": "status", "text": "Finished"}},
+    "aNote": {"initiator": "A", "item": {"key": "ext.pi.notes", "kind": "widget", "text": "A only"}},
+    "bNote": {"initiator": "B", "item": {"key": "ext.pi.notes", "kind": "widget", "text": "B only"}},
+    "unknown": {"item": {"key": "ext.pi.other", "kind": "widget", "text": "Unknown origin"}}
+  },
+  "projections": [
+    {"sources": ["zero", "tools", "status", "aNote", "bNote", "unknown"], "A": ["zero", "tools", "status", "aNote"], "B": ["zero", "tools", "bNote"]},
+    {"sources": ["zero", "updated", "bNote"], "A": ["zero", "updated"], "B": ["zero", "bNote"]},
+    {"sources": ["bNote"], "A": [], "B": ["bNote"]},
+    {"sources": [], "A": [], "B": []}
+  ],
+  "identityCases": [
+    {"accept": true, "items": [
+      {"key": "rate.output", "kind": "metric", "scope": "turn", "turnId": "turn_1", "source": "calculated", "value": 42, "unit": "tokens/s"},
+      {"key": "rate.output", "kind": "metric", "scope": "turn", "turnId": "turn_2", "source": "calculated", "value": 43, "unit": "tokens/s"}
+    ]},
+    {"accept": false, "items": [
+      {"key": "rate.output", "kind": "metric", "scope": "turn", "turnId": "turn_1", "source": "calculated", "value": 42, "unit": "tokens/s"},
+      {"key": "rate.output", "kind": "metric", "scope": "turn", "turnId": "turn_1", "source": "calculated", "value": 43, "unit": "tokens/s"}
+    ]},
+    {"accept": true, "items": [
+      {"key": "ext.pi.total", "kind": "metric", "scope": "binding", "source": "native", "value": 1, "unit": "files"},
+      {"key": "ext.pi.total", "kind": "metric", "scope": "session", "source": "native", "value": 2, "unit": "files"}
+    ]},
+    {"accept": false, "items": [
+      {"key": "ext.pi.total", "kind": "metric", "scope": "binding", "source": "native", "value": 1, "unit": "files"},
+      {"key": "ext.pi.total", "kind": "status", "text": "Ready"}
+    ]}
+  ],
+  "steps": [
+    {"open": "a1", "applied": 44, "visible": []},
+    {"open": "b1", "applied": 45, "visible": []},
+    {"receive": "a1", "projection": 0, "serial": 7, "throughSeq": 45, "result": "wait", "visible": []},
+    {"receive": "b1", "projection": 0, "serial": 7, "throughSeq": 45, "result": "apply", "visible": ["zero", "tools", "bNote"]},
+    {"advance": "a1", "applied": 45, "visible": ["zero", "tools", "status", "aNote"]},
+    {"receive": "a1", "projection": 1, "serial": 8, "throughSeq": 45, "result": "apply", "visible": ["zero", "updated"]},
+    {"receive": "a1", "projection": 0, "serial": 7, "throughSeq": 45, "result": "drop", "visible": ["zero", "updated"]},
+    {"receive": "a1", "projection": 1, "serial": 9, "throughSeq": 47, "result": "wait", "visible": ["zero", "updated"]},
+    {"open": "a2", "applied": 47, "visible": []},
+    {"receive": "a1", "projection": 0, "serial": 10, "throughSeq": 47, "result": "drop", "visible": []},
+    {"receive": "a2", "projection": 2, "serial": 11, "throughSeq": 47, "result": "apply", "visible": []},
+    {"receive": "b1", "projection": 2, "serial": 11, "throughSeq": 47, "result": "wait", "visible": ["zero", "tools", "bNote"]},
+    {"advance": "b1", "applied": 47, "visible": ["bNote"]},
+    {"receive": "a2", "projection": 0, "serial": 12, "throughSeq": 47, "result": "apply", "visible": ["zero", "tools", "status", "aNote"]},
+    {"open": "a3", "applied": 47, "visible": []},
+    {"receive": "a3", "projection": 3, "serial": 14, "throughSeq": 47, "result": "apply", "visible": []},
+    {"receive": "a2", "projection": 0, "serial": 13, "throughSeq": 47, "result": "drop", "visible": []},
+    {"receive": "a1", "projection": 0, "serial": 98, "throughSeq": 47, "result": "drop", "visible": []},
+    {"receive": "a2", "projection": 0, "serial": 99, "throughSeq": 47, "result": "drop", "visible": []},
+    {"receive": "a3", "projection": 0, "serial": 14, "throughSeq": 47, "result": "drop", "visible": []},
+    {"receive": "a3", "projection": 1, "serial": 15, "throughSeq": 47, "result": "apply", "visible": ["zero", "updated"]},
+    {"receive": "a3", "projection": 3, "serial": 14, "throughSeq": 47, "result": "drop", "visible": ["zero", "updated"]},
+    {"receive": "a3", "duplicate": ["status", "updated"], "serial": 16, "throughSeq": 47, "result": "reject", "visible": []},
+    {"receive": "a3", "projection": 0, "serial": 17, "throughSeq": 47, "result": "drop", "visible": []},
+    {"receive": "b1", "projection": 0, "serial": 18, "throughSeq": 48, "result": "wait", "visible": ["bNote"]},
+    {"revoke": "b1", "visible": []},
+    {"receive": "b1", "projection": 0, "serial": 19, "throughSeq": 48, "result": "drop", "visible": []}
+  ]
+}

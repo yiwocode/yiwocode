@@ -417,6 +417,7 @@ mod budgets;
 mod decisions;
 mod device;
 mod dispatch;
+mod display;
 mod follow_up;
 mod projections;
 mod projects;

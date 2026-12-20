@@ -1,5 +1,6 @@
 //! Assemble a direct server handler under the same exclusive lock as startup.
 
+mod display;
 use crate::application::login::accounts::{AccountChange, AccountUpdate};
 use crate::application::login::audit::{AuditCursor, AuditRecord};
 use crate::application::login::device::{AccessToken, DeviceCredentials, RefreshToken};
