@@ -75,6 +75,27 @@ impl PlaybackStore for Store {
         }
         let cancelled = state == "cancelling"
             || authorized(&mut tx, &job, now, exposure, self.3).await? != Some(claim.launch);
+        if let Some(queue) = stream.native_queue()
+            && matches!(state.as_str(), "running" | "cancelling")
+        {
+            use super::follow_up::{self, Action};
+            match follow_up::advance(&mut tx, &claim.command, queue, cancelled, now, exposure)
+                .await?
+            {
+                Action::Send(input) => {
+                    commit(tx).await?;
+                    if !queue.submit(input) {
+                        return Err(Failure::InvalidState.into());
+                    }
+                    return Ok(false);
+                }
+                Action::Received => {
+                    commit(tx).await?;
+                    return Ok(false);
+                }
+                Action::Continue => {}
+            }
+        }
         if cancelled {
             if waiting || state == "cancelling" {
                 super::interactions::invalidate(&mut tx, &claim.command, now).await?;
@@ -108,7 +129,15 @@ impl PlaybackStore for Store {
             tx.rollback().await?;
             return Ok(false);
         };
+        if matches!(
+            event,
+            StreamEvent::TurnCompleted | StreamEvent::TurnInterrupted | StreamEvent::TurnFailed
+        ) && let Some(queue) = stream.native_queue()
+        {
+            super::follow_up::finish(&mut tx, &claim.command, queue, now).await?;
+        }
         let context = Context {
+            correlated: stream.native_queue().is_some(),
             session: &session,
             turn: &turn,
             command: &claim.command,
@@ -138,6 +167,7 @@ impl PlaybackStore for Store {
 }
 
 struct Context<'a> {
+    correlated: bool,
     session: &'a str,
     turn: &'a str,
     command: &'a str,
@@ -214,21 +244,7 @@ impl Context<'_> {
             .bind(self.command)
             .fetch_one(&mut **tx)
             .await?;
-        let value: Value =
-            serde_json::from_slice(&Zeroizing::new(raw)).map_err(|_| Failure::InvalidState)?;
-        let mut text = Zeroizing::new(String::new());
-        for part in value["payload"]["content"]
-            .as_array()
-            .ok_or(Failure::InvalidState)?
-        {
-            if part["type"] != "text" {
-                return Err(Failure::InvalidState.into());
-            }
-            text.push_str(part["text"].as_str().ok_or(Failure::InvalidState)?);
-        }
-        if text.is_empty() {
-            return Err(Failure::InvalidState.into());
-        }
+        let text = command_text(&Zeroizing::new(raw))?;
         if sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM queue_entries WHERE command_id=?)",
         )
@@ -245,8 +261,18 @@ impl Context<'_> {
             )
             .await?;
         }
-        self.append(tx, "turn.started", None, json!({}), false)
-            .await?;
+        self.append(
+            tx,
+            "turn.started",
+            None,
+            if self.correlated {
+                json!({"correlated":true})
+            } else {
+                json!({})
+            },
+            false,
+        )
+        .await?;
         self.message(tx, "user", Some(&text)).await
     }
 
@@ -348,4 +374,41 @@ impl Context<'_> {
             .await?;
         Ok(true)
     }
+}
+
+pub(super) fn command_text(raw: &[u8]) -> ProjectResult<Zeroizing<String>> {
+    let value: Value =
+        serde_json::from_slice(raw).map_err(|error| Failure::Storage(Box::new(error)))?;
+    let mut text = Zeroizing::new(String::new());
+    for part in value["payload"]["content"]
+        .as_array()
+        .ok_or(Failure::InvalidState)?
+    {
+        if part["type"] != "text" {
+            return Err(Failure::InvalidState.into());
+        }
+        text.push_str(part["text"].as_str().ok_or(Failure::InvalidState)?);
+    }
+    if text.is_empty() {
+        return Err(Failure::InvalidState.into());
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+#[test]
+fn malformed_command_preserves_the_private_decode_error() {
+    use crate::application::login::projects::Error;
+    let Err(error) = command_text(br#"{"private":"#) else {
+        panic!("invalid stored command")
+    };
+    assert!(!format!("{error:?} {error}").contains("private"));
+    let Error::Login(Failure::Storage(source)) = error else {
+        panic!("missing decode cause")
+    };
+    assert!(source.is::<serde_json::Error>());
+    assert!(matches!(
+        command_text(b"{}"),
+        Err(Error::Login(Failure::InvalidState))
+    ));
 }

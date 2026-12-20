@@ -15,6 +15,9 @@ pub(crate) enum Reply {
 /// Pure, bounded, synchronous fixture only. No I/O or external dispatch here.
 pub(crate) trait Output: Iterator<Item = StreamEvent> {
     fn cancel(&mut self);
+    fn native_queue(&mut self) -> Option<&mut dyn super::follow_up::NativeQueue> {
+        None
+    }
     fn interactive(&self) -> bool {
         false
     }

@@ -18,7 +18,7 @@ pub(super) async fn recover(db: &mut SqliteConnection, clock: &Clock) -> Project
              LEFT JOIN dispatch_claims d ON d.command_id=o.command_id AND d.generation=(
                 SELECT max(generation) FROM dispatch_claims WHERE command_id=o.command_id)
              LEFT JOIN dispatch_attempts a ON a.command_id=o.command_id
-             WHERE o.state IN ('claimed','attempting','dispatched')
+             WHERE c.operation<>'turn.follow_up' AND o.state IN ('claimed','attempting','dispatched')
              ORDER BY o.command_id LIMIT 1")
             .fetch_optional(&mut *tx).await? else {
                 tx.rollback().await?;

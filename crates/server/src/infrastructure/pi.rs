@@ -49,6 +49,7 @@ pub enum Route {
     Direct,
     /// Retained for callers migrating to Pi::steer. Always rejected.
     Steer,
+    /// Retained for compatibility. Raw Pi cannot attribute completion.
     FollowUp,
 }
 
@@ -150,12 +151,10 @@ impl Pi {
         if self.phase != Phase::Fresh || !valid_text(text) {
             return Err(PiError::State);
         }
-        let mut request =
-            json!({"type":"prompt","id":format!("{}-1",self.generation),"message":text});
+        let request = json!({"type":"prompt","id":format!("{}-1",self.generation),"message":text});
         match route {
             Route::Direct => (),
-            Route::Steer => return Err(PiError::Unsupported),
-            Route::FollowUp => request["streamingBehavior"] = json!("followUp"),
+            Route::Steer | Route::FollowUp => return Err(PiError::Unsupported),
         }
         let bytes = line(request)?;
         self.phase = Phase::Preflight;

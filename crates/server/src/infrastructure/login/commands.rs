@@ -2,6 +2,7 @@
 //! request. The database writer lock covers authorization and receipt creation.
 
 mod decisions;
+mod follow_up;
 mod interrupt;
 pub(super) mod queue;
 mod resolve;
@@ -80,6 +81,7 @@ impl CommandStore for Store {
                 "turn.start"
                     | "dispatch.resolve"
                     | "turn.interrupt"
+                    | "turn.follow_up"
                     | "queue.add"
                     | "queue.update"
                     | "queue.cancel"
@@ -113,6 +115,14 @@ impl CommandStore for Store {
             .await?
             {
                 return Err(Error::Conflict);
+            }
+            if let Intent::FollowUp { turn } = &input.intent {
+                let receipt =
+                    follow_up::claim(&mut tx, actor, &server, input, turn, clock()?).await?;
+                tx.commit()
+                    .await
+                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                return Ok(receipt);
             }
             if let Intent::Queue(action) = &input.intent {
                 let receipt =

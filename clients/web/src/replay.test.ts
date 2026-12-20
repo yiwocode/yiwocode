@@ -234,3 +234,41 @@ test("one-shot events advance revisions without closing the turn", () => {
     }),
   ).toThrow();
 });
+
+test("closing a native follow-up leaves the main turn frozen", () => {
+  const update = {
+    ...first,
+    type: "session.updated",
+    payload: { revision: 6 },
+  };
+  const unknown = {
+    ...first,
+    seq: 46,
+    type: "dispatch.unknown",
+    payload: { operation: "turn.start", revision: 7 },
+  };
+  const frozen = applyPage(base, "a", { ...page, items: [update, unknown] });
+  const close = {
+    ...first,
+    seq: 47,
+    type: "dispatch.resolved",
+    payload: { operation: "turn.follow_up", revision: 8 },
+  };
+  const child = applyPage(frozen, "a", {
+    ...scope,
+    highSeq: 47,
+    throughSeq: 47,
+    items: [close],
+  });
+  expect(child.revision).toBe(8);
+  expect(child.active?.state).toBe("unknown");
+  const main = applyPage(child, "a", {
+    ...scope,
+    highSeq: 48,
+    throughSeq: 48,
+    items: [
+      { ...close, seq: 48, payload: { operation: "turn.start", revision: 9 } },
+    ],
+  });
+  expect(main.active).toBeNull();
+});

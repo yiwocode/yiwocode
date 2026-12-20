@@ -1,6 +1,7 @@
 //! Fixed Mock frames. No command, filesystem, host or provider input.
 //! The consumer also pumps the bounded producer, so dropping the stream
 //! drops all work without an independent task or process to join.
+use crate::application::login::follow_up::{NativeQueue, Observation, Submission};
 use crate::application::{login::dispatch::MockReceiver, stream::StreamEvent};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 
@@ -52,6 +53,7 @@ impl Pump {
 }
 
 pub struct MockTurn {
+    follow_up: Option<Correlated>,
     interactive: bool,
     answered: bool,
     decided: bool,
@@ -77,6 +79,11 @@ enum Phase {
 }
 
 impl MockReceiver {
+    pub(crate) fn take_follow_up_stream(&mut self) -> Option<MockTurn> {
+        let mut turn = self.take_stream()?;
+        turn.follow_up = Some(Correlated::default());
+        Some(turn)
+    }
     pub(crate) fn take_interactive_stream(&mut self) -> Option<MockTurn> {
         let mut turn = self.take_stream()?;
         turn.interactive = true;
@@ -97,6 +104,7 @@ impl MockTurn {
         let (tx, rx) = mpsc::sync_channel(CAPACITY);
         Self {
             interactive: false,
+            follow_up: None,
             answered: false,
             decided: false,
             pump: Some(Pump {
@@ -181,6 +189,53 @@ impl MockTurn {
 impl Iterator for MockTurn {
     type Item = StreamEvent;
     fn next(&mut self) -> Option<Self::Item> {
+        let event = self.advance();
+        if matches!(
+            event,
+            Some(
+                StreamEvent::TurnCompleted | StreamEvent::TurnInterrupted | StreamEvent::TurnFailed
+            )
+        ) && let Some(queue) = self.follow_up.as_mut()
+        {
+            queue.finish();
+        }
+        event
+    }
+}
+
+// One native item per fixture run. Interrupt drains the main stream only.
+// The separate queue consumes the original input and emits its own result.
+#[derive(Default)]
+struct Correlated {
+    item: Option<Submission>,
+    observation: Option<Observation>,
+}
+
+impl NativeQueue for Correlated {
+    fn submit(&mut self, item: Submission) -> bool {
+        if self.item.is_some() || self.observation.is_some() {
+            return false;
+        }
+        self.observation = Some(Observation::Accepted(item.key.clone()));
+        self.item = Some(item);
+        true
+    }
+
+    fn observe(&mut self) -> Option<Observation> {
+        self.observation.take()
+    }
+}
+
+impl Correlated {
+    fn finish(&mut self) {
+        if let Some(item) = self.item.take() {
+            self.observation = Some(Observation::Finished(item.key, !item.text.is_empty()));
+        }
+    }
+}
+
+impl MockTurn {
+    fn advance(&mut self) -> Option<StreamEvent> {
         if self.pump.is_some() {
             if let Some(event) = self.decode() {
                 return Some(event);
@@ -196,6 +251,9 @@ impl Iterator for MockTurn {
 mod tests;
 
 impl crate::application::login::playback::Output for MockTurn {
+    fn native_queue(&mut self) -> Option<&mut dyn NativeQueue> {
+        self.follow_up.as_mut().map(|q| q as &mut dyn NativeQueue)
+    }
     fn interactive(&self) -> bool {
         self.interactive
     }

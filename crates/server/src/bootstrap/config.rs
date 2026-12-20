@@ -50,7 +50,7 @@ pub(crate) enum ConfigError {
     Fixture,
     #[error("mfa_key_file: missing path")]
     KeyPath,
-    #[error("mock_runtime: expected auto, interactive or paused")]
+    #[error("mock_runtime: expected auto, interactive, follow-up or paused")]
     MockRuntime,
     #[error("mock_limits: expected 1 to 8 turns and 1 to 32 residents")]
     MockLimits,
@@ -84,6 +84,7 @@ pub(super) struct Config {
     pub mfa_key_file: Option<PathBuf>,
     pub auto_mock: bool,
     pub interactive: bool,
+    pub follow_up: bool,
     pub limits: crate::MockLimits,
     pub fixture: Option<crate::domain::profiles::Fixture>,
     pub project_root: Option<PathBuf>,
@@ -238,7 +239,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         .map(|state| crate::domain::profiles::Fixture::parse(state).ok_or(ConfigError::Fixture))
         .transpose()?;
     let auto_mock = match settings.get("mock_runtime").map(String::as_str) {
-        None | Some("auto" | "interactive") => true,
+        None | Some("auto" | "interactive" | "follow-up") => true,
         Some("paused") => false,
         _ => return Err(ConfigError::MockRuntime),
     };
@@ -260,6 +261,9 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         limits,
         mfa_key_file: settings.get("mfa_key_file").map(PathBuf::from),
         auto_mock,
+        follow_up: settings
+            .get("mock_runtime")
+            .is_some_and(|s| s == "follow-up"),
         interactive: settings
             .get("mock_runtime")
             .is_some_and(|s| s == "interactive"),

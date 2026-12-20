@@ -80,6 +80,7 @@ pub(crate) struct Prompt {
 
 pub(crate) enum Data {
     Snapshot {
+        follow_up: Option<Box<super::dispatch::Attempt>>,
         prompts: Vec<Prompt>,
         queue: Vec<Queued>,
         archived: bool,

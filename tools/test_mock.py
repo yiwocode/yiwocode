@@ -46,6 +46,69 @@ class MockTests(unittest.TestCase):
     def snapshot(self, headers):
         return self.request(self.address, "sessions/" + self.session + "/snapshot", 200, headers)[0]
 
+    def test_native_follow_up(self):
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "follow-up")
+        self.member = self.login(self.address, "member")
+        watch = self.follow(self.member, 0)
+        start = self.request(self.address, self.path, 202, self.member, self.command)[0]
+        self.until(watch, "turn.started")
+        follow = dict(self.command, type="turn.follow_up", expectedRevision=start["revision"], id="follow",
+                      payload=dict(turnId=start["turnId"], content=[dict(type="text", text="private-follow")]))
+        self.request(self.address, self.path, 409, self.member,
+                     dict(follow, payload=dict(follow["payload"], turnId="stale")))
+        ack = self.request(self.address, self.path, 202, self.member, follow)[0]
+        self.assertEqual(ack["turnId"], start["turnId"])
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            saved = self.request(self.address, self.path + "/follow", 200, self.member)[0]
+            if saved["state"] == "dispatched":
+                break
+            time.sleep(.03)
+        self.assertEqual(saved["state"], "dispatched")
+        snapshot = self.snapshot(self.member)
+        self.assertEqual(snapshot["queue"], [])
+        self.assertIn(saved["attempt"], snapshot["dispatches"])
+        stop = dict(self.command, type="turn.interrupt", id="stop", expectedRevision=snapshot["revision"],
+                    payload=dict(turnId=start["turnId"]))
+        self.request(self.address, self.path, 202, self.member, stop)
+        self.until(watch, "turn.interrupted")
+        self.assertEqual(self.snapshot(self.member)["queue"], [])
+        new = self.login(self.address, "member")
+        final = self.request(self.address, self.path + "/follow", 200, new)[0]
+        self.assertEqual(final["state"], "completed")
+        self.assertEqual(saved["attempt"]["attemptId"], final["attempt"]["attemptId"])
+        self.assertEqual(self.request(self.address, self.path, 202, new, follow)[0], ack)
+        self.request(self.address, self.path, 409, new, dict(follow, id="stale", expectedRevision=stop["expectedRevision"]+2))
+        path = "sessions/" + self.session + "/events?epoch=initial&afterSeq=0"
+        events = self.request(self.address, path, 200, new)[0]["items"]
+        self.assertNotIn("private-follow", str(events) + str(final))
+        self.address = self.restart("--project-root", self.parent)
+        self.member = self.login(self.address, "member")
+        self.assertEqual(self.request(self.address, self.path, 202, self.member, follow)[0], ack)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM queue_entries").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts JOIN commands USING(command_id)"
+                                        " WHERE operation='turn.follow_up'").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT d.state FROM dispatch_audit d JOIN commands c USING(command_id)"
+                                        " WHERE c.operation='turn.follow_up' ORDER BY d.seq").fetchall(),
+                             [("claimed",), ("attempting",), ("dispatched",), ("completed",)])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_explicit_queue_fallback(self):
+        watch = self.follow(self.member, 0)
+        start = self.request(self.address, self.path, 202, self.member, self.command)[0]
+        self.until(watch, "turn.started")
+        follow = dict(self.command, type="turn.follow_up", expectedRevision=start["revision"], id="follow",
+                      payload=dict(turnId=start["turnId"], content=[dict(type="text", text="next")]))
+        self.request(self.address, self.path, 422, self.member, follow)
+        snapshot = self.snapshot(self.member)
+        self.assertEqual(snapshot["queue"], [])
+        self.assertEqual(snapshot["revision"], start["revision"])
+        alternative = dict(follow, type="queue.add", id="explicit",
+                           payload=dict(bindingId=snapshot["binding"]["bindingId"], content=follow["payload"]["content"]))
+        self.request(self.address, self.path, 202, self.member, alternative)
+        self.assertEqual(len(self.snapshot(self.member)["queue"]), 1)
+
     def test_response_id_conflicts(self):
         self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
         self.member = self.login(self.address, "member")
