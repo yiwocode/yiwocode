@@ -370,6 +370,29 @@ mod tests {
         serde_json::from_value::<View>(data).is_ok_and(|v| v.matches("s", "b", 42))
     }
     #[test]
+    fn versioned_adapter_readings() {
+        let samples: Value = serde_json::from_str(include_str!(
+            "../../protocol/tests/fixtures/adapter-views-v1.json"
+        ))
+        .unwrap();
+        let mut state: Snapshot = serde_json::from_str::<Value>(include_str!(
+            "../../protocol/tests/fixtures/events-v1.json"
+        ))
+        .and_then(|mut v| serde_json::from_value(v["snapshot"].take()))
+        .unwrap();
+        for sample in samples.as_object().unwrap().values() {
+            let data = json!({"display":{"version":1,"kind":"display","type":"display.updated",
+                "sessionId":"ses_1","bindingId":"b_1","throughSeq":44,"serial":1,"items":sample["items"]}});
+            let bytes = serde_json::to_vec(&data).unwrap();
+            let view = View::snapshot(&bytes, &state).unwrap();
+            assert!(json!(view.items) == sample["items"]);
+            assert!(!view.matches("ses_1", "b_2", 44));
+            state.through_seq += 1;
+            assert!(View::snapshot(&bytes, &state).is_none());
+            state.through_seq -= 1;
+        }
+    }
+    #[test]
     fn historical_usage_pins_the_original_scope() {
         let row = json!({"kind":"metric","key":"usage.cost","unit":"USD","scope":"turn","turnId":"t","source":"native","value":0});
         let data = json!({"bindingId":"b","items":[row]});

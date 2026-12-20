@@ -31,6 +31,33 @@ fn command(index: usize) -> Command<()> {
 }
 
 #[test]
+fn local_support_cannot_override_a_denial_or_grant_unknown_flags() {
+    let offer = || Offer::support(&["stream", "approval", "foreign"], &["approval"]);
+    let sources = Sources {
+        server: offer(),
+        adapter: offer(),
+        model: offer(),
+        policy: offer(),
+        client: offer(),
+    };
+    assert_eq!(sources.decision("stream"), Decision::Available);
+    assert_eq!(
+        sources.decision("approval"),
+        Decision::Unavailable {
+            reason: Reason::Unsupported
+        }
+    );
+    for name in ["foreign", "usage"] {
+        assert_eq!(
+            sources.decision(name),
+            Decision::Unknown {
+                reason: Reason::NotProbed
+            }
+        );
+    }
+}
+
+#[test]
 fn the_current_five_way_intersection_controls_direct_commands() {
     let mut fixture = inputs();
     let original = sources(&fixture);

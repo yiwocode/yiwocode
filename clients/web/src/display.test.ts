@@ -1,6 +1,30 @@
+import { readFileSync } from "node:fs";
 import { historicalUsage } from "./display";
 import { test, expect } from "vitest";
 import { parseDisplay, composition } from "./display";
+
+test("versioned adapter readings preserve scopes and disappear on a stale binding", () => {
+  const samples: Record<string, { items: Record<string, unknown>[] }> =
+    JSON.parse(readFileSync(process.env.YIWO_ADAPTER_VIEWS!, "utf8"));
+  for (const { items } of Object.values(samples)) {
+    const frame = {
+      version: 1,
+      kind: "display",
+      type: "display.updated",
+      sessionId: "ses_1",
+      bindingId: "b_1",
+      throughSeq: 44,
+      serial: 1,
+      items,
+    };
+    const result = parseDisplay(frame, "ses_1", "b_1", 44);
+    expect(result?.items).toHaveLength(items.length);
+    for (const [index, row] of items.entries()) {
+      expect(result?.items[index]).toMatchObject(row);
+    }
+    expect(parseDisplay(frame, "ses_1", "b_2", 44)).toBeUndefined();
+  }
+});
 
 const row = {
   key: "usage.cost",

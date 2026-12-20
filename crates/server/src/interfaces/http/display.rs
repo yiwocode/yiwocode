@@ -107,3 +107,6 @@ pub(super) fn frame(r: &Recovery) -> Result<Value> {
     }
     Ok(frame)
 }
+
+#[cfg(test)]
+mod adapters;

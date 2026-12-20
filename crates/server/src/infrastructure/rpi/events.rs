@@ -90,6 +90,7 @@ impl Rpi {
             }
             (Phase::Streaming, Some("message_end")) => {
                 let outcome = self.reconcile(msg)?;
+                self.readings.begin(&msg["usage"]);
                 self.outcome = Some(outcome);
                 if outcome == Outcome::Stop {
                     event = Some(MessageCompleted);
@@ -100,6 +101,7 @@ impl Rpi {
                 if v["toolResults"].as_array().is_some_and(Vec::is_empty)
                     && Some(self.reconcile(msg)?) == self.outcome =>
             {
+                self.readings.confirm(&msg["usage"]);
                 self.phase = Phase::AgentEnd
             }
             (Phase::AgentEnd, Some("agent_end")) if v["willRetry"] == false => {
@@ -110,6 +112,7 @@ impl Rpi {
                 if Some(self.reconcile(last)?) != self.outcome {
                     return Err(RpiError::Protocol);
                 }
+                self.readings.confirm(&last["usage"]);
                 self.phase = Phase::Settle;
             }
             (Phase::Settle, Some("agent_settled"))

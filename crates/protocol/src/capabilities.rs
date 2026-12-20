@@ -94,6 +94,26 @@ fn flag(value: &Value) -> Result<Decision, DecodeError> {
 pub struct Offer(BTreeMap<&'static str, Decision>);
 
 impl Offer {
+    /// Build one source from verified, local feature evidence. Denials win
+    /// over conflicting claims. Omitted and unrecognized flags stay unknown.
+    /// This does not authorize an operation or replace the other sources.
+    pub fn support(available: &[&str], unsupported: &[&str]) -> Self {
+        let mut known = BTreeMap::new();
+        for &name in FLAGS {
+            if unsupported.contains(&name) {
+                known.insert(
+                    name,
+                    Decision::Unavailable {
+                        reason: Reason::Unsupported,
+                    },
+                );
+            } else if available.contains(&name) {
+                known.insert(name, Decision::Available);
+            }
+        }
+        Self(known)
+    }
+
     /// Decode a bounded v1 object with a capabilities map. Reject wrong versions,
     /// malformed known flags and duplicate keys. Ignore unknown feature names
     /// and unrelated response fields. Protect raw input and probe diagnostics.
