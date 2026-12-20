@@ -11,6 +11,18 @@
   color: var(--ink);
   background: var(--base);
 }
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+nav select {
+  width: auto;
+  margin: 0;
+  padding: 10px;
+  font-size: 14px;
+}
 * {
   box-sizing: border-box;
 }

@@ -1,3 +1,4 @@
+import { localTime, errorHint } from "./locale";
 import type { Display } from "./display";
 import { DisplayPanel } from "./DisplayPanel";
 import { useEffect, useRef, useState } from "react";
@@ -75,6 +76,7 @@ function BoundRoom({
   const [notice, notify] = useState<{
     command: string;
     conflict: boolean;
+    code: string;
   } | null>(null);
   const outcome = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
@@ -209,6 +211,7 @@ function BoundRoom({
       }
       notify({
         command,
+        code: error instanceof Failure ? error.code : "",
         conflict: error instanceof Failure && error.status === 409,
       });
     } finally {
@@ -319,17 +322,20 @@ function BoundRoom({
       <div
         ref={activity}
         className="activity"
+        role="region"
         aria-label={t("Activity", "活动")}
         tabIndex={0}
       >
         {state.events.map((e) => (
           <div data-seq={e.seq} key={e.seq}>
-            #{e.seq} {e.label}
+            <time dateTime={e.timestamp}>{localTime(e.timestamp, t)}</time> #
+            {e.seq} {e.label}
           </div>
         ))}
       </div>
       {notice && (
         <p role="alert">
+          {errorHint(notice.code, t)}{" "}
           {notice.conflict
             ? t(
                 "Conflict. Refreshing without resending. Request",

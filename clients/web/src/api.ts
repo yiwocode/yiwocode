@@ -14,7 +14,10 @@ export type Login =
       | { state: "challenge"; challengeId: string }
     ));
 export class Failure extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly code = "",
+  ) {
     super("Service request failed");
   }
 }
@@ -61,6 +64,49 @@ export function login(value: unknown): Login {
   throw new Failure(0);
 }
 
+// Hints never change status handling or authorize a retry.
+async function failureCode(reply: Response, expected: string | null) {
+  const size = Number(reply.headers.get("content-length"));
+  if (!(size > 0 && size <= 4096) || reply.headers.has("content-encoding"))
+    return "";
+  try {
+    const data = record(await reply.json());
+    if (
+      data.kind !== "error" ||
+      data.version !== 1 ||
+      typeof data.retryable !== "boolean" ||
+      typeof data.requestId !== "string" ||
+      !data.requestId ||
+      data.requestId.length > 128 ||
+      (expected !== null && data.requestId !== expected) ||
+      (data.code === "OUTCOME_UNKNOWN" && data.retryable) ||
+      ("retryAfterMs" in data &&
+        (typeof data.retryAfterMs !== "number" ||
+          !Number.isSafeInteger(data.retryAfterMs) ||
+          data.retryAfterMs < 0)) ||
+      typeof data.message !== "string" ||
+      !data.message ||
+      typeof data.code !== "string"
+    )
+      return "";
+    const codes: Record<number, string[]> = {
+      400: ["INVALID_ARGUMENT"],
+      401: ["AUTH_REQUIRED", "DEVICE_REVOKED"],
+      403: ["FORBIDDEN"],
+      409: ["SESSION_BUSY", "BINDING_CHANGED", "IDEMPOTENCY_CONFLICT"],
+      413: ["PAYLOAD_TOO_LARGE"],
+      422: ["UNSUPPORTED_CAPABILITY"],
+      426: ["VERSION_UNSUPPORTED"],
+      429: ["RATE_LIMITED", "CAPACITY_EXCEEDED"],
+      502: ["PROVIDER_FAILURE", "PROVIDER_AUTH_REQUIRED"],
+      503: ["STORAGE_UNAVAILABLE"],
+      504: ["OUTCOME_UNKNOWN"],
+    };
+    return codes[reply.status]?.includes(data.code) ? data.code : "";
+  } catch {
+    return "";
+  }
+}
 export async function request(
   target: string | { liveSnapshot: string },
   session?: Login,
@@ -121,7 +167,20 @@ export async function request(
     method: mutation ? (mutation.method ?? "PUT") : write ? "POST" : "GET",
     body: body ? JSON.stringify(body) : null,
   });
-  if (!reply.ok) throw new Failure(reply.status);
+  if (!reply.ok) {
+    const command =
+      path.endsWith("/commands") &&
+      body &&
+      "id" in body &&
+      typeof body.id === "string"
+        ? body.id
+        : null;
+    const hint = write && (path.startsWith("auth/") || command !== null);
+    throw new Failure(
+      reply.status,
+      hint ? await failureCode(reply, command) : "",
+    );
+  }
   if (
     mutation?.method === "DELETE" &&
     reply.status !== (mutation.returnsBody ? 200 : 204)

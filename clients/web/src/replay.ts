@@ -12,16 +12,34 @@ import {
 
 type Data = Record<string, unknown>;
 export type Timeline = Snapshot & {
-  events: { seq: number; label: string; type: string }[];
+  events: { seq: number; timestamp: string; label: string; type: string }[];
   high: number;
 };
 export function initial(room: Snapshot): Timeline {
   return { ...room, events: [], high: room.through };
 }
 
+function validTimestamp(value: string) {
+  if (
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.test(
+      value,
+    )
+  )
+    return false;
+  // Date.parse normalizes some impossible dates. Check the written day before applying the offset.
+  const day = value.slice(0, 10);
+  const date = new Date(day + "T00:00:00Z");
+  return (
+    Number.isFinite(date.getTime()) &&
+    date.toISOString().slice(0, 10) === day &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
 function frame(item: Data, sid: string) {
   check(item.kind === "event" && item.version === 1 && item.sessionId === sid);
-  text(item.timestamp);
+  const timestamp = text(item.timestamp);
+  check(validTimestamp(timestamp));
   const type = text(item.type),
     seq = sequence(item.seq),
     payload = record(item.payload);
@@ -30,6 +48,7 @@ function frame(item: Data, sid: string) {
     check(!Object.keys(payload).length);
     return {
       seq,
+      timestamp,
       label: type,
       type,
       payload,
@@ -125,6 +144,7 @@ function frame(item: Data, sid: string) {
     actor,
     turnId,
     itemId,
+    timestamp,
     label: [type, detail, itemId || turnId, actor].filter(Boolean).join(" · "),
   };
 }
@@ -241,7 +261,12 @@ export function applyPage(
       project(next, event);
       next.through = last;
     }
-    next.events.push({ seq: last, label: event.label, type: event.type });
+    next.events.push({
+      seq: last,
+      timestamp: event.timestamp,
+      label: event.label,
+      type: event.type,
+    });
   }
   check(through === (last || previous.through));
   if (history)

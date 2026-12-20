@@ -1,7 +1,9 @@
+import { errorHint } from "./locale";
 import { Desk, remember } from "./Desk";
 import { useEffect, useRef, useState } from "react";
 import { Access, type Copy } from "./Access";
 import {
+  Failure,
   current,
   IdentityChanged,
   destination,
@@ -85,19 +87,24 @@ function Switch({ t }: { t: Copy }) {
 }
 
 export function App() {
+  const [theme, setTheme] = useState("system");
   const [zh, setZh] = useState(navigator.language.startsWith("zh"));
   const t: Copy = (en, cn) => (zh ? cn : en);
   const [session, setSession] = useState<Login>();
   const [busy, setBusy] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const listener = useRef<BroadcastChannel | null>(null);
   const main = useRef<HTMLElement>(null);
   useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  useEffect(() => {
     document.documentElement.lang = zh ? "zh-CN" : "en";
   }, [zh]);
   useEffect(() => {
-    if (!busy) main.current?.focus();
+    if (!busy && document.activeElement === document.body)
+      main.current?.focus();
   }, [busy]);
   useEffect(() => {
     let active = true;
@@ -121,7 +128,7 @@ export function App() {
         if (active) setSession(data);
       })
       .catch(() => {
-        if (active) setFailed(true);
+        if (active) setFailed("");
       })
       .finally(() => {
         if (active) setBusy(false);
@@ -135,7 +142,7 @@ export function App() {
   async function run(op: () => Promise<boolean>) {
     if (busy) return;
     setBusy(true);
-    setFailed(false);
+    setFailed(null);
     const channel = listener.current;
     try {
       const changed = await op();
@@ -156,12 +163,12 @@ export function App() {
         if (channel !== listener.current) return;
         if (confirmed) {
           setSession(confirmed);
-          setFailed(true);
+          setFailed(error instanceof Failure ? error.code : "");
           setBusy(false);
           return;
         }
       }
-      setFailed(true);
+      setFailed(error instanceof Failure ? error.code : "");
       if (session?.state === "guest" || session?.state === "authenticated") {
         setSession(undefined);
         setVersion((v) => v + 1);
@@ -181,6 +188,15 @@ export function App() {
         </h1>
         <nav>
           <button onClick={() => setZh(!zh)}>{zh ? "English" : "中文"}</button>
+          <select
+            aria-label={t("Theme", "主题")}
+            value={theme}
+            onChange={(e) => setTheme(e.target.value)}
+          >
+            <option value="system">{t("System theme", "跟随系统")}</option>
+            <option value="light">{t("Light", "浅色")}</option>
+            <option value="dark">{t("Dark", "深色")}</option>
+          </select>
           {!busy && <Switch t={t} />}
           {session?.state === "authenticated" && (
             <button
@@ -199,12 +215,13 @@ export function App() {
         </nav>
       </header>
       <main ref={main} tabIndex={-1}>
-        {failed && (
+        {failed !== null && (
           <div role="alert">
-            {t(
-              "Request failed. Check your sign-in and service before retrying.",
-              "请求失败，请核对登录状态及服务后再试。",
-            )}{" "}
+            {errorHint(failed, t) ||
+              t(
+                "Request failed. Check your sign-in and service before retrying.",
+                "请求失败，请核对登录状态及服务后再试。",
+              )}{" "}
             <button disabled={busy} onClick={() => location.reload()}>
               {t("Reload", "刷新")}
             </button>
@@ -218,7 +235,7 @@ export function App() {
               listener.current = null;
               setSession(undefined);
               setBusy(false);
-              setFailed(true);
+              setFailed("");
             }}
             key={session.deviceId}
             user={session}

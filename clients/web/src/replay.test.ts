@@ -60,12 +60,18 @@ test("duplicate pages and redaction never duplicate message text", () => {
   const result = applyPage(applyPage(base, "a", page), "a", page);
   expect(result.messages[0]?.text).toEqual("hello");
   expect(result.events.map((e) => e.seq)).toEqual([45, 46]);
+  expect(result.events.map((e) => e.timestamp)).toEqual([
+    first.timestamp,
+    redacted.timestamp,
+  ]);
   expect(result.active?.state).toBe("running");
 });
 test("invalid pages cannot advance the confirmed view", () => {
   for (const delta of [
     { serverId: "b" },
     { epoch: "old" },
+    { items: [{ ...first, timestamp: "2026-01-01T09:00:00" }, redacted] },
+    { items: [first, { ...redacted, timestamp: "invalid" }] },
     { throughSeq: 45 },
     { highSeq: 45 },
     { items: [redacted] },
@@ -410,4 +416,27 @@ test("unknown attempts stay scoped to the frozen owner turn and close children f
     [root, { ...child, state: "attempting" }],
   ])
     expect(() => candidate(rows)).toThrow();
+});
+
+test.each([
+  "2026-02-29T09:00:00Z",
+  "2026-04-31T12:00:00Z",
+  "2026-01-01T24:00:00Z",
+])("invalid calendar timestamp %s cannot advance replay", (timestamp) => {
+  expect(() =>
+    applyPage(base, "a", {
+      ...page,
+      items: [{ ...first, timestamp }, redacted],
+    }),
+  ).toThrow();
+  expect(base.through).toBe(44);
+});
+test("valid leap days and lowercase UTC retain their timestamp", () => {
+  const timestamp = "2024-02-29t09:00:00z";
+  expect(
+    applyPage(base, "a", {
+      ...page,
+      items: [{ ...first, timestamp }, redacted],
+    }).events[0]?.timestamp,
+  ).toBe(timestamp);
 });

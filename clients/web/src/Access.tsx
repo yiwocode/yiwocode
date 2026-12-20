@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { record, request, text, type Login } from "./api";
 
 export type Copy = (en: string, zh: string) => string;
@@ -32,8 +32,10 @@ export function Access({ session, t, run, busy }: AccessProps) {
         : codes.length
           ? t("Save your recovery codes", "保存恢复码")
           : t("Set up two-factor authentication", "设置双因素验证");
+  const composing = useRef(false);
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (composing.current) return;
     const form = event.currentTarget;
     const fields = new FormData(form);
     const get = (key: string) => text(fields.get(key));
@@ -109,7 +111,24 @@ export function Access({ session, t, run, busy }: AccessProps) {
       <div className="eyebrow">{t("Local service", "本机服务")}</div>
       <h2>{title}</h2>
       <p className="origin">{location.host}</p>
-      <form onSubmit={submit} key={title + Boolean(enrollment)}>
+      <form
+        onSubmit={submit}
+        onCompositionStart={() => {
+          composing.current = true;
+        }}
+        onCompositionEnd={() => {
+          composing.current = false;
+        }}
+        onBlur={() => {
+          composing.current = false;
+        }}
+        key={
+          session.state +
+          String(password) +
+          Boolean(enrollment) +
+          Boolean(codes.length)
+        }
+      >
         <fieldset disabled={busy}>
           {codes.length ? (
             <>
