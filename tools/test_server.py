@@ -95,6 +95,9 @@ class ServerTests(unittest.TestCase):
             self.reject("--listen", address, reason="listen")
         self.reject("--mode", "public", reason="mode")
         self.reject("--mock-runtime", "unsafe", reason="mock_runtime")
+        for option, value in (("--mock-turns", "0"), ("--mock-turns", "9"),
+                              ("--mock-residents", "33"), ("--mock-residents", "secret")):
+            self.reject(option, value, reason="mock_limits")
         self.reject("--secret", reason="argument")
         self.reject("--listen", reason="listen")
         config = self.root / "secret.toml"

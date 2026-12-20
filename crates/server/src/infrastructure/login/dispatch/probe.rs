@@ -158,7 +158,10 @@ impl Host {
         }
         validate(&Zeroizing::new(body))?;
         let sid = SessionId::decode(&id).ok_or(Failure::InvalidState)?;
-        let claim = match store.claim_turn(sid, clock).await {
+        let claim = match store
+            .claim_turn(sid, crate::MockLimits::default(), clock)
+            .await
+        {
             Err(Error::Forbidden) => return Ok(true),
             other => other?,
         };

@@ -124,7 +124,7 @@ pub(crate) fn run_server() -> StartupResult<()> {
     if args.len() == 1 {
         let message = match args.peek().and_then(|arg| arg.to_str()) {
             Some("--help") => Some(
-                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|paused] [--mfa-key-file PATH]",
+                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|paused] [--mock-turns N] [--mock-residents N] [--mfa-key-file PATH]",
             ),
             Some("--version") => Some(crate::VERSION),
             _ => None,
@@ -184,6 +184,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                     flow.store.1 = protection;
                     flow.store.2 = roots;
                     flow.store.3 = config.fixture;
+                    flow.limits = config.limits;
                     let result = match flow.recover_mock().await {
                         Ok(()) => interfaces::serve(
                             config.listen,

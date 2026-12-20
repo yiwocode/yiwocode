@@ -93,7 +93,7 @@ where
         let Some(state) = &self.state else {
             return std::future::pending().await;
         };
-        let mut active = None;
+        let mut active = crate::application::login::playback::Pool::default();
         let mut changes = self.changes.subscribe();
         #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
         let mut next_mock = tokio::time::Instant::now();

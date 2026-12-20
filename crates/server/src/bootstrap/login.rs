@@ -37,6 +37,7 @@ pub(super) fn flow(db: sqlx::SqliteConnection) -> LoginFlow<Store> {
         i64::try_from(seconds).map_err(|e| Failure::Clock(Box::new(e)))
     };
     LoginFlow {
+        limits: crate::MockLimits::default(),
         store: Store(db, None, None, None),
         clock: Box::new(clock),
         issuer: Arc::new(()),
@@ -44,6 +45,12 @@ pub(super) fn flow(db: sqlx::SqliteConnection) -> LoginFlow<Store> {
 }
 
 impl PasswordService {
+    /// Apply new Mock limits without cancelling running or claimed work.
+    /// The caller owns any receivers it created through the direct API.
+    pub fn set_mock_limits(&mut self, limits: crate::MockLimits) {
+        self.flow.limits = limits;
+    }
+
     /// Local Mock coordinator only. A claim cannot start an external provider.
     pub async fn claim_mock(
         &mut self,

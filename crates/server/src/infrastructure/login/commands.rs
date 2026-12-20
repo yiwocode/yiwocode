@@ -22,6 +22,7 @@ impl CommandStore for Store {
         session: SessionId,
         request: &str,
         submission: Option<&Submission>,
+        limits: crate::MockLimits,
         clock: &Clock,
     ) -> ProjectResult<Receipt> {
         let exposure = self.exposure();
@@ -161,7 +162,9 @@ impl CommandStore for Store {
             .bind(&id)
             .fetch_one(&mut *tx)
             .await?;
-            if active {
+            if active
+                || (profile != "rpi-probe" && super::dispatch::full(&mut tx, limits, true).await?)
+            {
                 return Err(Error::Busy);
             }
             let changed =

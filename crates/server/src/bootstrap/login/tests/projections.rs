@@ -55,7 +55,14 @@ async fn atomic_projection_failure_and_duplicate_race() -> sqlx::Result<()> {
     let mut rival = Store(db, None, None, None);
     let (a, b) = tokio::join!(
         service.flow.submit(&actor, &input),
-        rival.receipt(&actor, id, "same", Some(&input), &|| Ok(1000))
+        rival.receipt(
+            &actor,
+            id,
+            "same",
+            Some(&input),
+            crate::MockLimits::default(),
+            &|| Ok(1000)
+        )
     );
     rival.0.close().await?;
     let (a, b) = (a.unwrap(), b.unwrap());

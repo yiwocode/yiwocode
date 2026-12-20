@@ -22,11 +22,12 @@ impl PlaybackStore for Store {
     async fn poll_probe(&mut self, host: &mut Self::Probe, clock: &Clock) -> ProjectResult<bool> {
         host.tick(self, clock).await
     }
-    async fn pending(&mut self) -> ProjectResult<Option<SessionId>> {
+    async fn pending(&mut self, after: Option<SessionId>) -> ProjectResult<Option<SessionId>> {
         let next: Option<String> = sqlx::query_scalar(
             "SELECT session_id FROM dispatch_candidates WHERE namespace='mock-local'
-          AND (profile_id='mock' OR profile_id GLOB 'mock-*') ORDER BY arrival LIMIT 1",
+          AND (profile_id='mock' OR profile_id GLOB 'mock-*') ORDER BY session_id<=?, session_id LIMIT 1",
         )
+        .bind(after.map(|id|id.encode()).unwrap_or_default())
         .fetch_optional(&mut self.0)
         .await?;
         Ok(next

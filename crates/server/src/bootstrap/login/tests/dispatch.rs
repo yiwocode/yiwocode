@@ -64,7 +64,14 @@ async fn dispatch_race_and_revoke() -> sqlx::Result<()> {
     let id = SessionId::from(3);
     let (a, b) = tokio::join!(
         service.flow.submit(&first, &one),
-        rival.receipt(&second, id, "two", Some(&two), &|| Ok(1000))
+        rival.receipt(
+            &second,
+            id,
+            "two",
+            Some(&two),
+            crate::MockLimits::default(),
+            &|| Ok(1000)
+        )
     );
     rival.0.close().await?;
     assert!(matches!(
@@ -254,7 +261,7 @@ async fn dispatch_playback_storage_failure_blocks_replay() -> sqlx::Result<()> {
     seed(&mut service).await?;
     let login = actor(&mut service, 1).await;
     service.flow.submit(&login, &input("start")).await.unwrap();
-    let mut active = None;
+    let mut active = crate::application::login::playback::Pool::default();
     let open: crate::application::login::playback::Open =
         |receiver| Some(Box::new(receiver.take_stream()?));
     for _ in 0..3 {
@@ -262,7 +269,7 @@ async fn dispatch_playback_storage_failure_blocks_replay() -> sqlx::Result<()> {
     }
     service.db().execute("CREATE TEMP TRIGGER reject_output BEFORE INSERT ON events WHEN NEW.kind='message.delta' BEGIN SELECT RAISE(ABORT,'fixture'); END").await?;
     assert!(service.flow.tick(&mut active, open).await.is_err());
-    assert!(active.is_none());
+    assert_eq!(active.running(), 0);
     assert!(!service.flow.tick(&mut active, open).await.unwrap());
     let partial: (String, i64) =
         sqlx::query_as("SELECT body,complete FROM items WHERE role='assistant'")

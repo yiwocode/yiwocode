@@ -355,6 +355,7 @@ async fn step_up_concurrent_submissions_commit_once_and_invalidate_every_old_log
     )
     .await?;
     let mut rival = LoginFlow {
+        limits: crate::MockLimits::default(),
         store: Store(db, None, None, None),
         issuer: Arc::clone(&service.flow.issuer),
         clock: Box::new(|| Ok(1000)),

@@ -48,6 +48,7 @@ pub(crate) trait CommandStore: SessionStore {
         session: SessionId,
         request: &str,
         submission: Option<&Submission>,
+        limits: crate::MockLimits,
         clock: &Clock,
     ) -> ProjectResult<Receipt>;
 }
@@ -83,7 +84,7 @@ impl<S: CommandStore> LoginFlow<S> {
             return Err(Error::Invalid);
         }
         self.store
-            .receipt(actor, session, request, input, &*self.clock)
+            .receipt(actor, session, request, input, self.limits, &*self.clock)
             .await
     }
 }
