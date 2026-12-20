@@ -16,6 +16,7 @@ pub use application::login::mfa::{Enrollment, FactorCode, RecoveryCodes};
 pub use application::login::revocation::{
     DeviceInvalidation, DeviceLoginId, DeviceOwner, DeviceSummary,
 };
+pub use application::login::rpi::{RpiProfile, RpiTarget};
 pub use application::login::step_up::RecentAuth;
 pub use application::login::writers::{WriterError, WriterLease};
 pub use application::login::{LoginError, PasswordSession};
@@ -24,7 +25,7 @@ pub use bootstrap::login::PasswordService;
 pub use domain::authorization::Role;
 pub use domain::login::{Action, Binding, Client, Exposure, Next, Purpose};
 pub use infrastructure::mock::MockTurn;
-pub use infrastructure::rpi::{Rpi, RpiError};
+pub use infrastructure::rpi::{Rpi, RpiError, RpiQuery, RpiResume};
 
 /// Run the loopback service until shutdown. Report only sanitized startup failures.
 pub fn serve() -> ExitCode {

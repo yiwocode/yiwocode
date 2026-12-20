@@ -156,3 +156,83 @@ pub(super) async fn reserve(
     };
     Ok(lease)
 }
+
+async fn authorize_rpi(
+    db: &mut SqliteConnection,
+    actor: &PasswordSession,
+    selection: &crate::application::login::rpi::Selection<'_>,
+    clock: &Clock,
+    exposure: Exposure,
+) -> ProjectResult<()> {
+    let profile = selection.profile;
+    let (_, role) = current_authority(db, actor, clock()?, exposure).await?;
+    let workspace = membership::workspace(db, &actor.user, role, profile.project).await?;
+    if !role.is_admin() || !workspace.owner || !workspace.execute || workspace.overlap {
+        return Err(Error::Forbidden);
+    }
+    let matched: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sessions s JOIN bindings b USING(session_id)
+             WHERE s.session_id=? AND s.owner_id=? AND s.workspace_id=?
+             AND b.profile_id=? AND b.profile_revision=? AND b.model=?
+             AND b.namespace=? AND b.native_id=?)",
+    )
+    .bind(selection.session.encode())
+    .bind(&actor.user)
+    .bind(workspace.id)
+    .bind(&selection.key)
+    .bind(profile.revision)
+    .bind(profile.target.model)
+    .bind(profile.target.namespace)
+    .bind(selection.history)
+    .fetch_one(db)
+    .await?;
+    if !matched {
+        return Err(Error::Forbidden);
+    }
+    Ok(())
+}
+
+impl crate::application::login::rpi::RpiStore for Store {
+    async fn verify_rpi(
+        &mut self,
+        actor: &PasswordSession,
+        selection: crate::application::login::rpi::Selection<'_>,
+        lease: &WriterLease,
+        clock: &Clock,
+    ) -> ProjectResult<()> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin().await?;
+        authorize_rpi(&mut tx, actor, &selection, clock, exposure).await?;
+        let current: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM native_leases n
+            JOIN bindings b USING(binding_id,namespace,native_id)
+            WHERE b.session_id=? AND n.holder=? AND n.generation=?)",
+        )
+        .bind(selection.session.encode())
+        .bind(lease.holder.as_slice())
+        .bind(lease.generation)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !current {
+            return Err(Error::Conflict);
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn reserve_rpi(
+        &mut self,
+        actor: &PasswordSession,
+        selection: crate::application::login::rpi::Selection<'_>,
+        clock: &Clock,
+    ) -> ProjectResult<WriterLease> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        authorize_rpi(&mut tx, actor, &selection, clock, exposure).await?;
+        let lease = reserve(&mut tx, selection.session, actor.login_id.clone()).await?;
+        tx.commit()
+            .await
+            .map_err(|e| Failure::Commit(Box::new(e)))?;
+        Ok(lease)
+    }
+}

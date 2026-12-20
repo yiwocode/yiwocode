@@ -421,3 +421,4 @@ mod recovery;
 mod resolution;
 mod restart;
 mod revocation;
+mod rpi;
