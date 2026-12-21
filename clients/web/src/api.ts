@@ -112,11 +112,13 @@ export async function request(
   session?: Login,
   body?: object | null,
   key?: string,
-  mutation?: {
-    editRevision: number | null;
-    method?: "PUT" | "DELETE" | "POST";
-    returnsBody?: boolean;
-  },
+  mutation?:
+    | {
+        editRevision: number | null;
+        method?: "PUT" | "DELETE" | "POST";
+        returnsBody?: boolean;
+      }
+    | { method: "PATCH"; editRevision: number; recentAuth: string },
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
@@ -145,6 +147,11 @@ export async function request(
   }
   if (mutation) {
     if (!write || !key) throw new Failure(0);
+    if (mutation.method === "PATCH") {
+      if (path !== "settings" || session?.state !== "authenticated")
+        throw new Failure(0);
+      headers.set("X-Recent-Auth", mutation.recentAuth);
+    }
     if (mutation.editRevision !== null)
       headers.set("If-Match", '"' + mutation.editRevision + '"');
   }
