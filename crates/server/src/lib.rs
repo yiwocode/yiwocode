@@ -75,7 +75,7 @@ pub mod authorization {
 /// Host-only primitives for a dedicated, single-launch Linux worker.
 #[cfg(target_os = "linux")]
 pub mod worker {
-    pub use crate::infrastructure::worker::{OwnedTree, Stop, WorkerError};
+    pub use crate::infrastructure::worker::{AcpLaunchError, OwnedTree, Stop, WorkerError};
 }
 
 /// In-process, server-only display projection. Grants, tickets and operation
