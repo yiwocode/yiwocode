@@ -70,7 +70,7 @@ pub(crate) async fn read(
              json_extract(e.payload,'$.agentId') AS agent_id,json_extract(e.payload,'$.state') AS agent_state,
              c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,original.operation,a.attempt_id
              FROM (
-                SELECT session_id,seq,command_id,recorded_at,kind,revision,turn_id,item_id,payload FROM events
+                SELECT session_id,seq,command_id,recorded_at,kind,revision,turn_id,item_id,payload FROM retained_events
                 WHERE session_id=?1 AND seq>?2 AND seq<=?3
                 UNION ALL
                 SELECT session_id,seq,command_id,recorded_at,kind,revision,NULL,NULL,'{}' FROM queue_events

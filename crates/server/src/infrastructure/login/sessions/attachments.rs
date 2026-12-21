@@ -18,6 +18,19 @@ impl Access<'_> {
         // The caller has checked current writer rights, including on replay.
         let sid = session.encode();
         let key = Sha256::digest(key.as_bytes());
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM attachment_tombstones
+            WHERE session_id=? AND server_id=? AND user_id=? AND upload_key=?)",
+        )
+        .bind(&sid)
+        .bind(server)
+        .bind(&self.actor.user)
+        .bind(key.as_slice())
+        .fetch_one(&mut *db)
+        .await?
+        {
+            return Err(Error::Key);
+        }
         let saved = sqlx::query(
             "SELECT attachment_id,name,media_type,size,sha256,content FROM attachments
            WHERE session_id=? AND server_id=? AND user_id=? AND upload_key=?",

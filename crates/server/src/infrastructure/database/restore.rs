@@ -84,8 +84,11 @@ async fn isolate(
     evidence: Option<&str>,
 ) -> Result<Value> {
     let mut tx = db.begin().await?;
-    let (source, objects, events) = validate(&mut tx, filename, key).await?;
+    let (source, _, events) = validate(&mut tx, filename, key).await?;
     authority::reconcile(&mut tx, evidence).await?;
+    let objects: i64 = sqlx::query_scalar("SELECT count(*) FROM attachments")
+        .fetch_one(&mut *tx)
+        .await?;
     let (mode, server) = match mode {
         Mode::Recover => ("recover", source.clone()),
         Mode::Clone => ("clone", backup::identifier()?),

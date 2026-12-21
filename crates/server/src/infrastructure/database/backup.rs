@@ -52,7 +52,7 @@ pub(super) async fn validate_schema(db: &mut SqliteConnection, archive: bool) ->
     } else {
         verify_metadata(db, PLAN).await?
     };
-    if PLAN.len() != 36 || applied != PLAN.len() {
+    if PLAN.len() != 37 || applied != PLAN.len() {
         return Err(Error::UnsupportedVersion);
     }
     let known = check_identity_schema(db).await?;
@@ -103,6 +103,7 @@ pub(super) async fn boundary(db: &mut SqliteConnection) -> Result<(String, i64, 
     let server: String = sqlx::query_scalar("SELECT server_id FROM server_meta")
         .fetch_one(&mut *db)
         .await?;
+    super::retention::verify(db).await?;
     let objects = objects(db, &server).await?;
     let gap: bool = sqlx::query_scalar(
         "WITH stream AS (
@@ -159,7 +160,7 @@ async fn seal(db: &mut SqliteConnection, id: &str) -> Result<Value> {
     db.execute("VACUUM").await?;
     check_integrity(db).await?;
     Ok(
-        json!({"id":id,"schema":36,"version":crate::VERSION,"serverId":server,
+        json!({"id":id,"schema":PLAN.len(),"version":crate::VERSION,"serverId":server,
               "events":events,"objects":objects}),
     )
 }
