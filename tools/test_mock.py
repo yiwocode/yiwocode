@@ -1168,6 +1168,97 @@ class MockTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (2,))
             self.assertEqual(db.execute("SELECT count(*) FROM events WHERE kind='input.resolved'").fetchone(), (1,))
 
+    def test_notification_state(self):
+        second = self.login(self.address, "member")
+        peer = self.login(self.address, "peer")
+        self.membership(self.project, "peer", "execute", 2, "permit")
+        share = f"sessions/{self.session}/members/peer"
+
+        def grant(rev):
+            self.request(self.address, share, 200,
+                         {**self.member, "Idempotency-Key": f"share-{rev}", "If-Match": f'"{rev}"'},
+                         dict(scope="control", approve=False), method="PUT")
+
+        def page(actor, suffix="", status=200):
+            return self.request(self.address, "notifications" + suffix, status, actor)[0]
+
+        def mark(actor, item, status=200):
+            return self.request(self.address, "notifications/" + item["id"] + "/read", status,
+                                {**actor, "Idempotency-Key": "seen"}, b"")[0]
+
+        grant(1)
+        self.assertEqual(page(self.member), dict(items=[], nextCursor=None))
+        self.request(self.address, "notifications", 401)
+        self.request(self.address, "notifications", 426, second, version=2)
+        for query in ["limit=0", "limit=101", "cursor=bad", "limit=2&limit=1", "userId=peer"]:
+            page(second, "?" + query, 400)
+        owner = self.follow(self.member, 0)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        self.until(owner, "turn.completed")
+        self.request(self.address, self.path, 202, second, self.command)
+        owner_first, = page(self.member)["items"]
+        shared_first, = page(peer)["items"]
+        self.assertEqual(owner_first["kind"], "success")
+        self.assertFalse(owner_first["read"])
+        self.assertEqual(owner_first["sessionId"], self.session)
+        self.assertNotEqual(owner_first["id"], shared_first["id"])
+        self.assertEqual(page(self.admin)["items"], [])
+        mark(peer, owner_first, 404)
+        self.request(self.address, "notifications/" + owner_first["id"] + "/read", 400, second, b"")
+        for _ in range(2):
+            self.assertEqual(mark(second, owner_first), dict(id=owner_first["id"], read=True))
+        self.assertTrue(page(self.member)["items"][0]["read"])
+        self.assertFalse(page(peer)["items"][0]["read"])
+        replay = self.follow(second, 0)
+        self.until(replay, "turn.completed")
+        self.assertEqual(len(page(second)["items"]), 1)
+        again = dict(self.command, id="again", expectedRevision=self.snapshot(second)["revision"])
+        ack = self.request(self.address, self.path, 202, self.member, again)[0]
+        self.until(owner, "agent.spawned")
+        cancel = dict(self.command, id="cancel", type="turn.interrupt", expectedRevision=ack["revision"],
+                      payload=dict(turnId=ack["turnId"]))
+        self.request(self.address, self.path, 202, second, cancel)
+        self.until(owner, "turn.interrupted")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
+        self.assertEqual([i["kind"] for i in page(second)["items"]], ["failure", "success"])
+        again.update(id="interactive", expectedRevision=self.snapshot(second)["revision"])
+        self.request(self.address, self.path, 202, second, again)
+        deadline = time.monotonic() + 6
+        while not self.snapshot(second)["inputs"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.04)
+        items = page(second)["items"]
+        self.assertCountEqual([i["kind"] for i in items], ["input", "approval", "failure", "success"])
+        self.assertEqual([i["kind"] for i in page(peer)["items"]], ["input", "failure", "success"])
+        first = page(peer, "?limit=1")
+        self.assertEqual(first["items"] + page(peer, "?cursor=" + first["nextCursor"])["items"],
+                         page(peer)["items"])
+        page(second, "?cursor=" + first["nextCursor"], 404)
+        self.request(self.address, share, 204, {**self.member, "If-Match": '"2"', "Idempotency-Key": "remove"},
+                     method="DELETE")
+        self.assertEqual(page(peer)["items"], [])
+        mark(peer, shared_first, 404)
+        page(peer, "?cursor=" + first["nextCursor"], 404)
+        grant(3)
+        self.assertEqual(page(peer)["items"], [])
+        self.request(self.address, "auth/logout", 204, second, b"")
+        page(second, status=401)
+        mark(second, owner_first, 401)
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused")
+        final = page(self.member)["items"]
+        self.assertCountEqual([i["kind"] for i in final],
+                              ["auth", "service", "input", "approval", "failure", "success"])
+        self.assertTrue(final[-1]["read"])
+        self.assertEqual(page(peer)["items"], [])
+        for item in final:
+            fields = {"id", "kind", "read", "recordedAt"}
+            if item["kind"] != "auth":
+                fields.update(("sessionId", "revision", "seq"))
+            self.assertEqual(set(item), fields)
+        self.assertNotIn("synthetic", str(final))
+        self.address = self.restart()
+        self.assertEqual(page(self.member)["items"], final)
+
     def test_one_shot_requests(self):
         self.membership(self.project, "peer", "execute", 2, "permit")
         def delegate(rev, approve):

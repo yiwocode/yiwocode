@@ -15,6 +15,7 @@ pub(crate) mod handoff;
 pub(crate) mod holds;
 pub(crate) mod mfa;
 pub(crate) mod native;
+pub(crate) mod notifications;
 pub(crate) mod playback;
 pub(crate) mod preflight;
 pub(crate) mod projects;
@@ -189,7 +190,7 @@ impl PasswordSession {
 
 /// Host capabilities for completing restricted authentication over HTTP.
 pub(crate) trait SetupStore:
-    settings::SettingsStore + mfa::FactorStore + step_up::StepUpStore
+    notifications::NotificationStore + settings::SettingsStore + mfa::FactorStore + step_up::StepUpStore
 {
     fn factor_support(&self) -> bool;
     async fn matches_server(&mut self, expected: &str) -> AuthResult<bool>;
