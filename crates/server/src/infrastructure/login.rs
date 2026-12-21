@@ -7,6 +7,7 @@ mod commands;
 mod delivery;
 mod device;
 mod dispatch;
+mod git;
 mod history;
 mod holds;
 mod imports;

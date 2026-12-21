@@ -6,6 +6,7 @@ mod attachments;
 mod commands;
 mod context;
 mod display;
+mod git;
 mod handoff;
 #[cfg(test)]
 pub(crate) use handoff::project as project_handoff;
@@ -282,6 +283,7 @@ where
                             | "auth/ws-ticket"
                             | "ws"
                     ) || path.starts_with("projects/")
+                        || git::route(path).is_some()
                         || workspace::route(path).is_some()
                         || path.starts_with("sessions/"))))
         {
@@ -324,6 +326,8 @@ where
                 | "auth/mfa/verify" | "auth/mfa" | "projects" | "sessions",
             ) => true,
             (&Method::GET, "projects" | "sessions") => false,
+            (&Method::POST, path) if git::route(path).is_some() => true,
+            (&Method::GET, path) if git::route(path).is_some() => false,
             (&Method::GET, path) if workspace::route(path).is_some() => false,
             (&Method::POST, path)
                 if path.starts_with("sessions/")
@@ -557,12 +561,24 @@ where
                 }
                 if path != "server" {
                     let op = projects::decode(&request, path, &data)?;
-                    return state
+                    use crate::application::login::projects::{Operation, Output};
+                    let result = state
                         .flow
                         .project(&session, op)
                         .await
-                        .map(projects::reply)
-                        .map_err(projects::error);
+                        .map_err(projects::error)?;
+                    if let Output::GitJob(job) = result {
+                        drop(state);
+                        let inspected = job.run().await.map_err(projects::error)?;
+                        let mut state = service.lock().await;
+                        return state
+                            .flow
+                            .project(&session, Operation::Inspected(Box::new(inspected)))
+                            .await
+                            .map_err(projects::error)
+                            .and_then(projects::reply);
+                    }
+                    return projects::reply(result);
                 }
                 let server = state.flow.server_id(&session).await.map_err(public)?;
                 Ok(Response::new(serde_json::json!({

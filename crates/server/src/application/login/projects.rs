@@ -31,6 +31,8 @@ pub(crate) struct Worktree {
 }
 
 pub(crate) enum Operation {
+    Inspected(Box<super::git::Inspection>),
+    Git(super::git::Request),
     Worktree(Worktree),
     Import(Import),
     SaveProfile(SaveProfile),
@@ -139,6 +141,9 @@ pub(crate) struct Project {
 }
 
 pub(crate) enum Output {
+    GitJob(Box<super::git::Job>),
+    Preview(Box<super::git::Preview>),
+    Receipt(super::git::Receipt),
     Worktree(WorkspaceId),
     Imported(SessionId, i64),
     Registered(Project),
@@ -234,6 +239,11 @@ impl<S: ProjectStore> LoginFlow<S> {
     ) -> ProjectResult<Output> {
         self.require_access(actor, actor.binding)?;
         op.authorize(actor.policy.role)?;
+        if let Operation::Git(request) = &op
+            && !request.valid()
+        {
+            return Err(Error::Invalid);
+        }
         if let Operation::Worktree(plan) = &op
             && !crate::domain::workspace::valid_branch(&plan.branch, &plan.oid)
         {

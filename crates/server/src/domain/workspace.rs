@@ -44,7 +44,11 @@ pub(crate) fn valid_branch(branch: &str, oid: &str) -> bool {
         && oid
             .bytes()
             .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
-        && branch.len() <= 128
+        && branch_name(branch)
+}
+
+pub(crate) fn branch_name(branch: &str) -> bool {
+    branch.len() <= 128
         && valid_path(branch)
         && !branch.starts_with('-')
         && branch != "HEAD"

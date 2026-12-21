@@ -50,7 +50,7 @@ fn idle(ws: &Workspace, base: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn check(
+pub(in crate::infrastructure::roots::inputs::pages::git) fn check(
     ws: &Workspace,
     branch: &str,
     oid: &str,

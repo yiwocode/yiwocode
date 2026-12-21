@@ -36,6 +36,9 @@ pub(super) fn revision(request: &Request<()>) -> Result<i64> {
 }
 
 pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<Operation> {
+    if super::git::route(path).is_some() {
+        return Ok(Operation::Git(super::git::decode(request, path, body)?));
+    }
     if request.method() == Method::POST
         && let Some(project) = path
             .strip_prefix("projects/")
@@ -338,7 +341,7 @@ fn managed_view(p: crate::domain::profiles::Managed, admin: bool) -> Value {
     view
 }
 
-pub(super) fn reply(output: Output) -> Reply {
+pub(super) fn reply(output: Output) -> Result<Reply> {
     let (status, body) = match output {
         Output::Imported(session, count) => (StatusCode::OK,json!({"sessionId": session.encode(),"itemCount":count}).to_string()),
         Output::Histories(items) => {
@@ -357,6 +360,9 @@ pub(super) fn reply(output: Output) -> Reply {
         Output::Managed(p,admin) => (StatusCode::OK,managed_view(p,admin).to_string()),
         Output::Profiles(catalog,managed,admin) => (StatusCode::OK,json!({"items":catalog.profiles().map(profile_view).chain(managed.into_iter().map(|p|managed_view(p,admin))).collect::<Vec<_>>(),"nextCursor":null}).to_string()),
         Output::Profile(profile) => (StatusCode::OK,profile_view(profile).to_string()),
+        Output::GitJob(_)=>return Err(StorageUnavailable),
+        Output::Preview(input)=>(StatusCode::OK,super::git::preview(*input)?.to_string()),
+        Output::Receipt(receipt)=>(StatusCode::OK,json!({"requestId":receipt.key,"state":receipt.state,"revision":receipt.revision}).to_string()),
         Output::Worktree(workspace) => (StatusCode::OK,json!({"workspaceId":workspace.encode()}).to_string()),
         Output::Registered(project) => (StatusCode::CREATED, view(project).to_string()),
         Output::Listed(page, next) => (
@@ -375,7 +381,7 @@ pub(super) fn reply(output: Output) -> Reply {
     };
     let mut reply = Response::new(body);
     *reply.status_mut() = status;
-    reply
+    Ok(reply)
 }
 
 pub(super) fn error(error: Error) -> ErrorCode {

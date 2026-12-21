@@ -56,11 +56,16 @@ struct Inventory {
     hash: Sha256,
     bytes: u64,
     remaining: usize,
+    identities: bool,
 }
 
 impl Inventory {
     fn scan(&mut self, ws: &Workspace, path: &str, budget: Budget<'_>) -> io::Result<()> {
-        ws.checked(path, true, budget, |_, _| {
+        ws.checked(path, true, budget, |node, _| {
+            if self.identities {
+                self.hash.update(node.identity.as_bytes());
+                self.hash.update([0]);
+            }
             let list = entries(ws, path, self.remaining, budget)?;
             self.remaining -= list.len();
             for (name, dir) in list {
@@ -76,6 +81,10 @@ impl Inventory {
                     self.scan(ws, &child, budget)?;
                 } else {
                     ws.checked(&child, false, budget, |node, len| {
+                        if self.identities {
+                            self.hash.update(node.identity.as_bytes());
+                            self.hash.update([0]);
+                        }
                         self.bytes = self.bytes.checked_sub(len).ok_or_else(invalid)?;
                         #[cfg(unix)]
                         {
@@ -117,9 +126,24 @@ pub(super) fn measure(
         hash: Sha256::new(),
         bytes: 64 * 1024 * 1024,
         remaining: 16384,
+        identities: false,
     };
     inv.scan(tree, "", budget)?;
     inv.hash.update([2]);
     inv.scan(admin, "", budget)?;
+    Ok(inv.hash.finalize().into())
+}
+
+pub(in crate::infrastructure::roots::inputs::pages::git) fn witness(
+    ws: &Workspace,
+    budget: Budget<'_>,
+) -> io::Result<[u8; 32]> {
+    let mut inv = Inventory {
+        hash: Sha256::new(),
+        remaining: 16384,
+        bytes: 64 * 1024 * 1024,
+        identities: true,
+    };
+    inv.scan(ws, "", budget)?;
     Ok(inv.hash.finalize().into())
 }

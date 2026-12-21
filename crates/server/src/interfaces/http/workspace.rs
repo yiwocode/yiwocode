@@ -124,7 +124,7 @@ pub(super) fn decode(resource: &str, query: Option<&str>) -> Result<Query> {
     })
 }
 
-fn changes(list: Vec<GitChange>) -> Vec<serde_json::Value> {
+pub(super) fn changes(list: Vec<GitChange>) -> Vec<serde_json::Value> {
     list.into_iter()
         .map(|entry| {
             let mut item = json!({"path":entry.path,"change":entry.change,"digest":entry.digest});

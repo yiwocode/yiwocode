@@ -81,6 +81,12 @@ impl ProjectStore for Store {
         op: Operation,
         clock: &Clock,
     ) -> ProjectResult<Output> {
+        if let Operation::Inspected(result) = op {
+            return super::git::finish(self, actor, *result, clock).await;
+        }
+        if let Operation::Git(request) = op {
+            return super::git::execute(self, actor, request, clock).await;
+        }
         if let Operation::Worktree(plan) = op {
             return super::worktrees::execute(self, actor, plan, clock).await;
         }
@@ -111,7 +117,9 @@ impl ProjectStore for Store {
         op.authorize(role)?;
         let mut audit = None;
         let result = match op {
-            Operation::Worktree(_) => return Err(Error::Invalid),
+            Operation::Inspected(_) | Operation::Git(_) | Operation::Worktree(_) => {
+                return Err(Error::Invalid);
+            }
             Operation::Register { name, root, key } => {
                 let resolved = resolved.ok_or(Failure::InvalidState)?;
                 if let Some(row) = sqlx::query(

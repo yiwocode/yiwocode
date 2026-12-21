@@ -1,8 +1,8 @@
 //! Materialize only a bounded regular-file tree in an isolated repository.
 //! The source worktree, index, config and hooks never participate in checkout.
-mod manifest;
+pub(super) mod manifest;
 mod publish;
-mod refs;
+pub(super) mod refs;
 
 use super::{Budget, Snapshot, Workspace, invalid, io, process, valid_path};
 use crate::infrastructure::roots::Parent;

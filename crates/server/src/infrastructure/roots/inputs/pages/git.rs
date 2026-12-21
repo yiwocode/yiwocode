@@ -1,6 +1,7 @@
 //! Porcelain v2 separates index and worktree state. Match each selected
 //! UTF-8 path literally against the same snapshot used to produce its diff.
 pub(crate) mod managed;
+pub(crate) mod preview;
 mod process;
 mod snapshot;
 use super::{Budget, Page, Workspace, invalid, io, valid_path};
@@ -124,6 +125,14 @@ pub(super) fn read(
     budget: Budget<'_>,
 ) -> io::Result<Page> {
     let copy = Snapshot::new(ws, budget)?;
+    observe(&copy, selected, budget)
+}
+
+fn observe(
+    copy: &Snapshot,
+    selected: Option<GitSelection>,
+    budget: Budget<'_>,
+) -> io::Result<Page> {
     let bytes = process::run(
         &copy.root,
         &[
