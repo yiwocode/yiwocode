@@ -210,8 +210,8 @@ function notice(name: Notice, t: Copy) {
       "需要管理员权限。请检查登录状态。",
     ),
     conflict: t(
-      "Conflict. Your draft is here. Compare it with the latest saved values before reviewing again.",
-      "版本冲突。已保留草稿，请对照最新保存值重新复核。",
+      "Conflict. Your draft is here. Compare it with the latest saved and effective values before reviewing again.",
+      "设置冲突。已保留草稿，请对照最新保存值和生效值重新复核。",
     ),
     unknown: t(
       "Save outcome unknown. Reload settings and verify the saved values before editing. No automatic retry.",
@@ -284,10 +284,24 @@ export function Settings({ user, t }: { user: Identity; t: Copy }) {
     setBusy(true);
     setStatus(undefined);
     let writing = false;
+    let verifying = Boolean(credentials);
     try {
       if (credentials && view && plan) {
         const token = await authorize(user, credentials, signal);
         signal.throwIfAborted();
+        verifying = false;
+        // A restart may change host limits without advancing the saved
+        // revision. Other writers are still guarded by If-Match.
+        const fresh = await loadSettings(user, signal);
+        if (signal.aborted) return;
+        if (
+          fresh.revision === view.revision &&
+          JSON.stringify(fresh.fields) !== JSON.stringify(view.fields)
+        ) {
+          setView(fresh);
+          setStatus("conflict");
+          return;
+        }
         writing = true;
         const result = await saveSettings(
           user,
@@ -328,11 +342,9 @@ export function Settings({ user, t }: { user: Identity; t: Copy }) {
         setView(undefined);
         if (code === 403 || code === 401) {
           setDraft({});
-          setStatus(credentials && !writing ? "credentials" : "denied");
+          setStatus(verifying ? "credentials" : "denied");
         } else
-          setStatus(
-            writing ? "unknown" : credentials ? "credentials" : "failed",
-          );
+          setStatus(writing ? "unknown" : verifying ? "credentials" : "failed");
       }
     } finally {
       if (operation.current === controller) {
