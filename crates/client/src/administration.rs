@@ -1,4 +1,5 @@
 //! Scoped administrative reads and single-attempt changes over the authenticated connection.
+pub(crate) mod interactive;
 use crate::{
     Error,
     sessions::{id, key},

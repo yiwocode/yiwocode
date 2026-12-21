@@ -1,5 +1,6 @@
 //! Keyboard-only workbench. The active view exists only after verification.
 mod actions;
+mod administration;
 mod git;
 mod handoff;
 mod history;
@@ -163,6 +164,13 @@ impl Desk {
                 ));
                 frame.rows.push(summary.into());
                 frame.rows.push(presentation::current().labels());
+                frame.rows.push(
+                    tr(
+                        "u accounts   b my devices   i audit",
+                        "u 账号   b 我的设备   i 审计",
+                    )
+                    .into(),
+                );
                 frame.keys =
                     tr(" p projects   l sessions   d draft   a attachment   o settings   n notifications   s switch   q disconnect ", " p 项目   l 会话   d 草稿   a 附件   o 设置   n 通知   s 切换   q 断开 ")
                         .into();
@@ -256,6 +264,30 @@ impl Desk {
                 {
                     return Ok(());
                 }
+            }
+            if let Event::Key(k) = &event
+                && k.kind == KeyEventKind::Press
+                && k.modifiers.is_empty()
+                && let Some(query) = self.admin_scope(k.code)
+            {
+                summary.clear();
+                self.panel = Panel::Home;
+                match self.administer(query, screen, prompts).await {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => (),
+                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
+                        return Err(e.into());
+                    }
+                    Err(error) => {
+                        self.panel = Panel::Services;
+                        self.notice = ui_format!(
+                            "Administration unavailable. {}",
+                            "管理暂不可用。{}",
+                            error.localized()
+                        );
+                    }
+                }
+                continue;
             }
             if matches!(self.panel, Panel::Home)
                 && matches!(&event,Event::Key(k) if k.code==Key::Char('n') && k.modifiers.is_empty())

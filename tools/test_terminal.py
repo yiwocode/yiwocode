@@ -286,6 +286,149 @@ class TerminalTests(unittest.TestCase):
             self.assertFalse(proc.stdout)
             self.assertIn(b"yiwo notifications", proc.stderr)
 
+    def administration_fixture(self):
+        import test_administration
+        import test_projects
+
+        self.account_ids = test_administration.AdministrationTests.account_ids
+        self.login = test_projects.ProjectTests.login.__get__(self)
+        self.get = test_administration.AdministrationTests.get.__get__(self)
+        self.proof = test_administration.AdministrationTests.proof.__get__(self)
+        project = self.project()
+        self.server = self.get("server")["serverId"]
+        self.user = self.account_ids["member"]
+        return project["id"]
+
+    def test_administration_keyboard(self):
+        project = self.administration_fixture()
+        member = self.login(self.address, "member")
+        login = self.get("devices", member)["items"][0]["loginId"]
+        path = f"projects/{project}/members"
+        self.start()
+        self.choose()
+        self.expect("Enter project", b"p")
+        self.assertIn(project.encode(), self.expect("g grant", b"m"))
+        self.expect("1 view", b"g")
+        self.expect(self.user, b"j")
+        review = self.expect("y confirm change", b"2y")
+        self.assertIn(self.server.encode(), review)
+        self.assertIn(b"execute", review)
+        self.expect("y confirm change", b"\x1b[200~y\x1b[201~")
+        self.assertEqual(self.get(path)["items"], [])
+        self.expect("g grant", b"\x1b")
+        self.expect("1 view", b"g")
+        self.expect(self.user, b"j")
+        self.expect("y confirm change", b"2")
+        self.expect("Change saved", b"y")
+        self.assertEqual(self.get(path)["items"], [dict(userId=self.user, scope="execute")])
+        self.expect("y confirm change", b"x")
+        self.expect("Change saved", b"y")
+        self.assertFalse(self.get(path)["items"])
+        self.expect("s switch", b"\x1b")
+        self.expect("d devices", b"u")
+        self.expect(self.user, b"j")
+        self.expect(login, b"d")
+        self.assertIn(login.encode(), self.expect("y confirm change", b"x"))
+        self.expect("Current password: ", b"y")
+        self.expect("empty if none: ", b"fixture-password\r")
+        self.expect("Change saved", b"\r")
+        self.get("devices", member, 401)
+        self.expect("s switch", b"\x1b")
+        for _ in range(65):
+            self.get("devices")
+        audit = self.expect("j/k move", b"i")
+        self.assertIn(b"Audit", audit)
+        self.assertIn(b"decision", audit)
+        self.expect("n next page")
+        self.assertIn(b"decision", self.expect("j/k move", b"n"))
+        self.stop()
+
+    def downgrade_controller(self):
+        self.administration_fixture()
+
+        def role(actor, user, desired):
+            headers = {**self.proof("role", actor), "If-Match": '"1"'}
+            self.request(self.address, "users/" + user, 200, headers, dict(role=desired), method="PATCH")
+
+        role(self.admin, self.user, "Admin")
+        other = self.login(self.address, "member")
+        self.start()
+        self.choose()
+        self.expect("d devices", b"u")
+        self.expect(self.user, b"j")
+        self.expect("d devices")
+        role(other, self.account_ids["admin"], "Viewer")
+
+    def test_administration_quit_after_downgrade(self):
+        self.downgrade_controller()
+        self.stop()
+
+    def test_administration_interrupt_after_downgrade(self):
+        self.downgrade_controller()
+        self.stop(b"\x03")
+
+    def test_administration_downgrade(self):
+        self.downgrade_controller()
+        cleared = self.expect("Enter choose", b"k")
+        self.assertIn(b"Administration unavailable", cleared)
+        self.assertIn(b"\x1b[2J", cleared)
+        self.assertNotIn(self.user.encode(), cleared)
+        self.assertNotIn(b"username", cleared)
+        self.stop()
+
+    def test_administration_current_device(self):
+        self.administration_fixture()
+        self.register("viewer", self.address, self.db, "peer")
+        self.start()
+        self.choose(b"j")
+        self.expect("x revoke", b"b")
+        self.assertIn(b"Current login", self.expect("y confirm change", b"x"))
+        self.expect("Current password: ", b"y")
+        self.expect("empty if none: ", b"fixture-password\r")
+        self.assertIn(b"Login revoked", self.expect("Enter choose", b"\r"))
+        self.stop()
+
+    def test_administration_viewer(self):
+        self.administration_fixture()
+        self.register("viewer", self.address, self.db, "peer")
+        self.start()
+        self.choose(b"j")
+        self.expect("x revoke", b"b")
+        self.expect("s switch", b"\x1b")
+        self.expect("Administration unavailable", b"i")
+        self.stop()
+
+    def test_administration_commands(self):
+        import test_session_client as client
+
+        project = self.administration_fixture()
+        client.CLI = CLI
+        connect = client.Device.connect_client.__get__(self)
+        call = client.Device.call.__get__(self)
+        connect(self.address, self.server, "admin")
+        users = call("list", group="user")
+        self.assertEqual(users["items"][1]["userId"], self.user)
+        self.assertTrue(call("list", group="audit")["items"])
+        member = self.login(self.address, "member")
+        login = call("list", self.user, group="device")["items"][0]["loginId"]
+        grant = ("grant", project, self.user, "view", "1")
+        call(*grant, group="member", confirm="no", status=3)
+        self.assertFalse(call("list", project, group="member")["items"])
+        self.assertEqual(call(*grant, group="member", confirm="yes")["aclRevision"], 2)
+        call("remove", project, self.user, "1", group="member", confirm="yes", status=4)
+        self.assertEqual(call("list", project, group="member")["items"][0]["scope"], "view")
+        call("remove", project, self.user, "2", group="member", confirm="yes")
+        call("revoke", self.user, login, group="device", confirm="yes", reauth=True)
+        self.get("devices", member, 401)
+        connect(self.address, self.server, "peer")
+        self.assertTrue(call("list", "self", group="device")["items"])
+        call("list", group="audit", status=3)
+        call("list", group="user", status=3)
+        call("list", self.user, group="device", status=3)
+        call("list", project, group="member", status=3)
+        call("grant", project, self.user, "execute", "3", group="member", confirm="yes", status=3)
+        self.assertFalse(self.get(f"projects/{project}/members")["items"])
+
     def test_settings_keyboard(self):
         self.project("--mock-turns", "8")
         self.start()

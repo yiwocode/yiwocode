@@ -51,7 +51,7 @@ pub enum Error {
     Restore(#[source] std::io::Error),
     /// Interactive shell requires a terminal on both streams.
     #[error(
-        "usage: yiwo on a terminal, or yiwo connection|login|project|file|profile|settings|notifications|session|script"
+        "usage: yiwo on a terminal, or yiwo connection|login|project|file|profile|settings|notifications|user|member|device|audit|session|script"
     )]
     TerminalUsage,
     /// Confirmed v1 cursor expiry, permitting a fresh authorized snapshot.
@@ -99,6 +99,14 @@ pub enum Error {
     /// A policy change may have committed even when the reply is missing.
     #[error("Save outcome unknown. Read settings before any new change.")]
     PolicyUnknown(#[source] Box<Error>),
+    /// Invalid administrative command or scope.
+    #[error(
+        "usage: yiwo user|member|device|audit list [SCOPE] [--cursor ID], member grant PROJECT USER SCOPE REVISION, member remove PROJECT USER REVISION or device revoke OWNER LOGIN [--server SELECTED] [--json]"
+    )]
+    AdministrationUsage,
+    /// A submitted change may have taken effect.
+    #[error("Change outcome unknown. Check the directory and audit before taking further action.")]
+    AdministrationUnknown(#[source] Box<Error>),
     /// Invalid notification query or acknowledgement.
     #[error("usage: yiwo notifications <list [--cursor ID]|read ID> [--server SELECTED] [--json]")]
     NotificationUsage,
@@ -202,6 +210,11 @@ pub fn project(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(projects::run(args))
 }
 
+/// Browse authorized records or confirm an administrative change on the terminal.
+pub fn administration(group: &str, args: impl Iterator<Item = OsString>) -> ExitCode {
+    report(administration::interactive::run(group, args))
+}
+
 /// List personal alerts or mark one authorized alert read.
 pub fn notifications(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(notifications::run(args))
@@ -249,6 +262,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 | Error::FileUsage
                 | Error::ProjectUsage
                 | Error::NotificationUsage
+                | Error::AdministrationUsage
                 | Error::SettingsUsage
                 | Error::ProfileUsage
                 | Error::SessionUsage

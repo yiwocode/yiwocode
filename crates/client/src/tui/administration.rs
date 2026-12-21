@@ -1,0 +1,320 @@
+//! Keep privileged rows local to this loop. Discard them on any access failure.
+use super::{
+    Desk, Error, Event, Frame, Key, KeyEventKind, KeyModifiers, Panel, Prompts, Screen, Wire,
+    event, screen::wrap, tr,
+};
+use crate::{
+    administration::{
+        Change, Directory,
+        interactive::{Proposal, identity, scopes},
+    },
+    review::safe_json,
+};
+use serde_json::Value;
+use std::time::{Duration, Instant};
+
+struct Browser {
+    query: Directory,
+    cursor: Option<String>,
+    page: Value,
+    index: usize,
+    grant: Option<(String, u64)>,
+    proposal: Option<Proposal>,
+    notice: &'static str,
+}
+
+impl Browser {
+    async fn load(query: Directory, wire: &Wire, token: &str) -> Result<Self, Error> {
+        let page = query.page(wire, token, None).await?;
+        Ok(Self {
+            query,
+            page,
+            index: 0,
+            cursor: None,
+            grant: None,
+            proposal: None,
+            notice: "",
+        })
+    }
+
+    fn current(&self) -> Option<&Value> {
+        self.page["items"].get(self.index)
+    }
+
+    fn revision(&self) -> Result<u64, Error> {
+        self.page["aclRevision"].as_u64().ok_or(Error::Protocol)
+    }
+
+    fn member_target(&self) -> Result<(String, u64), Error> {
+        match &self.query {
+            Directory::Members(project) => Ok((project.clone(), self.revision()?)),
+            _ => self.grant.clone().ok_or(Error::Protocol),
+        }
+    }
+
+    async fn verify(&self, wire: &Wire, token: &str) -> Result<(), Error> {
+        if let Some((project, revision)) = &self.grant {
+            let members = Directory::Members(project.clone())
+                .page(wire, token, None)
+                .await?;
+            if members["aclRevision"] != *revision {
+                return Err(Error::Conflict);
+            }
+        }
+        if matches!(&self.query, Directory::Devices(owner) if owner=="self") {
+            // Device lists are audited too. Check the login without generating
+            // a list event for every key or idle check.
+            wire.request("auth/target", None, Some(token), 204).await?;
+        } else if matches!(self.query, Directory::Audit | Directory::Devices(_)) {
+            // Each audit query creates a new event. Check the same live admin
+            // requirement without shifting the page or polling the audit trail.
+            Directory::Users.page(wire, token, None).await?;
+        } else if self.query.page(wire, token, self.cursor.as_deref()).await? != self.page {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+
+    fn current_login(&self) -> bool {
+        matches!(self.query, Directory::Devices(_))
+            && self.current().is_some_and(|r| r["current"] == true)
+    }
+
+    fn draw(&self, wire: &Wire) -> Result<bool, Error> {
+        let mut frame = Frame::new()?;
+        let width = frame.width.max(2);
+        let (title, keys) = match &self.query {
+            Directory::Users if self.grant.is_some() => (
+                tr("Grant access", "授予权限"),
+                tr(
+                    "1 view  2 execute  3 gitWrite  4 executeAndGitWrite",
+                    "1 查看  2 执行  3 写 Git  4 执行及写 Git",
+                ),
+            ),
+            Directory::Users => (tr("Accounts", "账号"), tr("d devices", "d 设备")),
+            Directory::Devices(_) => (tr("Devices", "设备"), tr("x revoke", "x 撤销")),
+            Directory::Members(_) => (
+                tr("Project members", "项目成员"),
+                tr("g grant  x remove", "g 授权  x 移除"),
+            ),
+            Directory::Audit => (tr("Audit", "审计"), ""),
+        };
+        frame.title = title.into();
+        wrap(&mut frame.rows, &identity(wire), width);
+        if let Some(proposal) = &self.proposal {
+            if self.current_login() {
+                wrap(
+                    &mut frame.rows,
+                    tr(
+                        "Current login. You will be disconnected.",
+                        "当前登录将断开。",
+                    ),
+                    width,
+                );
+            }
+            for line in proposal.summary()?.lines() {
+                wrap(&mut frame.rows, line, width);
+            }
+        } else {
+            if !self.notice.is_empty() {
+                frame.rows.push(self.notice.into());
+            }
+            if let Directory::Devices(owner) = &self.query {
+                wrap(
+                    &mut frame.rows,
+                    &ui_format!("Owner {owner}", "账号 {owner}"),
+                    width,
+                );
+            }
+            if self.grant.is_some() || matches!(self.query, Directory::Members(_)) {
+                let (project, revision) = self.member_target()?;
+                wrap(
+                    &mut frame.rows,
+                    &ui_format!(
+                        "Project {project}   ACL {revision}",
+                        "项目 {project}   授权版本 {revision}"
+                    ),
+                    width,
+                );
+            }
+            if let Some(row) = self.current() {
+                let count = self.page["items"].as_array().ok_or(Error::Protocol)?.len();
+                frame.rows.push(format!("{} / {count}", self.index + 1));
+                for line in safe_json(row, false)?.lines() {
+                    wrap(&mut frame.rows, line, width);
+                }
+            } else {
+                frame.rows.push(tr("No records", "暂无记录").into());
+            }
+        }
+        let fits = frame.width >= 24 && frame.rows.len() <= frame.height;
+        frame.keys = if !fits {
+            tr("Enlarge terminal", "请放大终端").into()
+        } else if self.proposal.is_some() {
+            tr("y confirm change   Esc cancel", "y 确认变更   Esc 取消").into()
+        } else {
+            let next = if self.page.get("nextCursor").is_some() {
+                tr("  n next page", "  n 下一页")
+            } else {
+                ""
+            };
+            ui_format!(
+                "{keys}   j/k move{next}   Esc back",
+                "{keys}   j/k 移动{next}   Esc 返回"
+            )
+        };
+        frame.draw()?;
+        Ok(fits && (self.proposal.is_none() || !event::poll(Duration::ZERO)?))
+    }
+
+    fn propose(&self, key: Key) -> Result<Option<Proposal>, Error> {
+        let Some(row) = self.current() else {
+            return Ok(None);
+        };
+        let field = |name: &str| row[name].as_str().map(str::to_owned).ok_or(Error::Protocol);
+        let change = match (&self.query, key) {
+            (Directory::Devices(owner), Key::Char('x')) => Change::Revoke {
+                owner: owner.clone(),
+                login: field("loginId")?,
+            },
+            (Directory::Members(project), Key::Char('x')) => Change::Member {
+                project: project.clone(),
+                revision: self.revision()?,
+                user: field("userId")?,
+                scope: None,
+            },
+            (Directory::Users, Key::Char(c @ '1'..='4')) if self.grant.is_some() => {
+                let (project, revision) = self.member_target()?;
+                let scope = scopes()
+                    .get((c as usize) - ('1' as usize))
+                    .copied()
+                    .ok_or(Error::Protocol)?;
+                Change::Member {
+                    project,
+                    revision,
+                    user: field("userId")?,
+                    scope: Some(scope.into()),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Proposal::new(change)?))
+    }
+
+    async fn browse(&mut self, key: Key, wire: &Wire, token: &str) -> Result<(), Error> {
+        self.notice = "";
+        match key {
+            Key::Char('j') | Key::Down if self.page["items"].get(self.index + 1).is_some() => {
+                self.index += 1
+            }
+            Key::Char('k') | Key::Up => self.index = self.index.saturating_sub(1),
+            Key::Char('n') => {
+                if let Some(next) = self.page["nextCursor"].as_str() {
+                    let page = self.query.page(wire, token, Some(next)).await?;
+                    if page["aclRevision"] != self.page["aclRevision"] {
+                        return Err(Error::Conflict);
+                    }
+                    self.cursor = Some(next.into());
+                    self.page = page;
+                    self.index = 0;
+                }
+            }
+            Key::Char('d') if matches!(self.query, Directory::Users) && self.grant.is_none() => {
+                if let Some(user) = self.current().and_then(|r| r["userId"].as_str()) {
+                    *self = Self::load(Directory::Devices(user.into()), wire, token).await?;
+                }
+            }
+            Key::Char('g') if matches!(self.query, Directory::Members(_)) => {
+                let target = self.member_target()?;
+                *self = Self::load(Directory::Users, wire, token).await?;
+                self.grant = Some(target);
+            }
+            _ => self.proposal = self.propose(key)?,
+        }
+        Ok(())
+    }
+}
+
+impl Desk {
+    pub(super) fn admin_scope(&self, key: Key) -> Option<Directory> {
+        match (&self.panel, key) {
+            (Panel::Home, Key::Char('u')) => Some(Directory::Users),
+            (Panel::Home, Key::Char('b')) => Some(Directory::Devices("self".into())),
+            (Panel::Home, Key::Char('i')) => Some(Directory::Audit),
+            (Panel::Menu(menu), Key::Char('m')) => {
+                Some(Directory::Members(menu.review_target()?.0))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) async fn administer(
+        &mut self,
+        query: Directory,
+        screen: &Screen,
+        prompts: &mut Prompts,
+    ) -> Result<bool, Error> {
+        let wire = Wire::new(self.target()?);
+        let mut session = self.book.session(&wire.server, &wire.user)?;
+        let token = session.token().ok_or(Error::Denied)?;
+        let mut view = Browser::load(query, &wire, token).await?;
+        let mut due = Instant::now() + Duration::from_secs(2);
+        loop {
+            let ready = view.draw(&wire)?;
+            while !event::poll(Duration::ZERO)? {
+                prompts.check().await?;
+                if Instant::now() >= due {
+                    view.verify(&wire, token).await?;
+                    due = Instant::now() + Duration::from_secs(2);
+                }
+                tokio::time::sleep(Duration::from_millis(24)).await;
+            }
+            let input = event::read()?;
+            prompts.check().await?;
+            // Local exit must still work when authority or connectivity is lost.
+            if let Event::Key(k) = &input
+                && k.kind == KeyEventKind::Press
+                && (k.code == Key::Char('q') && k.modifiers.is_empty()
+                    || k.code == Key::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL))
+            {
+                return Ok(true);
+            }
+            view.verify(&wire, token).await?;
+            let Event::Key(k) = input else { continue };
+            if k.kind != KeyEventKind::Press || !k.modifiers.is_empty() {
+                continue;
+            }
+            match k.code {
+                Key::Esc if view.grant.is_some() => {
+                    view = Browser::load(Directory::Members(view.member_target()?.0), &wire, token)
+                        .await?;
+                }
+                Key::Esc if view.proposal.is_some() => view.proposal = None,
+                Key::Esc => return Ok(false),
+                Key::Char('y') if ready && view.proposal.is_some() => {
+                    let proposal = view.proposal.take().ok_or(Error::Protocol)?;
+                    let destination = match &view.query {
+                        Directory::Devices(owner) => Directory::Devices(owner.clone()),
+                        _ => Directory::Members(view.member_target()?.0),
+                    };
+                    screen.prompt()?;
+                    proposal.submit(&wire, token, prompts).await?;
+                    if view.current_login() {
+                        session.clear();
+                        self.panel = Panel::Services;
+                        self.notice = tr(
+                            "Login revoked. Sign in again.",
+                            "已撤销本次登录。请重新登录。",
+                        )
+                        .into();
+                        return Ok(false);
+                    }
+                    view = Browser::load(destination, &wire, token).await?;
+                    view.notice = tr("Change saved", "变更已保存");
+                }
+                key if ready && view.proposal.is_none() => view.browse(key, &wire, token).await?,
+                _ => (),
+            }
+        }
+    }
+}

@@ -25,7 +25,8 @@ class Device:
                      ["use", "local", "--confirm", server + "/" + account + "@" + host]):
             subprocess.run([CLI, "connection", *args], env=self.env, timeout=4, check=True, capture_output=True)
 
-    def call(self, *args, status=0, group="session", machine=True, project_root=None, review=None):
+    def call(self, *args, status=0, group="session", machine=True, project_root=None, review=None,
+             confirm=None, reauth=False):
         import fcntl
         import pty
         import select
@@ -50,6 +51,22 @@ class Device:
                         self.assertLess(len(prompt), 4096)
                 self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
                 os.write(master, b"fixture-password\n")
+                if confirm is not None:
+                    steps = [(b"Type yes: ", confirm.encode())]
+                    if reauth:
+                        steps += [(b"Current password: ", b"fixture-password"), (b"empty if none: ", b"")]
+                    for label, answer in steps:
+                        prompt = b""
+                        while label not in prompt:
+                            if proc.poll() is not None or time.monotonic() > deadline:
+                                self.fail("missing protected administration prompt")
+                            if select.select([master], [], [], 0.05)[0]:
+                                prompt += os.read(master, 4096)
+                        self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                        if label == b"Type yes: ":
+                            self.assertIn(self.server.encode(), prompt)
+                            self.assertIn(args[2].encode(), prompt)
+                        os.write(master, answer + b"\n")
                 if project_root is not None:
                     prompt = b""
                     deadline = time.monotonic() + 6
