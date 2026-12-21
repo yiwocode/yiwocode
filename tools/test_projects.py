@@ -703,6 +703,207 @@ class ProjectTests(unittest.TestCase):
             self.request(self.address, base + "status", 400, self.admin)
         self.assertFalse(list(self.db.parent.glob("git-read-*")))
 
+    def test_worktree_uncertain_delivery(self):
+        repo = self.parent / "source"
+        repo.mkdir()
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, env=env, timeout=8,
+                                  check=True, capture_output=True).stdout.strip()
+
+        git("init", "-q", "--template=", "--initial-branch=main")
+        git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+            "commit", "-qm", "base", "--allow-empty")
+        git("branch", "topic")
+        git("branch", "other")
+        project = self.register("source", "uncertain")
+        route = f"projects/{project['id']}/worktrees"
+        create = dict(action="create", branch="topic", expectedOid=git("rev-parse", "HEAD").decode(), confirm=True)
+        headers = {**self.admin, "Idempotency-Key": "uncertain"}
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TRIGGER reject_outcome BEFORE INSERT ON worktree_results "
+                       "BEGIN SELECT RAISE(ABORT, 'denied'); END")
+            db.commit()
+            self.request(self.address, route, 503, headers, create)
+            db.execute("DROP TRIGGER reject_outcome")
+            db.commit()
+            self.assertEqual(db.execute("SELECT count(*) FROM worktree_attempts").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM worktree_results").fetchone()[0], 0)
+        before = git("worktree", "list", "--porcelain")
+        self.assertIn(b"refs/heads/topic", before)
+        self.request(self.address, route, 409, headers, create)
+        self.address = self.restart()
+        headers = {**self.login(self.address, "admin"), "Idempotency-Key": "other"}
+        self.request(self.address, route, 409, headers, dict(create, branch="other"))
+        self.assertEqual(git("worktree", "list", "--porcelain"), before)
+        self.assertEqual(len(list(self.parent.glob("yiwo-*"))), 1)
+
+    def test_worktree_publication_bounds(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        for mode in ("admin", "deep", "full"):
+            with self.subTest(mode=mode):
+                root = "/".join(["deep"] * 62) if mode == "deep" else mode
+                repo = self.parent / root
+                repo.mkdir(parents=True)
+
+                def git(*args):
+                    return subprocess.run(["git", *args], cwd=repo, env=env, timeout=8,
+                                          check=True, capture_output=True).stdout.strip()
+
+                git("init", "-q", "--template=", "--initial-branch=main")
+                git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", "base", "--allow-empty")
+                git("branch", "topic")
+                oid = git("rev-parse", "HEAD").decode()
+                registry = repo / ".git/worktrees"
+                if mode == "full":
+                    for i in range(256):
+                        entry = registry / str(i)
+                        entry.mkdir(parents=True)
+                        (entry / "HEAD").write_text(oid + "\n")
+                project = self.register(root, mode)
+                route = f"projects/{project['id']}/worktrees"
+                create = dict(action="create", branch="topic", expectedOid=oid, confirm=True)
+                headers = {**self.admin, "Idempotency-Key": mode}
+                if mode == "admin":
+                    wid = self.request(self.address, route, 200, headers, create)[0]["workspaceId"]
+                    name = "yiwo-" + wid
+                    self.register(f"{root}/.git/worktrees/{name}", "registered")
+                    headers["Idempotency-Key"] = "protected"
+                    self.request(self.address, route, 409, headers, dict(create, action="remove", workspaceId=wid))
+                    self.assertTrue((registry / name / "HEAD").is_file())
+                    self.assertTrue((self.parent / name / ".git").is_file())
+                else:
+                    before = list(self.parent.glob("yiwo-*"))
+                    self.request(self.address, route, 409, headers, create)
+                    self.assertEqual(list(self.parent.glob("yiwo-*")), before)
+                    self.assertFalse(list(registry.glob("yiwo-*")))
+                    with closing(sqlite3.connect(self.db)) as db:
+                        self.assertEqual(db.execute("SELECT count(*) FROM worktree_attempts WHERE project_id=?",
+                                                   (project["id"],)).fetchone()[0], 0)
+
+    def test_managed_worktrees(self):
+        repo = self.parent / "source"
+        repo.mkdir()
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*args, cwd=repo):
+            return subprocess.run(["git", *args], cwd=cwd, env=env, timeout=8,
+                                  check=True, capture_output=True).stdout.strip()
+
+        git("init", "-q", "--template=", "--initial-branch=main")
+        (repo / "file").write_bytes(b"committed\n")
+        (repo / ".gitignore").write_bytes(b"ignored\n")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+        git("branch", "topic")
+        git("branch", "occupied")
+        foreign = self.parent / "foreign"
+        git("worktree", "add", "--quiet", str(foreign), "occupied")
+        (foreign / "sentinel").write_bytes(b"foreign")
+        (repo / "file").write_bytes(b"unrelated\n")
+        oid = git("rev-parse", "HEAD").decode()
+        project = self.register("source", "source")
+        route = f"projects/{project['id']}/worktrees"
+        create = dict(action="create", branch="topic", expectedOid=oid, confirm=True)
+
+        def send(body, key, status=200, user=None):
+            headers = {**(user or self.admin), "Idempotency-Key": key}
+            return self.request(self.address, route, status, headers, body)[0]
+
+        send(dict(create, confirm=False), "no", 400)
+        send(dict(create, root="foreign"), "override", 400)
+        send(dict(create, branch="../unsafe"), "unsafe", 400)
+        rebase = repo / ".git/rebase-merge"
+        rebase.mkdir()
+        send(create, "rebase", 409)
+        rebase.rmdir()
+        send(dict(create, branch="occupied"), "busy", 409)
+        send(dict(create, branch="main"), "main", 409)
+        tree_oid = git("rev-parse", "HEAD^{tree}").decode()
+        bad = repo / ".git/refs/heads/bad"
+        bad.write_bytes((tree_oid + "\n").encode())
+        send(dict(create, branch="bad", expectedOid=tree_oid), "not-commit", 409)
+        self.assertFalse(list(self.parent.glob("yiwo-*")))
+        bad.unlink()
+        send(dict(create, expectedOid="a" * 40), "moved", 409)
+        self.membership(project, "member", "view", 1, "view")
+        send(create, "read-only", 403, self.member)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TRIGGER reject_attempt BEFORE INSERT ON worktree_attempts "
+                       "BEGIN SELECT RAISE(ABORT, 'denied'); END")
+            db.commit()
+            send(create, "audit", 503)
+            db.execute("DROP TRIGGER reject_attempt")
+            db.commit()
+        self.assertFalse(list(self.parent.glob("yiwo-*")))
+        result = send(create, "create")
+        self.assertEqual(send(create, "create"), result)
+        send(dict(create, branch="main"), "create", 409)
+        wid = result["workspaceId"]
+        tree = self.parent / ("yiwo-" + wid)
+        self.assertEqual(git("branch", "--show-current", cwd=tree), b"topic")
+        self.assertEqual(git("status", "--porcelain", cwd=tree), b"")
+        self.assertEqual((tree / "file").read_bytes(), b"committed\n")
+        self.assertIn(os.fsencode(tree), git("worktree", "list", "--porcelain"))
+        send(create, "twice", 409)
+        remove = dict(create, action="remove", workspaceId=wid)
+        send(dict(remove, workspaceId=project["workspaceId"]), "foreign", 404)
+        send(dict(remove, confirm=False), "cancel", 400)
+        send(remove, "viewer", 403, self.member)
+        for path in ("new", "ignored", "file"):
+            target = tree / path
+            target.write_bytes(b"preserve")
+            send(remove, "dirty-" + path, 409)
+            self.assertEqual(target.read_bytes(), b"preserve")
+            self.assertIn(os.fsencode(tree), git("worktree", "list", "--porcelain"))
+            if path == "file":
+                target.write_bytes(b"committed\n")
+            else:
+                target.unlink()
+        displaced = self.parent / "saved"
+        tree.rename(displaced)
+        tree.mkdir()
+        (tree / "sentinel").write_bytes(b"other")
+        send(remove, "replacement", 409)
+        self.assertEqual((tree / "sentinel").read_bytes(), b"other")
+        (tree / "sentinel").unlink()
+        tree.rmdir()
+        displaced.rename(tree)
+        self.assertEqual(send(remove, "remove"), result)
+        self.assertEqual(send(remove, "remove"), result)
+        self.assertFalse(tree.exists())
+        self.assertNotIn(os.fsencode(tree), git("worktree", "list", "--porcelain"))
+        self.assertIn(os.fsencode(foreign), git("worktree", "list", "--porcelain"))
+        self.assertEqual((foreign / "sentinel").read_bytes(), b"foreign")
+        self.assertEqual((repo / "file").read_bytes(), b"unrelated\n")
+        self.assertEqual(send(create, "create"), result)
+        self.assertFalse(tree.exists())
+        self.membership(project, "member", "gitWrite", 2, "writer")
+        member = send(create, "member", user=self.member)
+        member_remove = dict(remove, workspaceId=member["workspaceId"])
+        self.membership(project, "member", "view", 3, "downgrade")
+        send(create, "member", 403, self.member)
+        send(member_remove, "revoked", 403, self.member)
+        self.assertEqual(send(member_remove, "owner"), member)
+        other = send(create, "again")["workspaceId"]
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("""INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,
+                       profile_revision,model,created_at,create_key)
+                       VALUES(lower(hex(randomblob(16))),'first',?,'busy','mock',1,'deterministic',0,randomblob(32))""",
+                       (other,))
+            db.commit()
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(db.execute("SELECT count(*) FROM worktree_attempts").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT count(*) FROM worktree_results").fetchone()[0], 5)
+        send(dict(remove, workspaceId=other), "active", 409)
+        self.assertIn(os.fsencode(self.parent / ("yiwo-" + other)), git("worktree", "list", "--porcelain"))
+
     def test_git_status_and_diff(self):
         from urllib.parse import urlencode
 

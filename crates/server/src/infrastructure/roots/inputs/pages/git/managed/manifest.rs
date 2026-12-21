@@ -1,0 +1,125 @@
+//! Unlike browsing, inventory must reject every unrepresentable entry.
+//! Include empty directories, ignored files, modes and private Git metadata.
+use super::{Budget, Workspace, invalid, io, valid_path};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, io::Read};
+
+pub(super) fn entries(
+    ws: &Workspace,
+    path: &str,
+    limit: usize,
+    budget: Budget<'_>,
+) -> io::Result<BTreeMap<String, bool>> {
+    ws.checked(path, true, budget, |node, _| {
+        let mut entries = BTreeMap::new();
+        let mut add = |name: &str, directory: bool| -> io::Result<()> {
+            budget.check()?;
+            if !valid_path(name)
+                || entries.len() >= limit
+                || entries.insert(name.to_owned(), directory).is_some()
+            {
+                return Err(invalid());
+            }
+            Ok(())
+        };
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Dir, FileType};
+            for item in Dir::read_from(&node.file)? {
+                let item = item?;
+                let name = item.file_name().to_str().map_err(|_| invalid())?;
+                match super::super::super::entry_type(node, name, item.file_type())? {
+                    None => continue,
+                    Some(FileType::Directory) => add(name, true)?,
+                    Some(FileType::RegularFile) => add(name, false)?,
+                    _ => return Err(invalid()),
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _held = node;
+            for item in std::fs::read_dir(ws.parent.location.join(&ws.root).join(path))? {
+                let item = item?;
+                let ty = item.file_type()?;
+                if !ty.is_file() && !ty.is_dir() {
+                    return Err(invalid());
+                }
+                add(item.file_name().to_str().ok_or_else(invalid)?, ty.is_dir())?;
+            }
+        }
+        Ok(entries)
+    })
+}
+
+struct Inventory {
+    hash: Sha256,
+    bytes: u64,
+    remaining: usize,
+}
+
+impl Inventory {
+    fn scan(&mut self, ws: &Workspace, path: &str, budget: Budget<'_>) -> io::Result<()> {
+        ws.checked(path, true, budget, |_, _| {
+            let list = entries(ws, path, self.remaining, budget)?;
+            self.remaining -= list.len();
+            for (name, dir) in list {
+                let child = if path.is_empty() {
+                    name
+                } else {
+                    format!("{path}/{name}")
+                };
+                self.hash.update([u8::from(dir)]);
+                self.hash.update(child.as_bytes());
+                self.hash.update([0]);
+                if dir {
+                    self.scan(ws, &child, budget)?;
+                } else {
+                    ws.checked(&child, false, budget, |node, len| {
+                        self.bytes = self.bytes.checked_sub(len).ok_or_else(invalid)?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            self.hash
+                                .update(node.file.metadata()?.permissions().mode().to_le_bytes());
+                        }
+                        self.hash.update(len.to_be_bytes());
+                        let mut file = (&node.file).take(len + 1);
+                        let mut buf = vec![0; 65536];
+                        let mut count = 0;
+                        loop {
+                            budget.check()?;
+                            let n = file.read(&mut buf)?;
+                            if n == 0 {
+                                break;
+                            }
+                            self.hash.update(&buf[..n]);
+                            count += n as u64;
+                        }
+                        if count != len {
+                            return Err(invalid());
+                        }
+                        Ok(())
+                    })?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+pub(super) fn measure(
+    tree: &Workspace,
+    admin: &Workspace,
+    budget: Budget<'_>,
+) -> io::Result<[u8; 32]> {
+    let mut inv = Inventory {
+        hash: Sha256::new(),
+        bytes: 64 * 1024 * 1024,
+        remaining: 16384,
+    };
+    inv.scan(tree, "", budget)?;
+    inv.hash.update([2]);
+    inv.scan(admin, "", budget)?;
+    Ok(inv.hash.finalize().into())
+}

@@ -346,6 +346,11 @@ where
             (&Method::PUT, path) if path.starts_with("sessions/") && path.ends_with("/state") => {
                 true
             }
+            (&Method::POST, path)
+                if path.starts_with("projects/") && path.ends_with("/worktrees") =>
+            {
+                true
+            }
             (&Method::PUT, path) if path.starts_with("projects/") => true,
             (&Method::GET | &Method::DELETE, path) if path.starts_with("projects/") => false,
             (&Method::GET, "auth/target" | "auth/browser" | "auth/csrf" | "server")

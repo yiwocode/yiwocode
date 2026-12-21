@@ -7,6 +7,7 @@ use std::{fs, io, path::Path, sync::Arc};
 
 pub(crate) struct Parent {
     scratch: std::path::PathBuf,
+    location: std::path::PathBuf,
     #[cfg(unix)]
     directory: fs::File,
     #[cfg(windows)]
@@ -21,6 +22,11 @@ impl Parent {
         if !path.is_dir() || path.starts_with(&data) || data.starts_with(&path) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        Self::pin(path, data)
+    }
+
+    fn pin(path: std::path::PathBuf, data: std::path::PathBuf) -> io::Result<Arc<Self>> {
+        let location = path.clone();
         #[cfg(unix)]
         let directory = fs::File::open(path)?;
         #[cfg(unix)]
@@ -31,6 +37,7 @@ impl Parent {
         let identity = windows_identity(&directory)?;
         Ok(Arc::new(Self {
             scratch: data,
+            location,
             directory,
             identity,
         }))

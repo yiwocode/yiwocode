@@ -20,6 +20,7 @@ pub(crate) mod replay;
 mod revocation;
 mod sessions;
 mod step_up;
+mod worktrees;
 mod writers;
 
 use crate::application::Verifier;
