@@ -30,12 +30,19 @@ pub(crate) struct Worktree {
     pub key: String,
 }
 
+pub(crate) struct RegisteredWorktree {
+    pub workspace: WorkspaceId,
+    pub branch: String,
+    pub oid: String,
+}
+
 pub(crate) enum Operation {
     GitGate(Box<super::git::Gate>),
     Published(Box<super::git::Finished>),
     Inspected(Box<super::git::Inspection>),
     Git(super::git::Request),
     Worktree(Worktree),
+    Worktrees(ProjectId),
     Import(Import),
     SaveProfile(SaveProfile),
     Register {
@@ -149,6 +156,7 @@ pub(crate) enum Output {
     Preview(Box<super::git::Preview>),
     Receipt(super::git::Receipt),
     Worktree(WorkspaceId),
+    Worktrees(Vec<RegisteredWorktree>),
     Imported(SessionId, i64),
     Registered(Project),
     Removed,

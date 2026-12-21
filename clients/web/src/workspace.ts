@@ -42,7 +42,7 @@ function cursor(data: Data, before?: string) {
   return next;
 }
 
-function entries(raw: unknown, scope: Scope) {
+export function entries(raw: unknown, scope: Scope) {
   return rows(raw).map((item) => {
     const path = pathOf(item.path);
     const original =
@@ -51,7 +51,7 @@ function entries(raw: unknown, scope: Scope) {
     check(
       /^[MADTRC?]$/.test(change) && /^[a-f0-9]{64}$/.test(text(item.digest)),
     );
-    return { scope, path, original, change };
+    return { scope, path, original, change, digest: item.digest };
   });
 }
 

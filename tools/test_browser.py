@@ -126,6 +126,38 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT state FROM queue_entries JOIN outbox USING(command_id) "
                                           "ORDER BY state").fetchall(), [("blocked",), ("blocked",), ("cancelled",)])
 
+    def git_controls(self, projects):
+        repo = projects / "controls"
+        repo.mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True,
+                                  timeout=8, check=True).stdout.decode().strip()
+
+        git("init", "-q", "--initial-branch=main", "--template=")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "web@example.invalid")
+        (repo / "file").write_bytes(b"initial\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        oid = git("rev-parse", "HEAD")
+        git("branch", "dirty")
+        git("branch", "clean")
+        self.address, _ = self.instance("--project-root", projects)
+        self.admin = self.login(self.address, "admin")
+        project = self.register("controls", "controls", name="Controls")
+        self.membership(project, "member", "view", 1, "reader")
+        self.membership(project, "peer", "gitWrite", 2, "writer")
+        tree = self.request(self.address, f"projects/{project['id']}/worktrees", 200,
+                            {**self.admin, "Idempotency-Key": "tree"},
+                            dict(action="create", branch="dirty", expectedOid=oid, confirm=True))[0]
+        marker = projects / ("yiwo-" + tree["workspaceId"]) / "untracked"
+        marker.write_bytes(b"preserve")
+        return dict(YIWO_CONTROLS=f"http://127.0.0.1:{self.address[1]}", YIWO_REPO=str(repo),
+                    YIWO_MARKER=str(marker), YIWO_CONTROLS_PROJECT=project["id"])
+
     def file_review(self, projects):
         repo = projects / "review"
         repo.mkdir(parents=True)
@@ -276,11 +308,12 @@ class BrowserTests(unittest.TestCase):
                     self.blocked_queue(project)
                 actions[mode] = (f"http://127.0.0.1:{self.address[1]}", db)
             handoff = self.handoff_service(projects)
+            controls = self.git_controls(projects)
             review = self.file_review(projects)
             recovery = self.reconciliation(projects)
             race = self.contention(projects) if os.name == "posix" else {}
             with web.workspace(triple, base, True) as (work, env, run):
-                env.update(registration, **review)
+                env.update(registration, **review, **controls)
                 env.update(race, **handoff, YIWO_RECOVERY=recovery[0])
                 env.update(YIWO_INTERACTIVE=actions["interactive"][0], YIWO_LIVE=actions["follow-up"][0])
                 env["YIWO_EVENTS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/events-v1.json")

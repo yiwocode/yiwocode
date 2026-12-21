@@ -308,6 +308,40 @@ impl ProjectStore for Store {
                     None => Output::Profiles(catalog, managed, admin),
                 }
             }
+            Operation::Worktrees(id) => {
+                let access = membership::workspace(&mut tx, &actor.user, role, id).await?;
+                if !access.git_write {
+                    return Err(Error::Forbidden);
+                }
+                // Match the removal scope. Registrations cannot attest to current disk state.
+                let rows = sqlx::query(
+                    "SELECT workspace_id,branch,oid FROM managed_worktrees
+                     WHERE project_id=? AND (user_id=? OR ?) ORDER BY workspace_id LIMIT 33",
+                )
+                .bind(id.encode())
+                .bind(&actor.user)
+                .bind(access.owner)
+                .fetch_all(&mut *tx)
+                .await?;
+                if rows.len() > 32 {
+                    return Err(Failure::InvalidState.into());
+                }
+                let mut trees = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let branch: String = row.try_get("branch")?;
+                    let oid: String = row.try_get("oid")?;
+                    if !crate::domain::workspace::valid_branch(&branch, &oid) {
+                        return Err(Failure::InvalidState.into());
+                    }
+                    trees.push(crate::application::login::projects::RegisteredWorktree {
+                        workspace: WorkspaceId::decode(row.try_get("workspace_id")?)
+                            .ok_or(Failure::InvalidState)?,
+                        branch,
+                        oid,
+                    });
+                }
+                Output::Worktrees(trees)
+            }
             Operation::Workspaces(id) => {
                 Output::Default(membership::workspace(&mut tx, &actor.user, role, id).await?)
             }

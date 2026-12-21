@@ -749,3 +749,22 @@ select {
   float: right;
   margin: 0 0 0 10px;
 }
+.git-controls fieldset {
+  min-width: 0;
+  margin: 1rem 0;
+  border: 1px solid var(--muted);
+  border-radius: 10px;
+}
+.git-controls .git-path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.git-controls .git-path input {
+  width: auto;
+  flex: none;
+}
+.git-controls code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

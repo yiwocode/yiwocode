@@ -255,6 +255,14 @@ pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<O
             };
             Ok(Operation::Profiles(id, selection))
         }
+        (&Method::GET, path) if path.ends_with("/worktrees") => {
+            let id = path
+                .strip_prefix("projects/")
+                .and_then(|p| p.strip_suffix("/worktrees"))
+                .and_then(ProjectId::decode)
+                .ok_or(NotFound)?;
+            Ok(Operation::Worktrees(id))
+        }
         (&Method::GET, path) if path.ends_with("/git-write-check") => {
             let (project, workspace) = path
                 .strip_prefix("projects/")
@@ -370,6 +378,12 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
             (StatusCode::OK, body.to_string())
         }
         Output::Worktree(workspace) => (StatusCode::OK,json!({"workspaceId":workspace.encode()}).to_string()),
+        Output::Worktrees(trees) => {
+            let items = trees.into_iter().map(|tree| json!({
+                "workspaceId":tree.workspace.encode(),"branch":tree.branch,"expectedOid":tree.oid
+            })).collect::<Vec<_>>();
+            (StatusCode::OK, json!({"items":items}).to_string())
+        }
         Output::Registered(project) => (StatusCode::CREATED, view(project).to_string()),
         Output::Listed(page, next) => (
             StatusCode::OK,
