@@ -1,5 +1,7 @@
 //! Offline reconstruction under a new private parent. The promoted database
 //! remains closed to the daemon until separate authority reconciliation.
+mod authority;
+
 use super::{
     DatabaseError as Error, DatabaseResult as Result, NAME, backup, check_integrity, close, data,
     finish,
@@ -39,17 +41,14 @@ async fn verify_factors(db: &mut SqliteConnection, key: Option<&Protection>) -> 
     }
 }
 
-async fn isolate(
+async fn validate(
     db: &mut SqliteConnection,
     filename: &str,
-    epoch: &str,
-    mode: Mode,
     key: Option<&Protection>,
-) -> Result<Value> {
-    let mut tx = db.begin().await?;
-    backup::validate_schema(&mut tx, true).await?;
-    check_integrity(&mut tx).await?;
-    let (source, objects, events) = backup::boundary(&mut tx).await?;
+) -> Result<(String, i64, i64)> {
+    backup::validate_schema(db, true).await?;
+    check_integrity(db).await?;
+    let (source, objects, events) = backup::boundary(db).await?;
     let valid: bool = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM backup_manifest)=1 AND EXISTS(
          SELECT 1 FROM backup_manifest WHERE id||'.sqlite3'=? AND length(id)=32
@@ -67,12 +66,26 @@ async fn isolate(
     .bind(crate::VERSION)
     .bind(events)
     .bind(objects)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *db)
     .await?;
     if !valid {
         return Err(Error::Snapshot);
     }
-    verify_factors(&mut tx, key).await?;
+    verify_factors(db, key).await?;
+    Ok((source, objects, events))
+}
+
+async fn isolate(
+    db: &mut SqliteConnection,
+    filename: &str,
+    epoch: &str,
+    mode: Mode,
+    key: Option<&Protection>,
+    evidence: Option<&str>,
+) -> Result<Value> {
+    let mut tx = db.begin().await?;
+    let (source, objects, events) = validate(&mut tx, filename, key).await?;
+    authority::reconcile(&mut tx, evidence).await?;
     let (mode, server) = match mode {
         Mode::Recover => ("recover", source.clone()),
         Mode::Clone => ("clone", backup::identifier()?),
@@ -83,15 +96,16 @@ async fn isolate(
         "PRAGMA application_id=0x59495253;
         UPDATE password_policy SET disabled=1;
         CREATE TABLE restore_state (
-            epoch TEXT PRIMARY KEY, mode TEXT NOT NULL, source_id TEXT NOT NULL,
+            epoch TEXT PRIMARY KEY, mode TEXT NOT NULL, source_id TEXT NOT NULL, fence_digest TEXT,
             recorded_at INTEGER NOT NULL
         ) STRICT",
     )
     .await?;
-    sqlx::query("INSERT INTO restore_state VALUES (?,?,?,unixepoch())")
+    sqlx::query("INSERT INTO restore_state VALUES (?,?,?,?,unixepoch())")
         .bind(epoch)
         .bind(mode)
         .bind(&source)
+        .bind(evidence)
         .execute(&mut *tx)
         .await?;
     sqlx::query("UPDATE server_meta SET server_id=?")
@@ -132,6 +146,7 @@ pub(crate) async fn create(
     parent: &Path,
     mode: Mode,
     key: Option<&Protection>,
+    fenced: Option<(&Path, &str)>,
 ) -> Result<Value> {
     let filename = source
         .file_name()
@@ -159,8 +174,39 @@ pub(crate) async fn create(
         copy(source, &path, digest)?;
         let mut db =
             backup::connect(&path, false, Instant::now() + Duration::from_secs(900)).await?;
-        let result = isolate(&mut db, filename, &epoch, mode, key).await;
+        let witness = stage.join("fence.sqlite3");
+        let result = async {
+            if let Some((other, expected)) = fenced {
+                copy(other, &witness, expected)?;
+                let name = other
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or(Error::Snapshot)?;
+                let mut check =
+                    backup::connect(&witness, false, Instant::now() + Duration::from_secs(900))
+                        .await?;
+                let verified = validate(&mut check, name, key).await;
+                finish(verified, close(check).await)?;
+                sqlx::query("ATTACH DATABASE ? AS fence")
+                    .bind(witness.to_str().ok_or(Error::PathEncoding)?)
+                    .execute(&mut db)
+                    .await?;
+            }
+            isolate(
+                &mut db,
+                filename,
+                &epoch,
+                mode,
+                key,
+                fenced.map(|(_, sum)| sum),
+            )
+            .await
+        }
+        .await;
         let receipt = finish(result, close(db).await)?;
+        if fenced.is_some() {
+            fs::remove_file(&witness).map_err(Error::Copy)?;
+        }
         OpenOptions::new()
             .write(true)
             .open(&path)

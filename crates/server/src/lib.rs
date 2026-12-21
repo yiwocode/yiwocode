@@ -90,3 +90,9 @@ pub mod display {
     pub use crate::domain::display::usage::{Cost, Count, MeterError, TurnMeter, Usage, Window};
     pub use crate::domain::display::{Content, Item, Kind, Measurement, Scope};
 }
+
+/// Server-only authority rules for a serialized recovery review. Never
+/// accept authorization, subject, fence or disposition facts from a client.
+pub mod recovery {
+    pub use crate::domain::recovery::*;
+}
