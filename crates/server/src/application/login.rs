@@ -22,6 +22,7 @@ pub(crate) mod replay;
 pub(crate) mod revocation;
 pub(crate) mod rpi;
 pub(crate) mod sessions;
+pub(crate) mod settings;
 pub(crate) mod step_up;
 pub(crate) mod workspace;
 pub(crate) mod writers;
@@ -187,7 +188,9 @@ impl PasswordSession {
 }
 
 /// Host capabilities for completing restricted authentication over HTTP.
-pub(crate) trait SetupStore: mfa::FactorStore + step_up::StepUpStore {
+pub(crate) trait SetupStore:
+    settings::SettingsStore + mfa::FactorStore + step_up::StepUpStore
+{
     fn factor_support(&self) -> bool;
     async fn matches_server(&mut self, expected: &str) -> AuthResult<bool>;
     async fn replacement(

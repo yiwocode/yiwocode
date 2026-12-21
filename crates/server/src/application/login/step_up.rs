@@ -64,6 +64,9 @@ impl<S: StepUpStore> LoginFlow<S> {
         verify: impl FnOnce(Option<Zeroizing<String>>) -> F,
     ) -> AuthResult<RecentAuth> {
         self.check(session, binding, purpose.action()).await?;
+        if purpose == Purpose::Settings && !session.settings_admin() {
+            return Err(Failure::Denied(Denial::Invalid));
+        }
         let attempt = self
             .store
             .reserve(&session.name, source, binding, Some(purpose), &*self.clock)

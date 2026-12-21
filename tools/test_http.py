@@ -64,6 +64,9 @@ class HttpTests(unittest.TestCase):
                 db.execute("INSERT INTO password_policy(user_id, enroll_required) VALUES (?, ?)",
                            (name, int(name == "setup")))
             db.execute("UPDATE password_policy SET temporary_until=4102444800 WHERE user_id='temporary'")
+            if getattr(self, "settings_accounts", False):
+                db.execute("UPDATE users SET role='Admin' WHERE user_id='peer'")
+                db.execute("UPDATE users SET role='Viewer' WHERE user_id='member'")
         harness.working_dir = working_dir
         harness.service_input = getattr(self, "service_input", None)
         harness.env.update(getattr(self, "service_settings", {}))
@@ -91,7 +94,8 @@ class HttpTests(unittest.TestCase):
             conn.request(method, f"/api/v{version}/" + path, payload,
                          {"Content-Type": "application/json", **(headers or {})})
             response = conn.getresponse()
-            self.assertEqual(response.status, status, path)
+            self.assertIn(response.status, status if isinstance(status, tuple) else (status,), path)
+            status = response.status
             self.assertEqual(response.getheader("Cache-Control"), "no-store")
             data = response.read()
             self.assertFalse(b"fixture-password" in data)
@@ -112,6 +116,121 @@ class HttpTests(unittest.TestCase):
                         self.assertFalse(token.encode() in data)
                         cookies[name] = token
             return obj, cookies
+
+    def test_settings_browser(self):
+        address, _ = self.instance()
+        origin = {"Origin": f"http://{address[0]}:{address[1]}"}
+        csrf, cookies = self.request(address, "auth/csrf", 200, origin)
+        pre = {**origin, "Cookie": "yiwo_pre=" + cookies["yiwo_pre"], "X-CSRF-Token": csrf["csrfToken"]}
+        login = dict(username="admin", password="fixture-password", clientKind="web")
+        _, cookies = self.request(address, "auth/login", 200, pre, login)
+        browser = {**origin, "Cookie": "yiwo_session=" + cookies["yiwo_session"]}
+        token, _ = self.request(address, "auth/csrf", 200, browser)
+        protected = {**browser, "X-CSRF-Token": token["csrfToken"]}
+        self.request(address, "settings", 200, browser)
+        auth = dict(action="settings", password=login["password"])
+        self.request(address, "auth/reauth", 403, browser, auth)
+        grant, _ = self.request(address, "auth/reauth", 200, protected, auth)
+        headers = {**browser, "If-Match": '"1"', "Idempotency-Key": "browser",
+                   "X-Recent-Auth": grant["recentAuth"]}
+        body = dict(changes=dict(approval="deny", approvalTimeoutMinutes=2))
+        self.request(address, "settings", 403, headers, body, method="PATCH")
+        headers.update(protected)
+        self.request(address, "settings", 400, headers, {"changes": {}}, method="PATCH")
+        result, _ = self.request(address, "settings", 200, headers, body, method="PATCH")
+        self.assertEqual(result["revision"], 2)
+        self.request(address, "auth/logout", 204, protected, b"")
+        self.request(address, "settings", (401, 403), headers, body, method="PATCH")
+
+    def test_versioned_settings(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        self.settings_accounts = True
+        address, database = self.instance("--mock-turns", "2")
+
+        def login(name):
+            record, _ = self.request(address, "auth/login", 200, {},
+                                     dict(username=name, password="fixture-password", clientKind="cli"))
+            token = {"Authorization": "Bearer " + record["accessToken"]}
+            server, _ = self.request(address, "server", 200, token)
+            return {**token, "X-Yiwo-Server": server["serverId"]}
+
+        def read(user):
+            return self.request(address, "settings", 200, user)[0]
+
+        def proof(user, status=200):
+            response, _ = self.request(address, "auth/reauth", status, user,
+                                       dict(action="settings", password="fixture-password"))
+            return response.get("recentAuth")
+
+        def save(user, fresh, revision, key, changes, status):
+            headers = {**user, "If-Match": f'"{revision}"', "Idempotency-Key": key}
+            if fresh:
+                headers["X-Recent-Auth"] = fresh
+            return self.request(address, "settings", status, headers, {"changes": changes},
+                                method="PATCH")[0]
+
+        admins = [login("admin"), login("peer")]
+        viewer = login("member")
+        initial = read(admins[0])
+        self.assertEqual(read(admins[1]), initial)
+        self.assertEqual(initial["revision"], 1)
+        fields = initial["items"]
+        self.assertEqual(fields["activeTurns"]["effective"], 2)
+        self.assertEqual(fields["activeTurns"]["default"], 4)
+        self.assertEqual(fields["residentAgents"]["max"], 32)
+        self.assertEqual(fields["idleMinutes"]["value"], 15)
+        self.assertEqual(fields["approval"]["value"], "wait")
+        self.assertEqual(fields["restart"]["activation"], "nextRestart")
+        self.request(address, "settings", 403, viewer)
+        proof(viewer, 403)
+        changes = dict(activeTurns=1, idleMinutes=7, disconnect="interrupt")
+        grants = list(map(proof, admins))
+        save(viewer, grants[0], 1, "viewer", changes, 403)
+        save(admins[1], grants[0], 1, "foreign", changes, 403)
+        save(admins[0], None, 1, "missing", changes, 403)
+        save(admins[0], "malformed", 1, "malformed", changes, 403)
+        for invalid in (dict(activeTurns=0), dict(residentAgents=33), dict(idleMinutes=True),
+                        dict(approval="approve"), dict(history="short"), dict(unknown=None)):
+            save(admins[0], grants[0], 1, "invalid", changes | invalid, 400)
+        self.assertEqual(read(admins[0]), initial)
+
+        barrier = Barrier(2)
+
+        def race(i):
+            barrier.wait(timeout=5)
+            return save(admins[i], grants[i], 1, f"race-{i}", changes, (200, 409))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(race, range(2)))
+        winners = [i for i, reply in enumerate(replies) if "revision" in reply]
+        self.assertEqual(len(winners), 1)
+        i = winners[0]
+        result = replies[i]
+        self.assertEqual(result["revision"], 2)
+        for name, value in changes.items():
+            self.assertEqual(result["items"][name]["value"], value)
+            self.assertEqual(result["items"][name]["source"], "administrator")
+        self.assertEqual(read(admins[1-i]), result)
+        self.assertEqual(save(admins[i], grants[i], 1, f"race-{i}", changes, 200), result)
+        save(admins[i], grants[i], 2, "reuse-proof", changes, 403)
+        save(admins[i], grants[i], 1, f"race-{i}", dict(activeTurns=2), 409)
+        before_restart = proof(admins[i])
+        address = self.restart()
+        self.assertEqual(read(admins[i]), result)
+        reset = dict.fromkeys(changes)
+        save(admins[i], before_restart, 2, "restart", reset, 403)
+        save(admins[i], proof(admins[i]), 1, "stale", reset, 409)
+        self.assertEqual(read(admins[i]), result)
+        restored = save(admins[i], proof(admins[i]), 2, "reset", reset, 200)
+        self.assertEqual(restored, initial | {"revision": 3})
+        self.assertEqual(read(login("admin")), restored)
+        address = self.restart()
+        self.assertEqual(read(admins[0]), restored)
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM step_up_audit WHERE "
+                                        "action='settings.change' AND outcome='success'").fetchone(), (2,))
 
     @unittest.skipUnless(shutil.which("openssl"), "TLS fixture requires OpenSSL")
     def test_network_tls(self):

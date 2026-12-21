@@ -28,7 +28,7 @@ pub(super) fn challenge_id(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
-fn proof(session: &PasswordSession, raw: &str) -> Result<RecentAuth> {
+pub(super) fn proof(session: &PasswordSession, raw: &str) -> Result<RecentAuth> {
     let (until, secret) = raw.split_once('.').ok_or(AuthRequired)?;
     Ok(RecentAuth {
         scope: session.scope(),
@@ -41,7 +41,72 @@ fn decode<T: serde::de::DeserializeOwned>(data: &[u8]) -> Result<T> {
     http::decode(http::VERSION, data).map_err(|_| InvalidArgument)
 }
 
+pub(super) fn settings_action(data: &[u8]) -> Result<bool> {
+    #[derive(serde::Deserialize)]
+    struct Target {
+        action: String,
+    }
+    Ok(decode::<Target>(data)?.action == "settings")
+}
+
+fn credentials(data: &[u8]) -> Result<(ReauthAction, Zeroizing<String>, Option<FactorCode>)> {
+    let (action, password, factor) = match decode(data)? {
+        ReauthRequest::Password { action, password } => (action, password, None),
+        ReauthRequest::Totp {
+            action,
+            password,
+            code,
+        } => (action, password, Some(FactorCode::Totp(code.into_inner()))),
+        ReauthRequest::Recovery {
+            action,
+            password,
+            recovery_code,
+        } => (
+            action,
+            password,
+            Some(FactorCode::Recovery(recovery_code.into_inner())),
+        ),
+    };
+    if password.as_str().len() > 512 {
+        return Err(AuthRequired);
+    }
+    Ok((action, password.into_inner(), factor))
+}
+
 impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> {
+    pub(super) async fn settings_proof(
+        &mut self,
+        actor: &PasswordSession,
+        data: &[u8],
+        peer: IpAddr,
+        verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
+    ) -> Result<Reply> {
+        if !actor.settings_admin() {
+            return Err(Forbidden);
+        }
+        let (ReauthAction::Settings, password, factor) = credentials(data)? else {
+            return Err(Forbidden);
+        };
+        self.contexts
+            .reserve_settings((self.flow.clock)().map_err(public)?)?;
+        let proof = self
+            .flow
+            .reauthenticate(
+                actor,
+                actor.binding,
+                peer,
+                Purpose::Settings,
+                factor,
+                |encoded| verify(encoded, password),
+            )
+            .await
+            .map_err(public)?;
+        let response = json!({"action":"settings", "recentAuth":format!("{}.{}",proof.expires,hex(proof.secret.as_slice())),
+                       "expiresAt":timestamp(proof.expires_at())?});
+        self.contexts.remember_settings(proof);
+        Ok(Response::new(response.to_string()))
+    }
+
     pub(super) async fn setup(
         &mut self,
         transport: Transport<'_>,
@@ -102,26 +167,7 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
         let binding = session.binding;
         let payload = match path {
             "auth/reauth" => {
-                let (action, password, factor) = match decode(data)? {
-                    ReauthRequest::Password { action, password } => (action, password, None),
-                    ReauthRequest::Totp {
-                        action,
-                        password,
-                        code,
-                    } => (action, password, Some(FactorCode::Totp(code.into_inner()))),
-                    ReauthRequest::Recovery {
-                        action,
-                        password,
-                        recovery_code,
-                    } => (
-                        action,
-                        password,
-                        Some(FactorCode::Recovery(recovery_code.into_inner())),
-                    ),
-                };
-                if password.as_str().len() > 512 {
-                    return Err(AuthRequired);
-                }
+                let (action, password, factor) = credentials(data)?;
                 let purpose = match action {
                     ReauthAction::Password => Purpose::Password,
                     ReauthAction::MfaEnroll => Purpose::MfaEnroll,
@@ -130,7 +176,7 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
                 let fresh = self
                     .flow
                     .reauthenticate(session, binding, peer, purpose, factor, |encoded| {
-                        verify(encoded, password.into_inner())
+                        verify(encoded, password)
                     })
                     .await
                     .map_err(public)?;

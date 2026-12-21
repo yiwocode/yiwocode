@@ -137,6 +137,7 @@ async fn login_handler_checks_password_expiry_binding_and_only_the_required_step
         service.check(&setup, CLI, action).await.unwrap();
     }
     for action in [
+        Action::ReauthenticateSettings,
         Action::BusinessRead,
         Action::Refresh,
         Action::SocketTicket,
@@ -177,6 +178,7 @@ async fn login_handler_checks_password_expiry_binding_and_only_the_required_step
     for action in [
         Action::ChangePassword,
         Action::Refresh,
+        Action::ReauthenticateSettings,
         Action::BusinessRead,
     ] {
         assert_eq!(

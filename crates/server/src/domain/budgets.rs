@@ -9,9 +9,11 @@ pub struct MockLimits {
 }
 
 impl MockLimits {
+    pub(crate) const MAX_TURNS: u8 = 8;
+    pub(crate) const MAX_RESIDENTS: u8 = 32;
     /// Allow 1 to 8 running turns and 1 to 32 resident instances.
     pub fn new(turns: u8, residents: u8) -> Option<Self> {
-        ((1..=8).contains(&turns) && (1..=32).contains(&residents))
+        ((1..=Self::MAX_TURNS).contains(&turns) && (1..=Self::MAX_RESIDENTS).contains(&residents))
             .then_some(Self { turns, residents })
     }
 

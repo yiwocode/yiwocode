@@ -38,6 +38,7 @@ pub enum Action {
     ReauthenticatePassword,
     ChangePassword,
     ReauthenticateEnrollment,
+    ReauthenticateSettings,
     EnrollMfa,
     VerifyEnrollment,
     BusinessRead,
@@ -126,6 +127,7 @@ impl Policy {
 pub enum Purpose {
     Password,
     MfaEnroll,
+    Settings,
 }
 
 impl Purpose {
@@ -137,6 +139,7 @@ impl Purpose {
         match self {
             Self::Password => Action::ReauthenticatePassword,
             Self::MfaEnroll => Action::ReauthenticateEnrollment,
+            Self::Settings => Action::ReauthenticateSettings,
         }
     }
 }

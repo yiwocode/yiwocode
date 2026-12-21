@@ -1,6 +1,7 @@
 //! Listener-local, bounded browser contexts and restricted password sessions.
 
 use super::{Result, request::Cookies};
+use crate::application::login::{SessionScope, step_up::RecentAuth};
 use crate::{AccessToken, Binding, Client, PasswordSession};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -63,6 +64,7 @@ struct Csrf {
 #[derive(Default)]
 pub(super) struct Contexts {
     csrf: HashMap<[u8; 32], Csrf>,
+    settings: HashMap<[u8; 32], (i64, SessionScope)>,
     setup: HashMap<[u8; 32], PasswordSession>,
 }
 
@@ -76,6 +78,29 @@ fn scope(host: &str, cookie: &str) -> [u8; 32] {
 }
 
 impl Contexts {
+    // Never reconstruct the original issuer or token generation from a new login.
+    pub fn reserve_settings(&mut self, now: i64) -> Result<()> {
+        self.settings.retain(|_, (deadline, _)| *deadline > now);
+        if self.settings.len() >= MAX_CONTEXTS {
+            return Err(CapacityExceeded);
+        }
+        Ok(())
+    }
+
+    pub fn remember_settings(&mut self, proof: RecentAuth) {
+        self.settings.insert(
+            Sha256::digest(proof.secret.as_slice()).into(),
+            (proof.expires, proof.scope),
+        );
+    }
+
+    pub fn issued_settings(&self, proof: &RecentAuth, actor: &PasswordSession) -> bool {
+        let key: [u8; 32] = Sha256::digest(proof.secret.as_slice()).into();
+        self.settings
+            .get(&key)
+            .is_some_and(|(expires, scope)| *expires == proof.expires && scope.matches(actor))
+    }
+
     pub fn issue(&mut self, host: &str, cookie: &str) -> Result<&str> {
         self.csrf
             .retain(|_, item| item.created.elapsed() < LIFETIME);
