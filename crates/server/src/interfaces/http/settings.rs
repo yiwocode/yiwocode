@@ -133,7 +133,7 @@ impl<S: SetupStore> State<'_, S> {
             let proof = single(request.headers(), "x-recent-auth")?
                 .map(|raw| setup::proof(actor, raw).map_err(|_| Forbidden))
                 .transpose()?
-                .filter(|proof| self.contexts.issued_settings(proof, actor));
+                .filter(|proof| self.contexts.issued_proofs(proof, actor));
             Some(Save {
                 revision: projects::revision(request)?,
                 key,

@@ -39,6 +39,7 @@ pub enum Action {
     ChangePassword,
     ReauthenticateEnrollment,
     ReauthenticateSettings,
+    ReauthenticateManagement,
     EnrollMfa,
     VerifyEnrollment,
     BusinessRead,
@@ -128,6 +129,9 @@ pub enum Purpose {
     Password,
     MfaEnroll,
     Settings,
+    Role,
+    Disable,
+    RevokeDevice,
 }
 
 impl Purpose {
@@ -140,6 +144,7 @@ impl Purpose {
             Self::Password => Action::ReauthenticatePassword,
             Self::MfaEnroll => Action::ReauthenticateEnrollment,
             Self::Settings => Action::ReauthenticateSettings,
+            Self::Role | Self::Disable | Self::RevokeDevice => Action::ReauthenticateManagement,
         }
     }
 }

@@ -138,6 +138,7 @@ async fn login_handler_checks_password_expiry_binding_and_only_the_required_step
     }
     for action in [
         Action::ReauthenticateSettings,
+        Action::ReauthenticateManagement,
         Action::BusinessRead,
         Action::Refresh,
         Action::SocketTicket,
@@ -179,6 +180,7 @@ async fn login_handler_checks_password_expiry_binding_and_only_the_required_step
         Action::ChangePassword,
         Action::Refresh,
         Action::ReauthenticateSettings,
+        Action::ReauthenticateManagement,
         Action::BusinessRead,
     ] {
         assert_eq!(

@@ -2,7 +2,9 @@
 
 use super::step_up::{client, one};
 use super::{Store, current_account};
-use crate::application::login::revocation::{DeviceLoginId, DeviceSummary, ManagementStore};
+use crate::application::login::revocation::{
+    DeviceLoginId, DeviceSummary, ManagementStore, Revocation,
+};
 use crate::application::login::{AuthResult, Clock, Failure, PasswordSession};
 use crate::domain::login::{Binding, Client, Denial};
 use sqlx::{Connection, Row, Sqlite, Transaction};
@@ -130,6 +132,7 @@ impl ManagementStore for Store {
         actor: &PasswordSession,
         owner: &str,
         id: DeviceLoginId,
+        proof: Revocation,
         clock: &Clock,
     ) -> AuthResult<()> {
         let request = Request {
@@ -138,6 +141,38 @@ impl ManagementStore for Store {
             target: Some(id),
         };
         let (mut tx, now) = request.authorize(self, clock).await?;
+        let receipt = if let Revocation::Remote(key, proof) = proof {
+            let receipt = super::administration::Receipt::new(
+                &key,
+                serde_json::json!(["device", owner, id.0]),
+            );
+            if receipt.accepted(&mut tx, actor).await? {
+                tx.commit()
+                    .await
+                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                return Ok(());
+            }
+            let allowed = match proof {
+                Some(proof) => {
+                    super::step_up::consume(
+                        &mut tx,
+                        actor,
+                        &proof,
+                        now,
+                        crate::Purpose::RevokeDevice,
+                    )
+                    .await?
+                }
+                None => false,
+            };
+            if !allowed {
+                request.finish(tx, now, false).await?;
+                return Err(Failure::Denied(Denial::Invalid));
+            }
+            Some(receipt)
+        } else {
+            None
+        };
         let result = sqlx::query(
             "UPDATE device_families SET revoked_at=? WHERE user_id=? AND login_id=?
              AND server_id=(SELECT server_id FROM server_meta WHERE singleton=1)
@@ -152,6 +187,9 @@ impl ManagementStore for Store {
         .execute(&mut *tx)
         .await?;
         let revoked = result.rows_affected() == 1;
+        if revoked && let Some(receipt) = receipt {
+            receipt.save(&mut tx, actor).await?;
+        }
         request.finish(tx, now, revoked).await?;
         if !revoked {
             return Err(Failure::Denied(Denial::Invalid));

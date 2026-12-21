@@ -102,8 +102,10 @@ impl<'a> Source<'a> {
                     .path()
                     .strip_prefix("/api/v")
                     .and_then(|rest| rest.split_once('/'))
-                    .and_then(|(_, path)| super::workspace::route(path))
-                    .is_some()
+                    .is_some_and(|(_, path)| {
+                        super::administration::route(req.method(), path).is_some()
+                            || super::workspace::route(path).is_some()
+                    })
                     || req
                         .uri()
                         .path()

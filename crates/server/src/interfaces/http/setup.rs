@@ -41,12 +41,15 @@ fn decode<T: serde::de::DeserializeOwned>(data: &[u8]) -> Result<T> {
     http::decode(http::VERSION, data).map_err(|_| InvalidArgument)
 }
 
-pub(super) fn settings_action(data: &[u8]) -> Result<bool> {
+pub(super) fn protected_action(data: &[u8]) -> Result<bool> {
     #[derive(serde::Deserialize)]
     struct Target {
         action: String,
     }
-    Ok(decode::<Target>(data)?.action == "settings")
+    Ok(matches!(
+        decode::<Target>(data)?.action.as_str(),
+        "settings" | "role" | "disable" | "revokeDevice"
+    ))
 }
 
 fn credentials(data: &[u8]) -> Result<(ReauthAction, Zeroizing<String>, Option<FactorCode>)> {
@@ -74,36 +77,33 @@ fn credentials(data: &[u8]) -> Result<(ReauthAction, Zeroizing<String>, Option<F
 }
 
 impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> {
-    pub(super) async fn settings_proof(
+    pub(super) async fn protected_proof(
         &mut self,
         actor: &PasswordSession,
         data: &[u8],
         peer: IpAddr,
         verify: impl AsyncFn(Option<Zeroizing<String>>, Zeroizing<String>) -> AuthResult<bool>,
     ) -> Result<Reply> {
-        if !actor.settings_admin() {
-            return Err(Forbidden);
-        }
-        let (ReauthAction::Settings, password, factor) = credentials(data)? else {
-            return Err(Forbidden);
+        let (action, password, factor) = credentials(data)?;
+        let purpose = match action {
+            ReauthAction::Settings if actor.active_admin() => Purpose::Settings,
+            ReauthAction::Role if actor.active_admin() => Purpose::Role,
+            ReauthAction::Disable if actor.active_admin() => Purpose::Disable,
+            ReauthAction::RevokeDevice => Purpose::RevokeDevice,
+            _ => return Err(Forbidden),
         };
         self.contexts
-            .reserve_settings((self.flow.clock)().map_err(public)?)?;
+            .reserve_proofs((self.flow.clock)().map_err(public)?)?;
         let proof = self
             .flow
-            .reauthenticate(
-                actor,
-                actor.binding,
-                peer,
-                Purpose::Settings,
-                factor,
-                |encoded| verify(encoded, password),
-            )
+            .reauthenticate(actor, actor.binding, peer, purpose, factor, |encoded| {
+                verify(encoded, password)
+            })
             .await
             .map_err(public)?;
-        let response = json!({"action":"settings", "recentAuth":format!("{}.{}",proof.expires,hex(proof.secret.as_slice())),
+        let response = json!({"action":action, "recentAuth":format!("{}.{}",proof.expires,hex(proof.secret.as_slice())),
                        "expiresAt":timestamp(proof.expires_at())?});
-        self.contexts.remember_settings(proof);
+        self.contexts.remember_proofs(proof);
         Ok(Response::new(response.to_string()))
     }
 
@@ -171,7 +171,10 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
                 let purpose = match action {
                     ReauthAction::Password => Purpose::Password,
                     ReauthAction::MfaEnroll => Purpose::MfaEnroll,
-                    ReauthAction::Settings => return Err(Forbidden),
+                    ReauthAction::Settings
+                    | ReauthAction::Role
+                    | ReauthAction::Disable
+                    | ReauthAction::RevokeDevice => return Err(Forbidden),
                 };
                 let fresh = self
                     .flow

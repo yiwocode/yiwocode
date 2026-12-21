@@ -22,6 +22,9 @@ pub(super) fn reauth_action(purpose: Purpose) -> &'static str {
         Purpose::Password => "password.reauth",
         Purpose::MfaEnroll => "mfaEnroll.reauth",
         Purpose::Settings => "settings.reauth",
+        Purpose::Role => "role.reauth",
+        Purpose::Disable => "disable.reauth",
+        Purpose::RevokeDevice => "revokeDevice.reauth",
     }
 }
 
@@ -59,6 +62,36 @@ pub(super) async fn record(
     one(inserted.rows_affected())
 }
 
+fn purpose_name(purpose: Purpose) -> &'static str {
+    match purpose {
+        Purpose::Password => "password",
+        Purpose::MfaEnroll => "mfaEnroll",
+        Purpose::Settings => "settings",
+        Purpose::Role => "role",
+        Purpose::Disable => "disable",
+        Purpose::RevokeDevice => "revokeDevice",
+    }
+}
+
+/// Consume inside the same transaction as the guarded change and its audit.
+pub(super) async fn consume(
+    db: &mut SqliteConnection,
+    actor: &PasswordSession,
+    proof: &RecentAuth,
+    now: i64,
+    purpose: Purpose,
+) -> AuthResult<bool> {
+    if authorized(db, actor, proof, now, purpose).await?.is_none() {
+        return Ok(false);
+    }
+    let consumed = sqlx::query("DELETE FROM recent_auth WHERE digest=?")
+        .bind(Sha256::digest(proof.secret.as_slice()).as_slice())
+        .execute(db)
+        .await?;
+    one(consumed.rows_affected())?;
+    Ok(true)
+}
+
 async fn save(
     db: &mut SqliteConnection,
     session: &PasswordSession,
@@ -81,11 +114,7 @@ async fn save(
     .bind(&session.login_id)
     .bind(session.binding.device.as_slice())
     .bind(client(session.binding))
-    .bind(match purpose {
-        Purpose::Password => "password",
-        Purpose::MfaEnroll => "mfaEnroll",
-        Purpose::Settings => "settings",
-    })
+    .bind(purpose_name(purpose))
     .bind(now)
     .bind(proof.expires)
     .execute(db)
@@ -116,11 +145,7 @@ pub(super) async fn authorized(
     .bind(&session.login_id)
     .bind(session.binding.device.as_slice())
     .bind(client(session.binding))
-    .bind(match purpose {
-        Purpose::Password => "password",
-        Purpose::MfaEnroll => "mfaEnroll",
-        Purpose::Settings => "settings",
-    })
+    .bind(purpose_name(purpose))
     .bind(now)
     .bind(now)
     .bind(proof.expires)

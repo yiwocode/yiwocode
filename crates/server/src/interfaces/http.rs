@@ -1,6 +1,7 @@
 //! Direct HTTP v1. Parse bounded input before acquiring the service, then
 //! authenticate every protected request against the live device record.
 
+mod administration;
 mod assets;
 mod attachments;
 mod commands;
@@ -291,7 +292,8 @@ where
                             | "auth/logout"
                             | "auth/ws-ticket"
                             | "ws"
-                    ) || notifications::target(path).is_some()
+                    ) || administration::route(request.method(), path).is_some()
+                        || notifications::target(path).is_some()
                         || path.starts_with("projects/")
                         || git::route(path).is_some()
                         || workspace::route(path).is_some()
@@ -325,7 +327,9 @@ where
         }
         let upload = method == Method::POST && attachments::collection(path).is_some();
         let handoff = holds::route(method, path);
+        let admin = administration::route(method, path);
         let json = match (method, path) {
+            _ if admin.is_some() => method == Method::PATCH,
             _ if handoff.is_some() => {
                 matches!(handoff, Some(holds::Route::Create | holds::Route::Draft))
             }
@@ -422,10 +426,10 @@ where
                 if matches!(transport, Transport::Cli(_)) && expected.is_none() {
                     return Err(Forbidden);
                 }
-                if path == "auth/reauth" && setup::settings_action(&data)? {
+                if path == "auth/reauth" && setup::protected_action(&data)? {
                     let actor = state.authenticate(transport, true).await?;
                     return state
-                        .settings_proof(&actor, &data, peer, &self.verify)
+                        .protected_proof(&actor, &data, peer, &self.verify)
                         .await;
                 }
                 if !state.flow.store.factor_support() {
@@ -482,6 +486,9 @@ where
                         || device != hex(&session.binding.device))
                 {
                     return Err(Forbidden);
+                }
+                if let Some(route) = admin {
+                    return state.administration(&session, &request, route, &data).await;
                 }
                 if path == "notifications" || notifications::target(path).is_some() {
                     return state.notifications(&session, &request, path).await;

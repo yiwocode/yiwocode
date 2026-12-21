@@ -728,3 +728,39 @@ async fn parameters_migrate_prior_commands_without_changing_the_binding() -> sql
     assert!(after == fs::read(fixture.file()).unwrap());
     Ok(())
 }
+
+#[tokio::test]
+async fn administration_preserves_prior_proof_and_immutable_audit() -> sqlx::Result<()> {
+    let fixture = Fixture::new("administration");
+    let previous = &super::PLAN[..35];
+    fixture.run(previous).await.unwrap();
+    let data = fixture.0.join("data");
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = options(&fixture.file()).connect().await?;
+        db.execute(
+            "INSERT INTO users VALUES ('owner','owner','Admin','$argon2id$fixture',1);
+            INSERT INTO recent_auth SELECT zeroblob(32),server_id,'owner',1,zeroblob(16),
+                zeroblob(16),'cli','settings',1,301 FROM server_meta;
+            INSERT INTO step_up_audit SELECT zeroblob(16),1,server_id,'owner',zeroblob(16),
+                'cli','settings.reauth',zeroblob(16),'success','verified' FROM server_meta",
+        )
+        .await?;
+        close(db).await.unwrap();
+    }
+    let before = fs::read(fixture.file()).unwrap();
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = super::open(prepare(&data).unwrap()).await.unwrap();
+        let prior: (String, String) =
+            sqlx::query_as("SELECT purpose,action FROM recent_auth,step_up_audit")
+                .fetch_one(&mut db)
+                .await?;
+        assert_eq!(prior, ("settings".into(), "settings.reauth".into()));
+        assert!(db.execute("DELETE FROM step_up_audit").await.is_err());
+        close(db).await.unwrap();
+    }
+    assert!(before == fs::read(data.join("yiwocode.v35.recovery")).unwrap());
+    assert!(fixture.run(previous).await.is_err());
+    Ok(())
+}

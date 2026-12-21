@@ -36,6 +36,11 @@ impl DeviceInvalidation {
     }
 }
 
+pub(crate) enum Revocation {
+    Trusted,
+    Remote(String, Option<super::step_up::RecentAuth>),
+}
+
 pub(crate) trait ManagementStore: LoginStore {
     /// Recheck the actor and owner scope in the same transaction as the query.
     async fn list(
@@ -52,6 +57,7 @@ pub(crate) trait ManagementStore: LoginStore {
         actor: &PasswordSession,
         owner: &str,
         id: DeviceLoginId,
+        proof: Revocation,
         clock: &Clock,
     ) -> AuthResult<()>;
 }
@@ -105,8 +111,22 @@ impl<S: ManagementStore> LoginFlow<S> {
         owner: DeviceOwner<'_>,
         id: DeviceLoginId,
     ) -> AuthResult<DeviceInvalidation> {
+        self.revoke_with(actor, binding, owner, id, Revocation::Trusted)
+            .await
+    }
+
+    pub(crate) async fn revoke_with(
+        &mut self,
+        actor: &PasswordSession,
+        binding: Binding,
+        owner: DeviceOwner<'_>,
+        id: DeviceLoginId,
+        proof: Revocation,
+    ) -> AuthResult<DeviceInvalidation> {
         let owner = self.subject(actor, binding, owner)?;
-        self.store.revoke(actor, owner, id, &*self.clock).await?;
+        self.store
+            .revoke(actor, owner, id, proof, &*self.clock)
+            .await?;
         Ok(DeviceInvalidation {
             id,
             owner: owner.to_owned(),

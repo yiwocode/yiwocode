@@ -274,6 +274,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const ADMINISTRATION_SCHEMA: &str = include_str!("database/036_administration.sql");
 const NOTIFICATIONS_SCHEMA: &str = include_str!("database/035_notifications.sql");
 const HISTORY_HOLDS_SCHEMA: &str = include_str!("database/034_history_holds.sql");
 const DEADLINES_SCHEMA: &str = include_str!("database/033_approval_deadlines.sql");
@@ -357,11 +358,18 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
             DEADLINES_SCHEMA,
             HISTORY_HOLDS_SCHEMA,
             NOTIFICATIONS_SCHEMA,
+            ADMINISTRATION_SCHEMA,
         ]
         .into_iter()
         .flat_map(|schema| {
             schema.trim().split("\n\n").filter(move |ddl| {
                 ddl.starts_with("CREATE ")
+                    && !(schema == SETTINGS_SCHEMA
+                        && (ddl.starts_with("CREATE TABLE recent_auth ")
+                            || ddl.starts_with("CREATE TABLE step_up_audit ")
+                            || ddl.starts_with("CREATE INDEX proof_")
+                            || ddl.starts_with("CREATE INDEX step_up_")
+                            || ddl.starts_with("CREATE TRIGGER step_up_")))
                     && !(schema == AUDIT_SCHEMA
                         && (ddl.starts_with("CREATE INDEX step_up_")
                             || ddl.starts_with("CREATE TRIGGER step_up_")))
@@ -394,7 +402,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
              'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items',
-             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','notifications','notification_access','visible_notifications')
+             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','administration_receipts','notifications','notification_access','visible_notifications')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -546,6 +554,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 35,
         sql: NOTIFICATIONS_SCHEMA,
+    },
+    migrations::Migration {
+        version: 36,
+        sql: ADMINISTRATION_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

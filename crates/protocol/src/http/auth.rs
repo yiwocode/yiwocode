@@ -206,6 +206,12 @@ pub enum ReauthAction {
     MfaEnroll,
     /// Update protected settings.
     Settings,
+    /// Replace an account role.
+    Role,
+    /// Disable an account.
+    Disable,
+    /// Revoke a single device login.
+    RevokeDevice,
 }
 
 /// Fresh credentials for one action. The server must enforce the required factors.
