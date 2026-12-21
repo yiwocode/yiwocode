@@ -14,6 +14,7 @@ import sys
 import time
 import unittest
 
+import test_administration
 import test_server
 import test_session_client
 import test_subscriptions
@@ -65,6 +66,9 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         proc = subprocess.run(args, env=self.env, input=data.encode(), capture_output=True, timeout=12)
         for marker in [token.encode(), b"private-prompt", b"\x1b", b"accessToken"]:
             self.assertFalse(marker in proc.stdout + proc.stderr)
+        if isinstance(request, dict) and "recentAuth" in request:
+            for marker in [request["recentAuth"].encode(), b"recentAuth", b"fixture-password", b"Password: "]:
+                self.assertFalse(marker in proc.stdout + proc.stderr)
         self.assertEqual(proc.returncode, status, proc.stderr)
         if status in (2, 3, 4, 5) and not conflict:
             self.assertFalse(proc.stdout)
@@ -464,7 +468,7 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (0,))
 
     @contextmanager
-    def dropped_ack(self):
+    def dropped_ack(self, account="member"):
         from http.client import HTTPConnection
 
         upstream = self.address
@@ -481,7 +485,7 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
                     client.request(self.command, self.path, self.rfile.read(size) if size else None, headers)
                     response = client.getresponse()
                     data = response.read()
-                    if self.path.endswith("/commands"):
+                    if self.path.endswith("/commands") or self.command == "PATCH":
                         actions.append("submit")
                         self.close_connection = True
                         return
@@ -495,14 +499,14 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
                     self.end_headers()
                     self.wfile.write(data)
 
-            do_POST = do_GET
+            do_POST = do_PATCH = do_GET
 
         with HTTPServer(("127.0.0.1", 0), Handler) as fixture:
             loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
             loop.start()
             try:
-                self.connect_client(fixture.server_address, self.server)
-                self.identity = self.server + "/member@{}:{}".format(*fixture.server_address)
+                self.connect_client(fixture.server_address, self.server, account)
+                self.identity = self.server + "/{}@{}:{}".format(account, *fixture.server_address)
                 yield actions
             finally:
                 fixture.shutdown()
@@ -852,6 +856,143 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (1,))
             self.assertEqual(db.execute("SELECT risk_confirmed FROM dispatch_resolutions").fetchall(), [(1,)])
+
+
+class AdministrationScriptTests(test_session_client.Device, unittest.TestCase):
+    base = test_administration.AdministrationTests
+    account_ids = base.account_ids
+    instance = base.instance
+    request = base.request
+    login = base.login
+    get = base.get
+    proof = base.proof
+    register = base.register
+    dropped_ack = ScriptTests.dropped_ack
+
+    def setUp(self):
+        self.base.setUp(self)
+        self.select("admin")
+
+    def select(self, name):
+        self.connect_client(self.address, self.server, name)
+        self.identity = self.server + "/{}@{}:{}".format(name, *self.address)
+        self.actor = self.admin if name == "admin" else self.viewer
+
+    def command(self, op, body, status=0, **kwargs):
+        return ScriptTests.pipe(self, op, body, actor=self.actor, status=status, **kwargs)
+
+    def recent(self, purpose):
+        return self.proof(purpose, self.actor)["X-Recent-Auth"]
+
+    def test_directory_and_proof(self):
+        before = self.command("user-list", {})
+        self.assertEqual(before, self.get("users"))
+        page = self.command("user-list", dict(cursor=self.member_id))
+        self.assertEqual(page["items"], before["items"][2:])
+        self.command("user-list", dict(cursor="bad&extra"), 2)
+        self.command("audit", dict(cursor="bad"), 2)
+        self.command("user-list", {}, 2, wait=True)
+        role = dict(userId=self.member_id, role="Viewer", expectedRevision=1, requestId="role", confirm=True)
+        self.command("user-role", role, 2)
+        self.command("user-list", {}, 4, identity=self.identity + "-other")
+        self.command("device-list", {}, 2)
+        self.command("member-list", dict(projectId="../users"), 2)
+        self.command("user-role", dict(role, recentAuth=self.recent("settings")), 3)
+        proof = self.recent("role")
+        self.command("user-role", dict(role, recentAuth="1." + proof.split(".")[1]), 3)
+        role["recentAuth"] = proof
+        self.command("user-role", {k: v for k, v in role.items() if k != "confirm"}, 2)
+        for extra in [dict(confirm=False), dict(role="Owner"), dict(expectedRevision=0),
+                      dict(userId="../"), dict(password="private-prompt"), dict(requestId="a\rb")]:
+            self.command("user-role", dict(role, **extra), 2)
+        self.assertEqual(self.get("users"), before)
+        self.assertEqual(self.command("user-role", role), dict(state="updated", requestId="role"))
+        self.command("user-role", role)
+        self.command("user-role", dict(role, role="Admin"), 4)
+        self.command("user-role", dict(role, role="Member", requestId="again", expectedRevision=2), 3)
+        self.assertEqual(self.get("users")["items"][1]["role"], "Viewer")
+        disable = dict(userId=self.member_id, expectedRevision=2, requestId="stop",
+                       recentAuth=self.recent("disable"), confirm=True)
+        self.command("user-disable", disable)
+        self.assertTrue(self.get("users")["items"][1]["disabled"])
+
+    def test_viewer_denials_and_membership(self):
+        (self.parent / "shared").mkdir()
+        project = self.register("shared", "new")
+        target = dict(projectId=project["id"])
+        grant = dict(target, userId=self.member_id, expectedRevision=1, requestId="grant",
+                     confirm=True, scope="execute")
+        devices = dict(userId=self.member_id)
+        login = self.command("device-list", devices)["items"][0]["loginId"]
+        previous = self.get("users"), self.get("settings")
+        proof = self.recent("role")
+        self.select("peer")
+        for op, body in [("user-list", {}), ("audit", {}), ("settings", {}),
+                         ("device-list", devices), ("member-list", target), ("member-grant", grant),
+                         ("user-role", dict(devices, role="Admin", expectedRevision=1, requestId="promote",
+                                            confirm=True, recentAuth=proof)),
+                         ("settings-update", dict(changes=dict(activeTurns=2), expectedRevision=1,
+                                                  requestId="change", confirm=True, recentAuth=proof)),
+                         ("device-revoke", dict(devices, loginId=login, requestId="revoke",
+                                                recentAuth=self.recent("revokeDevice"), confirm=True))]:
+            self.command(op, body, 3)
+        self.assertEqual(previous, (self.get("users"), self.get("settings")))
+        self.assertEqual(self.get("devices", self.member)["items"][0]["loginId"], login)
+        own = self.command("device-list", dict(userId="self"))["items"][0]
+        self.assertTrue(own["current"])
+        self.command("device-revoke", dict(userId="self", loginId=own["loginId"], requestId="self",
+                                          recentAuth=self.recent("revokeDevice"), confirm=True))
+        self.command("device-list", dict(userId="self"), 3)
+        self.select("admin")
+        self.assertFalse(self.command("member-list", target)["items"])
+        self.assertEqual(self.command("member-grant", grant)["aclRevision"], 2)
+        view = self.command("member-list", target)
+        self.assertEqual(view["items"], [dict(userId=self.member_id, scope="execute")])
+        replace = dict(grant, requestId="replace", scope="view", expectedRevision=2)
+        self.assertEqual(self.command("member-grant", replace)["aclRevision"], 3)
+        view = self.command("member-list", target)
+        self.assertEqual(view["items"], [dict(userId=self.member_id, scope="view")])
+        remove = dict(target, userId=self.member_id, requestId="remove", confirm=True)
+        self.command("member-remove", dict(remove, expectedRevision=1), 4)
+        self.assertEqual(view, self.command("member-list", target))
+        self.command("member-remove", dict(remove, expectedRevision=view["aclRevision"]))
+        self.assertFalse(self.command("member-list", target)["items"])
+
+    def test_devices_policy_and_audit(self):
+        devices = dict(userId=self.member_id)
+        login = self.command("device-list", devices)["items"][0]["loginId"]
+        revoke = dict(devices, loginId=login, requestId="remote", confirm=True)
+        self.command("device-revoke", dict(revoke, recentAuth=self.recent("disable")), 3)
+        self.get("devices", self.member)
+        self.command("device-revoke", dict(revoke, recentAuth=self.recent("revokeDevice")))
+        self.get("devices", self.member, 401)
+        save = dict(expectedRevision=1, requestId="save", confirm=True, changes=dict(activeTurns=2))
+        self.command("settings-update", dict(save, recentAuth=self.recent("role")), 3)
+        self.command("settings-update", dict(save, changes=dict(history=None), recentAuth=self.recent("settings")), 2)
+        changed = self.command("settings-update", dict(save, recentAuth=self.recent("settings")))
+        self.assertEqual(changed, self.command("settings", {}))
+        self.assertEqual(changed["items"]["activeTurns"]["value"], 2)
+        reset = dict(save, expectedRevision=2, requestId="reset", changes=dict(activeTurns=None))
+        restored = self.command("settings-update", dict(reset, recentAuth=self.recent("settings")))
+        self.assertEqual(restored["items"]["activeTurns"]["source"], "default")
+        for _ in range(65):
+            self.get("devices")
+        first = self.command("audit", {})
+        more = self.command("audit", dict(cursor=first["nextCursor"]))
+        self.assertTrue(more["items"])
+        self.assertFalse({r["eventId"] for r in first["items"]} & {r["eventId"] for r in more["items"]})
+        for row in first["items"] + more["items"]:
+            self.assertLessEqual(set(row), {"eventId", "recordedAt", "requestId", "serverId", "actorId",
+                                           "action", "decision", "outcome", "reason", "deviceId",
+                                           "clientKind", "targetId", "loginId", "projectId"})
+
+    def test_dropped_role_ack(self):
+        change = dict(userId=self.member_id, expectedRevision=1, requestId="change", confirm=True,
+                      recentAuth=self.recent("role"), role="Viewer")
+        with self.dropped_ack("admin") as actions:
+            self.assertEqual(self.command("user-role", change, 6), dict(requestId="change", state="unknown"))
+        self.assertEqual(actions, ["submit"])
+        self.assertEqual(self.get("users")["items"][1]["role"], "Viewer")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ macro_rules! ui_format {
     };
 }
 
+mod administration;
 mod auth;
 mod connections;
 mod directory;
@@ -67,7 +68,7 @@ pub enum Error {
     Logout(#[source] Box<Error>),
     /// Invalid arguments or redirected input.
     #[error(
-        "usage: yiwo script <create|send|watch|interrupt|queue-list|queue-edit|queue-cancel|approval-respond|inspect|resolve|review|settings|git-trees|git-preview|git-confirm|git-receipt|files|catalog|native|handoff-preview|handoff-cancel|handoff-confirm> [--wait] with a scoped JSON request on stdin"
+        "usage: yiwo script <create|send|watch|interrupt|queue-list|queue-edit|queue-cancel|approval-respond|inspect|resolve|review|settings|user-list|user-role|user-disable|member-list|member-grant|member-remove|device-list|device-revoke|audit|settings-update|git-trees|git-preview|git-confirm|git-receipt|files|catalog|native|handoff-preview|handoff-cancel|handoff-confirm> [--wait] with a scoped JSON request on stdin"
     )]
     ScriptUsage,
     /// The exact handoff must be previewed again.
