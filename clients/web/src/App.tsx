@@ -1,3 +1,4 @@
+import { Settings } from "./SettingsEditor";
 import { errorHint } from "./locale";
 import { Desk, remember } from "./Desk";
 import { useEffect, useRef, useState } from "react";
@@ -198,6 +199,9 @@ export function App() {
             <option value="dark">{t("Dark", "深色")}</option>
           </select>
           {!busy && <Switch t={t} />}
+          {!busy && session?.state === "authenticated" && (
+            <Settings user={session} key={session.deviceId} t={t} />
+          )}
           {session?.state === "authenticated" && (
             <button
               disabled={busy}

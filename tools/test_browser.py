@@ -312,7 +312,9 @@ class BrowserTests(unittest.TestCase):
             review = self.file_review(projects)
             recovery = self.reconciliation(projects)
             race = self.contention(projects) if os.name == "posix" else {}
+            policy, _ = self.instance("--mock-turns", "2", "--mock-residents", "16")
             with web.workspace(triple, base, True) as (work, env, run):
+                env.update(YIWO_SETTINGS=f"http://127.0.0.1:{policy[1]}", YIWO_SETTINGS_STAGE="edit")
                 env.update(registration, **review, **controls)
                 env.update(race, **handoff, YIWO_RECOVERY=recovery[0])
                 env.update(YIWO_INTERACTIVE=actions["interactive"][0], YIWO_LIVE=actions["follow-up"][0])
@@ -322,6 +324,9 @@ class BrowserTests(unittest.TestCase):
                            YIWO_HISTORY=f"http://127.0.0.1:{history[1]}",
                            YIWO_IMPORT=f"http://127.0.0.1:{import_port}")
                 web.browser_tests(triple, work, env, run, "integration")
+                policy = self.restart()
+                env.update(YIWO_SETTINGS=f"http://127.0.0.1:{policy[1]}", YIWO_SETTINGS_STAGE="reset")
+                web.browser_tests(triple, work, env, run, "integration/settings.spec.ts")
             self.verify_registration()
             self.verify_reconciliation(*recovery[1:])
             if race:
