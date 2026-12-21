@@ -1,3 +1,4 @@
+import { Inbox } from "./Inbox";
 import { GitControls } from "./GitControls";
 import { FileReview } from "./FileReview";
 import { RegisterProject } from "./RegisterProject";
@@ -28,7 +29,7 @@ type View =
       options?: Catalog;
       action?: "saved" | "probed";
     }
-  | { room: Snapshot };
+  | { room: Snapshot; openedFromAlert?: number };
 
 function slot(user: Identity) {
   return "yiwo.session." + user.serverId + "." + user.deviceId;
@@ -127,6 +128,12 @@ export function Desk({ user, t, busy, expired }: Props) {
   const generation = useRef(0);
   const [drafts] = useState(() => new Map<string, string>());
   const panel = useRef<HTMLDivElement>(null);
+  function clearIdentity() {
+    generation.current++;
+    remember(user);
+    drafts.clear();
+    expired();
+  }
   async function show(load: () => Promise<View>, target?: string) {
     const ticket = ++generation.current;
     setPending(true);
@@ -146,18 +153,17 @@ export function Desk({ user, t, busy, expired }: Props) {
             (error.status === 403 &&
               !(await current(user).catch(() => null)))));
       if (ticket !== generation.current) return;
+      if (lost) {
+        clearIdentity();
+        return;
+      }
       remember(user);
-      if (lost) drafts.clear();
-      else if (
+      if (
         target &&
         error instanceof Failure &&
         [403, 404].includes(error.status)
       )
         drafts.delete(target);
-      if (lost) {
-        expired();
-        return;
-      }
       setFailed(
         error instanceof Failure && error.status === 409 ? "conflict" : "error",
       );
@@ -223,6 +229,17 @@ export function Desk({ user, t, busy, expired }: Props) {
       <h2>{user.username}</h2>
       <p className="origin">{user.serverId}</p>
       <fieldset disabled={busy || pending}>
+        <Inbox
+          expired={clearIdentity}
+          user={user}
+          t={t}
+          open={(room) =>
+            void show(
+              async () => ({ room, openedFromAlert: generation.current }),
+              room.sid,
+            )
+          }
+        />
         <div tabIndex={-1} ref={panel}>
           {failed && (
             <>
@@ -254,6 +271,7 @@ export function Desk({ user, t, busy, expired }: Props) {
                     user.deviceId,
                     view.room.sid,
                     view.room.bindingId,
+                    view.openedFromAlert,
                   ])}
                   drafts={drafts}
                   user={user}
