@@ -1,3 +1,4 @@
+import { FileReview } from "./FileReview";
 import { RegisterProject } from "./RegisterProject";
 import { associate, histories, type Histories } from "./history";
 import { HistoryList } from "./Histories";
@@ -310,6 +311,15 @@ export function Desk({ user, t, busy, expired }: Props) {
                       </small>
                     </button>
                   ))}
+                  {view.project &&
+                    view.options?.spaces.map((space) => (
+                      <FileReview
+                        key={space.id}
+                        user={user}
+                        target={{ project: view.project!, workspace: space.id }}
+                        t={t}
+                      />
+                    ))}
                   {view.options && view.project && (
                     <NewSession
                       key={
