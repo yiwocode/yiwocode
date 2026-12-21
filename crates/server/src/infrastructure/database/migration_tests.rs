@@ -764,3 +764,67 @@ async fn administration_preserves_prior_proof_and_immutable_audit() -> sqlx::Res
     assert!(fixture.run(previous).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn retention_migration_and_interrupted_collection() -> sqlx::Result<()> {
+    use super::retention::batch;
+    let fixture = Fixture::new("retention");
+    let previous = &super::PLAN[..36];
+    fixture.run(previous).await.unwrap();
+    let data = fixture.0.join("data");
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = options(&fixture.file()).connect().await?;
+        db.execute("INSERT INTO users VALUES('owner','owner','Admin','$argon2id$fixture',1);
+            INSERT INTO projects(project_id,owner_id,name,parent_identity,root,root_identity,create_key)
+                VALUES(printf('%032x',1),'owner','test','parent','root','root','seed');
+            INSERT INTO workspaces VALUES(printf('%032x',2),printf('%032x',1),1);
+            INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
+                VALUES(printf('%032x',3),'owner',printf('%032x',2),'test','mock',1,'deterministic',1,randomblob(32))").await?;
+        for id in 1..=3 {
+            use sha2::{Digest, Sha256};
+            sqlx::query("INSERT INTO attachments SELECT printf('%032x',?),session_id,server_id,
+                owner_id,zeroblob(16),randomblob(32),1,'file.bin','application/octet-stream',1,?,X'01'
+                FROM sessions CROSS JOIN server_meta")
+                .bind(id).bind(Sha256::digest([1]).as_slice()).execute(&mut db).await?;
+        }
+        close(db).await.unwrap();
+    }
+    let before = fs::read(fixture.file()).unwrap();
+    let _lock = data::lock(&data).unwrap();
+    let mut db = super::open(prepare(&data).unwrap()).await.unwrap();
+    assert!(before == fs::read(data.join("yiwocode.v36.recovery")).unwrap());
+    let plan = batch(&mut db, 30, None).await.unwrap();
+    assert_eq!(plan["objects"], 3);
+    db.execute(
+        "CREATE TEMP TRIGGER stop_collection AFTER DELETE ON attachments
+        WHEN (SELECT count(*) FROM attachments)=1 BEGIN SELECT RAISE(ABORT,'controlled stop'); END",
+    )
+    .await?;
+    let key = plan["sha256"].as_str().unwrap();
+    assert!(matches!(
+        batch(&mut db, 30, Some(key)).await,
+        Err(DatabaseError::Sqlite(_))
+    ));
+    let counts =
+        "SELECT (SELECT count(*) FROM attachments),(SELECT count(*) FROM attachment_tombstones),
+        (SELECT count(*) FROM retention_batches)";
+    assert_eq!(
+        sqlx::query_as::<_, (i64, i64, i64)>(counts)
+            .fetch_one(&mut db)
+            .await?,
+        (3, 0, 0)
+    );
+    close(db).await.unwrap();
+    let mut db = super::open(prepare(&data).unwrap()).await.unwrap();
+    assert_eq!(batch(&mut db, 30, None).await.unwrap(), plan);
+    batch(&mut db, 30, Some(key)).await.unwrap();
+    assert_eq!(
+        sqlx::query_as::<_, (i64, i64, i64)>(counts)
+            .fetch_one(&mut db)
+            .await?,
+        (0, 3, 1)
+    );
+    close(db).await.unwrap();
+    Ok(())
+}

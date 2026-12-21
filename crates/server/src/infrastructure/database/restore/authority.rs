@@ -17,8 +17,12 @@ pub(super) async fn reconcile(db: &mut SqliteConnection, evidence: Option<&str>)
             "SELECT (SELECT server_id FROM main.server_meta)=(SELECT server_id FROM fence.server_meta)
              AND (SELECT id FROM main.backup_manifest)<>(SELECT id FROM fence.backup_manifest)
              AND (SELECT recorded_at FROM main.backup_manifest)<=(SELECT recorded_at FROM fence.backup_manifest)
+             AND NOT EXISTS(SELECT * FROM main.attachment_tombstones EXCEPT SELECT * FROM fence.attachment_tombstones)
+             AND NOT EXISTS(SELECT attachment_id,session_id,server_id,user_id,upload_key FROM main.attachments
+                EXCEPT SELECT * FROM (SELECT attachment_id,session_id,server_id,user_id,upload_key FROM fence.attachments
+                UNION ALL SELECT * FROM fence.attachment_tombstones))
              AND NOT EXISTS(SELECT * FROM main.commands EXCEPT SELECT * FROM fence.commands)
-             AND NOT EXISTS(SELECT * FROM main.events EXCEPT SELECT * FROM fence.events)
+             AND NOT EXISTS(SELECT * FROM main.retained_events EXCEPT SELECT * FROM fence.retained_events)
              AND NOT EXISTS(SELECT * FROM main.queue_events EXCEPT SELECT * FROM fence.queue_events)
              AND NOT EXISTS(SELECT * FROM main.dispatch_claims EXCEPT SELECT * FROM fence.dispatch_claims)
              AND NOT EXISTS(SELECT * FROM main.dispatch_audit EXCEPT SELECT * FROM fence.dispatch_audit)
@@ -42,7 +46,10 @@ pub(super) async fn reconcile(db: &mut SqliteConnection, evidence: Option<&str>)
             return Err(Error::Snapshot);
         }
         db.execute(
-            "CREATE TEMP TABLE latest AS
+            "DELETE FROM main.attachments WHERE attachment_id IN (SELECT attachment_id FROM fence.attachment_tombstones);
+            INSERT INTO main.attachment_tombstones SELECT * FROM fence.attachment_tombstones
+            EXCEPT SELECT * FROM main.attachment_tombstones;
+            CREATE TEMP TABLE latest AS
             SELECT s.session_id, s.revision, v.revision AS acl FROM fence.sessions s
             LEFT JOIN fence.session_access_versions v USING(session_id);
             CREATE UNIQUE INDEX latest_session ON latest(session_id)",

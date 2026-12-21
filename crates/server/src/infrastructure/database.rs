@@ -6,6 +6,7 @@ mod migration_tests;
 mod migrations;
 mod recovery;
 pub(crate) mod restore;
+pub(crate) mod retention;
 
 use super::data;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteSynchronous};
@@ -26,6 +27,8 @@ type DatabaseResult<T> = Result<T, DatabaseError>;
 
 #[derive(thiserror::Error)]
 pub(crate) enum DatabaseError {
+    #[error("database: retention batch changed or empty, preview again")]
+    Retention,
     #[error("database: cannot inspect file")]
     Inspect(#[source] std::io::Error),
     #[error("database: invalid root")]
@@ -288,6 +291,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const RETENTION_SCHEMA: &str = include_str!("database/037_retention.sql");
 const ADMINISTRATION_SCHEMA: &str = include_str!("database/036_administration.sql");
 const NOTIFICATIONS_SCHEMA: &str = include_str!("database/035_notifications.sql");
 const HISTORY_HOLDS_SCHEMA: &str = include_str!("database/034_history_holds.sql");
@@ -373,11 +377,14 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usiz
             HISTORY_HOLDS_SCHEMA,
             NOTIFICATIONS_SCHEMA,
             ADMINISTRATION_SCHEMA,
+            RETENTION_SCHEMA,
         ]
         .into_iter()
         .flat_map(|schema| {
             schema.trim().split("\n\n").filter(move |ddl| {
                 ddl.starts_with("CREATE ")
+                    && !(schema == PROJECTION_SCHEMA
+                        && ddl.starts_with("CREATE TRIGGER event_no_update "))
                     && !(schema == SETTINGS_SCHEMA
                         && (ddl.starts_with("CREATE TABLE recent_auth ")
                             || ddl.starts_with("CREATE TABLE step_up_audit ")
@@ -416,7 +423,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usiz
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
              'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items',
-             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','administration_receipts','notifications','notification_access','visible_notifications')
+             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','administration_receipts','notifications','notification_access','visible_notifications','retention_batches','attachment_links','attachment_tombstones','compact_items','compact_candidates','retained_events')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -573,10 +580,17 @@ const PLAN: &[migrations::Migration] = &[
         version: 36,
         sql: ADMINISTRATION_SCHEMA,
     },
+    migrations::Migration {
+        version: 37,
+        sql: RETENTION_SCHEMA,
+    },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;
     if let Err(error) = check_identity_schema(&mut db).await {
+        return finish(Err(error), close(db).await);
+    }
+    if let Err(error) = retention::verify(&mut db).await {
         return finish(Err(error), close(db).await);
     }
     Ok(db)

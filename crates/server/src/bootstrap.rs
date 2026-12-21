@@ -3,6 +3,7 @@ pub(crate) mod login;
 
 mod config;
 mod restore;
+mod retention;
 mod tls;
 
 use crate::application::{self, AdminError};
@@ -31,6 +32,10 @@ pub(crate) enum StartupError {
     Usage,
     #[error("usage: yiwo server backup --data-dir ABSOLUTE_PATH")]
     BackupUsage,
+    #[error(
+        "usage: yiwo server retention --data-dir ABSOLUTE_PATH --days 1..36500 [--confirm SHA256]"
+    )]
+    RetentionUsage,
     #[error(
         "usage: yiwo server restore --backup FILE --sha256 HEX --into PRIVATE_PARENT --mode recover|clone [--mfa-key-file FILE] [--fenced-backup FILE --fenced-sha256 HEX]"
     )]
@@ -111,6 +116,9 @@ pub(crate) fn run_admin() -> StartupResult<()> {
     let group = args.next();
     if group.as_deref() == Some(std::ffi::OsStr::new("server")) {
         let operation = args.next();
+        if operation.as_deref() == Some(std::ffi::OsStr::new("retention")) {
+            return retention::run(args);
+        }
         if operation.as_deref() == Some(std::ffi::OsStr::new("restore")) {
             return restore::run(args);
         }
