@@ -1,3 +1,4 @@
+import { FileReview } from "./FileReview";
 import { localTime, errorHint } from "./locale";
 import type { Display } from "./display";
 import { DisplayPanel } from "./DisplayPanel";
@@ -348,8 +349,12 @@ function BoundRoom({
           <code>{notice.command}</code>
         </p>
       )}
+      {!state.shared && connected && live?.state !== "unknown" && (
+        <FileReview user={user} t={t} target={{ sid: state.sid }} />
+      )}
       {configurable && !readOnly && live?.state === "unknown" && (
         <Reconciliation
+          user={user}
           key={JSON.stringify([
             state.epoch,
             state.controls.resolution?.attemptId,

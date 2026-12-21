@@ -126,6 +126,63 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT state FROM queue_entries JOIN outbox USING(command_id) "
                                           "ORDER BY state").fetchall(), [("blocked",), ("blocked",), ("cancelled",)])
 
+    def file_review(self, projects):
+        repo = projects / "review"
+        repo.mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*args):
+            subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, timeout=8, check=True)
+
+        git("init", "-q", "--initial-branch=main", "--template=")
+        (repo / "code").mkdir()
+        source = repo / "code/a + b.rs"
+        source.write_bytes(b"fn old() {}\n")
+        (repo / "large.bin").write_bytes(bytes(2 * 1024 * 1024))
+        for i in range(80):
+            (repo / f"row-{i:02}.txt").write_bytes(b"sample\n")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=web@example.invalid", "commit", "-qm", "base")
+        source.write_bytes(b"fn staged() {}\n")
+        git("add", ".")
+        source.write_bytes(b"fn private_marker() {}\n// <img src=x>\n" + b" " * 17000 + b"tail_marker")
+        self.address, _ = self.instance("--project-root", projects, "--mock-runtime", "changes")
+        self.admin = self.login(self.address, "admin")
+        project = self.register("review", "review", name="Review project")
+        self.membership(project, "member", "view", 1, "grant")
+        sid = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "create"},
+                           dict(workspaceId=project["workspaceId"], profileId="mock", title="Origins"))[0]["id"]
+        self.request(self.address, f"sessions/{sid}/commands", 202, self.admin, dict(
+            kind="command", version=1, sessionId=sid, id="start", expectedRevision=1,
+            type="turn.start", payload=dict(content=[dict(type="text", text="review")])))
+        deadline = time.monotonic() + 6
+        while not self.request(self.address, f"sessions/{sid}/changes", 200, self.admin)[0]["items"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.05)
+        def snapshot():
+            return self.request(self.address, f"sessions/{sid}/snapshot", 200, self.admin)[0]
+
+        while snapshot()["activeTurn"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.05)
+        # Leave a second turn unresolved in the same session as the evidence.
+        self.address = self.restart("--project-root", projects, "--mock-runtime", "interactive")
+        self.admin = self.login(self.address, "admin")
+        self.request(self.address, f"sessions/{sid}/commands", 202, self.admin, dict(
+            kind="command", version=1, sessionId=sid, id="next", expectedRevision=snapshot()["revision"],
+            type="turn.start", payload=dict(content=[dict(type="text", text="second")])))
+        deadline = time.monotonic() + 6
+        while not snapshot()["approvals"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.05)
+        self.address = self.restart()
+        self.admin = self.login(self.address, "admin")
+        self.assertEqual(snapshot()["activeTurn"]["state"], "unknown")
+        self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "open"},
+                     dict(workspaceId=project["workspaceId"], profileId="mock", title="Other session"))
+        return dict(YIWO_REVIEW=f"http://127.0.0.1:{self.address[1]}", YIWO_REVIEW_PROJECT=project["id"])
+
     def registration(self, folder):
         allowed = folder / "registration"
         (allowed / "private-plain").mkdir(parents=True)
@@ -219,10 +276,11 @@ class BrowserTests(unittest.TestCase):
                     self.blocked_queue(project)
                 actions[mode] = (f"http://127.0.0.1:{self.address[1]}", db)
             handoff = self.handoff_service(projects)
+            review = self.file_review(projects)
             recovery = self.reconciliation(projects)
             race = self.contention(projects) if os.name == "posix" else {}
             with web.workspace(triple, base, True) as (work, env, run):
-                env.update(registration)
+                env.update(registration, **review)
                 env.update(race, **handoff, YIWO_RECOVERY=recovery[0])
                 env.update(YIWO_INTERACTIVE=actions["interactive"][0], YIWO_LIVE=actions["follow-up"][0])
                 env["YIWO_EVENTS"] = str(boot.ROOT / "crates/protocol/tests/fixtures/events-v1.json")

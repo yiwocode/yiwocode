@@ -1,9 +1,12 @@
+import type { Identity } from "./api";
+import { FileReview } from "./FileReview";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Copy } from "./Access";
 import type { Action } from "./commands";
 import type { Timeline } from "./replay";
 
 type Props = {
+  user: Identity;
   server: string;
   state: Timeline;
   disabled: boolean;
@@ -11,7 +14,14 @@ type Props = {
   t: Copy;
 };
 
-export function Reconciliation({ server, state, disabled, send, t }: Props) {
+export function Reconciliation({
+  user,
+  server,
+  state,
+  disabled,
+  send,
+  t,
+}: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [review, setReview] = useState<string | null>(null);
   const [risk, acknowledge] = useState(false);
@@ -132,6 +142,7 @@ export function Reconciliation({ server, state, disabled, send, t }: Props) {
                       "本次将关闭当前轮次。已阻塞的队列项仍保持阻塞。",
                     )}
               </p>
+              <FileReview user={user} target={{ sid: state.sid }} t={t} />
               <label>
                 <input
                   type="checkbox"

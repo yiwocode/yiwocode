@@ -694,3 +694,58 @@ select {
   margin-top: 4px;
   color: var(--muted);
 }
+
+.file-review {
+  width: min(52rem, 94vw);
+  max-width: 94vw;
+  max-height: 90dvh;
+  padding: clamp(12px, 3vw, 24px);
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.file-review .review-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.file-review .review-bar h3 {
+  flex: 1;
+  margin: 0;
+}
+.file-review .review-bar button,
+.file-review .review-list button {
+  width: auto;
+  margin: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.file-review input {
+  flex: 1 1 10rem;
+}
+.file-review pre {
+  white-space: pre;
+  font:
+    14px/1.65 ui-monospace,
+    monospace;
+  overflow: auto;
+  max-height: 48dvh;
+  background: var(--base);
+  padding: 14px;
+  border-radius: 10px;
+  tab-size: 4;
+}
+.file-review pre strong {
+  color: var(--action);
+}
+.file-review .review-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  margin: 12px 0;
+}
+.file-review .review-list small {
+  float: right;
+  margin: 0 0 0 10px;
+}
