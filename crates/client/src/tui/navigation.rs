@@ -155,7 +155,7 @@ impl Menu {
         if self.review_target().is_some() {
             frame
                 .keys
-                .push_str(tr("  v files  g Git", "  v 文件  g Git"));
+                .push_str(tr("  v files  g Git  m members", "  v 文件  g Git  m 成员"));
         }
         if self.history.is_some() {
             frame

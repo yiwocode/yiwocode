@@ -163,6 +163,7 @@ impl Error {
             Self::TransferContent(_) => "内容或附件不受支持，请检查隐私数据并调整选择",
             Self::RateLimited => "登录过于频繁，请稍后再试",
             Self::ReadUnknown(_) => "已读状态未知。请重新查看通知后再决定是否重试",
+            Self::AdministrationUnknown(_) => "变更结果未知。请先核对目录与审计记录",
             Self::PolicyUnknown(_) => "保存结果未知。请先重新读取设置",
             Self::Timeout(_) => "请求超时，请先核对状态再重试",
             Self::Transport(_) => "连接中断，请先核对状态再重试",

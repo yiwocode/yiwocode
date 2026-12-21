@@ -5,8 +5,12 @@ use crate::presentation::text as tr;
 use crate::{Connections, Error, directory::Directory, prompt::Prompts, wire::Wire};
 use serde_json::json;
 use std::{ffi::OsString, io::Write};
-use yiwocode_protocol::http::{
-    self, Authenticated, LoginResponse, ReauthResponse, Restricted, SetupStep,
+use yiwocode_protocol::{
+    Text,
+    http::{
+        self, Authenticated, LoginResponse, ReauthAction, ReauthRequest, ReauthResponse,
+        Restricted, SetupStep,
+    },
 };
 use zeroize::Zeroizing;
 
@@ -58,6 +62,65 @@ fn report(state: &str, machine: bool) -> Result<(), Error> {
     }
     out.flush()?;
     Ok(())
+}
+
+pub(crate) async fn proof(
+    action: ReauthAction,
+    wire: &Wire,
+    token: &str,
+    prompts: &mut Prompts,
+) -> Result<Text, Error> {
+    let mut password = prompts.ask(tr("Current password: ", "当前密码：")).await?;
+    let password = Text::try_from(std::mem::take(&mut *password))?;
+    let mut factor = prompts
+        .ask(tr(
+            "Factor or recovery code, empty if none: ",
+            "验证码或恢复码（没有则留空）：",
+        ))
+        .await?;
+    let expected = std::mem::discriminant(&action);
+    let input = if factor.is_empty() {
+        ReauthRequest::Password { action, password }
+    } else {
+        let totp = factor.len() == 6;
+        let code = Text::try_from(std::mem::take(&mut *factor))?;
+        if totp {
+            ReauthRequest::Totp {
+                action,
+                password,
+                code,
+            }
+        } else {
+            ReauthRequest::Recovery {
+                action,
+                password,
+                recovery_code: code,
+            }
+        }
+    };
+    prompts.check().await?;
+    let raw = wire
+        .request(
+            "auth/reauth",
+            Some(serde_json::to_string(&input)?),
+            Some(token),
+            200,
+        )
+        .await?;
+    let proof: ReauthResponse = http::decode(http::VERSION, &raw)?;
+    let (until, secret) = proof
+        .recent_auth
+        .as_str()
+        .split_once('.')
+        .ok_or(Error::Protocol)?;
+    if std::mem::discriminant(&proof.action) != expected
+        || until.parse::<u64>().is_err()
+        || secret.len() != 64
+        || !secret.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(Error::Protocol);
+    }
+    Ok(proof.recent_auth)
 }
 
 async fn factor(prompts: &mut Prompts) -> Result<(&'static str, Zeroizing<String>), Error> {

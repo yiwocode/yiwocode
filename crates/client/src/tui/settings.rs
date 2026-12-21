@@ -6,10 +6,7 @@ use crate::settings::{FIELDS, Field, Settings, display};
 use crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
-use yiwocode_protocol::{
-    Text,
-    http::{self, ReauthAction, ReauthRequest, ReauthResponse},
-};
+use yiwocode_protocol::http::ReauthAction;
 
 fn impact(key: &str) -> &'static str {
     match key {
@@ -190,60 +187,6 @@ impl Editor {
     }
 }
 
-async fn proof(wire: &Wire, token: &str, prompts: &mut Prompts) -> Result<Text, Error> {
-    let mut password = prompts.ask(tr("Current password: ", "当前密码：")).await?;
-    let password = Text::try_from(std::mem::take(&mut *password))?;
-    let mut factor = prompts
-        .ask(tr(
-            "Factor or recovery code, empty if none: ",
-            "验证码或恢复码（没有则留空）：",
-        ))
-        .await?;
-    let action = ReauthAction::Settings;
-    let input = if factor.is_empty() {
-        ReauthRequest::Password { action, password }
-    } else {
-        let totp = factor.len() == 6;
-        let code = Text::try_from(std::mem::take(&mut *factor))?;
-        if totp {
-            ReauthRequest::Totp {
-                action,
-                password,
-                code,
-            }
-        } else {
-            ReauthRequest::Recovery {
-                action,
-                password,
-                recovery_code: code,
-            }
-        }
-    };
-    prompts.check().await?;
-    let raw = wire
-        .request(
-            "auth/reauth",
-            Some(serde_json::to_string(&input)?),
-            Some(token),
-            200,
-        )
-        .await?;
-    let proof: ReauthResponse = http::decode(http::VERSION, &raw)?;
-    let (until, secret) = proof
-        .recent_auth
-        .as_str()
-        .split_once('.')
-        .ok_or(Error::Protocol)?;
-    if !matches!(proof.action, ReauthAction::Settings)
-        || until.parse::<u64>().is_err()
-        || secret.len() != 64
-        || !secret.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err(Error::Protocol);
-    }
-    Ok(proof.recent_auth)
-}
-
 async fn save(
     wire: &Wire,
     token: &str,
@@ -255,7 +198,7 @@ async fn save(
     let change = editor.proposal(item).ok_or(Error::Protocol)?;
     let body = json!({"changes":{(key):change}}).to_string();
     let request = command_id()?;
-    let recent = proof(wire, token, prompts).await?;
+    let recent = crate::auth::proof(ReauthAction::Settings, wire, token, prompts).await?;
     // Host limits can change across a restart without a settings revision.
     // The fresh proof binds subsequent writes to this listener.
     if wire.settings(token).await? != *view {
