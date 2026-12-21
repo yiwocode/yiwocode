@@ -274,6 +274,11 @@ impl MockTurn {
 mod tests;
 
 impl crate::application::login::playback::Output for MockTurn {
+    fn recoverable(&self) -> bool {
+        // The deterministic Mock has no native state outside the committed projection.
+        true
+    }
+
     fn file_evidence(&self) -> Vec<(String, crate::domain::changes::Evidence)> {
         use crate::domain::changes::Evidence::*;
         if !self.changes {

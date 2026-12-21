@@ -212,6 +212,10 @@ class HttpTests(unittest.TestCase):
         for name, value in changes.items():
             self.assertEqual(result["items"][name]["value"], value)
             self.assertEqual(result["items"][name]["source"], "administrator")
+        self.assertEqual(result["items"]["idleMinutes"]["effective"], 7)
+        self.assertEqual(result["items"]["idleMinutes"]["effectiveSource"], "administrator")
+        self.assertEqual(result["items"]["disconnect"]["effective"], "continue")
+        self.assertEqual(result["items"]["disconnect"]["effectiveSource"], "default")
         self.assertEqual(read(admins[1-i]), result)
         self.assertEqual(save(admins[i], grants[i], 1, f"race-{i}", changes, 200), result)
         save(admins[i], grants[i], 2, "reuse-proof", changes, 403)

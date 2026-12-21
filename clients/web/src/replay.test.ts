@@ -230,6 +230,14 @@ test("one-shot events advance revisions without closing the turn", () => {
     type: "approval.resolved",
     payload: { approvalId: "p", revision: 6 },
   };
+  const expiry = {
+    ...decision,
+    type: "approval.expired",
+    payload: { approvalId: "p", revision: 5 },
+  };
+  const expired = applyPage(base, "a", { ...page, items: [prompt, expiry] });
+  expect(expired.revision).toBe(5);
+  expect(expired.events.at(-1)?.type).toBe("approval.expired");
   const result = applyPage(base, "a", { ...page, items: [prompt, decision] });
   expect(result.revision).toBe(6);
   expect(result.active?.turnId).toBe("t");

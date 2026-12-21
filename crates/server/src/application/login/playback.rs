@@ -15,6 +15,11 @@ pub(crate) enum Reply {
 /// Pure, bounded, synchronous fixture only. No I/O or external dispatch here.
 pub(crate) trait Output: Iterator<Item = StreamEvent> {
     fn cancel(&mut self);
+    // Require positive evidence before discarding a resident at rest.
+    fn recoverable(&self) -> bool {
+        false
+    }
+
     // Only trusted, structured observations for the just-completed tool.
     fn file_evidence(&self) -> Vec<(String, crate::domain::changes::Evidence)> {
         Vec::new()
@@ -39,7 +44,10 @@ pub(crate) trait PlaybackStore: DispatchStore {
     #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
     async fn poll_probe(&mut self, peer: &mut Self::Probe, clock: &Clock) -> ProjectResult<bool>;
     async fn runtime_settings(&mut self) -> ProjectResult<crate::domain::settings::Settings>;
-    async fn pending(&mut self, after: Option<SessionId>) -> ProjectResult<Option<SessionId>>;
+    async fn pending(
+        &mut self,
+        after: Option<SessionId>,
+    ) -> ProjectResult<Option<(SessionId, String)>>;
     async fn advance(
         &mut self,
         claim: &MockClaim,
@@ -105,12 +113,20 @@ fn display_samples_ignore_retired_commands_and_late_producers() {
     assert_eq!(samples.0.len(), 1);
 }
 
+struct Idle {
+    session: SessionId,
+    binding: String,
+    receiver: MockReceiver,
+    since: i64,
+    recoverable: bool,
+}
+
 /// Only in-process Mock receivers can be suspended by dropping them. A
 /// native instance would require independent idle and recovery evidence.
 #[derive(Default)]
 pub(crate) struct Pool {
     running: VecDeque<Active>,
-    idle: VecDeque<(SessionId, String, MockReceiver)>,
+    idle: VecDeque<Idle>,
     previous: Option<SessionId>,
 }
 
@@ -124,22 +140,36 @@ impl Pool {
     }
 
     fn trim(&mut self, limit: usize) {
-        while self.residents() > limit && !self.idle.is_empty() {
-            self.idle.pop_front();
+        while self.residents() > limit {
+            let Some(index) = self.idle.iter().position(|job| job.recoverable) else {
+                break;
+            };
+            self.idle.remove(index);
         }
     }
 
-    // A stable platform session can outlive multiple native contexts.
-    // Discard its old receiver even on a return to the same profile.
-    fn acquire(&mut self, id: SessionId, binding: &str, limit: usize) -> MockReceiver {
-        if let Some(index) = self.idle.iter().position(|(session, ..)| *session == id)
-            && let Some((_, previous, receiver)) = self.idle.remove(index)
-            && previous == binding
-        {
-            return receiver;
+    fn available(&self, id: SessionId, binding: &str, limit: usize) -> bool {
+        let protected = self
+            .idle
+            .iter()
+            .filter(|job| !job.recoverable && !(job.session == id && job.binding == binding))
+            .count();
+        self.running() + protected < limit
+    }
+
+    // Only remove a matching idle receiver after the final authority
+    // check succeeds. A rejected attempt leaves its idle age intact.
+    fn reserve(&mut self, id: SessionId, binding: &str, limit: usize) -> Option<usize> {
+        let index = self
+            .idle
+            .iter()
+            .position(|job| job.session == id && job.binding == binding);
+        if index.is_none() {
+            self.idle
+                .retain(|job| job.session != id || !job.recoverable);
+            self.trim(limit - 1);
         }
-        self.trim(limit - 1);
-        MockReceiver::default()
+        index
     }
 }
 
@@ -156,23 +186,36 @@ impl<S: PlaybackStore> LoginFlow<S> {
                 .advance(&job.claim, &mut *job.stream, &*self.clock)
                 .await?
             {
-                pool.idle
-                    .push_back((job.claim.writer.session, job.claim.binding, job.receiver));
+                pool.idle.push_back(Idle {
+                    session: job.claim.writer.session,
+                    binding: job.claim.binding,
+                    receiver: job.receiver,
+                    since: (self.clock)()?,
+                    recoverable: job.stream.recoverable(),
+                });
             } else {
                 self.samples.burst(&mut job);
                 pool.running.push_back(job);
             }
         }
-        let limits = self.limits.resolve(&self.store.runtime_settings().await?);
+        let settings = self.store.runtime_settings().await?;
+        let now = (self.clock)()?;
+        pool.idle
+            .retain(|job| !job.recoverable || !settings.reclaim_idle(job.since, now));
+        let limits = self.limits.resolve(&settings);
         pool.trim(usize::from(limits.residents()));
         if pool.running() >= usize::from(limits.capacity()) {
             return Ok(true);
         }
         // One admission per tick bounds write transactions and gives
         // connected clients a chance to cancel other pending work.
-        let Some(id) = self.store.pending(pool.previous).await? else {
+        let Some((id, binding)) = self.store.pending(pool.previous).await? else {
             return Ok(started > 0);
         };
+        if !pool.available(id, &binding, usize::from(limits.residents())) {
+            pool.previous = Some(id);
+            return Ok(started > 0);
+        }
         let claim = match self.claim_mock(id).await {
             Err(Error::Forbidden) => {
                 pool.previous = Some(id);
@@ -181,12 +224,24 @@ impl<S: PlaybackStore> LoginFlow<S> {
             Err(Error::Busy) => return Ok(started > 0),
             other => other?,
         };
+        if claim.binding != binding {
+            return Err(Failure::InvalidState.into());
+        }
         pool.previous = Some(id);
-        let mut receiver = pool.acquire(id, &claim.binding, usize::from(limits.residents()));
-        match self.deliver_mock(&claim, &mut receiver).await {
+        let index = pool.reserve(id, &claim.binding, usize::from(limits.residents()));
+        let mut fresh = MockReceiver::default();
+        let candidate = match index {
+            Some(i) => &mut pool.idle.get_mut(i).ok_or(Failure::InvalidState)?.receiver,
+            None => &mut fresh,
+        };
+        match self.deliver_mock(&claim, candidate).await {
             Err(Error::Forbidden) => return Ok(true),
             other => other?,
         }
+        let mut receiver = match index {
+            Some(i) => pool.idle.remove(i).ok_or(Failure::InvalidState)?.receiver,
+            None => fresh,
+        };
         pool.running.push_back(Active {
             sample: 0,
             claim,

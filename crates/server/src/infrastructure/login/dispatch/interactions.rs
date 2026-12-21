@@ -45,6 +45,20 @@ pub(super) async fn issue(
         .await?;
         event(db, command, &id, &format!("{kind}.requested"), now).await?;
     }
+    if let Some(deadline) = super::super::settings::current(db)
+        .await?
+        .approval_deadline(now)
+    {
+        one(sqlx::query(
+            "INSERT INTO approval_deadlines(command_id,issued_at,expires_at) VALUES(?,?,?)",
+        )
+        .bind(command)
+        .bind(now)
+        .bind(deadline)
+        .execute(&mut *db)
+        .await?
+        .rows_affected())?;
+    }
     one(sqlx::query(
         "UPDATE turns SET state='waiting_approval' WHERE command_id=? AND state='running'",
     )
@@ -83,6 +97,18 @@ pub(super) async fn prepare(
     now: i64,
     exposure: Exposure,
 ) -> ProjectResult<Action> {
+    // Recheck immediately before any adapter attempt, including a prior
+    // accepted reply still waiting for its turn. Never synthesize consent.
+    let expired:Option<String> = sqlx::query_scalar(
+        "UPDATE interaction_requests SET state='cancelled'
+         WHERE command_id=? AND kind='approval' AND state IN ('pending','accepted')
+         AND EXISTS(SELECT 1 FROM approval_deadlines d WHERE d.command_id=interaction_requests.command_id
+                    AND d.expires_at<=?) RETURNING request_id")
+        .bind(command).bind(now).fetch_optional(&mut *db).await?;
+    if let Some(id) = expired {
+        event(db, command, &id, "approval.expired", now).await?;
+        return Ok(Action::Cancel);
+    }
     let response:Option<String>=sqlx::query_scalar(
         "SELECT response_id FROM interaction_requests r JOIN commands c ON c.command_id=r.response_id
          WHERE r.command_id=? AND r.state='accepted' ORDER BY c.revision LIMIT 1")
