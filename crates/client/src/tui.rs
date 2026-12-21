@@ -9,6 +9,7 @@ mod navigation;
 mod readings;
 mod review;
 mod screen;
+mod settings;
 
 use crate::{Connections, Error, Target, directory::Directory, prompt::Prompts, wire::Wire};
 use crossterm::event::{self, Event, KeyCode as Key, KeyEventKind, KeyModifiers};
@@ -146,7 +147,7 @@ impl Desk {
                     .rows
                     .push(format!("Selected  {}", view.attachments.join(", ")));
                 frame.keys =
-                    " p projects   l sessions   d draft   a attachment   s switch   q disconnect "
+                    " p projects   l sessions   d draft   a attachment   o settings   s switch   q disconnect "
                         .into();
             }
             Panel::Draft(text) | Panel::Attachment(text) => {
@@ -193,6 +194,22 @@ impl Desk {
                 {
                     return Ok(());
                 }
+            }
+            if matches!(self.panel, Panel::Home)
+                && matches!(&event,Event::Key(k) if k.code==Key::Char('o') && k.modifiers.is_empty())
+            {
+                match self.policy(screen, prompts).await {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => (),
+                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
+                        return Err(e.into());
+                    }
+                    Err(error) => {
+                        self.panel = Panel::Services;
+                        self.notice = format!("Settings unavailable. {error}");
+                    }
+                }
+                continue;
             }
             if matches!(&event,Event::Key(k) if k.code==Key::Char('g') && k.modifiers.is_empty())
                 && let Panel::Menu(menu) = &self.panel

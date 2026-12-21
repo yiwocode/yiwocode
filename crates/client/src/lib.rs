@@ -12,6 +12,7 @@ mod prompt;
 mod review;
 mod script;
 mod sessions;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod tui;
@@ -35,7 +36,7 @@ pub enum Error {
     Restore(#[source] std::io::Error),
     /// Interactive shell requires a terminal on both streams.
     #[error(
-        "usage: yiwo on a terminal, or yiwo connection|login|project|file|profile|session|script"
+        "usage: yiwo on a terminal, or yiwo connection|login|project|file|profile|settings|session|script"
     )]
     TerminalUsage,
     /// Confirmed v1 cursor expiry, permitting a fresh authorized snapshot.
@@ -52,7 +53,7 @@ pub enum Error {
     Logout(#[source] Box<Error>),
     /// Invalid arguments or redirected input.
     #[error(
-        "usage: yiwo script <create|send|watch|interrupt|inspect|resolve|review|git-trees|git-preview|git-confirm|git-receipt|files|catalog|native|handoff-preview|handoff-cancel|handoff-confirm> [--wait] with a scoped JSON request on stdin"
+        "usage: yiwo script <create|send|watch|interrupt|inspect|resolve|review|settings|git-trees|git-preview|git-confirm|git-receipt|files|catalog|native|handoff-preview|handoff-cancel|handoff-confirm> [--wait] with a scoped JSON request on stdin"
     )]
     ScriptUsage,
     /// The exact handoff must be previewed again.
@@ -80,6 +81,12 @@ pub enum Error {
         "usage: yiwo file <tree|read|search|status|diff|changes> ID [OPTIONS] [--server SELECTED] [--json]"
     )]
     FileUsage,
+    /// A policy change may have committed even when the reply is missing.
+    #[error("Save outcome unknown. Read settings before any new change.")]
+    PolicyUnknown(#[source] Box<Error>),
+    /// Invalid settings query.
+    #[error("usage: yiwo settings [--server SELECTED] [--json]")]
+    SettingsUsage,
     /// Invalid profile command or unsupported parameter.
     #[error(
         "usage: yiwo profile <list PROJECT|probe PROJECT|preview SESSION [--model MODEL] [--reasoning LEVEL]|save PROJECT ALIAS --name NAME --model MODEL --environment ENV --key KEY [--revision EDIT]> [--server SELECTED] [--json]"
@@ -174,6 +181,11 @@ pub fn project(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(projects::run(args))
 }
 
+/// Read server policy with a single-use platform login.
+pub fn settings(args: impl Iterator<Item = OsString>) -> ExitCode {
+    report(settings::run(args))
+}
+
 /// Query or save a project profile with a single-use platform login.
 /// Never request or retain native credentials.
 pub fn profile(args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -210,6 +222,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 | Error::LoginUsage
                 | Error::FileUsage
                 | Error::ProjectUsage
+                | Error::SettingsUsage
                 | Error::ProfileUsage
                 | Error::SessionUsage
                 | Error::ScriptUsage => 2,

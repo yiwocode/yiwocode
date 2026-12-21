@@ -75,6 +75,17 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         self.assertEqual(len(proc.stdout.splitlines()), 1)
         return json.loads(proc.stdout)
 
+    def test_settings_read(self):
+        self.pipe("settings", {}, status=3)
+        self.pipe("settings", {"changes": {}}, status=2)
+        self.pipe("settings", {}, wait=True, status=2)
+        self.connect_client(self.address, self.server, "admin")
+        identity = self.server + "/admin@{}:{}".format(*self.address)
+        expected = self.request(self.address, "settings", 200, self.admin)[0]
+        self.assertEqual(self.pipe("settings", {}, actor=self.admin, identity=identity), expected)
+        if os.name == "posix":
+            self.assertEqual(self.call(group="settings"), expected)
+
     def test_git_controls(self):
         repo = self.parent / "timeline"
         git = git_fixture(repo)
