@@ -48,7 +48,7 @@ impl FileData {
     }
 }
 
-fn fingerprint(file: &fs::File) -> io::Result<Fingerprint> {
+pub(super) fn fingerprint(file: &fs::File) -> io::Result<Fingerprint> {
     let mut hash = Sha256::new();
     let mut input = file.take(64 * 1024 * 1024 + 1);
     let mut buf = vec![0; 65536];
@@ -322,7 +322,23 @@ impl Transaction {
                 (false, true) => Move::Install(&mut || {}),
                 _ => return Err(invalid()),
             };
-            if i != 0 && matches!(path.as_str(), ".git/HEAD" | ".git/index") {
+            if i != 0
+                && (matches!(path.as_str(), ".git/HEAD" | ".git/index")
+                    || path.starts_with(".git/refs/heads/"))
+            {
+                // Recheck installed objects before advancing the reference
+                // or index. A foreign edit leaves an uncertain result.
+                for object in self.edits[..i]
+                    .iter()
+                    .filter(|edit| edit.path.starts_with(".git/objects/"))
+                {
+                    verify(
+                        &self.ws,
+                        &object.path,
+                        object.after.as_ref().map(FileData::digest),
+                        budget,
+                    )?;
+                }
                 check(&self.ws, budget, false)?;
             }
             edit.check(&self.ws, budget)?;

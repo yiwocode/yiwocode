@@ -362,7 +362,13 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
         Output::Profile(profile) => (StatusCode::OK,profile_view(profile).to_string()),
         Output::GitGranted | Output::Publishing(_) | Output::GitJob(_)=>return Err(StorageUnavailable),
         Output::Preview(input)=>(StatusCode::OK,super::git::preview(*input)?.to_string()),
-        Output::Receipt(receipt)=>(StatusCode::OK,json!({"requestId":receipt.key,"state":receipt.state,"revision":receipt.revision}).to_string()),
+        Output::Receipt(receipt) => {
+            let mut body = json!({"requestId":receipt.key,"state":receipt.state,"revision":receipt.revision});
+            if let Some(id) = receipt.commit_id {
+                body["commitId"] = id.into();
+            }
+            (StatusCode::OK, body.to_string())
+        }
         Output::Worktree(workspace) => (StatusCode::OK,json!({"workspaceId":workspace.encode()}).to_string()),
         Output::Registered(project) => (StatusCode::CREATED, view(project).to_string()),
         Output::Listed(page, next) => (

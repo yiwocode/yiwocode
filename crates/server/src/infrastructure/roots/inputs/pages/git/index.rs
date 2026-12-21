@@ -14,7 +14,7 @@ use std::{
 
 type Entries = BTreeMap<String, (String, bool)>;
 
-fn entries(copy: &Snapshot, budget: Budget<'_>) -> io::Result<Entries> {
+pub(super) fn entries(copy: &Snapshot, budget: Budget<'_>) -> io::Result<Entries> {
     let data = process::run(&copy.root, &["ls-files", "--stage", "-z"], false, budget)?;
     let mut entries = BTreeMap::new();
     for record in std::str::from_utf8(&data)
@@ -40,7 +40,7 @@ fn entries(copy: &Snapshot, budget: Budget<'_>) -> io::Result<Entries> {
     Ok(entries)
 }
 
-fn object(
+pub(super) fn object(
     ws: &Workspace,
     copy: &Snapshot,
     id: &str,

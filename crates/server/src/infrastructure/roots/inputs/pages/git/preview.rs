@@ -5,12 +5,12 @@ use super::{
     managed::{manifest, refs},
     name, observe, process,
 };
-use crate::application::login::git::{Action, Commit, Observation, Plan};
+use crate::application::login::git::{Action, Observation, Plan};
 use data_encoding::HEXLOWER;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, io::Read, time::Instant};
 
-fn text(output: Vec<u8>) -> io::Result<String> {
+pub(super) fn text(output: Vec<u8>) -> io::Result<String> {
     let mut text = String::from_utf8(output).map_err(|_| invalid())?;
     if text.ends_with('\n') {
         text.pop();
@@ -21,7 +21,7 @@ fn text(output: Vec<u8>) -> io::Result<String> {
     Ok(text)
 }
 
-fn readable_oid(oid: &str) -> bool {
+pub(super) fn readable_oid(oid: &str) -> bool {
     oid.len() == 40
         && oid
             .bytes()
@@ -87,6 +87,25 @@ fn regular(repo: &Snapshot, args: &[&str], budget: Budget<'_>) -> io::Result<()>
     Ok(())
 }
 
+// Packed refs can occupy either side of a file/directory conflict
+// even when the entire loose namespace is absent.
+pub(super) fn vacant_branch(copy: &Snapshot, branch: &str, budget: Budget<'_>) -> io::Result<()> {
+    let raw = process::run(
+        &copy.root,
+        &["for-each-ref", "--format=%(refname)", "refs/heads"],
+        false,
+        budget,
+    )?;
+    let proposed = format!("refs/heads/{branch}/").to_ascii_lowercase();
+    for name in std::str::from_utf8(&raw).map_err(|_| invalid())?.lines() {
+        let existing = format!("{name}/").to_ascii_lowercase();
+        if existing.starts_with(&proposed) || proposed.starts_with(&existing) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 fn normal_state(ws: &Workspace) -> io::Result<()> {
     for (path, dir) in [
         (".git/MERGE_HEAD", false),
@@ -106,7 +125,11 @@ fn normal_state(ws: &Workspace) -> io::Result<()> {
     Ok(())
 }
 
-fn author(ws: &Workspace, repo: &Snapshot, budget: Budget<'_>) -> io::Result<Commit> {
+pub(super) fn author(
+    ws: &Workspace,
+    repo: &Snapshot,
+    budget: Budget<'_>,
+) -> io::Result<(String, String)> {
     // Parse only local identity values, with include expansion disabled.
     // This private file is never installed as the snapshot's Git config.
     let file = repo.root.join(".git/preview-author");
@@ -143,15 +166,7 @@ fn author(ws: &Workspace, repo: &Snapshot, budget: Budget<'_>) -> io::Result<Com
     if !email.contains('@') || email.chars().any(char::is_whitespace) {
         return Err(invalid());
     }
-    let tree = text(process::run(&repo.root, &["write-tree"], false, budget)?)?;
-    if !readable_oid(&tree) {
-        return Err(invalid());
-    }
-    Ok(Commit {
-        author,
-        email,
-        tree,
-    })
+    Ok((author, email))
 }
 
 fn select(entries: &[GitChange], paths: &[String], all: bool) -> io::Result<Vec<GitChange>> {
@@ -257,28 +272,10 @@ pub(crate) fn inspect(
     if let Some(id) = &head {
         regular(&copy, &["ls-tree", "-rz", id], budget)?;
     }
-    let mut commit = None;
     let mut target = head.clone();
     let changes = match &plan.action {
         Action::Create { branch, start } => {
-            let raw = process::run(
-                &copy.root,
-                &["for-each-ref", "--format=%(refname)", "refs/heads"],
-                false,
-                budget,
-            )?;
-            let proposed = format!("refs/heads/{branch}");
-            if std::str::from_utf8(&raw)
-                .map_err(|_| invalid())?
-                .lines()
-                .any(|r| {
-                    r.eq_ignore_ascii_case(&proposed)
-                        || r.starts_with(&format!("{proposed}/"))
-                        || proposed.starts_with(&format!("{r}/"))
-                })
-            {
-                return Err(invalid());
-            }
+            vacant_branch(&copy, branch, budget)?;
             target = Some(resolve(&copy, start, false, budget)?);
             Vec::new()
         }
@@ -292,11 +289,7 @@ pub(crate) fn inspect(
         }
         Action::Stage(paths) => select(&unstaged, paths, false)?,
         Action::Unstage(paths) => select(&staged, paths, false)?,
-        Action::Commit { paths, .. } => {
-            let files = select(&staged, paths, true)?;
-            commit = Some(author(ws, &copy, budget)?);
-            files
-        }
+        Action::Commit { paths, .. } => select(&staged, paths, true)?,
     };
     let mut obs = Observation {
         publish: None,
@@ -308,7 +301,7 @@ pub(crate) fn inspect(
         inventory,
         changes,
         staged,
-        commit,
+        commit: None,
     };
     obs.publish = match &plan.action {
         Action::Stage(paths) | Action::Unstage(paths) => Some(super::index::prepare(
@@ -319,6 +312,11 @@ pub(crate) fn inspect(
             &obs,
             budget,
         )?),
+        Action::Commit { message, .. } => {
+            let (commit, publish) = super::commit::prepare(ws, &copy, &obs, message, budget)?;
+            obs.commit = Some(commit);
+            Some(publish)
+        }
         _ => super::branch::prepare(ws, &copy, plan, &obs, budget)?,
     };
     if manifest::witness(ws, budget)? != inventory {
