@@ -31,6 +31,8 @@ pub(crate) struct Worktree {
 }
 
 pub(crate) enum Operation {
+    GitGate(Box<super::git::Gate>),
+    Published(Box<super::git::Finished>),
     Inspected(Box<super::git::Inspection>),
     Git(super::git::Request),
     Worktree(Worktree),
@@ -141,6 +143,8 @@ pub(crate) struct Project {
 }
 
 pub(crate) enum Output {
+    GitGranted,
+    Publishing(Box<super::git::Running>),
     GitJob(Box<super::git::Job>),
     Preview(Box<super::git::Preview>),
     Receipt(super::git::Receipt),

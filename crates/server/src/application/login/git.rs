@@ -44,6 +44,7 @@ pub(crate) struct Observation {
     pub changes: Vec<GitChange>,
     pub staged: Vec<GitChange>,
     pub commit: Option<Commit>,
+    pub publish: Option<Publish>,
 }
 
 pub(crate) struct Commit {
@@ -202,6 +203,44 @@ impl Job {
             req,
             original,
             observed,
+        })
+    }
+}
+
+/// Publication is handed to an already running worker after the attempt is
+/// durable. No queued worker may start an old authorization later.
+pub(crate) type Publish = Box<dyn FnOnce(&[u8], &dyn Fn() -> bool) -> std::io::Result<bool> + Send>;
+
+pub(crate) struct Gate {
+    pub original: std::sync::Arc<Scope>,
+    pub workspace: WorkspaceId,
+    pub preview: String,
+    pub allow: std::sync::mpsc::SyncSender<()>,
+}
+
+pub(crate) struct Running {
+    pub gates: tokio::sync::mpsc::Receiver<Gate>,
+    pub attempt: Vec<u8>,
+    pub request: Request,
+    pub worker: tokio::task::JoinHandle<std::io::Result<bool>>,
+}
+
+pub(crate) struct Finished {
+    pub attempt: Vec<u8>,
+    pub request: Request,
+    pub result: std::io::Result<bool>,
+}
+
+impl Running {
+    pub(crate) async fn finish(self) -> super::projects::ProjectResult<Finished> {
+        let result = self
+            .worker
+            .await
+            .map_err(|e| super::Failure::Storage(Box::new(e)))?;
+        Ok(Finished {
+            attempt: self.attempt,
+            request: self.request,
+            result,
         })
     }
 }

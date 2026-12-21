@@ -360,7 +360,7 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
         Output::Managed(p,admin) => (StatusCode::OK,managed_view(p,admin).to_string()),
         Output::Profiles(catalog,managed,admin) => (StatusCode::OK,json!({"items":catalog.profiles().map(profile_view).chain(managed.into_iter().map(|p|managed_view(p,admin))).collect::<Vec<_>>(),"nextCursor":null}).to_string()),
         Output::Profile(profile) => (StatusCode::OK,profile_view(profile).to_string()),
-        Output::GitJob(_)=>return Err(StorageUnavailable),
+        Output::GitGranted | Output::Publishing(_) | Output::GitJob(_)=>return Err(StorageUnavailable),
         Output::Preview(input)=>(StatusCode::OK,super::git::preview(*input)?.to_string()),
         Output::Receipt(receipt)=>(StatusCode::OK,json!({"requestId":receipt.key,"state":receipt.state,"revision":receipt.revision}).to_string()),
         Output::Worktree(workspace) => (StatusCode::OK,json!({"workspaceId":workspace.encode()}).to_string()),

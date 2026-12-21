@@ -298,10 +298,8 @@ pub(crate) fn inspect(
             files
         }
     };
-    if manifest::witness(ws, budget)? != inventory {
-        return Err(invalid());
-    }
-    Ok(Observation {
+    let mut obs = Observation {
+        publish: None,
         repository,
         head,
         branch,
@@ -311,5 +309,10 @@ pub(crate) fn inspect(
         changes,
         staged,
         commit,
-    })
+    };
+    obs.publish = super::branch::prepare(ws, &copy, plan, &obs, budget)?;
+    if manifest::witness(ws, budget)? != inventory {
+        return Err(invalid());
+    }
+    Ok(obs)
 }

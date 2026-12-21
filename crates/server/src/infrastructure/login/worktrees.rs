@@ -17,13 +17,15 @@ use sha2::{Digest, Sha256};
 use sqlx::{Connection, Row, SqliteConnection};
 use tokio::sync::{Semaphore, oneshot};
 
-static SLOT: Semaphore = Semaphore::const_new(1);
+pub(super) static SLOT: Semaphore = Semaphore::const_new(1);
 
 pub(super) async fn in_use(db: &mut SqliteConnection, id: ProjectId) -> ProjectResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM managed_worktrees WHERE project_id=?)
         OR EXISTS(SELECT 1 FROM worktree_attempts a LEFT JOIN worktree_results r USING(attempt_id)
-        WHERE a.project_id=? AND r.attempt_id IS NULL)",
+        WHERE a.project_id=? AND r.attempt_id IS NULL)
+        OR EXISTS(SELECT 1 FROM git_attempts a JOIN workspaces w USING(workspace_id)
+        LEFT JOIN git_results r USING(attempt_id) WHERE w.project_id=?1 AND r.attempt_id IS NULL)",
     )
     .bind(id.encode())
     .bind(id.encode())
@@ -71,9 +73,15 @@ async fn check(
     actor: &PasswordSession,
     plan: &Worktree,
 ) -> ProjectResult<Option<Proof>> {
-    let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM worktree_attempts a
-        LEFT JOIN worktree_results r USING(attempt_id) WHERE project_id=? AND r.attempt_id IS NULL)")
-        .bind(plan.project.encode()).fetch_one(&mut *db).await?;
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM worktree_attempts a
+        LEFT JOIN worktree_results r USING(attempt_id) WHERE project_id=?1 AND r.attempt_id IS NULL)
+        OR EXISTS(SELECT 1 FROM git_attempts a JOIN workspaces w USING(workspace_id)
+        LEFT JOIN git_results r USING(attempt_id) WHERE w.project_id=?1 AND r.attempt_id IS NULL)",
+    )
+    .bind(plan.project.encode())
+    .fetch_one(&mut *db)
+    .await?;
     if pending {
         return Err(Error::Busy);
     }

@@ -81,6 +81,12 @@ impl ProjectStore for Store {
         op: Operation,
         clock: &Clock,
     ) -> ProjectResult<Output> {
+        if let Operation::GitGate(gate) = op {
+            return super::git::grant(self, actor, *gate, clock).await;
+        }
+        if let Operation::Published(result) = op {
+            return super::git::record(self, actor, *result, clock).await;
+        }
         if let Operation::Inspected(result) = op {
             return super::git::finish(self, actor, *result, clock).await;
         }
@@ -117,7 +123,11 @@ impl ProjectStore for Store {
         op.authorize(role)?;
         let mut audit = None;
         let result = match op {
-            Operation::Inspected(_) | Operation::Git(_) | Operation::Worktree(_) => {
+            Operation::GitGate(_)
+            | Operation::Published(_)
+            | Operation::Inspected(_)
+            | Operation::Git(_)
+            | Operation::Worktree(_) => {
                 return Err(Error::Invalid);
             }
             Operation::Register { name, root, key } => {
