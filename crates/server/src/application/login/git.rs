@@ -48,6 +48,7 @@ pub(crate) struct Observation {
 }
 
 pub(crate) struct Commit {
+    pub id: String,
     pub author: String,
     pub email: String,
     pub tree: String,
@@ -62,6 +63,7 @@ pub(crate) struct Preview {
 }
 
 pub(crate) struct Receipt {
+    pub commit_id: Option<String>,
     pub key: String,
     pub revision: i64,
     pub state: &'static str,
@@ -221,12 +223,14 @@ pub(crate) struct Gate {
 pub(crate) struct Running {
     pub gates: tokio::sync::mpsc::Receiver<Gate>,
     pub attempt: Vec<u8>,
+    pub commit_id: Option<String>,
     pub request: Request,
     pub worker: tokio::task::JoinHandle<std::io::Result<bool>>,
 }
 
 pub(crate) struct Finished {
     pub attempt: Vec<u8>,
+    pub commit_id: Option<String>,
     pub request: Request,
     pub result: std::io::Result<bool>,
 }
@@ -239,6 +243,7 @@ impl Running {
             .map_err(|e| super::Failure::Storage(Box::new(e)))?;
         Ok(Finished {
             attempt: self.attempt,
+            commit_id: self.commit_id,
             request: self.request,
             result,
         })

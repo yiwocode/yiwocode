@@ -91,7 +91,7 @@ async fn receipt(
     req: &Request,
     key: &[u8],
 ) -> ProjectResult<Option<Output>> {
-    let Some(row)=sqlx::query("SELECT a.device_id,a.workspace_id,a.preview_id,a.plan_digest,a.revision,r.outcome
+    let Some(row)=sqlx::query("SELECT a.device_id,a.workspace_id,a.preview_id,a.plan_digest,a.revision,a.action,r.outcome,r.commit_id
         FROM git_attempts a LEFT JOIN git_results r USING(attempt_id) WHERE a.user_id=? AND a.key_digest=?")
         .bind(&actor.user).bind(key).fetch_optional(db).await? else{return Ok(None);};
     if row.try_get::<&[u8], _>("device_id")? != actor.binding.device
@@ -112,7 +112,17 @@ async fn receipt(
         None => "unknown",
         _ => return Err(Failure::InvalidState.into()),
     };
+    let commit_id: Option<String> = row.try_get("commit_id")?;
+    let committed = state == "completed" && row.try_get::<&str, _>("action")? == "commit";
+    if committed != commit_id.is_some()
+        || commit_id
+            .as_ref()
+            .is_some_and(|id| id.len() != 40 || !id.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err(Failure::InvalidState.into());
+    }
     Ok(Some(Output::Receipt(Receipt {
+        commit_id,
         key: req.key.clone(),
         revision: row.try_get("revision")?,
         state,
@@ -330,6 +340,7 @@ pub(super) async fn finish(
                 return Ok(Output::Publishing(Box::new(
                     crate::application::login::git::Running {
                         attempt,
+                        commit_id: observed.commit.map(|c| c.id),
                         request,
                         worker,
                         gates,
@@ -350,6 +361,7 @@ pub(super) async fn finish(
                 key: req.key,
                 revision,
                 state: "failed",
+                commit_id: None,
             })
         }
     };
@@ -385,10 +397,11 @@ pub(super) async fn record(
     // without an outcome. Its receipt remains unknown and blocks new writes.
     if let Ok(success) = finished.result {
         let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
-        one(sqlx::query("INSERT INTO git_results VALUES(?,?,?,NULL)")
+        one(sqlx::query("INSERT INTO git_results VALUES(?,?,?,?)")
             .bind(finished.attempt)
             .bind(clock()?)
             .bind(if success { "completed" } else { "failed" })
+            .bind(if success { finished.commit_id } else { None })
             .execute(&mut *tx)
             .await?
             .rows_affected())?;

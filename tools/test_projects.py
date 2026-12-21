@@ -785,6 +785,205 @@ class ProjectTests(unittest.TestCase):
                         self.assertEqual(db.execute("SELECT count(*) FROM worktree_attempts WHERE project_id=?",
                                                    (project["id"],)).fetchone()[0], 0)
 
+    def test_git_guarded_commit(self):
+        import json
+        from http.client import HTTPConnection
+        from time import monotonic, sleep
+
+        repo = self.parent / "commit"
+        repo.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0")
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, env=env, timeout=8,
+                                  check=True, capture_output=True).stdout
+
+        git("init", "-q", "--template=", "--initial-branch=main")
+        git("config", "user.name", "Test Writer")
+        git("config", "user.email", "test@example.invalid")
+        (repo / "file").write_bytes(b"base\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        git("pack-refs", "--all")
+        parent = git("rev-parse", "HEAD").decode().strip()
+        (repo / "file").write_bytes(b"approved\n")
+        (repo / "folder").mkdir()
+        (repo / "folder/entry").write_bytes(b"entry\n")
+        git("add", ".")
+        (repo / "file").write_bytes(b"uncommitted\n")
+        project = self.register("commit", "commit")
+        self.membership(project, "member", "gitWrite", 1, "writer")
+        base = f"workspaces/{project['workspaceId']}/git/"
+        message = "Exact message  \n\n# second line\n\t中文"
+        paths = ["file", "folder/entry"]
+
+        def post(route, key, data, status=200):
+            return self.request(self.address, base + route, status,
+                                {**self.member, "Idempotency-Key": key}, data)[0]
+
+        def preview(key, selected=paths):
+            revision = self.request(self.address, base + "status", 200, self.member)[0]["revision"]
+            plan = dict(action="commit", revision=revision, message=message, paths=selected)
+            result = post("preview", key, plan)
+            self.assertNotIn("executionUnavailable", result["risks"])
+            self.assertEqual(result["plan"], plan)
+            self.assertEqual(sorted(item["path"] for item in result["staged"]), selected)
+            self.assertEqual(result["author"], dict(name="Test Writer", email="test@example.invalid"))
+            return result, dict(previewId=result["previewId"], plan=plan)
+
+        _, stale = preview("stale")
+        git("add", "file")
+        changed = (repo / ".git/index").read_bytes()
+        post("actions", "stale-write", stale, 409)
+        self.assertEqual((repo / ".git/index").read_bytes(), changed)
+        self.assertEqual(git("rev-parse", "HEAD").decode().strip(), parent)
+        (repo / "file").write_bytes(b"approved\n")
+        git("add", "file")
+        (repo / "file").write_bytes(b"uncommitted\n")
+        index = (repo / ".git/index").read_bytes()
+        # Replace the index during the locked inventory. Refuse the write
+        # without installing prepared objects or reversing the other edit.
+        from concurrent.futures import ThreadPoolExecutor
+
+        (repo / "slow").write_bytes(bytes(32 * 1024 * 1024))
+        _, race = preview("race")
+        objects = set((repo / ".git/objects").rglob("*"))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(post, "actions", "race-write", race)
+            end = monotonic() + 8
+            while not (repo / ".git/index.lock").exists():
+                if pending.done():
+                    pending.result()
+                    self.fail("missed index lock")
+                self.assertLess(monotonic(), end)
+                sleep(0.001)
+            (repo / ".git/index").write_bytes(changed)
+            failed = pending.result(timeout=8)
+        self.assertEqual(failed["state"], "failed")
+        self.assertNotIn("commitId", failed)
+        self.assertEqual(post("actions", "race-write", race), failed)
+        self.assertEqual(git("rev-parse", "HEAD").decode().strip(), parent)
+        self.assertEqual((repo / ".git/index").read_bytes(), changed)
+        self.assertEqual(set((repo / ".git/objects").rglob("*")), objects)
+        (repo / "slow").unlink()
+        (repo / ".git/index").write_bytes(index)
+        approved, body = preview("approved")
+        self.assertEqual(approved["head"], parent)
+        post("actions", "altered", dict(body, plan=dict(body["plan"], message="changed")), 409)
+        self.assertEqual((repo / ".git/index").read_bytes(), index)
+        with closing(HTTPConnection(*self.address, timeout=8)) as conn, closing(sqlite3.connect(self.db)) as db:
+            headers = {**self.member, "Content-Type": "application/json", "Idempotency-Key": "write"}
+            conn.request("POST", "/api/v1/" + base + "actions", json.dumps(body), headers)
+            end = monotonic() + 8
+            while not db.execute("SELECT count(*) FROM git_results WHERE outcome='completed'").fetchone()[0]:
+                self.assertLess(monotonic(), end)
+                sleep(0.01)
+        # No response was read. Reopen the service before retrying by key.
+        self.address = self.restart()
+        reply = post("actions", "write", body)
+        self.assertEqual(reply["state"], "completed")
+        self.assertEqual(reply, self.request(self.address, base + "actions/write", 200, self.member)[0])
+        post("actions", "reused", body, 409)
+        self.assertEqual(reply["commitId"], git("rev-parse", "HEAD").decode().strip())
+        headers, content = git("cat-file", "commit", "HEAD").split(b"\n\n", 1)
+        self.assertEqual(content, message.encode())
+        self.assertEqual(headers.splitlines()[:2], [b"tree " + approved["treeId"].encode(),
+                                                   b"parent " + parent.encode()])
+        self.assertIn(b"\nauthor Test Writer <test@example.invalid> ", headers)
+        self.assertEqual(git("show", "HEAD:file"), b"approved\n")
+        self.assertEqual(git("show", "HEAD:folder/entry"), b"entry\n")
+        self.assertEqual(git("rev-list", "--count", "HEAD"), b"2\n")
+        self.assertEqual((repo / "file").read_bytes(), b"uncommitted\n")
+        self.assertEqual((repo / ".git/index").read_bytes(), index)
+        git("fsck", "--full", "--no-reflogs")
+
+        git("add", "file")
+        _, lost = preview("lost", ["file"])
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TRIGGER refuse_result BEFORE INSERT ON git_results "
+                       "BEGIN SELECT RAISE(ABORT, 'denied'); END")
+            db.commit()
+            post("actions", "unknown-write", lost, 503)
+            db.execute("DROP TRIGGER refuse_result")
+            db.commit()
+        self.assertEqual(git("rev-list", "--count", "HEAD"), b"3\n")
+        tip = git("rev-parse", "HEAD")
+        unknown = post("actions", "unknown-write", lost)
+        self.assertEqual(unknown["state"], "unknown")
+        self.assertNotIn("commitId", unknown)
+        self.assertEqual(git("rev-parse", "HEAD"), tip)
+        self.assertFalse(list((repo / ".git").rglob("*.lock")))
+
+    def test_git_commit_initial_and_detached(self):
+        repo = self.parent / "initial"
+        repo.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0")
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, env=env, timeout=8,
+                                  check=True, capture_output=True).stdout.strip().decode()
+
+        git("init", "-q", "--template=", "--initial-branch=main")
+        git("config", "user.name", "Test Writer")
+        git("config", "user.email", "test@example.invalid")
+        (repo / "first").write_bytes(b"initial\n")
+        git("add", "first")
+        project = self.register("initial", "register")
+        base = f"workspaces/{project['workspaceId']}/git/"
+
+        def post(route, key, data, status=200):
+            return self.request(self.address, base + route, status,
+                                {**self.admin, "Idempotency-Key": key}, data)[0]
+
+        def plan(paths):
+            revision = self.request(self.address, base + "status", 200, self.admin)[0]["revision"]
+            return dict(action="commit", revision=revision, message="Case", paths=paths)
+
+        def confirm(key, paths, parent):
+            request = plan(paths)
+            preview = post("preview", key, request)
+            self.assertEqual(preview["head"], parent)
+            reply = post("actions", key + "-write", dict(previewId=preview["previewId"], plan=request))
+            self.assertEqual(reply["state"], "completed")
+            self.assertEqual(git("rev-parse", "HEAD"), reply["commitId"])
+            self.assertEqual(git("rev-parse", "HEAD^{tree}"), preview["treeId"])
+            return reply["commitId"]
+
+        original = confirm("initial", ["first"], None)
+        self.assertEqual(git("rev-list", "--parents", "-1", "HEAD"), original)
+        # A packed reference can occupy a prefix even without a loose file.
+        git("branch", "topic/sub")
+        git("pack-refs", "--all")
+        namespace = repo / ".git/refs/heads/topic"
+        if namespace.is_dir():
+            namespace.rmdir()
+        packed = (repo / ".git/packed-refs").read_bytes()
+        for i, branch in enumerate(("topic", "main/sub")):
+            with self.subTest(unborn=branch):
+                git("symbolic-ref", "HEAD", f"refs/heads/{branch}")
+                post("preview", f"conflict-{i}", plan(["first"]), 409)
+                self.assertEqual((repo / ".git/packed-refs").read_bytes(), packed)
+                self.assertEqual(git("rev-parse", "refs/heads/main"), original)
+                self.assertEqual(git("rev-parse", "refs/heads/topic/sub"), original)
+                self.assertFalse((repo / ".git/refs/heads" / branch).exists())
+        git("symbolic-ref", "HEAD", "refs/heads/main")
+        git("switch", "--detach", "-q")
+        git("mv", "first", "renamed")
+        post("preview", "partial-rename", plan(["renamed"]), 409)
+        detached = confirm("detached", ["first", "renamed"], original)
+        self.assertEqual(git("rev-parse", "main"), original)
+        self.assertEqual(git("rev-parse", "HEAD^"), original)
+        (repo / "renamed").write_bytes(b"new bytes\n")
+        git("add", "renamed")
+        # A cached tree cannot stand in for a missing staged blob.
+        git("write-tree")
+        oid = git("rev-parse", ":renamed")
+        (repo / ".git/objects" / oid[:2] / oid[2:]).unlink()
+        post("preview", "missing-blob", plan(["renamed"]), 409)
+        self.assertEqual(git("rev-parse", "HEAD"), detached)
+
     def test_git_index_selection(self):
         repo = self.parent / "index"
         repo.mkdir()
@@ -1279,14 +1478,6 @@ class ProjectTests(unittest.TestCase):
         post("actions", "admin", action, 404, self.admin)
         post("actions", "changed", dict(action, plan=plans[1]), 409)
         post("actions", "preview-0", action, 409)
-        confirmation = previews[2]
-        reply = post("actions", "write-0", confirmation)
-        self.assertEqual(reply["requestId"], "write-0")
-        self.assertEqual(reply["state"], "failed")
-        self.assertEqual(post("actions", "write-0", confirmation), reply)
-        self.assertEqual(self.request(self.address, base + "actions/write-0", 200, self.member)[0], reply)
-        post("actions", "repeat", confirmation, 409)
-        post("actions", "write-0", action, 409)
         self.assertEqual(source(), original)
         expires = post("preview", "short", stage)
         self.assertEqual(post("preview", "short", stage), expires)
@@ -1322,6 +1513,15 @@ class ProjectTests(unittest.TestCase):
             post("actions", "unavailable", dict(previewId=old["previewId"], plan=stage), 503)
             db.execute("DROP TRIGGER refuse_git")
             db.commit()
+        result = post("preview", "final", plans[2])
+        confirmation = dict(previewId=result["previewId"], plan=plans[2])
+        reply = post("actions", "write-0", confirmation)
+        self.assertEqual(reply["requestId"], "write-0")
+        self.assertEqual(reply["state"], "completed")
+        self.assertEqual(post("actions", "write-0", confirmation), reply)
+        self.assertEqual(self.request(self.address, base + "actions/write-0", 200, self.member)[0], reply)
+        post("actions", "repeat", confirmation, 409)
+        post("actions", "write-0", action, 409)
         self.membership(project, "member", "view", 3, "downgrade")
         post("actions", "write-0", action, 403)
         self.request(self.address, base + "actions/write-0", 403, self.member)
