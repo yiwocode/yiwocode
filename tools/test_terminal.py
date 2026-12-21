@@ -125,6 +125,104 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(b"mock", screen)
         return session["id"]
 
+    def test_settings_keyboard(self):
+        self.project("--mock-turns", "8")
+        self.start()
+        self.choose()
+        first = self.expect("Enter review", b"o")
+        self.assertIn(b"Server settings", first)
+        self.assertIn(b"activeTurns", first)
+        self.assertIn(b"Effective 8", first)
+        self.expect("Proposed 4", b"4")
+        self.expect("y save policy", b"\r")
+        self.expect("Current password: ", b"y")
+        self.expect("empty if none: ", b"fixture-password\r")
+        self.expect("Policy saved", b"\r")
+
+        def settings():
+            return self.request(self.address, "settings", 200, self.admin)[0]
+
+        self.assertEqual(settings()["items"]["activeTurns"]["effective"], 4)
+        self.expect("Proposed reset", b"r")
+        self.assertIn(b"Projected limit 8", self.expect("y save policy", b"\r"))
+        self.expect("Current password: ", b"y")
+        self.expect("empty if none: ", b"fixture-password\r")
+        self.expect("Policy saved", b"\r")
+        self.assertEqual(settings()["revision"], 3)
+        self.assertEqual(settings()["items"]["activeTurns"]["effective"], 8)
+        self.expect("Proposed 2", b"2")
+        self.expect("y save policy", b"\r")
+        self.expect("Current password: ", b"y")
+        origin = {"Origin": f"http://127.0.0.1:{self.address[1]}"}
+        csrf, cookies = self.request(self.address, "auth/csrf", 200, origin)
+        pre = {**origin, "Cookie": "yiwo_pre=" + cookies["yiwo_pre"], "X-CSRF-Token": csrf["csrfToken"]}
+        _, cookies = self.request(self.address, "auth/login", 200, pre,
+                                  dict(username="admin", password="fixture-password", clientKind="web"))
+        web = {**origin, "Cookie": "yiwo_session=" + cookies["yiwo_session"]}
+        web["X-CSRF-Token"] = self.request(self.address, "auth/csrf", 200, web)[0]["csrfToken"]
+        proof = self.request(self.address, "auth/reauth", 200, web,
+                             dict(action="settings", password="fixture-password"))[0]
+        self.request(self.address, "settings", 200,
+                     {**web, "If-Match": '"3"', "Idempotency-Key": "race", "X-Recent-Auth": proof["recentAuth"]},
+                     dict(changes=dict(activeTurns=5)), method="PATCH")
+        self.expect("empty if none: ", b"fixture-password\r")
+        self.expect("Conflict", b"\r")
+        self.assertEqual(settings()["revision"], 4)
+        self.assertEqual(settings()["items"]["activeTurns"]["effective"], 5)
+        self.expect("s switch", b"\x1b")
+        self.stop()
+
+    def test_settings_host_restart(self):
+        self.project("--mock-turns", "2")
+        self.start()
+        self.choose()
+        self.expect("Enter review", b"o")
+        self.expect("Proposed 6", b"6")
+        self.assertIn(b"Projected limit 2", self.expect("y save policy", b"\r"))
+        self.expect("Current password: ", b"y")
+        self.address = self.restart("--project-root", self.root / "projects", "--listen",
+                                    "127.0.0.1:" + str(self.address[1]), "--mock-turns", "8")
+        self.expect("empty if none: ", b"fixture-password\r")
+        self.assertIn(b"Effective 8", self.expect("Conflict", b"\r"))
+        self.stop()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM settings_revisions").fetchone(), (0,))
+
+    def test_settings_cancel(self):
+        import termios
+
+        self.project()
+        self.start()
+        self.choose()
+        self.expect("Enter review", b"o")
+        self.expect("Enter a value in range", b"9\r")
+        self.expect("disconnect", b"jjj")
+        self.expect("Proposed interrupt", b" ")
+        self.expect("y save policy", b"\ry")
+        # A queued confirmation and a bracketed paste must leave review open.
+        self.expect("y save policy", b"\x1b[200~y\x1b[201~")
+        termios.tcsetwinsize(self.slave, (8, 44))
+        self.expect("Enlarge terminal")
+        self.expect("Enlarge terminal", b"y")
+        termios.tcsetwinsize(self.slave, (32, 114))
+        self.expect("y save policy")
+        self.expect("Current password: ", b"y")
+        self.assertFalse(termios.tcgetattr(self.slave)[3] & termios.ECHO)
+        self.stop(b"\x03")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM settings_revisions").fetchone(), (0,))
+
+    def test_settings_viewer(self):
+        self.settings_accounts = True
+        address, db = self.instance()
+        self.register("view", address, db, "member")
+        self.start()
+        self.choose()
+        self.expect("Settings unavailable", b"o")
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM settings_revisions").fetchone(), (0,))
+        self.stop()
+
     def test_git_recovery(self):
         from http.client import HTTPConnection
         from http.server import BaseHTTPRequestHandler, HTTPServer

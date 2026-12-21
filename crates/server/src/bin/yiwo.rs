@@ -10,6 +10,7 @@ fn main() -> std::process::ExitCode {
         Some("script") => yiwocode_client::script(args),
         Some("file") => yiwocode_client::file(args),
         Some("project") => yiwocode_client::project(args),
+        Some("settings") => yiwocode_client::settings(args),
         Some("profile") => yiwocode_client::profile(args),
         Some("session") => yiwocode_client::session(args),
         Some("login") => yiwocode_client::login(args),

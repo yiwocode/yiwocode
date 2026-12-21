@@ -76,6 +76,25 @@ impl Wire {
         self.transmit(request, path, post, token, status).await
     }
 
+    pub(crate) async fn patch_settings(
+        &self,
+        token: &str,
+        revision: u64,
+        key: &str,
+        proof: &str,
+        body: String,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let mut recent = HeaderValue::from_str(proof).map_err(|_| Error::Protocol)?;
+        recent.set_sensitive(true);
+        let request = Request::builder()
+            .method("PATCH")
+            .header("idempotency-key", key)
+            .header("if-match", format!(r#""{revision}""#))
+            .header("x-recent-auth", recent);
+        self.transmit(request, "settings", Some(body), Some(token), 200)
+            .await
+    }
+
     pub(crate) async fn put(
         &self,
         path: &str,

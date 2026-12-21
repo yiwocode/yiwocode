@@ -84,6 +84,7 @@ fn present_attempt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Stri
 }
 
 enum Operation {
+    Settings,
     Git(Box<crate::git::Command>),
     Review(crate::review::Request),
     Preview(Box<handoff::Draft>),
@@ -104,6 +105,13 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, Error> {
 
 fn operation(name: &str, request: &str, wait: bool) -> Result<Operation, Error> {
     Ok(match name {
+        "settings" if !wait => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Empty {}
+            let _: Empty = parse(request)?;
+            Operation::Settings
+        }
         "git-trees" | "git-preview" | "git-confirm" | "git-receipt" if !wait => {
             Operation::Git(Box::new(crate::git::Command::parse(name, request)?))
         }
@@ -341,6 +349,7 @@ async fn execute(
     wire.request("auth/target", None, None, 204).await?;
     wire.request("auth/target", None, Some(token), 204).await?;
     match op {
+        Operation::Settings => Ok((serde_json::to_value(wire.settings(token).await?)?, 0)),
         Operation::Git(command) => command.run(wire, token).await,
         Operation::Review(input) => {
             let page = input.query.load(wire, token, &input.target).await?;
@@ -493,6 +502,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
                 | "inspect"
                 | "resolve"
                 | "review"
+                | "settings"
                 | "git-trees"
                 | "git-preview"
                 | "git-confirm"
