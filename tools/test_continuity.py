@@ -89,6 +89,13 @@ class Continuity(unittest.TestCase):
                                     visible=["Compressing"], absent=sorted(labels)))
         return json.dumps(replacements)
 
+    def test_policy_effects(self):
+        from tools.policy_effects import exercise
+
+        triple = boot.host()
+        with web.workspace(triple, boot.environment(boot.BUILD), True) as (work, env, _):
+            exercise(lambda address: Browser(triple, work, env, address))
+
     def test_git_contention(self):
         from tools.git_contention import exercise
 

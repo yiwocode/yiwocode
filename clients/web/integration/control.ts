@@ -242,11 +242,39 @@ async function gitConfirm(drop: boolean) {
   }
 }
 
+async function confirmPolicy() {
+  await page
+    .getByLabel("Current password", { exact: true })
+    .fill("fixture-password");
+  await page
+    .getByRole("button", { name: "Confirm and save", exact: true })
+    .click();
+}
+
+async function savePolicy() {
+  await page
+    .getByRole("button", { name: "Review changes", exact: true })
+    .click();
+  await confirmPolicy();
+  await expect(page.getByText("Settings saved", { exact: true })).toBeVisible();
+}
+
+async function verifyLimits() {
+  for (const key of ["activeTurns", "residentAgents", "idleMinutes"]) {
+    const hint = page.locator("#policy-" + key);
+    await expect(
+      hint.getByText("Effective · 1", { exact: true }),
+    ).toBeVisible();
+    await expect(hint.getByText("Saved · 1", { exact: true })).toBeVisible();
+  }
+}
+
 async function command(op: string, arg: string) {
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
   const panel = () => page.locator(".display-panel");
   switch (op) {
+    case "policy-open":
     case "git-open":
       page = await context.newPage();
       page.setDefaultTimeout(6000);
@@ -256,11 +284,76 @@ async function command(op: string, arg: string) {
         .getByLabel("Password", { exact: true })
         .fill("fixture-password");
       await button("Sign in").click();
+      if (op === "policy-open") {
+        await button("Server settings").click();
+        await expect(page.getByText("Server · Revision 1")).toBeVisible();
+        await page.getByLabel("Active turns", { exact: true }).fill("6");
+        await button("Review changes").click();
+        await expect(
+          page.getByText("Projected limit · 2", { exact: true }),
+        ).toBeVisible();
+        break;
+      }
       await page.getByRole("button", { name: /example ·/ }).click();
       await button("Manage Git").click();
       await expect(
         page.getByLabel("Local branch", { exact: true }),
       ).toBeVisible();
+      break;
+    case "policy-stale": {
+      let writes = 0;
+      page.on("request", (r) => {
+        if (r.method() === "PATCH") writes++;
+      });
+      await confirmPolicy();
+      await page
+        .getByRole("alert")
+        .or(page.getByText("Settings saved", { exact: true }))
+        .waitFor();
+      if (writes) return writes;
+      await expect(page.getByRole("alert")).toContainText("Conflict");
+      await expect(page.getByText("Server · Revision 1")).toBeVisible();
+      await expect(
+        page.getByLabel("Active turns", { exact: true }),
+      ).toHaveValue("6");
+      await expect(page.locator("#policy-activeTurns")).toContainText(
+        "Host limit 8",
+      );
+      return writes;
+    }
+    case "policy-lower":
+      for (const name of [
+        "Active turns",
+        "Resident agents",
+        "Idle minutes",
+        "Grace seconds",
+      ]) {
+        await page.getByLabel(name, { exact: true }).fill("1");
+      }
+      await savePolicy();
+      await verifyLimits();
+      break;
+    case "policy-reload":
+      await button("Close settings").click();
+      await expect(button("Server settings")).toBeFocused();
+      await button("Server settings").click();
+      await expect(page.getByText("Server · Revision 2")).toBeVisible();
+      await verifyLimits();
+      await expect(page.locator("#policy-disconnect")).toContainText(
+        "Effective · Continue",
+      );
+      break;
+    case "policy-interrupt":
+      await page
+        .getByLabel("Last controller leaves", { exact: true })
+        .selectOption("interrupt");
+      await savePolicy();
+      await expect(page.locator("#policy-disconnect")).toContainText(
+        "Effective · Interrupt after grace",
+      );
+      await expect(
+        page.locator("#policy-disconnectGraceSeconds"),
+      ).toContainText("Effective · 1");
       break;
     case "git-preview":
       return gitPreview(arg);
