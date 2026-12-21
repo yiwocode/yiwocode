@@ -150,11 +150,122 @@ async function replacements(arg: string) {
   await expect(panel).toContainText("Active");
 }
 
+async function gitPreview(action: string) {
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  await button("Refresh Git").click();
+  const label = page.getByLabel("Local branch", { exact: true });
+  await expect(label).toBeVisible();
+  if (action === "branchCreate" || action === "branchSwitch") {
+    await label.fill("topic");
+    if (action === "branchCreate")
+      await page.getByLabel("Start point").fill("managed");
+  } else {
+    const side = action === "stage" ? "Worktree" : "Staged";
+    await page.getByLabel(side + " · file", { exact: true }).check();
+    if (action === "commit")
+      await page.getByLabel("Commit message").fill("confirmed\n\nsecond line");
+  }
+  const verb =
+    action === "branchCreate"
+      ? "creation"
+      : action === "branchSwitch"
+        ? "switch"
+        : action;
+  const response = page.waitForResponse("**/git/preview");
+  await button("Preview " + verb).click();
+  const view = await (await response).json();
+  await expect(button("Confirm Git change")).toBeVisible();
+  if (action === "commit") {
+    const panel = page.getByRole("dialog");
+    await expect(panel).toContainText(view.treeId);
+    await expect(panel).toContainText("+approved");
+    await expect(panel).not.toContainText("unapproved");
+  }
+  return {
+    plan: view.plan,
+    head: view.head,
+    tree: view.treeId,
+    author: view.author,
+    index: view.indexDigest,
+    worktree: view.worktreeDigest,
+  };
+}
+
+async function gitConfirm(drop: boolean) {
+  const actions = "**/git/actions";
+  const receipts = "**/git/actions/*";
+  let digest = "";
+  let writes = 0;
+  let reads = 0;
+  let status = 0;
+  const hash = (value: string) =>
+    createHash("sha256").update(value).digest("hex");
+  await page.route(actions, async (route) => {
+    writes++;
+    const headers = route.request().headers();
+    digest = hash(headers["idempotency-key"]!);
+    const response = await route.fetch({
+      headers: { ...headers, "Sec-Fetch-Site": "same-origin" },
+    });
+    status = response.status();
+    if (drop) await route.abort();
+    else await route.fulfill({ response });
+  });
+  await page.route(receipts, async (route) => {
+    reads++;
+    expect(hash(route.request().url().split("/").at(-1)!)).toBe(digest);
+    await route.continue();
+  });
+  try {
+    const confirm = page.getByRole("button", {
+      name: "Confirm Git change",
+      exact: true,
+    });
+    await confirm.click();
+    if (drop)
+      await expect(
+        page.getByText("Git change completed", { exact: true }),
+      ).toBeVisible();
+    else
+      await expect(page.getByRole("alert")).toContainText("Check for changes");
+    await expect(confirm).toHaveCount(0);
+    expect([status, writes, reads]).toEqual([
+      drop ? 200 : 409,
+      1,
+      drop ? 1 : 0,
+    ]);
+    return digest;
+  } finally {
+    await page.unroute(actions);
+    await page.unroute(receipts);
+  }
+}
+
 async function command(op: string, arg: string) {
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
   const panel = () => page.locator(".display-panel");
   switch (op) {
+    case "git-open":
+      page = await context.newPage();
+      page.setDefaultTimeout(6000);
+      await page.goto(origin);
+      await page.getByLabel("Username").fill("admin");
+      await page
+        .getByLabel("Password", { exact: true })
+        .fill("fixture-password");
+      await button("Sign in").click();
+      await page.getByRole("button", { name: /example ·/ }).click();
+      await button("Manage Git").click();
+      await expect(
+        page.getByLabel("Local branch", { exact: true }),
+      ).toBeVisible();
+      break;
+    case "git-preview":
+      return gitPreview(arg);
+    case "git-confirm":
+      return gitConfirm(arg === "drop");
     case "private":
       await expect(panel()).toContainText("Private turn note");
       await expect(panel()).toContainText("60000 tokens");

@@ -23,9 +23,10 @@ def git_fixture(repo):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
 
-    def git(*args):
-        return subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True,
-                              timeout=6, check=True).stdout.decode().strip()
+    def git(*args, raw=False, data=None):
+        result = subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True,
+                                timeout=6, check=True, input=data).stdout
+        return result if raw else result.decode().strip()
 
     git("init", "-q", "--initial-branch=main", "--template=")
     git("config", "user.name", "Fixture")

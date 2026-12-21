@@ -89,6 +89,15 @@ class Continuity(unittest.TestCase):
                                     visible=["Compressing"], absent=sorted(labels)))
         return json.dumps(replacements)
 
+    def test_git_contention(self):
+        from tools.git_contention import exercise
+
+        triple = boot.host()
+        with web.workspace(triple, boot.environment(boot.BUILD), True) as (work, env, _):
+            for winner in ("web", "cli"):
+                with self.subTest(winner=winner):
+                    exercise(lambda address: Browser(triple, work, env.copy(), address), winner)
+
     def test_display_recovery(self):
         import fcntl
         import struct
