@@ -1274,6 +1274,88 @@ class MockTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM interaction_requests WHERE attempted_at IS NOT NULL AND state='completed'").fetchone(), (2,))
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def test_settings_admission(self):
+        server = self.request(self.address, "server", 200, self.admin)[0]["serverId"]
+        admin = {**self.admin, "X-Yiwo-Server": server}
+
+        def save(revision, **changes):
+            proof = self.request(self.address, "auth/reauth", 200, admin,
+                                 dict(action="settings", password="fixture-password"))[0]
+            headers = {**admin, "Idempotency-Key": f"limit-{revision}", "If-Match": f'"{revision}"',
+                       "X-Recent-Auth": proof["recentAuth"]}
+            return self.request(self.address, "settings", 200, headers,
+                                dict(changes=changes), method="PATCH")[0]["items"]
+
+        def create(key):
+            return self.request(self.address, "sessions", 201, {**self.member, "Idempotency-Key": key},
+                                dict(workspaceId=self.project["workspaceId"], profileId="mock"))[0]["id"]
+
+        def start(sid, queued=False, status=202):
+            path = f"sessions/{sid}"
+            command = dict(self.command, sessionId=sid)
+            if queued:
+                binding = self.request(self.address, path + "/snapshot", 200, self.member)[0]["binding"]
+                command.update(type="queue.add", payload=dict(command["payload"], bindingId=binding["bindingId"]))
+            return self.request(self.address, path + "/commands", status, self.member, command)[0]
+
+        def await_counts(running, completed):
+            deadline = time.monotonic() + 12
+            with closing(sqlite3.connect(self.db)) as db:
+                while time.monotonic() < deadline:
+                    counts = db.execute("SELECT sum(state='running'), sum(state='completed') FROM turns").fetchone()
+                    if counts == (running, completed):
+                        return db.execute("SELECT session_id,kind FROM events WHERE kind IN "
+                                          "('turn.started','turn.completed') ORDER BY rowid").fetchall()
+                    time.sleep(0.04)
+            self.fail(f"Unexpected turn counts {counts}")
+
+        second, third = create("second"), create("third")
+        start(self.session)
+        start(second)
+        await_counts(2, 0)
+        fields = save(1, activeTurns=1)
+        self.assertEqual(fields["activeTurns"]["effective"], 1)
+        self.assertEqual(fields["residentAgents"]["effective"], 8)
+        self.assertEqual(start(third, status=409)["code"], "SESSION_BUSY")
+        start(third, queued=True)
+        events = await_counts(0, 3)
+        self.assertEqual([kind for _, kind in events],
+                         ["turn.started"]*2 + ["turn.completed"]*2 + ["turn.started", "turn.completed"])
+        self.assertEqual(events[-2][0], third)
+        self.address = self.restart()
+        current = self.request(self.address, "settings", 200, admin)[0]
+        self.assertEqual(current["items"]["activeTurns"]["effective"], 1)
+        # Use a pre-existing session and a new one after the restart.
+        fourth = create("fourth")
+        snapshot = self.snapshot(self.member)
+        self.command.update(id="again", expectedRevision=snapshot["revision"])
+        start(self.session)
+        self.command.update(expectedRevision=1)
+        start(fourth, queued=True)
+        events = await_counts(0, 5)
+        for i in (6, 8):
+            sid, kind = events[i]
+            self.assertEqual(kind, "turn.started")
+            self.assertEqual(events[i+1], (sid, "turn.completed"))
+        self.assertEqual({events[6][0], events[8][0]}, {self.session, fourth})
+        self.address = self.restart("--project-root", self.parent, "--mock-turns", "2")
+        fields = save(2, activeTurns=8, residentAgents=14)
+        self.assertEqual(fields["activeTurns"]["effective"], 2)
+        self.assertEqual(fields["activeTurns"]["effectiveSource"], "host")
+        self.assertEqual(fields["residentAgents"]["effective"], 14)
+        self.assertEqual(fields["residentAgents"]["effectiveSource"], "administrator")
+        reset = save(3, activeTurns=None, residentAgents=None)
+        self.assertEqual(reset["activeTurns"]["effective"], 2)
+        self.assertEqual(reset["residentAgents"]["effective"], 8)
+        replay = self.request(self.address, "settings", 200,
+                              {**admin, "If-Match": '"2"', "Idempotency-Key": "limit-2"},
+                              dict(changes=dict(activeTurns=8, residentAgents=14)), method="PATCH")[0]
+        self.assertEqual(replay["revision"], 3)
+        self.assertEqual(replay["items"]["activeTurns"]["hostMax"], 2)
+        self.assertEqual(replay["items"]["residentAgents"]["value"], 14)
+        self.assertEqual(replay["items"]["residentAgents"]["effective"], 8)
+        self.assertEqual(self.request(self.address, "settings", 200, admin)[0]["revision"], 4)
+
     def test_turn_budget(self):
         self.address = self.restart("--project-root", self.parent, "--mock-turns", "1")
         self.member = self.login(self.address, "member")

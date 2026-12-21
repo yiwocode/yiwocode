@@ -11,6 +11,7 @@ pub(crate) struct Save {
 
 pub(crate) enum Decision {
     Read(Settings),
+    Replay { saved: Settings, current: Settings },
     Denied,
     Invalid,
     Conflict,

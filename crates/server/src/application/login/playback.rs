@@ -38,6 +38,7 @@ pub(crate) trait PlaybackStore: DispatchStore {
     async fn connect_probe(&mut self) -> ProjectResult<Option<Self::Probe>>;
     #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
     async fn poll_probe(&mut self, peer: &mut Self::Probe, clock: &Clock) -> ProjectResult<bool>;
+    async fn runtime_settings(&mut self) -> ProjectResult<crate::domain::settings::Settings>;
     async fn pending(&mut self, after: Option<SessionId>) -> ProjectResult<Option<SessionId>>;
     async fn advance(
         &mut self,
@@ -162,7 +163,7 @@ impl<S: PlaybackStore> LoginFlow<S> {
                 pool.running.push_back(job);
             }
         }
-        let limits = self.limits;
+        let limits = self.limits.resolve(&self.store.runtime_settings().await?);
         pool.trim(usize::from(limits.residents()));
         if pool.running() >= usize::from(limits.capacity()) {
             return Ok(true);

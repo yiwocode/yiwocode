@@ -22,6 +22,10 @@ impl PlaybackStore for Store {
     async fn poll_probe(&mut self, host: &mut Self::Probe, clock: &Clock) -> ProjectResult<bool> {
         host.tick(self, clock).await
     }
+    async fn runtime_settings(&mut self) -> ProjectResult<crate::domain::settings::Settings> {
+        Ok(super::super::settings::current(&mut self.0).await?)
+    }
+
     async fn pending(&mut self, after: Option<SessionId>) -> ProjectResult<Option<SessionId>> {
         let next: Option<String> = sqlx::query_scalar(
             "SELECT session_id FROM available_dispatch WHERE namespace='mock-local'

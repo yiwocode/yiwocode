@@ -52,7 +52,8 @@ fn wire(value: Value) -> serde_json::Value {
     }
 }
 
-fn reply(settings: Settings, limits: crate::MockLimits) -> Reply {
+fn reply(settings: &Settings, current: &Settings, host: crate::MockLimits) -> Reply {
+    let limits = host.resolve(current);
     let mut items = serde_json::Map::new();
     for field in settings::fields() {
         let saved = settings.overrides().get(field.name).copied();
@@ -62,18 +63,31 @@ fn reply(settings: Settings, limits: crate::MockLimits) -> Reply {
             "history" | "approval" | "disconnect" => Some(field.default),
             _ => None,
         };
+        let ceiling = host.ceiling(field.name);
+        let budget = matches!(field.name, "activeTurns" | "residentAgents");
+        let source = if budget {
+            match (current.overrides().get(field.name), ceiling) {
+                (Some(Value::Number(n)), Some(cap)) if *n > u16::from(cap) => "host",
+                (Some(_), _) => "administrator",
+                (None, Some(_)) => "host",
+                (None, None) => "default",
+            }
+        } else if effective.is_some() {
+            "default"
+        } else {
+            "inactive"
+        };
         let mut item = json!({
             "value":wire(saved.unwrap_or(field.default)), "default":wire(field.default),
             "source":if saved.is_some() {"administrator"} else {"default"},
             "effective":effective.map(wire), "activation":field.activation,
-            "effectiveSource":match field.name {
-                "activeTurns" | "residentAgents" => "host",
-                _ if effective.is_some() => "default",
-                _ => "inactive",
-            },
+            "effectiveSource":source,
             "editable":!matches!(field.limit,Limit::Fixed),
-            "enforced":matches!(field.limit,Limit::Fixed),
+            "enforced":budget || matches!(field.limit,Limit::Fixed),
         });
+        if let Some(cap) = ceiling {
+            item["hostMax"] = cap.into();
+        }
         match field.limit {
             Limit::Range(low, high) => {
                 item["min"] = low.into();
@@ -121,7 +135,8 @@ impl<S: SetupStore> State<'_, S> {
             None
         };
         match self.flow.settings(actor, input).await.map_err(public)? {
-            Decision::Read(settings) => Ok(reply(settings, self.flow.limits)),
+            Decision::Read(settings) => Ok(reply(&settings, &settings, self.flow.limits)),
+            Decision::Replay { saved, current } => Ok(reply(&saved, &current, self.flow.limits)),
             Decision::Denied => Err(Forbidden),
             Decision::Invalid => Err(InvalidArgument),
             Decision::Conflict => Err(Conflict),

@@ -76,7 +76,10 @@ async fn save(
         {
             return Ok(Decision::KeyConflict);
         }
-        return Ok(Decision::Read(decode(row)?));
+        return Ok(Decision::Replay {
+            saved: decode(row)?,
+            current: current(db).await?,
+        });
     }
 
     let Some(proof) = input.proof else {
@@ -150,7 +153,7 @@ impl SettingsStore for Store {
         } else {
             Decision::Read(current(&mut tx).await?)
         };
-        if writing && !matches!(decision, Decision::Read(_)) {
+        if writing && !matches!(decision, Decision::Read(_) | Decision::Replay { .. }) {
             let reason = match decision {
                 Decision::Denied => "forbidden",
                 _ => "invalid_or_stale",
