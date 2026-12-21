@@ -13,7 +13,7 @@ mod history;
 mod holds;
 mod imports;
 mod membership;
-mod mfa;
+pub(crate) mod mfa;
 mod notifications;
 mod parameters;
 mod profiles;

@@ -5,6 +5,7 @@ pub(crate) mod backup;
 mod migration_tests;
 mod migrations;
 mod recovery;
+pub(crate) mod restore;
 
 use super::data;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteSynchronous};
@@ -66,6 +67,8 @@ pub(crate) enum DatabaseError {
     InvalidIdentity,
     #[error("database: backup validation failed")]
     Snapshot,
+    #[error("database: restore factor verification failed")]
+    Factor(#[source] crate::application::login::Failure),
     #[error("database: invalid backup directory")]
     BackupDirectory(#[source] data::DirectoryError),
     #[error("database: shutdown checkpoint incomplete")]
@@ -224,10 +227,14 @@ async fn initialize(db: &mut SqliteConnection) -> DatabaseResult<()> {
 }
 
 async fn validate(db: &mut SqliteConnection) -> sqlx::Result<bool> {
+    validate_as(db, 0x5949_574f).await
+}
+
+async fn validate_as(db: &mut SqliteConnection, format: i64) -> sqlx::Result<bool> {
     let id: i64 = sqlx::query_scalar("PRAGMA application_id")
         .fetch_one(&mut *db)
         .await?;
-    if id != 0x5949_574f {
+    if id != format {
         return Ok(false);
     }
     // Check the bootstrap format before evaluating any columns of an unknown object.

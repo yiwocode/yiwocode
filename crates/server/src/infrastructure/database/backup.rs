@@ -16,7 +16,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-async fn connect(path: &Path, readonly: bool, until: Instant) -> Result<SqliteConnection> {
+const MANIFEST: &str = "CREATE TABLE backup_manifest(
+            id TEXT PRIMARY KEY, product TEXT NOT NULL, recorded_at INTEGER NOT NULL,
+            events INTEGER NOT NULL, objects INTEGER NOT NULL
+        ) STRICT";
+
+pub(super) async fn connect(
+    path: &Path,
+    readonly: bool,
+    until: Instant,
+) -> Result<SqliteConnection> {
     let mut db = options(path).read_only(readonly).connect().await?;
     db.lock_handle()
         .await?
@@ -24,8 +33,26 @@ async fn connect(path: &Path, readonly: bool, until: Instant) -> Result<SqliteCo
     Ok(db)
 }
 
-async fn validate_schema(db: &mut SqliteConnection) -> Result<()> {
-    if PLAN.len() != 36 || verify_metadata(db, PLAN).await? != PLAN.len() {
+pub(super) async fn validate_schema(db: &mut SqliteConnection, archive: bool) -> Result<()> {
+    let applied = if archive {
+        if !super::validate_as(db, 0x5949_424b).await? {
+            return Err(Error::InvalidIdentity);
+        }
+        if sqlx::query(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='backup_manifest' AND sql=?",
+        )
+        .bind(MANIFEST)
+        .fetch_optional(&mut *db)
+        .await?
+        .is_none()
+        {
+            return Err(Error::Snapshot);
+        }
+        super::migrations::applied(db, PLAN).await?
+    } else {
+        verify_metadata(db, PLAN).await?
+    };
+    if PLAN.len() != 36 || applied != PLAN.len() {
         return Err(Error::UnsupportedVersion);
     }
     let known = check_identity_schema(db).await?;
@@ -34,14 +61,14 @@ async fn validate_schema(db: &mut SqliteConnection) -> Result<()> {
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL")
         .fetch_one(db)
         .await?;
-    if count != known as i64 + 2 {
+    if count != known as i64 + 2 + i64::from(archive) {
         return Err(Error::Snapshot);
     }
     Ok(())
 }
 
 async fn copy(db: &mut SqliteConnection, path: &Path) -> Result<()> {
-    validate_schema(db).await?;
+    validate_schema(db, false).await?;
     sqlx::query("VACUUM main INTO ?")
         .bind(path.to_str().ok_or(Error::PathEncoding)?)
         .execute(db)
@@ -72,8 +99,31 @@ async fn objects(db: &mut SqliteConnection, server: &str) -> Result<i64> {
     Ok(count)
 }
 
+pub(super) async fn boundary(db: &mut SqliteConnection) -> Result<(String, i64, i64)> {
+    let server: String = sqlx::query_scalar("SELECT server_id FROM server_meta")
+        .fetch_one(&mut *db)
+        .await?;
+    let objects = objects(db, &server).await?;
+    let gap: bool = sqlx::query_scalar(
+        "WITH stream AS (
+        SELECT session_id,seq FROM events UNION ALL SELECT session_id,seq FROM queue_events)
+        SELECT EXISTS(SELECT 1 FROM sessions s LEFT JOIN stream e USING(session_id)
+            GROUP BY s.session_id HAVING count(e.seq)<>s.last_seq
+             OR count(DISTINCT e.seq)<>s.last_seq OR max(e.seq)>s.last_seq)",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    if gap {
+        return Err(Error::Snapshot);
+    }
+    let events: i64 = sqlx::query_scalar("SELECT coalesce(sum(last_seq),0) FROM sessions")
+        .fetch_one(&mut *db)
+        .await?;
+    Ok((server, objects, events))
+}
+
 async fn seal(db: &mut SqliteConnection, id: &str) -> Result<Value> {
-    validate_schema(db).await?;
+    validate_schema(db, false).await?;
     check_integrity(db).await?;
     let mode: String = sqlx::query_scalar("PRAGMA journal_mode=DELETE")
         .fetch_one(&mut *db)
@@ -82,25 +132,7 @@ async fn seal(db: &mut SqliteConnection, id: &str) -> Result<Value> {
         return Err(Error::Sidecar);
     }
     let mut tx = db.begin().await?;
-    let server: String = sqlx::query_scalar("SELECT server_id FROM server_meta")
-        .fetch_one(&mut *tx)
-        .await?;
-    let objects = objects(&mut tx, &server).await?;
-    let gap: bool = sqlx::query_scalar(
-        "WITH stream AS (
-        SELECT session_id,seq FROM events UNION ALL SELECT session_id,seq FROM queue_events)
-        SELECT EXISTS(SELECT 1 FROM sessions s LEFT JOIN stream e USING(session_id)
-            GROUP BY s.session_id HAVING count(e.seq)<>s.last_seq
-             OR count(DISTINCT e.seq)<>s.last_seq OR max(e.seq)>s.last_seq)",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    if gap {
-        return Err(Error::Snapshot);
-    }
-    let events: i64 = sqlx::query_scalar("SELECT coalesce(sum(last_seq),0) FROM sessions")
-        .fetch_one(&mut *tx)
-        .await?;
+    let (server, objects, events) = boundary(&mut tx).await?;
     // Retain historical attribution and encrypted factors. Drop live proofs,
     // verifiers, recovery codes and leases. A backup is not a bootable root.
     tx.execute(
@@ -112,13 +144,10 @@ async fn seal(db: &mut SqliteConnection, id: &str) -> Result<Value> {
         DELETE FROM mfa_recovery;
         DELETE FROM git_previews;
         UPDATE users SET password_hash='$argon2id$disabled';
-        UPDATE native_leases SET binding_id=NULL,holder=NULL;
-        CREATE TABLE backup_manifest(
-            id TEXT PRIMARY KEY, product TEXT NOT NULL, recorded_at INTEGER NOT NULL,
-            events INTEGER NOT NULL, objects INTEGER NOT NULL
-        ) STRICT",
+        UPDATE native_leases SET binding_id=NULL,holder=NULL",
     )
     .await?;
+    tx.execute(MANIFEST).await?;
     sqlx::query("INSERT INTO backup_manifest VALUES (?,?,unixepoch(),?,?)")
         .bind(id)
         .bind(crate::VERSION)
@@ -135,7 +164,7 @@ async fn seal(db: &mut SqliteConnection, id: &str) -> Result<Value> {
     )
 }
 
-fn digest(path: &Path) -> io::Result<String> {
+pub(super) fn digest(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hash = Sha256::new();
     let mut buf = [0; 65536];
@@ -165,6 +194,12 @@ async fn snapshot(source: &Path, path: &Path, id: &str, until: Instant) -> Resul
     Ok(receipt)
 }
 
+pub(super) fn identifier() -> Result<String> {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|e| Error::Copy(io::Error::other(e)))?;
+    Ok(data_encoding::HEXLOWER.encode(&random))
+}
+
 pub(crate) async fn create(root: &Path) -> Result<Value> {
     let root = root.canonicalize().map_err(Error::Root)?;
     let source = root.join(NAME);
@@ -191,9 +226,7 @@ pub(crate) async fn create(root: &Path) -> Result<Value> {
         return Err(Error::Create(e));
     }
     data::verify_owner(&folder).map_err(Error::BackupDirectory)?;
-    let mut random = [0; 16];
-    getrandom::fill(&mut random).map_err(|e| Error::Copy(io::Error::other(e)))?;
-    let id = data_encoding::HEXLOWER.encode(&random);
+    let id = identifier()?;
     let stage = folder.join(format!("{id}.partial"));
     let target = folder.join(format!("{id}.sqlite3"));
     if target.try_exists().map_err(Error::Inspect)? {

@@ -358,7 +358,7 @@ impl FactorStore for Store {
 
 /// A remaining administrator with a bound factor must be able to start
 /// verification under the active host key. Never consume the factor here.
-pub(super) async fn factor_available(
+pub(crate) async fn factor_available(
     db: &mut SqliteConnection,
     protection: Option<&Protection>,
     user: &str,
