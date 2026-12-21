@@ -184,6 +184,7 @@ def main():
         execute(env, sys.executable, "-B", "tools/test_projects.py", server)
         execute(env, sys.executable, "-B", "tools/test_socket.py", server)
         execute(env, sys.executable, "-B", "tools/test_subscriptions.py", server)
+        execute(env, sys.executable, "-B", "tools/test_backup.py", server)
         execute(env, sys.executable, "-B", "tools/test_administration.py", server)
         execute(env, sys.executable, "-B", "tools/test_mock.py", server)
         execute(env, sys.executable, "-B", "tools/test_admin.py", server.with_name("yiwo" + bootstrap.EXE))

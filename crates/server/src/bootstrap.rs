@@ -28,6 +28,8 @@ pub(crate) enum StartupError {
     Listener(#[from] interfaces::ListenerError),
     #[error("usage: yiwo admin <init|recover> [--config FILE] [--data-dir PATH]")]
     Usage,
+    #[error("usage: yiwo server backup --data-dir ABSOLUTE_PATH")]
+    BackupUsage,
     #[error("{0}")]
     Admin(#[from] AdminError),
     #[error("{0}")]
@@ -101,7 +103,27 @@ pub(crate) fn exit(result: StartupResult<()>) -> std::process::ExitCode {
 
 pub(crate) fn run_admin() -> StartupResult<()> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("admin")) {
+    let group = args.next();
+    if group.as_deref() == Some(std::ffi::OsStr::new("server")) {
+        if args.len() != 3
+            || args.next().as_deref() != Some(std::ffi::OsStr::new("backup"))
+            || args.next().as_deref() != Some(std::ffi::OsStr::new("--data-dir"))
+        {
+            return Err(StartupError::BackupUsage);
+        }
+        let root = std::path::PathBuf::from(args.next().ok_or(StartupError::BackupUsage)?);
+        if !root.is_absolute() {
+            return Err(StartupError::BackupUsage);
+        }
+        data::verify_owner(&root)?;
+        let receipt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(StartupError::Runtime)?
+            .block_on(database::backup::create(&root))?;
+        return writeln!(io::stdout(), "{receipt}").map_err(StartupError::Output);
+    }
+    if group.as_deref() != Some(std::ffi::OsStr::new("admin")) {
         return Err(StartupError::Usage);
     }
     let command = match args
@@ -244,7 +266,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                 .map_err(StartupError::from)
             }
         };
-        let closed = database::close(database).await;
+        let closed = database::shutdown(database).await;
         match (result, closed) {
             (Err(primary), Err(secondary)) => Err(StartupError::Cleanup(
                 Box::new(primary),

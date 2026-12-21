@@ -1,5 +1,6 @@
 //! Bootstrap one SQLite identity under the service's exclusive directory lock.
 
+pub(crate) mod backup;
 #[cfg(test)]
 mod migration_tests;
 mod migrations;
@@ -63,6 +64,12 @@ pub(crate) enum DatabaseError {
     InsufficientSpace,
     #[error("database: invalid identity or unsupported format")]
     InvalidIdentity,
+    #[error("database: backup validation failed")]
+    Snapshot,
+    #[error("database: invalid backup directory")]
+    BackupDirectory(#[source] data::DirectoryError),
+    #[error("database: shutdown checkpoint incomplete")]
+    Checkpoint,
     #[error("database: cannot establish recovery point")]
     MissingSource,
     #[error("database: recovery worker failed")]
@@ -312,7 +319,7 @@ const LOGIN_SCHEMA: &str = include_str!("database/002_login.sql");
 
 // The migration history authenticates neither live DDL nor extra triggers.
 // Check all identity objects before either direct handler can accept input.
-async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> {
+async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usize> {
     let mut expected: Vec<&str> = [
         super::admin::SCHEMA,
         LOGIN_SCHEMA,
@@ -411,7 +418,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<()> 
     if actual != expected {
         return Err(DatabaseError::InvalidIdentity);
     }
-    Ok(())
+    Ok(expected.len())
 }
 
 const PLAN: &[migrations::Migration] = &[
@@ -638,6 +645,29 @@ fn finish<T>(primary: DatabaseResult<T>, closed: DatabaseResult<()>) -> Database
         (result, Ok(())) => result,
         (Ok(_), Err(error)) => Err(error),
     }
+}
+
+// A read-only backup may outlive the last writer. SQLite cannot then rely
+// on close-time exclusive locking to drain the WAL before the next startup.
+pub(crate) async fn shutdown(mut db: SqliteConnection) -> DatabaseResult<()> {
+    let result = async {
+        let deadline = std::time::Instant::now() + Duration::from_secs(905);
+        loop {
+            let (busy, pages, checkpointed): (i64, i64, i64) =
+                sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+                    .fetch_one(&mut db)
+                    .await?;
+            if (busy, pages, checkpointed) == (0, 0, 0) {
+                return Ok(());
+            }
+            if busy == 0 || std::time::Instant::now() >= deadline {
+                return Err(DatabaseError::Checkpoint);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    .await;
+    finish(result, close(db).await)
 }
 
 pub(crate) async fn close(db: SqliteConnection) -> DatabaseResult<()> {
