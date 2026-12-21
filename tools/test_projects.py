@@ -1591,6 +1591,12 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(send(create, "create"), result)
         send(dict(create, branch="main"), "create", 409)
         wid = result["workspaceId"]
+
+        def registered(user):
+            return self.request(self.address, route, 200, user)[0]
+
+        self.assertEqual(registered(self.admin), {"items": [dict(result, branch="topic", expectedOid=oid)]})
+        self.request(self.address, route, 403, self.member)
         tree = self.parent / ("yiwo-" + wid)
         self.assertEqual(git("branch", "--show-current", cwd=tree), b"topic")
         self.assertEqual(git("status", "--porcelain", cwd=tree), b"")
@@ -1601,6 +1607,9 @@ class ProjectTests(unittest.TestCase):
         send(dict(remove, workspaceId=project["workspaceId"]), "foreign", 404)
         send(dict(remove, confirm=False), "cancel", 400)
         send(remove, "viewer", 403, self.member)
+        self.membership(project, "member", "gitWrite", 2, "writer")
+        self.assertEqual(registered(self.member), {"items": []})
+        send(remove, "non-owner", 404, self.member)
         for path in ("new", "ignored", "file"):
             target = tree / path
             target.write_bytes(b"preserve")
@@ -1629,11 +1638,14 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual((repo / "file").read_bytes(), b"unrelated\n")
         self.assertEqual(send(create, "create"), result)
         self.assertFalse(tree.exists())
-        self.membership(project, "member", "gitWrite", 2, "writer")
+        self.assertEqual(registered(self.admin), {"items": []})
         member = send(create, "member", user=self.member)
+        self.assertEqual(registered(self.member), {"items": [dict(member, branch="topic", expectedOid=oid)]})
+        self.assertEqual(registered(self.admin), registered(self.member))
         member_remove = dict(remove, workspaceId=member["workspaceId"])
         self.membership(project, "member", "view", 3, "downgrade")
         send(create, "member", 403, self.member)
+        self.request(self.address, route, 403, self.member)
         send(member_remove, "revoked", 403, self.member)
         self.assertEqual(send(member_remove, "owner"), member)
         other = send(create, "again")["workspaceId"]

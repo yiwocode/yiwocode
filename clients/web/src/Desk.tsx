@@ -1,3 +1,4 @@
+import { GitControls } from "./GitControls";
 import { FileReview } from "./FileReview";
 import { RegisterProject } from "./RegisterProject";
 import { associate, histories, type Histories } from "./history";
@@ -320,6 +321,18 @@ export function Desk({ user, t, busy, expired }: Props) {
                         t={t}
                       />
                     ))}
+                  {view.project &&
+                    view.options?.spaces
+                      .filter((space) => space.gitWrite)
+                      .map((space) => (
+                        <GitControls
+                          key={space.id}
+                          user={user}
+                          project={view.project!}
+                          workspace={space.id}
+                          t={t}
+                        />
+                      ))}
                   {view.options && view.project && (
                     <NewSession
                       key={

@@ -22,7 +22,11 @@ function project(data: Data) {
 }
 function workspace(data: Data) {
   check(typeof data.execute === "boolean");
-  return { id: id(data.id), execute: data.execute };
+  return {
+    id: id(data.id),
+    execute: data.execute,
+    gitWrite: data.gitWrite === true,
+  };
 }
 export function profile(data: Data) {
   const models = data.models;
