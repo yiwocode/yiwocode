@@ -1,5 +1,6 @@
 //! Keyboard-only workbench. The active view exists only after verification.
 mod actions;
+mod git;
 mod handoff;
 mod history;
 mod inputs;
@@ -192,6 +193,34 @@ impl Desk {
                 {
                     return Ok(());
                 }
+            }
+            if matches!(&event,Event::Key(k) if k.code==Key::Char('g') && k.modifiers.is_empty())
+                && let Panel::Menu(menu) = &self.panel
+                && let Some((project_id, workspace_id)) = menu.review_target()
+            {
+                match self
+                    .git_controls(
+                        crate::git::Target {
+                            project_id,
+                            workspace_id,
+                        },
+                        prompts,
+                    )
+                    .await
+                {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => (),
+                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
+                        return Err(e.into());
+                    }
+                    Err(e) => {
+                        self.notice = format!(
+                            "Git unavailable. Verify access and repository state before retrying. {e}"
+                        );
+                        self.panel = Panel::Services;
+                    }
+                }
+                continue;
             }
             if matches!(&event,Event::Key(k) if k.code==Key::Char('v') && k.modifiers.is_empty())
                 && let Some(scope) = self.review_scope()

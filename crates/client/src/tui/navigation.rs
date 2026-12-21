@@ -136,7 +136,7 @@ impl Menu {
         frame.title = self.title.into();
         frame.keys = format!(" j/k move   Enter {}   Esc home ", self.keys);
         if self.review_target().is_some() {
-            frame.keys.push_str("  v files");
+            frame.keys.push_str("  v files  g Git");
         }
         if self.history.is_some() {
             frame.keys.push_str("  h histories (admin)");
