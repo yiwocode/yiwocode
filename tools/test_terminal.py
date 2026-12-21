@@ -4,6 +4,7 @@ from contextlib import closing
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -34,7 +35,7 @@ class TerminalTests(unittest.TestCase):
                        env=self.env, timeout=5, capture_output=True, check=True)
         return server
 
-    def start(self, marker="Enter choose"):
+    def start(self, marker="Enter choose", wrapper=()):
         import fcntl
         import pty
         import struct
@@ -49,7 +50,7 @@ class TerminalTests(unittest.TestCase):
             self.addCleanup(os.close, fd)
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 114, 0, 0))
         self.original = termios.tcgetattr(self.slave)
-        self.client = subprocess.Popen([CLI], env=self.env, preexec_fn=control,
+        self.client = subprocess.Popen([*wrapper, CLI], env=self.env, preexec_fn=control,
                                        stdin=self.slave, stdout=self.slave, stderr=self.slave)
 
         def cleanup():
@@ -59,6 +60,7 @@ class TerminalTests(unittest.TestCase):
 
         self.addCleanup(cleanup)
         self.pending = b""
+        self.modes = {}
         self.expect(marker)
 
     def expect(self, label, keys=b""):
@@ -77,6 +79,9 @@ class TerminalTests(unittest.TestCase):
                 self.pending += os.read(self.master, 65536)
                 self.assertFalse(b"fixture-password" in self.pending or b"\x1b]2;unsafe-title" in self.pending)
         before, _, self.pending = self.pending.partition(marker)
+        for mode, state in re.findall(rb"\x1b\[\?(1049|25|2004)([hl])", before + marker):
+            initial, _ = self.modes.get(mode, (state, state))
+            self.modes[mode] = (initial, state)
         return before
 
     def choose(self, movement=b"", cached=False):
@@ -1124,6 +1129,188 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM commands WHERE operation='approval.respond'").fetchone(), (2,))
         self.expect("Esc home   q disconnect", b"\x1b")
         self.stop()
+
+    def restored(self, keys=b"q", status=0):
+        import termios
+
+        if not status:
+            self.stop(keys)
+        else:
+            self.expect("\x1b[?1049l", keys)
+            self.assertEqual(self.client.wait(timeout=6), status)
+            self.assertEqual(self.original, termios.tcgetattr(self.slave))
+        self.assertEqual(self.modes, {b"1049": (b"h", b"l"), b"25": (b"l", b"h"), b"2004": (b"h", b"l")})
+
+    def test_m4_keyboard_render_failure(self):
+        import shutil
+
+        tracer = shutil.which("strace")
+        if not sys.platform.startswith("linux") or not tracer:
+            self.skipTest("requires Linux strace fault injection")
+        # No login or fixture data. Fail one frame write after alternate-screen
+        # entry, leaving the output usable for the actual cleanup sequence.
+        trace = self.root / "writes"
+        self.start("\x1b[?1049h", wrapper=[tracer, "-s", "0", "-o", str(trace), "-e", "trace=write",
+                                        "-e", "inject=write:error=EIO:when=2"])
+        self.restored(b"", status=5)
+        writes = [line for line in trace.read_text().splitlines() if line.startswith("write(")]
+        self.assertTrue(writes[0].startswith("write(1,"))
+        self.assertTrue(writes[1].startswith("write(1,") and "EIO" in writes[1] and "INJECTED" in writes[1])
+        self.assertEqual(sum("INJECTED" in line for line in writes), 1)
+
+    def test_m4_keyboard_interrupt(self):
+        import signal
+
+        self.administration_fixture()
+        self.start()
+        self.choose()
+        self.expect("d devices", b"u")
+        self.client.send_signal(signal.SIGINT)
+        self.restored(b"")
+
+    def test_m4_keyboard_journey(self):
+        import fcntl
+        import struct
+        import termios
+        import test_scripts
+        import test_administration
+
+        self.run_mock = True
+        self.account_ids = test_administration.AdministrationTests.account_ids
+        project = self.project("--mock-runtime", "interactive")
+        repo = self.root / "projects/demo"
+        git = test_scripts.git_fixture(repo)
+        original = git("rev-parse", "HEAD")
+        changed = "journey-marker 中文\n" + "wide line 示例\n" * 240
+        (repo / "file").write_bytes(changed.encode())
+        self.register("viewer", self.address, self.db, "peer")
+        self.env.update(NO_COLOR="1", YIWO_LOCALE="en")
+
+        def read(path):
+            return self.request(self.address, path, 200, self.admin)[0]
+
+        def resize(rows, cols):
+            fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            self.expect(f"\x1b[{rows};2H\x1b[7m")
+
+        def preview(keys):
+            seen = b""
+            for _ in range(20):
+                self.expect("Review Git", keys)
+                page = self.expect("Esc cancel")
+                seen += page
+                if b"y confirm Git" in page:
+                    return seen
+                keys = b"n" if b"n next page" in page else b""
+            self.fail("missing final Git preview page")
+
+        self.start()
+        self.choose()
+        self.assertFalse(termios.tcgetattr(self.slave)[3] & (termios.ECHO | termios.ICANON))
+        self.profiles()
+        sid = self.create()
+        self.expect("Ctrl-S send", b"e")
+        text = "中文e\u0301\n宽字符\x1b]2;unsafe-title\x07最后"
+        keys = b"\x1b[200~" + text.encode() + b"\x1b[201~"
+        self.assertNotRegex(self.expect("最后", keys), rb"\x1b\[(?:38|48);")
+        self.assertEqual(read(f"sessions/{sid}/snapshot")["throughSeq"], 0)
+        self.expect("turn.start accepted", b"\x13")
+        self.expect("waiting_approval")
+        self.expect("s switch", b"\x1b")
+        alerts = read("notifications")["items"]
+        row = next(i for i, item in enumerate(alerts) if item["kind"] == "approval")
+        self.expect("Enter open", b"n")
+        for _ in range(row):
+            self.expect("Enter open", b"j")
+        self.assertIn(sid.encode(), self.expect("Esc home   q disconnect", b"\r"))
+        self.expect("Work controls", b"w")
+        self.expect("Requested input", b"p")
+        self.expect("y confirm input.respond", b"reply\r")
+        self.expect("input.respond verified", b"y")
+        self.expect("Allow fixture tool once", b"a")
+        self.expect("approval.respond verified", b"y")
+        self.expect("Esc home   q disconnect", b"\x1b")
+        self.expect("turn.completed")
+        self.expect("s switch", b"\x1b")
+        self.expect("Enter project", b"p")
+        self.expect("Workspace files", b"v")
+        self.expect("Search", b"/")
+        self.expect("Search results", b"journey-marker\r")
+        self.expect("file  byte 0")
+        self.expect(f"Text  byte 0/{len(changed.encode())}", b"\r")
+        self.expect("journey-marker 中文")
+        resize(10, 36)
+        self.expect("Git changes", b"g")
+        self.expect("Diff  worktree", b"\r")
+        self.expect("+journey-marker", b"\x1b[6~")
+        resize(32, 114)
+        self.expect("Enter project", b"\x1b")
+        self.expect("Git controls", b"g")
+        preview(b" s")
+        self.expect("Git controls", b"\x1b")
+        self.assertFalse(git("diff", "--cached", "--name-only"))
+        for action, expected in [(b"s", "file"), (b" u", ""), (b" s", "file")]:
+            preview(action)
+            self.expect("Git completed", b"y")
+            self.assertEqual(git("diff", "--cached", "--name-only"), expected)
+        seen = preview(b" ckeyboard journey\r")
+        self.assertTrue(b"treeId" in seen and b"n next page" in seen)
+        self.assertTrue(b"+journey-marker" in re.sub(rb"\x1b\[\d+;\d+H", b"", seen))
+        self.assertEqual(git("rev-parse", "HEAD"), original)
+        self.expect("Git completed", b"y")
+        self.expect(git("rev-parse", "HEAD"))
+        self.assertEqual(git("rev-parse", "HEAD^"), original)
+        self.assertTrue(git("show", "HEAD:file", raw=True) == changed.encode())
+        self.expect("Enter project", b"\x1b")
+        self.expect("s switch", b"\x1b")
+        self.expect("Enter review", b"o")
+        self.expect("Proposed 2", b"2")
+        self.expect("y save policy", b"\r")
+        self.expect("Current password: ", b"y")
+        self.expect("empty if none: ", b"fixture-password\r")
+        self.expect("Policy saved", b"\r")
+        self.expect("s switch", b"\x1b")
+        self.assertIn(b"Effective 2", self.expect("Enter review", b"o"))
+        self.assertEqual(read("settings")["revision"], 2)
+        self.expect("s switch", b"\x1b")
+        self.expect("d devices", b"u")
+        self.expect("x revoke", b"d")
+        self.expect("s switch", b"\x1b")
+        self.expect("Enter project", b"p")
+        self.expect("g grant", b"m")
+        self.expect("1 view", b"g")
+        self.expect(self.account_ids["peer"], b"jj")
+        self.expect("y confirm change", b"1")
+        self.expect("Change saved", b"y")
+        path = f"projects/{project['id']}/members"
+        self.assertEqual(read(path)["items"], [dict(userId=self.account_ids["peer"], scope="view")])
+        self.expect("s switch", b"\x1b")
+        self.expect("Enter choose", b"s")
+        self.choose(b"j")
+        self.expect("Enter project", b"p")
+        self.expect("Workspace files", b"v")
+        self.expect("Enter project", b"\x1b")
+        self.expect("s switch", b"\x1b")
+        self.expect("Administration unavailable", b"i")
+        self.expect("Enter choose")
+        self.choose(b"k", cached=True)
+        self.expect("Enter project", b"p")
+        self.expect("g grant", b"m")
+        self.expect("y confirm change", b"x")
+        self.expect("Change saved", b"y")
+        self.assertFalse(read(path)["items"])
+        self.expect("s switch", b"\x1b")
+        self.assertIn(b"decision", self.expect("j/k move", b"i"))
+        self.expect("s switch", b"\x1b")
+        self.expect("Enter choose", b"s")
+        self.choose(b"j", cached=True)
+        empty = self.expect("Enter project", b"p")
+        self.assertIn(b"No projects", empty)
+        self.assertNotIn(project["id"].encode(), empty)
+        self.expect("s switch", b"\x1b")
+        self.restored()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM commands WHERE operation='approval.respond'").fetchone(), (1,))
 
     def test_m3_keyboard_journey(self):
         import fcntl
