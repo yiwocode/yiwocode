@@ -167,6 +167,9 @@ pub(super) async fn execute(
     if let Some(result) = receipt(&mut tx, actor, &req, &key).await? {
         return Ok(result);
     }
+    if !matches!(req.step, Step::Receipt) {
+        free(&mut tx, req.workspace).await?;
+    }
     let plan = match &req.step {
         Step::Receipt => return Err(Error::Missing),
         Step::Confirm { plan, .. } | Step::Preview(plan) => plan.clone(),
@@ -220,6 +223,7 @@ pub(super) async fn finish(
     if let Some(result) = receipt(&mut tx, actor, &req, &key).await? {
         return Ok(result);
     }
+    free(&mut tx, req.workspace).await?;
     let expected = authorize(&mut tx, actor, &req, &key, now).await?;
     let observed = observed.map_err(|e| {
         if e.kind() == std::io::ErrorKind::Unsupported {
@@ -282,9 +286,53 @@ pub(super) async fn finish(
             }
             let revision = i64::try_from(plan.revision).map_err(|_| Error::Invalid)?;
             let attempt:Vec<u8>=sqlx::query_scalar("INSERT INTO git_attempts VALUES(randomblob(16),?,?,?,?,?,?,?,?,?,?,?) RETURNING attempt_id")
-                .bind(preview).bind(now).bind(&original.server).bind(&actor.user).bind(actor.binding.device.as_slice())
+                .bind(&preview).bind(now).bind(&original.server).bind(&actor.user).bind(actor.binding.device.as_slice())
                 .bind(req.workspace.encode()).bind(key.as_slice()).bind(plan.digest().as_slice()).bind(witness.as_slice())
                 .bind(plan.kind()).bind(revision).fetch_one(&mut *tx).await?;
+            if let Some(publish) = observed.publish {
+                let attempt_id = attempt.clone();
+                let slot = super::worktrees::SLOT
+                    .try_acquire()
+                    .map_err(|_| Failure::Busy)?;
+                tx.commit()
+                    .await
+                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                let original = std::sync::Arc::new(original);
+                let (send, gates) = tokio::sync::mpsc::channel(1);
+                let worker = tokio::task::spawn_blocking(move || {
+                    let _slot = slot;
+                    let allowed = || {
+                        let (allow, receive) = std::sync::mpsc::sync_channel(1);
+                        let gate = crate::application::login::git::Gate {
+                            original: original.clone(),
+                            preview: preview.clone(),
+                            workspace: req.workspace,
+                            allow,
+                        };
+                        send.try_send(gate).is_ok()
+                            && receive
+                                .recv_timeout(std::time::Duration::from_secs(2))
+                                .is_ok()
+                    };
+                    if !allowed() {
+                        return Ok(false);
+                    }
+                    publish(&attempt_id, &allowed)
+                });
+                let request = Request {
+                    key: req.key,
+                    workspace: req.workspace,
+                    step: Step::Receipt,
+                };
+                return Ok(Output::Publishing(Box::new(
+                    crate::application::login::git::Running {
+                        attempt,
+                        request,
+                        worker,
+                        gates,
+                    },
+                )));
+            }
             // Unsupported executors fail durably. A later upgrade must never
             // dispatch this request retroactively or report a successful write.
             one(
@@ -306,4 +354,81 @@ pub(super) async fn finish(
         .await
         .map_err(|e| Failure::Commit(Box::new(e)))?;
     Ok(result)
+}
+
+async fn free(db: &mut SqliteConnection, id: WorkspaceId) -> ProjectResult<()> {
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM git_attempts a LEFT JOIN git_results r USING(attempt_id)
+        WHERE workspace_id=?1 AND r.attempt_id IS NULL)
+        OR EXISTS(SELECT 1 FROM worktree_attempts a JOIN workspaces w USING(project_id)
+        LEFT JOIN worktree_results r USING(attempt_id) WHERE w.workspace_id=?1 AND r.attempt_id IS NULL)",
+    )
+    .bind(id.encode())
+    .fetch_one(db)
+    .await?
+    {
+        return Err(Error::Busy);
+    }
+    Ok(())
+}
+
+pub(super) async fn record(
+    store: &mut Store,
+    actor: &PasswordSession,
+    finished: crate::application::login::git::Finished,
+    clock: &Clock,
+) -> ProjectResult<Output> {
+    // A disconnected request or ambiguous external result leaves an attempt
+    // without an outcome. Its receipt remains unknown and blocks new writes.
+    if let Ok(success) = finished.result {
+        let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
+        one(sqlx::query("INSERT INTO git_results VALUES(?,?,?,NULL)")
+            .bind(finished.attempt)
+            .bind(clock()?)
+            .bind(if success { "completed" } else { "failed" })
+            .execute(&mut *tx)
+            .await?
+            .rows_affected())?;
+        tx.commit()
+            .await
+            .map_err(|e| Failure::Commit(Box::new(e)))?;
+    }
+    execute(store, actor, finished.request, clock).await
+}
+
+// Grant only a waiting worker, once before preparation and once after the
+// locked inventory. No database transaction survives either handoff.
+pub(super) async fn grant(
+    store: &mut Store,
+    actor: &PasswordSession,
+    gate: crate::application::login::git::Gate,
+    clock: &Clock,
+) -> ProjectResult<Output> {
+    let parent = store.2.clone().ok_or(Error::Forbidden)?;
+    let exposure = store.exposure();
+    let mut tx = store.0.begin().await?;
+    let now = clock()?;
+    if scope(
+        &mut tx,
+        actor,
+        gate.workspace,
+        now,
+        exposure,
+        &parent.identity,
+    )
+    .await?
+        != *gate.original
+    {
+        return Err(Error::Conflict);
+    }
+    let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM git_previews WHERE preview_id=? AND created_at<=? AND expires_at>?)")
+    .bind(&gate.preview).bind(now).bind(now).fetch_one(&mut *tx).await?;
+    tx.commit()
+        .await
+        .map_err(|e| Failure::Commit(Box::new(e)))?;
+    if !valid {
+        return Err(Error::Expired);
+    }
+    gate.allow.send(()).map_err(|_| Error::Busy)?;
+    Ok(Output::GitGranted)
 }

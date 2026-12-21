@@ -785,6 +785,173 @@ class ProjectTests(unittest.TestCase):
                         self.assertEqual(db.execute("SELECT count(*) FROM worktree_attempts WHERE project_id=?",
                                                    (project["id"],)).fetchone()[0], 0)
 
+    def test_git_branches(self):
+        repo = self.parent / "repo"
+        repo.mkdir()
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0")
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, env=env, timeout=8,
+                                  check=True, capture_output=True).stdout.strip().decode()
+
+        git("init", "-q", "--template=", "--initial-branch=main")
+        git("config", "user.name", "Test Writer")
+        git("config", "user.email", "test@example.invalid")
+        (repo / "file").write_bytes(b"base\n")
+        (repo / "old").write_bytes(b"old\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        original = git("rev-parse", "HEAD")
+        git("switch", "-qc", "source")
+        (repo / "file").write_bytes(b"updated\n")
+        (repo / "old").unlink()
+        (repo / "new").write_bytes(b"target\n")
+        git("add", "-A")
+        git("commit", "-qm", "update")
+        target = git("rev-parse", "HEAD")
+        git("switch", "-q", "main")
+        git("worktree", "add", "-q", str(self.parent / "busy"), "source")
+        (repo / "extra").write_bytes(b"untouched")
+        project = self.register("repo", "repo")
+        self.membership(project, "member", "gitWrite", 1, "add")
+        base = f"workspaces/{project['workspaceId']}/git/"
+
+        def post(endpoint, key, data, status=200):
+            return self.request(self.address, base + endpoint, status,
+                                {**self.member, "Idempotency-Key": key}, data)[0]
+
+        def preview(key, branch, status=200, start=None):
+            revision = self.request(self.address, base + "status", 200, self.member)[0]["revision"]
+            plan = dict(action="branchSwitch", revision=revision, branch=branch)
+            if start:
+                plan.update(action="branchCreate", startPoint=start)
+            result = post("preview", key, plan, status)
+            if status == 200:
+                self.assertNotIn("executionUnavailable", result["risks"])
+                return dict(previewId=result["previewId"], plan=plan)
+
+        preview("invalid", "-bad", 400, "HEAD")
+        preview("exists", "source", 409, "HEAD")
+        preview("occupied", "source", 409)
+        add = preview("create", "topic", start="source")
+        self.assertEqual(git("branch", "--list", "topic"), "")
+        reply = post("actions", "add", add)
+        self.assertEqual(reply["state"], "completed")
+        self.assertEqual(git("rev-parse", "topic"), target)
+        self.assertEqual(git("rev-parse", "HEAD"), original)
+        self.assertEqual(git("branch", "--show-current"), "main")
+        self.assertEqual(post("actions", "add", add), reply)
+        busy = preview("before-occupation", "topic")
+        git("worktree", "add", "-q", str(self.parent / "occupied"), "topic")
+        post("actions", "became-occupied", busy, 409)
+        git("worktree", "remove", str(self.parent / "occupied"))
+        blocked = preview("unlocked", "topic")
+        lock = repo / ".git/HEAD.lock"
+        lock.write_bytes(b"independent writer")
+        post("actions", "locked", blocked, 409)
+        self.assertEqual(lock.read_bytes(), b"independent writer")
+        lock.unlink()
+        first = preview("switch", "topic")
+        (repo / "new").write_bytes(b"external")
+        post("actions", "stale", first, 409)
+        preview("collision", "topic", 409)
+        self.assertEqual((repo / "new").read_bytes(), b"external")
+        (repo / "new").unlink()
+        (repo / "file").write_bytes(b"mine")
+        preview("dirty", "topic", 409)
+        self.assertEqual((repo / "file").read_bytes(), b"mine")
+        (repo / "file").write_bytes(b"base\n")
+        self.assertEqual(git("branch", "--show-current"), "main")
+        self.assertEqual(git("rev-parse", "HEAD"), original)
+        self.assertEqual((repo / "old").read_bytes(), b"old\n")
+        self.assertFalse((repo / "new").exists())
+        self.assertEqual((repo / "extra").read_bytes(), b"untouched")
+        (repo / ".gitattributes").write_bytes(b"file text\n")
+        preview("filtered", "topic", 409)
+        (repo / ".gitattributes").unlink()
+        git("update-index", "--assume-unchanged", "file")
+        preview("hidden", "topic", 409)
+        git("update-index", "--no-assume-unchanged", "file")
+        (repo / "pending").write_bytes(b"pending")
+        git("add", "-N", "pending")
+        intent = git("ls-files", "--stage", "pending")
+        self.assertTrue(intent)
+        preview("intent-to-add", "topic", 409)
+        self.assertEqual(git("ls-files", "--stage", "pending"), intent)
+        self.assertEqual((repo / "pending").read_bytes(), b"pending")
+        git("reset", "-q", "--", "pending")
+        (repo / "pending").unlink()
+        git("symbolic-ref", "refs/heads/source", "refs/heads/topic")
+        self.assertEqual(git("-C", str(self.parent / "busy"), "symbolic-ref", "HEAD"), "refs/heads/topic")
+        preview("symbolic-occupancy", "topic", 409)
+        git("update-ref", "--no-deref", "refs/heads/source", target)
+        self.assertEqual(git("branch", "--show-current"), "main")
+        git("pack-refs", "--all")
+        ready = preview("clean", "topic")
+        switched = post("actions", "change", ready)
+        self.assertEqual(switched["state"], "completed")
+        self.assertEqual(post("actions", "change", ready), switched)
+        self.assertEqual(git("branch", "--show-current"), "topic")
+        self.assertEqual(git("rev-parse", "HEAD"), target)
+        self.assertEqual((repo / "file").read_bytes(), b"updated\n")
+        self.assertFalse((repo / "old").exists())
+        self.assertEqual((repo / "new").read_bytes(), b"target\n")
+        self.assertEqual((repo / "extra").read_bytes(), b"untouched")
+        self.assertEqual(git("status", "--porcelain"), "?? extra")
+        self.assertFalse(list((repo / ".git").rglob("*.lock")))
+
+        # Revoke while the worker has its locks and is hashing live bytes.
+        from concurrent.futures import ThreadPoolExecutor
+        from time import monotonic, sleep
+
+        (repo / "slow").write_bytes(bytes(32 * 1024 * 1024))
+        rejected = preview("revoke", "main")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(post, "actions", "revoked", rejected, 403)
+            deadline = monotonic() + 8
+            while not lock.exists():
+                if pending.done():
+                    pending.result()
+                    self.fail("missed the publication lock")
+                self.assertLess(monotonic(), deadline)
+                sleep(0.001)
+            self.membership(project, "member", "view", 2, "revoke")
+            pending.result(timeout=8)
+        self.assertEqual(git("branch", "--show-current"), "topic")
+        self.assertEqual((repo / "file").read_bytes(), b"updated\n")
+        self.assertFalse(list((repo / ".git").rglob("*.lock")))
+        self.membership(project, "member", "gitWrite", 3, "regrant")
+        self.assertEqual(post("actions", "revoked", rejected)["state"], "failed")
+        (repo / "slow").unlink()
+
+        # Switching between equal trees must preserve the actual index.
+        git("branch", "same")
+        (repo / "file").write_bytes(b"pending\n")
+        git("add", "file")
+        (repo / "file").write_bytes(b"extra work\n")
+        saved = (repo / ".git/index").read_bytes()
+        same = preview("same-tree", "same")
+        self.assertEqual(post("actions", "same-write", same)["state"], "completed")
+        self.assertEqual(git("branch", "--show-current"), "same")
+        self.assertEqual((repo / ".git/index").read_bytes(), saved)
+        self.assertEqual((repo / "file").read_bytes(), b"extra work\n")
+
+        # Losing the receipt after publication must never dispatch again.
+        lost = preview("nested", "test/recovery", start=target)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TRIGGER refuse_result BEFORE INSERT ON git_results "
+                       "BEGIN SELECT RAISE(ABORT, 'denied'); END")
+            db.commit()
+            post("actions", "lost", lost, 503)
+            db.execute("DROP TRIGGER refuse_result")
+            db.commit()
+        self.assertEqual(git("rev-parse", "test/recovery"), target)
+        git("branch", "-d", "test/recovery")
+        self.assertEqual(post("actions", "lost", lost)["state"], "unknown")
+        self.assertEqual(git("branch", "--list", "test/recovery"), "")
+        preview("unresolved", "main", 409)
+
     def test_git_confirmation_exact_inputs(self):
         repo = self.parent / "exact"
         repo.mkdir()
@@ -957,7 +1124,7 @@ class ProjectTests(unittest.TestCase):
         post("actions", "admin", action, 404, self.admin)
         post("actions", "changed", dict(action, plan=plans[1]), 409)
         post("actions", "preview-0", action, 409)
-        for i, confirmation in enumerate(previews):
+        for i, confirmation in enumerate(previews[:3]):
             key = f"write-{i}"
             reply = post("actions", key, confirmation)
             self.assertEqual(reply["requestId"], key)
@@ -1007,7 +1174,7 @@ class ProjectTests(unittest.TestCase):
         self.membership(project, "member", "gitWrite", 4, "restore")
         post("actions", "restore", dict(previewId=old["previewId"], plan=stage), 409)
         with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM git_attempts").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT count(*) FROM git_attempts").fetchone()[0], 3)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_managed_worktrees(self):

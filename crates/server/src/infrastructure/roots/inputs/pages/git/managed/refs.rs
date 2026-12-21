@@ -21,7 +21,19 @@ fn head(ws: &Workspace, path: &str, target: &str, budget: Budget<'_>) -> io::Res
     let raw = small(ws, path, 512, budget)?;
     let value = raw.trim_end();
     if let Some(reference) = value.strip_prefix("ref: refs/heads/") {
-        return Ok(reference == target);
+        if !crate::domain::workspace::branch_name(reference) {
+            return Err(invalid());
+        }
+        // A linked HEAD may name a symbolic alias of the requested branch.
+        // A missing loose file is normal for packed and unborn branches.
+        match small(ws, &format!(".git/refs/heads/{reference}"), 128, budget) {
+            Ok(raw)
+                if raw.trim_end().len() == 40
+                    && raw.trim_end().bytes().all(|c| c.is_ascii_hexdigit()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            _ => return Err(invalid()),
+        }
+        return Ok(reference.eq_ignore_ascii_case(target));
     }
     if value.len() != 40 || !value.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(invalid());
@@ -58,6 +70,16 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn check(
     budget: Budget<'_>,
 ) -> io::Result<()> {
     idle(ws, ".git")?;
+    tip(ws, branch, oid, budget)?;
+    vacant(ws, branch, owned, budget)
+}
+
+pub(in crate::infrastructure::roots::inputs::pages::git) fn tip(
+    ws: &Workspace,
+    branch: &str,
+    oid: &str,
+    budget: Budget<'_>,
+) -> io::Result<()> {
     let reference = format!("refs/heads/{branch}");
     let tip = match small(ws, &format!(".git/{reference}"), 128, budget) {
         Ok(value) => value.trim_end().to_owned(),
@@ -75,9 +97,30 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn check(
         }
         Err(e) => return Err(e),
     };
-    if tip != oid || head(ws, ".git/HEAD", branch, budget)? {
+    if tip != oid {
         return Err(invalid());
     }
+    Ok(())
+}
+
+pub(in crate::infrastructure::roots::inputs::pages::git) fn vacant(
+    ws: &Workspace,
+    branch: &str,
+    owned: Option<&str>,
+    budget: Budget<'_>,
+) -> io::Result<()> {
+    if head(ws, ".git/HEAD", branch, budget)? {
+        return Err(invalid());
+    }
+    linked(ws, branch, owned, budget)
+}
+
+pub(in crate::infrastructure::roots::inputs::pages::git) fn linked(
+    ws: &Workspace,
+    branch: &str,
+    owned: Option<&str>,
+    budget: Budget<'_>,
+) -> io::Result<()> {
     let list = match manifest::entries(ws, ".git/worktrees", 256, budget) {
         Ok(list) => list,
         Err(e) if e.kind() == io::ErrorKind::NotFound && owned.is_none() => return Ok(()),

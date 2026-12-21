@@ -571,12 +571,40 @@ where
                         drop(state);
                         let inspected = job.run().await.map_err(projects::error)?;
                         let mut state = service.lock().await;
-                        return state
+                        let next = state
                             .flow
                             .project(&session, Operation::Inspected(Box::new(inspected)))
                             .await
-                            .map_err(projects::error)
-                            .and_then(projects::reply);
+                            .map_err(projects::error)?;
+                        if let Output::Publishing(mut work) = next {
+                            drop(state);
+                            // A dropped gate denies permission. Even on denial wait
+                            // for lock cleanup and persist the external outcome.
+                            let mut denied = None;
+                            while let Some(gate) = work.gates.recv().await {
+                                let mut state = service.lock().await;
+                                if let Err(reason) = state
+                                    .flow
+                                    .project(&session, Operation::GitGate(Box::new(gate)))
+                                    .await
+                                {
+                                    denied = Some(reason);
+                                    break;
+                                }
+                            }
+                            let completed = work.finish().await.map_err(projects::error)?;
+                            let mut state = service.lock().await;
+                            let result = state
+                                .flow
+                                .project(&session, Operation::Published(Box::new(completed)))
+                                .await
+                                .map_err(projects::error)?;
+                            if let Some(reason) = denied {
+                                return Err(projects::error(reason));
+                            }
+                            return projects::reply(result);
+                        }
+                        return projects::reply(next);
                     }
                     return projects::reply(result);
                 }

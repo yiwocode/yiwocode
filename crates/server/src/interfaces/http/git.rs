@@ -115,6 +115,10 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, data: &[u8]) -> R
 
 pub(super) fn preview(input: Preview) -> Result<Value> {
     let obs = input.observed;
+    let mut risks = vec!["externalWriters", "hooksDisabled"];
+    if obs.publish.is_none() {
+        risks.push("executionUnavailable");
+    }
     let mut plan = json!({"revision":input.plan.revision,"action":input.plan.kind()});
     match input.plan.action {
         Action::Create { branch, start } => {
@@ -131,7 +135,7 @@ pub(super) fn preview(input: Preview) -> Result<Value> {
     let mut body = json!({"previewId":input.id,"workspaceId":input.workspace.encode(),"repositoryId":obs.repository,
         "expiresAt":timestamp(input.expires)?,"plan":plan,"head":obs.head,"branch":obs.branch,"targetOid":obs.target,
         "indexDigest":obs.index,"worktreeDigest":data_encoding::HEXLOWER.encode(&obs.inventory),
-        "changes":changes(obs.changes),"staged":changes(obs.staged),"risks":["externalWriters","hooksDisabled","executionUnavailable"]});
+        "changes":changes(obs.changes),"staged":changes(obs.staged),"risks":risks});
     if let Some(commit) = obs.commit {
         body["author"] = json!({"name":commit.author,"email":commit.email});
         body["treeId"] = commit.tree.into();

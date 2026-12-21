@@ -52,14 +52,15 @@ pub(super) fn entries(
     })
 }
 
-struct Inventory {
+struct Inventory<'a> {
+    excluded: &'a [String],
     hash: Sha256,
     bytes: u64,
     remaining: usize,
     identities: bool,
 }
 
-impl Inventory {
+impl Inventory<'_> {
     fn scan(&mut self, ws: &Workspace, path: &str, budget: Budget<'_>) -> io::Result<()> {
         ws.checked(path, true, budget, |node, _| {
             if self.identities {
@@ -74,6 +75,9 @@ impl Inventory {
                 } else {
                     format!("{path}/{name}")
                 };
+                if !dir && self.excluded.contains(&child) {
+                    continue;
+                }
                 self.hash.update([u8::from(dir)]);
                 self.hash.update(child.as_bytes());
                 self.hash.update([0]);
@@ -127,6 +131,7 @@ pub(super) fn measure(
         bytes: 64 * 1024 * 1024,
         remaining: 16384,
         identities: false,
+        excluded: &[],
     };
     inv.scan(tree, "", budget)?;
     inv.hash.update([2]);
@@ -138,9 +143,18 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn witness(
     ws: &Workspace,
     budget: Budget<'_>,
 ) -> io::Result<[u8; 32]> {
+    locked(ws, budget, &[])
+}
+
+pub(in crate::infrastructure::roots::inputs::pages::git) fn locked(
+    ws: &Workspace,
+    budget: Budget<'_>,
+    excluded: &[String],
+) -> io::Result<[u8; 32]> {
     let mut inv = Inventory {
         hash: Sha256::new(),
-        remaining: 16384,
+        remaining: 16384 + excluded.len(),
+        excluded,
         bytes: 64 * 1024 * 1024,
         identities: true,
     };
