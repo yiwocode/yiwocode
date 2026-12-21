@@ -117,6 +117,7 @@ export async function request(
         editRevision: number | null;
         method?: "PUT" | "DELETE" | "POST";
         returnsBody?: boolean;
+        recentAuth?: string;
       }
     | { method: "PATCH"; editRevision: number; recentAuth: string },
   signal?: AbortSignal,
@@ -147,9 +148,13 @@ export async function request(
   }
   if (mutation) {
     if (!write || !key) throw new Failure(0);
-    if (mutation.method === "PATCH") {
-      if (path !== "settings" || session?.state !== "authenticated")
-        throw new Failure(0);
+    if (mutation.recentAuth !== undefined) {
+      const allowed =
+        mutation.method === "PATCH"
+          ? path === "settings" || /^users\/[a-f0-9]{32}$/.test(path)
+          : mutation.method === "DELETE" &&
+            /^(users\/[a-f0-9]{32}\/)?devices\/[a-f0-9]{32}$/.test(path);
+      if (!allowed || session?.state !== "authenticated") throw new Failure(0);
       headers.set("X-Recent-Auth", mutation.recentAuth);
     }
     if (mutation.editRevision !== null)

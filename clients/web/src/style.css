@@ -829,3 +829,26 @@ dialog.inbox {
   font-size: 14px;
   margin-top: 4px;
 }
+
+.administration {
+  max-height: 88dvh;
+  overflow: auto;
+}
+.administration select {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  text-overflow: ellipsis;
+}
+.administration ul {
+  list-style: none;
+  padding: 0;
+}
+.administration li {
+  font-size: 14px;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.administration button:not(.primary) {
+  margin: 4px 8px 4px 0;
+}

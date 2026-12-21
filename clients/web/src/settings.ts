@@ -176,13 +176,14 @@ export async function authorize(
   user: Identity,
   credentials: FormData,
   signal: AbortSignal,
+  action: "settings" | "role" | "disable" | "revokeDevice" = "settings",
 ) {
   const factor = credentials.get("factor");
   const proof = await request(
     "auth/reauth",
     user,
     {
-      action: "settings",
+      action,
       password: text(credentials.get("password")),
       ...(factor
         ? /^\d{6}$/.test(text(factor))
@@ -196,7 +197,7 @@ export async function authorize(
   );
   const token = text(proof.recentAuth);
   check(
-    proof.action === "settings" &&
+    proof.action === action &&
       /^\d{1,16}\.[a-f0-9]{64}$/.test(token) &&
       Number.isFinite(Date.parse(text(proof.expiresAt))),
   );
