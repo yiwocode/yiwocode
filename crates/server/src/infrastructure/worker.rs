@@ -1,5 +1,6 @@
 //! One launch per dedicated worker. No ambient process-wide reaper in the server.
 //! The owner starts a new session. Only its children can join the managed group.
+use super::acp::{Acp, AcpAccess, AcpError, AcpFeatures, AcpLauncher};
 use rustix::{
     fs::{OFlags, fcntl_getfl, fcntl_setfl},
     io::Errno,
@@ -98,7 +99,41 @@ fn setup_error(setup: io::Error, stop: Result<Stop, WorkerError>) -> WorkerError
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum AcpLaunchError {
+    #[error("ACP launch denied")]
+    Policy(#[from] AcpError),
+    #[error("ACP worker launch failed")]
+    Worker(#[from] WorkerError),
+}
+
 impl OwnedTree {
+    /// Launch only the host-approved, empty-environment ACP profile in a
+    /// dedicated worker. The trusted host pins immutable file identities,
+    /// supplies fresh authorization and owns the worker until termination.
+    /// Use the same generation for every inbound record and recheck access
+    /// before dispatch. Never fall back to a general launcher on denial.
+    pub fn launch_acp(
+        generation: NonZeroU64,
+        approved: AcpLauncher<'_>,
+        requested: AcpLauncher<'_>,
+        policy: AcpFeatures,
+        access: AcpAccess<'_>,
+    ) -> Result<(Self, Acp), AcpLaunchError> {
+        if approved.environment != "empty" {
+            return Err(AcpError::Denied.into());
+        }
+        let adapter = Acp::new(generation, approved, requested, policy, access)?;
+        let tree = Self::launch(
+            Path::new(approved.program),
+            approved.argv,
+            Path::new(approved.cwd),
+            &[],
+            generation,
+        )?;
+        Ok((tree, adapter))
+    }
+
     /// Only call from a fresh, dedicated worker with default child signal
     /// handling and no competing spawns or waiters. The host must authorize
     /// and pin the program, arguments, environment allowlist and directory.

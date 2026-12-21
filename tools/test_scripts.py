@@ -908,6 +908,28 @@ class AdministrationScriptTests(test_session_client.Device, unittest.TestCase):
     def recent(self, purpose):
         return self.proof(purpose, self.actor)["X-Recent-Auth"]
 
+    def test_execution_policy(self):
+        (self.parent / "shared").mkdir()
+        project = self.register("shared", "new")
+        route = f"projects/{project['id']}/profiles"
+        original = self.get(route)
+        marker = "private-prompt"
+        settings = dict(name="Fixture", executable="mock", environment="standard", model="compact")
+        for key in ("executable", "environment"):
+            headers = {**self.admin, "Idempotency-Key": key}
+            denied, _ = self.request(self.address, route + "/mock-alt", 400, headers,
+                                     {**settings, key: marker}, method="PUT")
+            self.assertFalse(marker in json.dumps(denied))
+        self.assertEqual(self.get(route), original)
+        self.command("create", dict(workspaceId=project["workspaceId"], profileId=marker,
+                                    requestId="absent"), status=3)
+        self.assertEqual(self.get("sessions")["items"], [])
+        self.assertFalse(marker in json.dumps(self.get("audit")))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (0,))
+        errors = test_server.ServerTests.stop(self, self.server_process)
+        self.assertFalse(marker.encode() in errors)
+
     def test_automation_redirects(self):
         import tempfile
 

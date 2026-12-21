@@ -55,3 +55,7 @@ winsafe.workspace = true
 [[test]]
 name = "grok_process"
 harness = false
+
+[[test]]
+name = "execution_policy"
+harness = false
