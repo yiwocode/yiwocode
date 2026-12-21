@@ -1,0 +1,235 @@
+//! Personal alerts are metadata. Only a fresh session can offer a decision.
+use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire, live::Room};
+use crate::notifications::{Alert, Kind, Page};
+use crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
+use serde_json::Value;
+use std::time::{Duration, Instant};
+
+struct Inbox {
+    data: Page,
+    cursor: Option<String>,
+    index: Option<usize>,
+    notice: &'static str,
+}
+
+impl Inbox {
+    async fn load(wire: &Wire, token: &str, cursor: Option<String>) -> Result<Self, Error> {
+        let (cursor, data) = match wire.notifications(token, cursor.as_deref()).await {
+            Err(Error::Status(404)) if cursor.is_some() => {
+                (None, wire.notifications(token, None).await?)
+            }
+            other => (cursor, other?),
+        };
+        Ok(Self {
+            index: (!data.items.is_empty()).then_some(0),
+            data,
+            cursor,
+            notice: "",
+        })
+    }
+
+    fn selected(&self) -> Option<&Alert> {
+        self.data.items.get(self.index?)
+    }
+
+    async fn refresh(&mut self, wire: &Wire, token: &str) -> Result<(), Error> {
+        let mut next = Self::load(wire, token, self.cursor.clone()).await?;
+        next.index = self
+            .selected()
+            .and_then(|item| next.data.items.iter().position(|n| n.id == item.id));
+        next.notice = if next.index.is_none() && !next.data.items.is_empty() {
+            "List changed. Select an alert."
+        } else {
+            self.notice
+        };
+        *self = next;
+        Ok(())
+    }
+
+    fn draw(&self, wire: &Wire) -> Result<bool, Error> {
+        let mut frame = Frame::new()?;
+        frame.title = format!("Notifications   {} @ {}", wire.user, wire.address);
+        frame.rows.push(self.notice.into());
+        if self.data.items.is_empty() {
+            frame.rows.push("No notifications".into());
+        }
+        let offset = (self.index.unwrap_or_default() + 2).saturating_sub(frame.height);
+        let mut visible = false;
+        for (i, item) in self.data.items.iter().enumerate().skip(offset) {
+            let selected = self.index == Some(i);
+            let row = format!("{} {}", if selected { ">" } else { " " }, item.line());
+            if selected {
+                visible = row.len() <= frame.width && frame.rows.len() < frame.height;
+            }
+            frame.rows.push(row);
+        }
+        frame.keys = if !visible && self.index.is_some() {
+            " Enlarge terminal   Esc home "
+        } else {
+            " j/k move   Enter open   m mark read   r latest   ] older   Esc home   q quit "
+        }
+        .into();
+        frame.draw()?;
+        Ok(visible)
+    }
+}
+
+async fn matches(wire: &Wire, token: &str, item: &Alert, room: &Room) -> Result<bool, Error> {
+    let state = room.snapshot();
+    let seq = item.seq.ok_or(Error::Protocol)?;
+    let revision = item.revision.ok_or(Error::Protocol)?;
+    if seq > state.through_seq || revision > state.revision {
+        return Err(Error::Protocol);
+    }
+    let (kind, key, prompt, turn) = match item.kind {
+        Kind::Approval => {
+            let [prompt] = state.approvals.as_slice() else {
+                return Ok(false);
+            };
+            if !prompt.can_respond {
+                return Ok(false);
+            }
+            (
+                "approval.requested",
+                "approvalId",
+                &prompt.approval_id,
+                &prompt.turn_id,
+            )
+        }
+        Kind::Input => {
+            let [prompt] = state.inputs.as_slice() else {
+                return Ok(false);
+            };
+            (
+                "input.requested",
+                "inputId",
+                &prompt.input_id,
+                &prompt.turn_id,
+            )
+        }
+        _ => return Ok(true),
+    };
+    let path = format!(
+        "sessions/{}/events?epoch={}&afterSeq={}&limit=1",
+        room.id(),
+        state.epoch.as_str(),
+        seq - 1
+    );
+    let raw = wire.request(&path, None, Some(token), 200).await?;
+    let data: Value = yiwocode_protocol::http::decode(1, &raw)?;
+    let event = &data["items"][0];
+    if data["serverId"] != wire.server
+        || data["sessionId"] != room.id()
+        || data["epoch"] != state.epoch.as_str()
+        || data["throughSeq"] != seq
+        || data["items"].as_array().is_none_or(|v| v.len() != 1)
+        || event["kind"] != "event"
+        || event["version"] != 1
+        || event["seq"] != seq
+        || event["sessionId"] != room.id()
+    {
+        return Err(Error::Protocol);
+    }
+    Ok(data["highSeq"] == state.through_seq
+        && state.state.as_str() == "active"
+        && state
+            .active_turn
+            .as_ref()
+            .is_some_and(|active| &active.turn_id == turn)
+        && event["type"] == kind
+        && event["turnId"] == turn.as_str()
+        && event["payload"]["revision"] == revision
+        && event["payload"][key] == prompt.as_str())
+}
+
+impl Desk {
+    pub(super) async fn summary(&mut self) -> Result<String, Error> {
+        let wire = Wire::new(self.target()?);
+        let session = self.book.session(&wire.server, &wire.user)?;
+        let token = session.token().ok_or(Error::Denied)?;
+        let page = wire.notifications(token, None).await?;
+        let unread = page.items.iter().filter(|a| !a.read).count();
+        Ok(format!("Notifications   {unread} unread on latest page"))
+    }
+
+    pub(super) async fn inbox(&mut self, prompts: &mut Prompts) -> Result<bool, Error> {
+        let wire = Wire::new(self.target()?);
+        let mut session = self.book.session(&wire.server, &wire.user)?;
+        let token = session.token().ok_or(Error::Denied)?;
+        let mut list = Inbox::load(&wire, token, None).await?;
+        let mut next = Instant::now() + Duration::from_secs(2);
+        'view: loop {
+            let visible = list.draw(&wire)?;
+            loop {
+                prompts.check().await?;
+                if Instant::now() >= next {
+                    list.refresh(&wire, token).await?;
+                    next = Instant::now() + Duration::from_secs(2);
+                    continue 'view;
+                }
+                if event::poll(Duration::ZERO)? {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(24)).await;
+            }
+            let Event::Key(k) = event::read()? else {
+                continue;
+            };
+            if k.kind != KeyEventKind::Press {
+                continue;
+            }
+            if k.code == Key::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+                return Ok(true);
+            }
+            if !k.modifiers.is_empty() {
+                continue;
+            }
+            list.notice = "";
+            match k.code {
+                Key::Char('q') => return Ok(true),
+                Key::Esc => return Ok(false),
+                Key::Down | Key::Char('j') | Key::Up | Key::Char('k')
+                    if !list.data.items.is_empty() =>
+                {
+                    list.index = Some(match list.index {
+                        None => 0,
+                        Some(i) if matches!(k.code, Key::Up | Key::Char('k')) => {
+                            i.saturating_sub(1)
+                        }
+                        Some(i) => (i + 1).min(list.data.items.len() - 1),
+                    });
+                }
+                Key::Char('r') => list = Inbox::load(&wire, token, None).await?,
+                Key::Char(']') if list.data.next_cursor.is_some() => {
+                    list = Inbox::load(&wire, token, list.data.next_cursor).await?;
+                }
+                Key::Char('m') | Key::Enter if visible => {
+                    list.refresh(&wire, token).await?;
+                    let Some(item) = list.selected() else {
+                        continue;
+                    };
+                    if k.code == Key::Char('m') {
+                        wire.mark_read(token, &item.id).await?;
+                        list.refresh(&wire, token).await?;
+                        continue;
+                    }
+                    let Some(sid) = &item.session_id else {
+                        list.notice = "Check your signed-in devices.";
+                        continue;
+                    };
+                    let mut room = Room::open(&wire, token, sid).await?;
+                    if !matches(&wire, token, item, &room).await? {
+                        list.notice =
+                            "Request no longer pending or session changed. Refresh before acting.";
+                        continue;
+                    }
+                    let position = session.position(sid).clone();
+                    room.resume(&session.view("", sid).draft, position);
+                    self.panel = Panel::Room(room);
+                    return Ok(false);
+                }
+                _ => (),
+            }
+        }
+    }
+}
