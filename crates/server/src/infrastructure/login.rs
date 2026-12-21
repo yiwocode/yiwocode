@@ -62,8 +62,27 @@ impl Store {
     }
 }
 
+// One bounded local warning per service process. Keep the original SQLx
+// source and the public distinction between storage and uncertain commits.
+fn pressure(error: &sqlx::Error) {
+    use std::io::Write;
+    static WARN: std::sync::Once = std::sync::Once::new();
+    if super::database::full(error) {
+        WARN.call_once(|| {
+            let _ = std::io::stderr()
+                .write_all(b"{\"storage\":\"database\",\"kind\":\"StorageFull\"}\n");
+        });
+    }
+}
+
+fn commit_failure(error: sqlx::Error) -> Failure {
+    pressure(&error);
+    Failure::Commit(Box::new(error))
+}
+
 impl From<sqlx::Error> for Failure {
     fn from(error: sqlx::Error) -> Self {
+        pressure(&error);
         Self::Storage(Box::new(error))
     }
 }

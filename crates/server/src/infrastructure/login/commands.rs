@@ -9,7 +9,7 @@ mod resolve;
 
 use super::{Store, parameters, projections, step_up::client, writers};
 use crate::application::login::{
-    Clock, Failure, PasswordSession,
+    Clock, PasswordSession,
     commands::{CommandStore, Intent, Receipt, Submission},
     projects::{Error, ProjectResult},
 };
@@ -39,9 +39,7 @@ impl CommandStore for Store {
             let result =
                 decisions::respond(&mut tx, actor, &server, session, request, submission, now)
                     .await?;
-            tx.commit()
-                .await
-                .map_err(|e| Failure::Commit(Box::new(e)))?;
+            tx.commit().await.map_err(super::commit_failure)?;
             return Ok(result);
         }
         let server = writers::authorize(&mut tx, actor, session, clock, exposure, self.3).await?;
@@ -133,9 +131,7 @@ impl CommandStore for Store {
                 && let Some(receipt) =
                     super::delivery::close(&mut tx, actor, input, attempt, clock()?).await?
             {
-                tx.commit()
-                    .await
-                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                tx.commit().await.map_err(super::commit_failure)?;
                 return Ok(receipt);
             }
             super::holds::require_free(&mut tx, &id).await?;
@@ -152,34 +148,26 @@ impl CommandStore for Store {
                 let receipt =
                     follow_up::claim(&mut tx, actor, &server, input, turn, *action, clock()?)
                         .await?;
-                tx.commit()
-                    .await
-                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                tx.commit().await.map_err(super::commit_failure)?;
                 return Ok(receipt);
             }
             if let Intent::Queue(action) = &input.intent {
                 let receipt =
                     queue::change(&mut tx, actor, &server, input, action, clock()?, exposure)
                         .await?;
-                tx.commit()
-                    .await
-                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                tx.commit().await.map_err(super::commit_failure)?;
                 return Ok(receipt);
             }
             if let Intent::CloseWithoutRetry { attempt } = &input.intent {
                 let receipt =
                     resolve::close(&mut tx, actor, &server, input, attempt, clock()?).await?;
-                tx.commit()
-                    .await
-                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                tx.commit().await.map_err(super::commit_failure)?;
                 return Ok(receipt);
             }
             if let Intent::Interrupt { turn } = &input.intent {
                 let receipt =
                     interrupt::request(&mut tx, actor, &server, input, turn, clock()?).await?;
-                tx.commit()
-                    .await
-                    .map_err(|e| Failure::Commit(Box::new(e)))?;
+                tx.commit().await.map_err(super::commit_failure)?;
                 return Ok(receipt);
             }
             let Intent::TextStart(overrides) = input.intent else {
@@ -270,9 +258,7 @@ impl CommandStore for Store {
                 state: "queued".into(),
             }
         };
-        tx.commit()
-            .await
-            .map_err(|e| Failure::Commit(Box::new(e)))?;
+        tx.commit().await.map_err(super::commit_failure)?;
         Ok(receipt)
     }
 }
