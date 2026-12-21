@@ -8,7 +8,7 @@ use std::{
 };
 
 mod git;
-pub(crate) use git::managed;
+pub(crate) use git::{managed, preview};
 mod search;
 
 #[derive(Clone, Copy)]

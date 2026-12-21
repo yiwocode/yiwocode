@@ -785,6 +785,231 @@ class ProjectTests(unittest.TestCase):
                         self.assertEqual(db.execute("SELECT count(*) FROM worktree_attempts WHERE project_id=?",
                                                    (project["id"],)).fetchone()[0], 0)
 
+    def test_git_confirmation_exact_inputs(self):
+        repo = self.parent / "exact"
+        repo.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, env=env, timeout=8,
+                                  check=True, capture_output=True).stdout.strip().decode()
+
+        git("init", "-q", "--template=", "--initial-branch=main")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        (repo / "name").write_text("base")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        oid = git("rev-parse", "HEAD")
+        project = self.register("exact", "exact")
+        base = f"workspaces/{project['workspaceId']}/git/"
+
+        def deny(key, **fields):
+            revision = self.request(self.address, base + "status", 200, self.admin)[0]["revision"]
+            headers = {**self.admin, "Idempotency-Key": key}
+            self.request(self.address, base + "preview", 409, headers, dict(fields, revision=revision))
+
+        git("branch", "refs/heads/absent")
+        with self.subTest("non-exact branch"):
+            deny("missing", action="branchCreate", branch="test", startPoint="absent")
+        (repo / "name").write_text("staged")
+        git("add", "name")
+        merge = repo / ".git/MERGE_HEAD"
+        merge.write_text(oid + "\n")
+        with self.subTest("unsupported merge"):
+            deny("merge", action="commit", message="Reviewed", paths=["name"])
+        merge.unlink()
+        (repo / "second").write_text("independent")
+        git("add", "second")
+        with self.subTest("incomplete staged set"):
+            deny("partial", action="commit", message="Reviewed", paths=["name"])
+        git("rm", "--cached", "second")
+        git("update-index", "--add", "--cacheinfo", "160000," + oid + ",sub")
+        with self.subTest("hidden staged gitlink"):
+            deny("addition", action="commit", message="Reviewed", paths=["name"])
+        git("commit", "-qm", "gitlink")
+        git("update-index", "--force-remove", "sub")
+        (repo / "name").write_text("new")
+        git("add", "name")
+        with self.subTest("hidden removed gitlink"):
+            deny("deletion", action="commit", message="Reviewed", paths=["name"])
+
+    def test_git_confirmation_race(self):
+        import json
+        from concurrent.futures import ThreadPoolExecutor
+        from http.client import HTTPConnection
+        from threading import Barrier
+        from time import monotonic, sleep
+
+        repo = self.parent / "race"
+        repo.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        subprocess.run(["git", "init", "--quiet", "--template=", "--initial-branch=main"],
+                       cwd=repo, env=env, check=True, timeout=5)
+        (repo / "pending").write_bytes(b"pending")
+        project = self.register("race", "race")
+        base = f"workspaces/{project['workspaceId']}/git/"
+        revision = self.request(self.address, base + "status", 200, self.admin)[0]["revision"]
+        plan = dict(action="stage", revision=revision, paths=["pending"])
+
+        def preview(key):
+            result = self.request(self.address, base + "preview", 200,
+                                  {**self.admin, "Idempotency-Key": key}, plan)[0]
+            return dict(previewId=result["previewId"], plan=plan)
+
+        def submit(body, key):
+            connection = HTTPConnection(*self.address, timeout=8)
+            headers = {"Content-Type": "application/json", "Idempotency-Key": key, **self.admin}
+            connection.request("POST", "/api/v1/" + base + "actions", json.dumps(body), headers)
+            return connection
+
+        # Discard a committed response before reading any bytes from it.
+        lost = preview("lost-preview")
+        with closing(submit(lost, "lost-write")), closing(sqlite3.connect(self.db)) as db:
+            end = monotonic() + 4
+            while not db.execute("SELECT count(*) FROM git_attempts").fetchone()[0]:
+                self.assertLess(monotonic(), end)
+                sleep(0.01)
+        headers = {**self.admin, "Idempotency-Key": "lost-write"}
+        retried = self.request(self.address, base + "actions", 200, headers, lost)[0]
+        self.assertEqual(retried, self.request(self.address, base + "actions/lost-write", 200, self.admin)[0])
+        barrier = Barrier(2, timeout=4)
+        shared = preview("race-preview")
+
+        def compete(key):
+            barrier.wait()
+            with closing(submit(shared, key)) as connection, connection.getresponse() as response:
+                response.read()
+                return response.status
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(compete, ["first", "second"])), [200, 409])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM git_attempts").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM git_results").fetchone()[0], 2)
+        self.assertFalse((repo / ".git/index").exists())
+        self.assertEqual((repo / "pending").read_bytes(), b"pending")
+
+    def test_git_confirmation(self):
+        repo = self.parent / "repo"
+        repo.mkdir()
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0")
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, env=env, timeout=5,
+                                  check=True, capture_output=True).stdout.strip().decode()
+
+        git("init", "-q", "--template=", "--initial-branch=main")
+        git("config", "user.name", "Test Writer")
+        git("config", "user.email", "test@example.invalid")
+        (repo / "file").write_bytes(b"base\n")
+        (repo / ".gitignore").write_bytes(b"ignored\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        git("branch", "topic")
+        (repo / "file").write_bytes(b"staged\n")
+        git("add", "file")
+        (repo / "file").write_bytes(b"working\n")
+        project = self.register("repo", "repo")
+        self.membership(project, "member", "gitWrite", 1, "add")
+        self.membership(project, "peer", "view", 2, "read")
+        peer = self.login(self.address, "peer")
+        base = f"workspaces/{project['workspaceId']}/git/"
+        revision = self.request(self.address, base + "status", 200, self.member)[0]["revision"]
+
+        def post(route, key, data, status=200, user=None):
+            headers = {**(user or self.member), "Idempotency-Key": key}
+            return self.request(self.address, base + route, status, headers, data)[0]
+
+        def source():
+            return {f: f.read_bytes() for f in repo.rglob("*") if f.is_file()}
+
+        approved_tree = git("write-tree")
+        original = source()
+        stage = dict(action="stage", revision=revision, paths=["file"])
+        post("preview", "denied", stage, 403, peer)
+        for fields in (dict(paths=[]), dict(paths=["file", "file"]), dict(paths=["../file"]), dict(extra=True)):
+            post("preview", "invalid", dict(stage, **fields), 400)
+        post("preview", "stale", dict(stage, revision=revision + 1), 409)
+        post("actions", "unknown", dict(previewId="0" * 32, plan=stage), 404)
+        plans = [stage, dict(stage, action="unstage"), dict(stage, action="commit", message="Reviewed"),
+                 dict(action="branchCreate", revision=revision, branch="new", startPoint="HEAD"),
+                 dict(action="branchSwitch", revision=revision, branch="topic")]
+        previews = []
+        for i, plan in enumerate(plans):
+            result = post("preview", f"preview-{i}", plan)
+            self.assertEqual(result["plan"], plan)
+            self.assertEqual(result["workspaceId"], project["workspaceId"])
+            self.assertEqual(result["head"], git("rev-parse", "HEAD"))
+            self.assertEqual([item["path"] for item in result["staged"]], ["file"])
+            self.assertTrue(result["risks"])
+            if plan["action"] == "commit":
+                self.assertEqual(result["author"], dict(name="Test Writer", email="test@example.invalid"))
+                self.assertEqual(result["treeId"], approved_tree)
+            previews.append(dict(previewId=result["previewId"], plan=plan))
+        self.assertEqual(source(), original)
+        action = previews[0]
+        post("actions", "device", action, 404, self.login(self.address, "member"))
+        post("actions", "peer", action, 403, peer)
+        post("actions", "admin", action, 404, self.admin)
+        post("actions", "changed", dict(action, plan=plans[1]), 409)
+        post("actions", "preview-0", action, 409)
+        for i, confirmation in enumerate(previews):
+            key = f"write-{i}"
+            reply = post("actions", key, confirmation)
+            self.assertEqual(reply["requestId"], key)
+            self.assertEqual(reply["state"], "failed")
+            self.assertEqual(post("actions", key, confirmation), reply)
+            self.assertEqual(self.request(self.address, base + "actions/" + key, 200, self.member)[0], reply)
+            post("actions", f"repeat-{i}", confirmation, 409)
+            post("actions", key, previews[(i + 1) % len(previews)], 409)
+        self.assertEqual(source(), original)
+        expires = post("preview", "short", stage)
+        self.assertEqual(post("preview", "short", stage), expires)
+        post("preview", "short", plans[1], 409)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE git_previews SET created_at=1,expires_at=2 WHERE preview_id=?",
+                       (expires["previewId"],))
+            db.commit()
+        post("actions", "late", dict(previewId=expires["previewId"], plan=stage), 410)
+        author = post("preview", "author", plans[2])
+        git("config", "user.name", "Another Writer")
+        post("actions", "new-author", dict(previewId=author["previewId"], plan=plans[2]), 409)
+        current = post("preview", "current", stage)
+        (repo / "file").write_bytes(b"changed\n")
+        post("actions", "edited", dict(previewId=current["previewId"], plan=stage), 409)
+        (repo / "file").write_bytes(b"working\n")
+        another = post("preview", "another", stage)
+        (repo / "other").write_text("other")
+        git("add", "other")
+        post("actions", "index", dict(previewId=another["previewId"], plan=stage), 409)
+        git("rm", "--cached", "other")
+        (repo / "other").unlink()
+        stale = post("preview", "external", stage)
+        (repo / "ignored").write_bytes(b"external")
+        post("actions", "external-write", dict(previewId=stale["previewId"], plan=stage), 409)
+        self.assertEqual((repo / "ignored").read_bytes(), b"external")
+        (repo / "ignored").unlink()
+        old = post("preview", "old", stage)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TRIGGER refuse_git BEFORE INSERT ON git_attempts "
+                       "BEGIN SELECT RAISE(ABORT, 'denied'); END")
+            db.commit()
+            post("actions", "unavailable", dict(previewId=old["previewId"], plan=stage), 503)
+            db.execute("DROP TRIGGER refuse_git")
+            db.commit()
+        self.membership(project, "member", "view", 3, "downgrade")
+        post("actions", "write-0", action, 403)
+        self.request(self.address, base + "actions/write-0", 403, self.member)
+        self.membership(project, "member", "gitWrite", 4, "restore")
+        post("actions", "restore", dict(previewId=old["previewId"], plan=stage), 409)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM git_attempts").fetchone()[0], 5)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_managed_worktrees(self):
         repo = self.parent / "source"
         repo.mkdir()

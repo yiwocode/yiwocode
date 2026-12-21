@@ -21,6 +21,7 @@ pub(crate) struct Scope {
     pub acl: i64,
 }
 
+#[derive(Clone)]
 pub(crate) struct GitChange {
     pub path: String,
     pub original: Option<String>,

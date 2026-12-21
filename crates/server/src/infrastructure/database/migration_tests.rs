@@ -627,6 +627,11 @@ async fn archive_preserves_bindings_and_recovery_point() -> sqlx::Result<()> {
 }
 
 #[tokio::test]
+async fn git_previews_preserve_bindings_and_recovery_point() -> sqlx::Result<()> {
+    assert_preserved_bindings("git-previews", 30).await
+}
+
+#[tokio::test]
 async fn worktrees_preserve_bindings_and_recovery_point() -> sqlx::Result<()> {
     assert_preserved_bindings("worktrees", 29).await
 }
