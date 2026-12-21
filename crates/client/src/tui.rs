@@ -3,6 +3,7 @@ mod actions;
 mod git;
 mod handoff;
 mod history;
+mod inbox;
 mod inputs;
 mod live;
 mod navigation;
@@ -92,7 +93,7 @@ impl Desk {
         wire.login(&mut self.book, prompts).await
     }
 
-    fn render(&mut self) -> Result<bool, Error> {
+    fn render(&mut self, summary: &str) -> Result<bool, Error> {
         let mut frame = Frame::new()?;
         let mut confirm = false;
         match &self.panel {
@@ -146,8 +147,9 @@ impl Desk {
                 frame
                     .rows
                     .push(format!("Selected  {}", view.attachments.join(", ")));
+                frame.rows.push(summary.into());
                 frame.keys =
-                    " p projects   l sessions   d draft   a attachment   o settings   s switch   q disconnect "
+                    " p projects   l sessions   d draft   a attachment   o settings   n notifications   s switch   q disconnect "
                         .into();
             }
             Panel::Draft(text) | Panel::Attachment(text) => {
@@ -171,10 +173,33 @@ impl Desk {
     }
 
     async fn drive(&mut self, screen: &Screen, prompts: &mut Prompts) -> Result<(), Error> {
+        let mut summary = String::new();
+        let mut next = std::time::Instant::now();
         'drive: loop {
-            let confirm = self.render()?;
+            if matches!(self.panel, Panel::Home) {
+                if summary.is_empty() || std::time::Instant::now() >= next {
+                    summary = match tokio::time::timeout(Duration::from_millis(600), self.summary())
+                        .await
+                    {
+                        Ok(Ok(line)) => line,
+                        Ok(Err(Error::Denied)) => {
+                            self.panel = Panel::Services;
+                            self.notice = "Check your login.".into();
+                            continue;
+                        }
+                        _ => "Notifications unavailable".into(),
+                    };
+                    next = std::time::Instant::now() + Duration::from_secs(6);
+                }
+            } else {
+                summary.clear();
+            }
+            let confirm = self.render(&summary)?;
             prompts.check().await?;
             loop {
+                if matches!(self.panel, Panel::Home) && std::time::Instant::now() >= next {
+                    continue 'drive;
+                }
                 if self.due() && self.live(None, false, prompts).await? {
                     continue 'drive;
                 }
@@ -194,6 +219,23 @@ impl Desk {
                 {
                     return Ok(());
                 }
+            }
+            if matches!(self.panel, Panel::Home)
+                && matches!(&event,Event::Key(k) if k.code==Key::Char('n') && k.modifiers.is_empty())
+            {
+                summary.clear();
+                match self.inbox(prompts).await {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => (),
+                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
+                        return Err(e.into());
+                    }
+                    Err(error) => {
+                        self.panel = Panel::Services;
+                        self.notice = format!("Notifications unavailable. {error}");
+                    }
+                }
+                continue;
             }
             if matches!(self.panel, Panel::Home)
                 && matches!(&event,Event::Key(k) if k.code==Key::Char('o') && k.modifiers.is_empty())

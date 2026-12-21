@@ -125,6 +125,76 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(b"mock", screen)
         return session["id"]
 
+    def test_notification_keyboard_and_cli(self):
+        import test_session_client
+
+        self.run_mock = True
+        self.project("--mock-runtime", "interactive")
+        self.start()
+        self.choose()
+        self.profiles()
+        sid = self.create()
+        self.expect("Ctrl-S send", b"e")
+        self.expect("turn.start accepted", b"private-notice-text\x13")
+        self.expect("waiting_approval")
+        self.expect("s switch", b"\x1b")
+
+        def alerts():
+            return self.request(self.address, "notifications", 200, self.admin)[0]["items"]
+
+        def select(items):
+            row = next(i for i, item in enumerate(items) if item["kind"] == "approval")
+            view = self.expect("Enter open", b"n")
+            self.assertNotIn(b"private-notice-text", view)
+            for _ in range(row):
+                self.expect("Enter open", b"j")
+            return items[row]
+
+        approval = select(alerts())
+        self.assertFalse(approval["read"])
+        self.assertIn(sid.encode(), self.expect("Esc home   q disconnect", b"\r"))
+        self.expect("Work controls", b"w")
+        self.expect("y confirm approval.respond", b"a")
+        self.expect("Esc back to timeline", b"\x1b")
+        self.expect("Esc home   q disconnect", b"\x1b")
+        self.expect("s switch", b"\x1b")
+        select(alerts())
+        test_session_client.CLI = CLI
+        server = self.request(self.address, "server", 200, self.admin)[0]["serverId"]
+        test_session_client.Device.connect_client(self, self.address, server, "admin")
+
+        def cli(*args, status=0):
+            return test_session_client.Device.call(self, *args, status=status, group="notifications")
+
+        self.assertIn(approval, cli("list")["items"])
+        self.assertEqual(cli("read", approval["id"]), dict(id=approval["id"], read=True))
+        self.assertIn(dict(approval, read=True), alerts())
+        self.expect("> read   Approval needed")
+        self.assertIn(dict(approval, read=True), cli("list")["items"])
+        state = self.request(self.address, f"sessions/{sid}/snapshot", 200, self.admin)[0]
+        self.request(self.address, f"sessions/{sid}/commands", 202, self.admin,
+                     dict(kind="command", version=1, sessionId=sid, id="elsewhere", type="approval.respond",
+                          expectedRevision=state["revision"],
+                          payload=dict(approvalId=state["approvals"][0]["approvalId"], decision="deny")))
+        deadline = time.monotonic() + 6
+        while self.request(self.address, f"sessions/{sid}/snapshot", 200, self.admin)[0]["activeTurn"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.04)
+        self.expect("Request no longer pending", b"\r")
+        self.expect("s switch", b"\x1b")
+        cli("read", "0"*32, status=3)
+        self.stop()
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM commands WHERE operation='approval.respond'").fetchone(), (1,))
+
+    def test_notification_usage(self):
+        for args in [[], ["read", "../x"], ["list", "--cursor", "abc"], ["list", "--json", "extra"]]:
+            proc = subprocess.run([CLI, "notifications", *args], env=self.env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=4)
+            self.assertEqual(proc.returncode, 2)
+            self.assertFalse(proc.stdout)
+            self.assertIn(b"yiwo notifications", proc.stderr)
+
     def test_settings_keyboard(self):
         self.project("--mock-turns", "8")
         self.start()

@@ -118,6 +118,10 @@ impl Room {
         self.transfer.is_some()
     }
 
+    pub(super) fn snapshot(&self) -> &Snapshot {
+        self.replay.snapshot()
+    }
+
     pub(super) fn id(&self) -> &str {
         self.replay.snapshot().session_id.as_str()
     }

@@ -6,6 +6,7 @@ mod directory;
 mod display;
 mod git;
 mod inputs;
+mod notifications;
 mod profiles;
 mod projects;
 mod prompt;
@@ -36,7 +37,7 @@ pub enum Error {
     Restore(#[source] std::io::Error),
     /// Interactive shell requires a terminal on both streams.
     #[error(
-        "usage: yiwo on a terminal, or yiwo connection|login|project|file|profile|settings|session|script"
+        "usage: yiwo on a terminal, or yiwo connection|login|project|file|profile|settings|notifications|session|script"
     )]
     TerminalUsage,
     /// Confirmed v1 cursor expiry, permitting a fresh authorized snapshot.
@@ -84,6 +85,12 @@ pub enum Error {
     /// A policy change may have committed even when the reply is missing.
     #[error("Save outcome unknown. Read settings before any new change.")]
     PolicyUnknown(#[source] Box<Error>),
+    /// Invalid notification query or acknowledgement.
+    #[error("usage: yiwo notifications <list [--cursor ID]|read ID> [--server SELECTED] [--json]")]
+    NotificationUsage,
+    /// Acknowledgement may have persisted before confirmation was lost.
+    #[error("Read status uncertain. List notifications before retrying.")]
+    ReadUnknown(#[source] Box<Error>),
     /// Invalid settings query.
     #[error("usage: yiwo settings [--server SELECTED] [--json]")]
     SettingsUsage,
@@ -181,6 +188,11 @@ pub fn project(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(projects::run(args))
 }
 
+/// List personal alerts or mark one authorized alert read.
+pub fn notifications(args: impl Iterator<Item = OsString>) -> ExitCode {
+    report(notifications::run(args))
+}
+
 /// Read server policy with a single-use platform login.
 pub fn settings(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(settings::run(args))
@@ -222,6 +234,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 | Error::LoginUsage
                 | Error::FileUsage
                 | Error::ProjectUsage
+                | Error::NotificationUsage
                 | Error::SettingsUsage
                 | Error::ProfileUsage
                 | Error::SessionUsage
