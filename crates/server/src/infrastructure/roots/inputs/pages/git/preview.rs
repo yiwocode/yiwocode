@@ -310,7 +310,17 @@ pub(crate) fn inspect(
         staged,
         commit,
     };
-    obs.publish = super::branch::prepare(ws, &copy, plan, &obs, budget)?;
+    obs.publish = match &plan.action {
+        Action::Stage(paths) | Action::Unstage(paths) => Some(super::index::prepare(
+            ws,
+            &copy,
+            paths,
+            matches!(plan.action, Action::Stage(_)),
+            &obs,
+            budget,
+        )?),
+        _ => super::branch::prepare(ws, &copy, plan, &obs, budget)?,
+    };
     if manifest::witness(ws, budget)? != inventory {
         return Err(invalid());
     }

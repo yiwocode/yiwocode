@@ -9,7 +9,7 @@ use super::{
 use crate::application::login::git::{Action, Observation, Plan, Publish};
 use std::{collections::BTreeMap, fs};
 
-fn tree(
+pub(super) fn tree(
     copy: &Snapshot,
     oid: &str,
     budget: Budget<'_>,
@@ -34,6 +34,33 @@ fn tree(
         }
     }
     Ok(result)
+}
+
+pub(super) fn check_attributes(
+    copy: &Snapshot,
+    path: &str,
+    old: &BTreeMap<String, (String, bool)>,
+    target: Option<&BTreeMap<String, (String, bool)>>,
+) -> io::Result<()> {
+    let mut parent = path;
+    loop {
+        let prefix = parent.rsplit_once('/').map(|(dir, _)| dir);
+        let attrs = prefix.map_or_else(
+            || ".gitattributes".to_owned(),
+            |dir| format!("{dir}/.gitattributes"),
+        );
+        if target.is_some_and(|tree| tree.contains_key(&attrs))
+            || old.contains_key(&attrs)
+            || copy.root.join(&attrs).try_exists()?
+        {
+            return Err(invalid());
+        }
+        let Some(next) = prefix else {
+            break;
+        };
+        parent = next;
+    }
+    Ok(())
 }
 
 fn checkout(
@@ -88,24 +115,7 @@ fn checkout(
     };
     for change in &obs.changes {
         let path = &change.path;
-        let mut parent = path.as_str();
-        loop {
-            let prefix = parent.rsplit_once('/').map(|(dir, _)| dir);
-            let attrs = prefix.map_or_else(
-                || ".gitattributes".to_owned(),
-                |dir| format!("{dir}/.gitattributes"),
-            );
-            if new.contains_key(&attrs)
-                || old.contains_key(&attrs)
-                || copy.root.join(&attrs).try_exists()?
-            {
-                return Err(invalid());
-            }
-            let Some(next) = prefix else {
-                break;
-            };
-            parent = next;
-        }
+        check_attributes(copy, path, &old, Some(&new))?;
         let before = blob(old.get(path))?;
         let after = blob(new.get(path))?;
         let edit = Edit::new(copy, path, after)?;

@@ -785,6 +785,156 @@ class ProjectTests(unittest.TestCase):
                         self.assertEqual(db.execute("SELECT count(*) FROM worktree_attempts WHERE project_id=?",
                                                    (project["id"],)).fetchone()[0], 0)
 
+    def test_git_index_selection(self):
+        repo = self.parent / "index"
+        repo.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0")
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, env=env, timeout=8,
+                                  check=True, capture_output=True).stdout.strip().decode()
+
+        git("init", "-q", "--template=", "--initial-branch=main")
+        git("config", "user.name", "Test Writer")
+        git("config", "user.email", "test@example.invalid")
+        (repo / "old").write_bytes(b"moved content\n")
+        (repo / "partial").write_bytes(b"base\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        head = git("rev-parse", "HEAD")
+        (repo / "partial").write_bytes(b"previous staged\n")
+        (repo / "other").write_bytes(b"independent\n")
+        git("add", "partial", "other")
+        (repo / "partial").write_bytes(b"current content\n")
+        (repo / "other").write_bytes(b"independent local\n")
+        (repo / "old").rename(repo / "new name")
+        project = self.register("index", "index")
+        self.membership(project, "member", "gitWrite", 1, "writer")
+        base = f"workspaces/{project['workspaceId']}/git/"
+
+        def post(endpoint, key, data, status=200):
+            return self.request(self.address, base + endpoint, status,
+                                {**self.member, "Idempotency-Key": key}, data)[0]
+
+        def preview(key, action, paths, status=200):
+            revision = self.request(self.address, base + "status", 200, self.member)[0]["revision"]
+            plan = dict(action=action, revision=revision, paths=paths)
+            result = post("preview", key, plan, status)
+            if status == 200:
+                self.assertNotIn("executionUnavailable", result["risks"])
+                return dict(previewId=result["previewId"], plan=plan)
+
+        def working():
+            return {f.name: f.read_bytes() for f in repo.iterdir() if f.is_file()}
+
+        def confirm(key, request):
+            reply = post("actions", key, request)
+            self.assertEqual(reply["state"], "completed")
+            saved = (repo / ".git/index").read_bytes()
+            self.assertEqual(post("actions", key, request), reply)
+            self.assertEqual((repo / ".git/index").read_bytes(), saved)
+            self.assertEqual(git("rev-parse", "HEAD"), head)
+            self.assertEqual(git("ls-files", "--stage", "other"), unrelated)
+            self.assertFalse(list((repo / ".git").rglob("*.lock")))
+
+        paths = ["old", "new name", "partial"]
+        preview("empty", "stage", [], 400)
+        preview("duplicate", "stage", ["partial", "partial"], 400)
+        preview("absent", "stage", ["absent"], 409)
+        stale = preview("stale", "stage", paths)
+        git("add", "other")
+        before = (repo / ".git/index").read_bytes()
+        post("actions", "stale-index", stale, 409)
+        self.assertEqual((repo / ".git/index").read_bytes(), before)
+        self.assertEqual(git("show", ":partial"), "previous staged")
+        (repo / "other").write_bytes(b"more unrelated work\n")
+        unrelated = git("ls-files", "--stage", "other")
+        (repo / "intent").write_bytes(b"unrelated pending file")
+        git("add", "-N", "intent")
+        intent = git("ls-files", "--debug", "intent")
+        files = working()
+        confirm("stage-write", preview("stage", "stage", paths))
+        self.assertEqual(working(), files)
+        self.assertEqual(git("show", ":partial"), "current content")
+        self.assertEqual(git("show", ":new name"), "moved content")
+        self.assertEqual(git("ls-files", "--stage", "old"), "")
+        self.assertIn("R100\told\tnew name", git("diff", "--cached", "-M", "--name-status"))
+        preview("incomplete", "unstage", ["new name"], 409)
+        preview("empty-undo", "unstage", [], 400)
+        preview("duplicate-undo", "unstage", ["old", "old"], 400)
+        (repo / "partial").write_bytes(b"later local change\n")
+        files = working()
+        confirm("undo-write", preview("undo", "unstage", paths))
+        self.assertEqual(working(), files)
+        self.assertEqual(git("show", ":partial"), "base")
+        self.assertEqual(git("show", ":old"), "moved content")
+        self.assertEqual(git("ls-files", "--stage", "new name"), "")
+        self.assertEqual(git("diff", "--cached", "--name-only"), "other")
+        self.assertEqual(git("ls-files", "--debug", "intent"), intent)
+        # An option-like path is a literal file. Duplicate content may share a blob.
+        for path in ("--all", "twin"):
+            (repo / path).write_bytes(b"shared bytes")
+        confirm("literal-write", preview("literal", "stage", ["--all", "twin"]))
+        self.assertEqual(git("show", ":--all"), "shared bytes")
+        self.assertEqual(git("show", ":twin"), "shared bytes")
+        self.assertEqual(git("show", ":partial"), "base")
+        stale = preview("undo-stale", "unstage", ["--all"])
+        (repo / "another").write_bytes(b"external")
+        git("add", "another")
+        before = (repo / ".git/index").read_bytes()
+        post("actions", "undo-stale-write", stale, 409)
+        self.assertEqual((repo / ".git/index").read_bytes(), before)
+        (repo / ".gitattributes").write_text("partial text\n")
+        preview("filtered", "stage", ["partial"], 409)
+        git("add", ".gitattributes")
+        (repo / ".gitattributes").unlink()
+        preview("indexed-filter", "stage", ["partial"], 409)
+        git("reset", "-q", "--no-refresh", "HEAD", "--", ".gitattributes")
+
+        # Change the selected file in the locked scan. Do not publish
+        # the private blob or prepared index, even on a retry.
+        from concurrent.futures import ThreadPoolExecutor
+        from time import monotonic, sleep
+
+        (repo / "slow").write_bytes(bytes(32 * 1024 * 1024))
+        stale = preview("lock-scan", "stage", ["partial"])
+        before = (repo / ".git/index").read_bytes()
+        objects = set((repo / ".git/objects").rglob("*"))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(post, "actions", "scan-write", stale)
+            deadline = monotonic() + 8
+            while not (repo / ".git/index.lock").exists():
+                if pending.done():
+                    pending.result()
+                    self.fail("missed index lock")
+                self.assertLess(monotonic(), deadline)
+                sleep(0.001)
+            (repo / "partial").write_bytes(b"external modification")
+            self.assertEqual(pending.result(timeout=8)["state"], "failed")
+        self.assertEqual(post("actions", "scan-write", stale)["state"], "failed")
+        self.assertEqual((repo / "partial").read_bytes(), b"external modification")
+        self.assertEqual((repo / ".git/index").read_bytes(), before)
+        self.assertEqual(set((repo / ".git/objects").rglob("*")), objects)
+        self.assertFalse(list((repo / ".git").rglob("*.lock")))
+        (repo / "slow").unlink()
+
+        # Fault after replacing the index leaves a query-only attempt.
+        lost = preview("lost", "unstage", ["--all"])
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TRIGGER refuse_result BEFORE INSERT ON git_results "
+                       "BEGIN SELECT RAISE(ABORT, 'denied'); END")
+            db.commit()
+            post("actions", "lost-write", lost, 503)
+            db.execute("DROP TRIGGER refuse_result")
+            db.commit()
+        self.assertEqual(git("ls-files", "--stage", "--", "--all"), "")
+        git("add", "--", "--all")
+        before = (repo / ".git/index").read_bytes()
+        self.assertEqual(post("actions", "lost-write", lost)["state"], "unknown")
+        self.assertEqual((repo / ".git/index").read_bytes(), before)
+        self.assertEqual(git("show", ":--all"), "shared bytes")
+
     def test_git_branches(self):
         repo = self.parent / "repo"
         repo.mkdir()
@@ -1036,13 +1186,16 @@ class ProjectTests(unittest.TestCase):
         lost = preview("lost-preview")
         with closing(submit(lost, "lost-write")), closing(sqlite3.connect(self.db)) as db:
             end = monotonic() + 4
-            while not db.execute("SELECT count(*) FROM git_attempts").fetchone()[0]:
+            while not db.execute("SELECT count(*) FROM git_results").fetchone()[0]:
                 self.assertLess(monotonic(), end)
                 sleep(0.01)
         headers = {**self.admin, "Idempotency-Key": "lost-write"}
         retried = self.request(self.address, base + "actions", 200, headers, lost)[0]
         self.assertEqual(retried, self.request(self.address, base + "actions/lost-write", 200, self.admin)[0])
         barrier = Barrier(2, timeout=4)
+        self.assertEqual(retried["state"], "completed")
+        plan = dict(action="unstage", paths=["pending"],
+                    revision=self.request(self.address, base + "status", 200, self.admin)[0]["revision"])
         shared = preview("race-preview")
 
         def compete(key):
@@ -1056,7 +1209,9 @@ class ProjectTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM git_attempts").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT count(*) FROM git_results").fetchone()[0], 2)
-        self.assertFalse((repo / ".git/index").exists())
+        listing = subprocess.run(["git", "ls-files", "--stage"], cwd=repo, env=env,
+                                 timeout=5, check=True, capture_output=True)
+        self.assertEqual(listing.stdout, b"")
         self.assertEqual((repo / "pending").read_bytes(), b"pending")
 
     def test_git_confirmation(self):
@@ -1124,15 +1279,14 @@ class ProjectTests(unittest.TestCase):
         post("actions", "admin", action, 404, self.admin)
         post("actions", "changed", dict(action, plan=plans[1]), 409)
         post("actions", "preview-0", action, 409)
-        for i, confirmation in enumerate(previews[:3]):
-            key = f"write-{i}"
-            reply = post("actions", key, confirmation)
-            self.assertEqual(reply["requestId"], key)
-            self.assertEqual(reply["state"], "failed")
-            self.assertEqual(post("actions", key, confirmation), reply)
-            self.assertEqual(self.request(self.address, base + "actions/" + key, 200, self.member)[0], reply)
-            post("actions", f"repeat-{i}", confirmation, 409)
-            post("actions", key, previews[(i + 1) % len(previews)], 409)
+        confirmation = previews[2]
+        reply = post("actions", "write-0", confirmation)
+        self.assertEqual(reply["requestId"], "write-0")
+        self.assertEqual(reply["state"], "failed")
+        self.assertEqual(post("actions", "write-0", confirmation), reply)
+        self.assertEqual(self.request(self.address, base + "actions/write-0", 200, self.member)[0], reply)
+        post("actions", "repeat", confirmation, 409)
+        post("actions", "write-0", action, 409)
         self.assertEqual(source(), original)
         expires = post("preview", "short", stage)
         self.assertEqual(post("preview", "short", stage), expires)
@@ -1174,7 +1328,7 @@ class ProjectTests(unittest.TestCase):
         self.membership(project, "member", "gitWrite", 4, "restore")
         post("actions", "restore", dict(previewId=old["previewId"], plan=stage), 409)
         with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM git_attempts").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT count(*) FROM git_attempts").fetchone()[0], 1)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_managed_worktrees(self):

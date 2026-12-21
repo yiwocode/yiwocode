@@ -79,6 +79,16 @@ pub(super) struct Edit {
 }
 
 impl Edit {
+    pub fn create(path: String, after: FileData) -> io::Result<Self> {
+        if !valid_path(&path) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            path,
+            before: None,
+            after: Some(after),
+        })
+    }
     pub fn check(&self, ws: &Workspace, budget: Budget<'_>) -> io::Result<()> {
         verify(ws, &self.path, self.before, budget)
     }
@@ -312,7 +322,7 @@ impl Transaction {
                 (false, true) => Move::Install(&mut || {}),
                 _ => return Err(invalid()),
             };
-            if i != 0 && path == ".git/HEAD" {
+            if i != 0 && matches!(path.as_str(), ".git/HEAD" | ".git/index") {
                 check(&self.ws, budget, false)?;
             }
             edit.check(&self.ws, budget)?;

@@ -24,6 +24,9 @@ impl Scope {
         hash.update(self.revision.to_be_bytes());
         hash.update(self.acl.to_be_bytes());
         hash.update(obs.inventory);
+        // A preview without an executor cannot authorize a write after an
+        // upgrade. Keep the plan digest stable for durable receipt lookup.
+        hash.update([u8::from(obs.publish.is_some())]);
         let mut field = |value: &str| {
             hash.update((value.len() as u64).to_be_bytes());
             hash.update(value.as_bytes());
@@ -431,4 +434,34 @@ pub(super) async fn grant(
     }
     gate.allow.send(()).map_err(|_| Error::Busy)?;
     Ok(Output::GitGranted)
+}
+
+#[test]
+fn preview_cannot_gain_execution_after_upgrade() {
+    let scope = Scope {
+        actor: "member".into(),
+        device: [1; 16],
+        login: vec![2; 16],
+        server: "server".into(),
+        project: ProjectId::from(3),
+        root: "root".into(),
+        identity: "identity".into(),
+        revision: 1,
+        acl: 1,
+    };
+    let mut observed = Observation {
+        repository: "repo".into(),
+        head: None,
+        branch: Some("main".into()),
+        target: None,
+        index: "index".into(),
+        inventory: [4; 32],
+        changes: vec![],
+        staged: vec![],
+        commit: None,
+        publish: None,
+    };
+    let unavailable = scope.witness(&observed);
+    observed.publish = Some(Box::new(|_, _| Ok(true)));
+    assert_ne!(scope.witness(&observed), unavailable);
 }
