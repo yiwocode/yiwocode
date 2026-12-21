@@ -430,6 +430,7 @@ mod races;
 mod recovery;
 mod resolution;
 mod restart;
+mod restored;
 mod returning;
 mod revocation;
 mod rpi;

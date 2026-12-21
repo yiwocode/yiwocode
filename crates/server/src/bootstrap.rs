@@ -32,7 +32,7 @@ pub(crate) enum StartupError {
     #[error("usage: yiwo server backup --data-dir ABSOLUTE_PATH")]
     BackupUsage,
     #[error(
-        "usage: yiwo server restore --backup FILE --sha256 HEX --into PRIVATE_PARENT --mode recover|clone [--mfa-key-file FILE]"
+        "usage: yiwo server restore --backup FILE --sha256 HEX --into PRIVATE_PARENT --mode recover|clone [--mfa-key-file FILE] [--fenced-backup FILE --fenced-sha256 HEX]"
     )]
     RestoreUsage,
     #[error("{0}")]

@@ -294,3 +294,97 @@ async fn queue_revoked_device_cannot_be_replaced_or_dispatched() -> sqlx::Result
     service.close().await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn restored_claim_cannot_deliver_or_repeat_an_uncertain_attempt() -> sqlx::Result<()> {
+    use database::{backup, restore};
+    for (sent, revoke) in [(false, true), (true, true), (false, false)] {
+        let root = Root::new("restore-claim");
+        let mut service = root.open().await;
+        seed(&mut service).await?;
+        let now = sqlx::query_scalar("SELECT unixepoch()")
+            .fetch_one(service.db())
+            .await?;
+        service.at(now);
+        let owner = actor(&mut service, 1).await;
+        let id = SessionId::from(3);
+        let binding: String = sqlx::query_scalar("SELECT binding_id FROM bindings")
+            .fetch_one(service.db())
+            .await?;
+        service
+            .flow
+            .submit(&owner, &add("item", 1, &binding))
+            .await
+            .unwrap();
+        let claim = service.claim_mock(id).await.unwrap();
+        let archive = backup::create(&root.0).await.unwrap();
+        let mut receiver = MockReceiver::default();
+        if sent {
+            service.deliver_mock(&claim, &mut receiver).await.unwrap();
+        }
+        assert_eq!(receiver.calls(), u64::from(sent));
+        if revoke {
+            let _ = service.flow.logout(&owner).await.unwrap();
+        }
+        let _fresh = actor(&mut service, 2).await;
+        service.close().await.unwrap();
+        let final_copy = backup::create(&root.0).await.unwrap();
+        let path = |receipt: &Value| {
+            root.0
+                .join("backups")
+                .join(format!("{}.sqlite3", receipt["id"].as_str().unwrap()))
+        };
+        for mode in [restore::Mode::Recover, restore::Mode::Clone] {
+            let restored = restore::create(
+                &path(&archive),
+                archive["sha256"].as_str().unwrap(),
+                &root.0.join("backups"),
+                mode,
+                None,
+                Some((&path(&final_copy), final_copy["sha256"].as_str().unwrap())),
+            )
+            .await
+            .unwrap();
+            let directory = root
+                .0
+                .join("backups")
+                .join(format!("restore-{}", restored["epoch"].as_str().unwrap()));
+            assert!(PasswordService::open(&directory).await.is_err());
+            // Exercise the store barrier separately, with no network or login.
+            let db = SqliteConnection::connect_with(
+                &sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(directory.join("yiwocode.sqlite3")),
+            )
+            .await?;
+            let mut local = flow(db);
+            local.recover_mock().await.unwrap();
+            assert!(local.claim_mock(id).await.is_err());
+            let mut late = MockReceiver::default();
+            assert!(local.deliver_mock(&claim, &mut late).await.is_err());
+            assert_eq!(receiver.calls() + late.calls(), u64::from(sent));
+            let decision: (String, bool, bool) = sqlx::query_as(
+                "SELECT decision,verified_attempt IS NOT NULL,newer_login FROM restore_decisions",
+            )
+            .fetch_one(&mut local.store.0)
+            .await?;
+            assert_eq!(
+                decision,
+                (
+                    if sent {
+                        "unknown"
+                    } else if revoke {
+                        "revoked"
+                    } else {
+                        "blocked"
+                    }
+                    .into(),
+                    sent,
+                    true
+                )
+            );
+            super::restored::exercise(&mut local.store.0).await?;
+            local.store.0.close().await?;
+        }
+    }
+    Ok(())
+}

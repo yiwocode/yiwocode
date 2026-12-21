@@ -38,17 +38,37 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> StartupResult<()>
     let folder = source.parent().ok_or(RestoreUsage)?;
     data::verify_owner(folder)?;
     data::verify_owner(&parent)?;
-    let key = match args.next().as_deref() {
+    let mut args = args.peekable();
+    let key = if args.peek().is_some_and(|s| s == "--mfa-key-file") {
+        args.next();
+        let path = PathBuf::from(args.next().ok_or(RestoreUsage)?);
+        Some(Protection {
+            exposure: crate::Exposure::Local,
+            key: data::factor_key(&path, folder, None).map_err(StartupError::FactorKey)?,
+        })
+    } else {
+        None
+    };
+    let fenced = match args.next().as_deref() {
         None => None,
-        Some(s) if s == "--mfa-key-file" => {
+        Some(s) if s == "--fenced-backup" => {
             let path = PathBuf::from(args.next().ok_or(RestoreUsage)?);
-            if args.next().is_some() {
+            if !path.is_absolute() || args.next().is_none_or(|s| s != "--fenced-sha256") {
                 return Err(RestoreUsage);
             }
-            Some(Protection {
-                exposure: crate::Exposure::Local,
-                key: data::factor_key(&path, folder, None).map_err(StartupError::FactorKey)?,
-            })
+            let sum = args
+                .next()
+                .and_then(|s| s.into_string().ok())
+                .ok_or(RestoreUsage)?;
+            if args.next().is_some()
+                || sum.len() != 64
+                || !sum
+                    .bytes()
+                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            {
+                return Err(RestoreUsage);
+            }
+            Some((path, sum))
         }
         _ => return Err(RestoreUsage),
     };
@@ -62,6 +82,9 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> StartupResult<()>
             &parent,
             mode,
             key.as_ref(),
+            fenced
+                .as_ref()
+                .map(|(path, sum)| (path.as_path(), sum.as_str())),
         ))?;
     writeln!(io::stdout(), "{receipt}").map_err(StartupError::Output)
 }
