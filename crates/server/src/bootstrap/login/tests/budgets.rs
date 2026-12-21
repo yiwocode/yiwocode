@@ -260,3 +260,105 @@ async fn budgets_rotate_mixed_work_under_interrupt_pressure() -> sqlx::Result<()
     service.close().await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn budgets_saved_residence_trims_only_idle_and_blocks_claims() -> sqlx::Result<()> {
+    use crate::application::login::settings::{Decision, Save};
+    use crate::domain::settings::Value as Setting;
+    let root = Root::new("budget-resident");
+    let mut service = root.open().await;
+    let user = sessions(&mut service).await?;
+    service
+        .db()
+        .execute("INSERT INTO password_policy(user_id) VALUES ('other')")
+        .await?;
+    let login = service
+        .flow
+        .login("other", PEER, CLI, |_| async { Ok(true) })
+        .await
+        .unwrap();
+    let pair = service.issue_credentials(&login, CLI).await.unwrap();
+    let admin = service.check_access(&pair.access, CLI).await.unwrap();
+    let mut pool = Pool::default();
+    for n in 3..=5 {
+        let id = SessionId::from(n);
+        let start = input(
+            id,
+            "start",
+            1,
+            "turn.start",
+            json!({"content":[{"type":"text","text":"fixture"}]}),
+        );
+        service.flow.submit(&user, &start).await.unwrap();
+        if n == 3 {
+            drain(&mut service, &mut pool, 1, 1).await;
+        }
+    }
+    for _ in 0..3 {
+        assert!(service.flow.tick(&mut pool, OPEN).await.unwrap());
+    }
+    assert_eq!((pool.running(), pool.residents()), (2, 3));
+    let proof = service
+        .flow
+        .reauthenticate(
+            &admin,
+            CLI,
+            PEER,
+            crate::Purpose::Settings,
+            None,
+            |_| async { Ok(true) },
+        )
+        .await
+        .unwrap();
+    let save = Save {
+        revision: 1,
+        key: "resident".into(),
+        proof: Some(proof),
+        changes: [("residentAgents", Some(Setting::Number(1)))].into(),
+    };
+    assert!(matches!(
+        service.flow.settings(&admin, Some(save)).await.unwrap(),
+        Decision::Read(_)
+    ));
+    assert!(service.flow.tick(&mut pool, OPEN).await.unwrap());
+    assert_eq!((pool.running(), pool.residents()), (2, 2));
+
+    let id = SessionId::from(3);
+    let (revision,binding):(i64,String)=sqlx::query_as("SELECT revision,binding_id FROM sessions JOIN bindings USING(session_id) WHERE session_id=?")
+        .bind(id.encode()).fetch_one(service.db()).await?;
+    let queued = input(
+        id,
+        "queued",
+        revision,
+        "queue.add",
+        json!({"bindingId":binding,"content":[{"type":"text","text":"fixture"}]}),
+    );
+    service.flow.submit(&user, &queued).await.unwrap();
+    assert!(matches!(
+        service.flow.claim_mock(id).await,
+        Err(Error::Busy)
+    ));
+    for _ in 0..40 {
+        service.flow.tick(&mut pool, OPEN).await.unwrap();
+        if pool.running() < 2 {
+            break;
+        }
+        assert_eq!(pool.residents(), 2);
+    }
+    assert_eq!((pool.running(), pool.residents()), (1, 1));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dispatch_attempts")
+            .fetch_one(service.db())
+            .await?,
+        3
+    );
+    drain(&mut service, &mut pool, 1, 1).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM turns WHERE state='completed'")
+            .fetch_one(service.db())
+            .await?,
+        4
+    );
+    service.close().await.unwrap();
+    Ok(())
+}

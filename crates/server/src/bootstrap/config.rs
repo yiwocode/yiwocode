@@ -325,20 +325,19 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
         Some("paused") => false,
         _ => return Err(ConfigError::MockRuntime),
     };
-    let bound = |field: &str, default| {
-        settings.get(field).map_or(Ok(default), |n| {
-            n.parse::<u8>()
-                .ok()
-                .filter(|v| v.to_string() == *n)
-                .ok_or(ConfigError::MockLimits)
-        })
+    let bound = |field: &str| {
+        settings
+            .get(field)
+            .map(|n| {
+                n.parse::<u8>()
+                    .ok()
+                    .filter(|v| v.to_string() == *n)
+                    .ok_or(ConfigError::MockLimits)
+            })
+            .transpose()
     };
-    let defaults = crate::MockLimits::default();
-    let limits = crate::MockLimits::new(
-        bound("mock_turns", defaults.turns())?,
-        bound("mock_residents", defaults.residents())?,
-    )
-    .ok_or(ConfigError::MockLimits)?;
+    let limits = crate::MockLimits::host(bound("mock_turns")?, bound("mock_residents")?)
+        .ok_or(ConfigError::MockLimits)?;
     Ok(Config {
         tls,
         limits,

@@ -151,7 +151,10 @@ pub(super) async fn full(
     )
     .fetch_one(&mut *db)
     .await?;
-    let capacity = i64::from(limits.capacity());
+    // Both immediate acceptance and a later queued claim read policy
+    // inside their writer transaction, including after a restart.
+    let policy = super::settings::current(db).await?;
+    let capacity = i64::from(limits.resolve(&policy).capacity());
     if !admission || used >= capacity {
         return Ok(used >= capacity);
     }
