@@ -236,9 +236,7 @@ async fn transition(
 }
 
 async fn commit(tx: Transaction<'_, Sqlite>) -> ProjectResult<()> {
-    tx.commit()
-        .await
-        .map_err(|e| Failure::Commit(Box::new(e)))?;
+    tx.commit().await.map_err(super::commit_failure)?;
     Ok(())
 }
 

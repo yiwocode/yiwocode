@@ -102,6 +102,16 @@ impl std::fmt::Debug for DatabaseError {
     }
 }
 
+/// SQLite encodes the primary result in the low byte. Do not infer disk
+/// pressure from an arbitrary I/O failure or a provider-supplied message.
+pub(super) fn full(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .and_then(|s| s.parse::<i32>().ok())
+        .is_some_and(|code| code & 255 == 13)
+}
+
 impl DatabaseError {
     fn at_version(self, version: i64) -> Self {
         Self::Migration {
@@ -129,6 +139,7 @@ impl DatabaseError {
     pub(crate) fn kind(&self) -> io::ErrorKind {
         match self {
             Self::Cleanup { source, .. } | Self::Migration { source, .. } => source.kind(),
+            Self::Sqlite(error) if full(error) => io::ErrorKind::StorageFull,
             Self::Sqlite(_) => io::ErrorKind::Other,
             Self::Inspect(e)
             | Self::Root(e)
