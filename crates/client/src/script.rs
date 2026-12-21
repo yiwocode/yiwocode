@@ -1,6 +1,7 @@
 //! One request on a private pipe. The caller owns the platform device and
 //! supplies an access token explicitly scoped to the selected connection.
 
+mod administration;
 mod queue;
 
 use crate::{
@@ -26,10 +27,11 @@ use zeroize::Zeroizing;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Input {
+struct Input<'a> {
     identity: String,
     access_token: Text,
-    request: Box<serde_json::value::RawValue>,
+    #[serde(borrow)]
+    request: &'a serde_json::value::RawValue,
 }
 
 #[derive(Deserialize)]
@@ -64,7 +66,7 @@ struct Interrupt {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Inspect {
     session_id: String,
-    #[serde(default, deserialize_with = "present_attempt")]
+    #[serde(default, deserialize_with = "present_string")]
     attempt_id: Option<String>,
 }
 
@@ -81,11 +83,12 @@ struct Resolve {
     acknowledge_risk: bool,
 }
 
-fn present_attempt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+fn present_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)
 }
 
 enum Operation {
+    Administration(Box<administration::Request>),
     Queue(queue::Request),
     Settings,
     Git(Box<crate::git::Command>),
@@ -108,6 +111,12 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, Error> {
 
 fn operation(name: &str, request: &str, wait: bool) -> Result<Operation, Error> {
     Ok(match name {
+        "user-list" | "user-role" | "user-disable" | "member-list" | "member-grant"
+        | "member-remove" | "device-list" | "device-revoke" | "audit" | "settings-update"
+            if !wait =>
+        {
+            Operation::Administration(Box::new(administration::Request::decode(name, request)?))
+        }
         "queue-list" | "queue-edit" | "queue-cancel" | "approval-respond" if !wait => {
             Operation::Queue(queue::Request::decode(name, request)?)
         }
@@ -362,6 +371,7 @@ async fn execute(
     wire.request("auth/target", None, Some(token), 204).await?;
     match op {
         Operation::Queue(request) => request.run(wire, token).await,
+        Operation::Administration(command) => command.run(wire, token).await,
         Operation::Settings => Ok((serde_json::to_value(wire.settings(token).await?)?, 0)),
         Operation::Git(command) => command.run(wire, token).await,
         Operation::Review(input) => {
@@ -516,6 +526,16 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
                 | "resolve"
                 | "review"
                 | "settings"
+                | "user-list"
+                | "user-role"
+                | "user-disable"
+                | "member-list"
+                | "member-grant"
+                | "member-remove"
+                | "device-list"
+                | "device-revoke"
+                | "audit"
+                | "settings-update"
                 | "queue-list"
                 | "queue-edit"
                 | "queue-cancel"
@@ -544,10 +564,11 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
         .lock()
         .take((limit + 1) as u64)
         .read_to_end(&mut raw)?;
-    if raw.len() > limit {
+    if raw.len() > limit || !raw.trim_ascii_start().starts_with(b"{") {
         return Err(Error::ScriptUsage);
     }
-    let input: Input = http::decode(VERSION, &raw).map_err(|_| Error::ScriptUsage)?;
+    // Borrow the request from the zeroizing buffer. It may contain a recent proof.
+    let input: Input<'_> = serde_json::from_slice(&raw).map_err(|_| Error::ScriptUsage)?;
     let op = operation(&name, input.request.get(), wait)?;
     if (matches!(op, Operation::Preview(_)) || name == "git-preview") && io::stdout().is_terminal()
     {

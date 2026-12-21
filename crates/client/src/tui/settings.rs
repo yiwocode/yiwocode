@@ -263,7 +263,14 @@ async fn save(
     }
     prompts.check().await?;
     let result = wire
-        .patch_settings(token, view.revision, &request, recent.as_str(), body)
+        .patch_protected(
+            "settings",
+            token,
+            view.revision,
+            &request,
+            recent.as_str(),
+            body,
+        )
         .await;
     let verified = result.and_then(|raw| {
         let next = Settings::decode(&raw)?;

@@ -76,8 +76,9 @@ impl Wire {
         self.transmit(request, path, post, token, status).await
     }
 
-    pub(crate) async fn patch_settings(
+    pub(crate) async fn patch_protected(
         &self,
+        path: &str,
         token: &str,
         revision: u64,
         key: &str,
@@ -91,8 +92,25 @@ impl Wire {
             .header("idempotency-key", key)
             .header("if-match", format!(r#""{revision}""#))
             .header("x-recent-auth", recent);
-        self.transmit(request, "settings", Some(body), Some(token), 200)
+        self.transmit(request, path, Some(body), Some(token), 200)
             .await
+    }
+
+    pub(crate) async fn revoke_device(
+        &self,
+        path: &str,
+        token: &str,
+        key: &str,
+        proof: &str,
+    ) -> Result<(), Error> {
+        let mut recent = HeaderValue::from_str(proof).map_err(|_| Error::Protocol)?;
+        recent.set_sensitive(true);
+        let request = Request::builder()
+            .method("DELETE")
+            .header("idempotency-key", key)
+            .header("x-recent-auth", recent);
+        self.transmit(request, path, None, Some(token), 204).await?;
+        Ok(())
     }
 
     pub(crate) async fn put(
