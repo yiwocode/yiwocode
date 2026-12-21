@@ -362,3 +362,107 @@ async fn budgets_saved_residence_trims_only_idle_and_blocks_claims() -> sqlx::Re
     service.close().await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn expiry_reclaims_recoverable_idle_at_the_default_threshold() -> sqlx::Result<()> {
+    let root = Root::new("idle-default");
+    let mut service = root.open().await;
+    let user = sessions(&mut service).await?;
+    service
+        .flow
+        .submit(&user, &super::dispatch::input("start"))
+        .await
+        .unwrap();
+    let mut pool = Pool::default();
+    drain(&mut service, &mut pool, 1, 1).await;
+    for (now, expected) in [(999, 1), (1899, 1), (1900, 0)] {
+        service.at(now);
+        service.flow.tick(&mut pool, OPEN).await.unwrap();
+        assert_eq!(pool.residents(), expected);
+    }
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn expiry_preserves_nonrecoverable_resident_and_waits_for_space() -> sqlx::Result<()> {
+    use crate::application::login::playback::Output;
+    struct Protected(crate::MockTurn);
+    impl Iterator for Protected {
+        type Item = crate::StreamEvent;
+        fn next(&mut self) -> Option<Self::Item> {
+            self.0.next()
+        }
+    }
+    impl Output for Protected {
+        fn cancel(&mut self) {
+            self.0.cancel();
+        }
+    }
+    let root = Root::new("protected");
+    let mut service = root.open().await;
+    let user = sessions(&mut service).await?;
+    let mut pool = Pool::default();
+    let start = |n| {
+        input(
+            SessionId::from(n),
+            "start",
+            1,
+            "turn.start",
+            json!({"content":[{"type":"text","text":"fixture"}]}),
+        )
+    };
+    service.flow.submit(&user, &start(3)).await.unwrap();
+    service
+        .flow
+        .tick(&mut pool, |receiver| {
+            Some(Box::new(Protected(receiver.take_stream()?)))
+        })
+        .await
+        .unwrap();
+    drain(&mut service, &mut pool, 1, 1).await;
+    // Revoke after claim but before delivery. A denied attempt cannot
+    // destroy the protected receiver that was about to be reused.
+    let id = SessionId::from(3);
+    let rev = sqlx::query_scalar("SELECT revision FROM sessions WHERE session_id=?")
+        .bind(id.encode())
+        .fetch_one(service.db())
+        .await?;
+    let again = input(
+        id,
+        "again",
+        rev,
+        "turn.start",
+        json!({"content":[{"type":"text","text":"fixture"}]}),
+    );
+    service.flow.submit(&user, &again).await.unwrap();
+    service
+        .db()
+        .execute(
+            "CREATE TEMP TRIGGER revoke_after_claim AFTER INSERT ON dispatch_claims
+        BEGIN UPDATE password_policy SET disabled=1 WHERE user_id='fixture-id'; END",
+        )
+        .await?;
+    service.flow.tick(&mut pool, OPEN).await.unwrap();
+    assert_eq!((pool.running(), pool.residents()), (0, 1));
+    service.db().execute("DROP TRIGGER revoke_after_claim; UPDATE password_policy SET disabled=0 WHERE user_id='fixture-id'").await?;
+    service.flow.submit(&user, &start(4)).await.unwrap();
+    drain(&mut service, &mut pool, 1, 2).await;
+    assert_eq!(pool.residents(), 2);
+    service.flow.submit(&user, &start(5)).await.unwrap();
+    service.set_mock_limits(MockLimits::new(2, 1).unwrap());
+    service.at(1900);
+    service.flow.tick(&mut pool, OPEN).await.unwrap();
+    assert_eq!((pool.running(), pool.residents()), (0, 1));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dispatch_claims")
+            .fetch_one(service.db())
+            .await?,
+        3
+    );
+    service.set_mock_limits(MockLimits::new(2, 2).unwrap());
+    drain(&mut service, &mut pool, 1, 2).await;
+    assert_eq!(pool.residents(), 2);
+    service.close().await.unwrap();
+    Ok(())
+}

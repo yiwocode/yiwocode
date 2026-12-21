@@ -129,6 +129,29 @@ impl Settings {
         })
     }
 
+    fn configured(&self, name: &str) -> Option<Value> {
+        fields()
+            .into_iter()
+            .find(|f| f.name == name)
+            .map(|f| self.overrides.get(name).copied().unwrap_or(f.default))
+    }
+
+    pub fn reclaim_idle(&self, since: i64, now: i64) -> bool {
+        matches!(self.configured("idleMinutes"), Some(Value::Number(n)) if now.saturating_sub(since)>=i64::from(n)*60)
+    }
+
+    pub fn approval_deadline(&self, now: i64) -> Option<i64> {
+        match (
+            self.configured("approval"),
+            self.configured("approvalTimeoutMinutes"),
+        ) {
+            (Some(Value::Choice("deny")), Some(Value::Number(n))) => {
+                Some(now.saturating_add(i64::from(n) * 60))
+            }
+            _ => None,
+        }
+    }
+
     pub fn revision(&self) -> i64 {
         self.revision
     }

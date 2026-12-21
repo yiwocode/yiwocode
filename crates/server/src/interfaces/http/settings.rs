@@ -57,10 +57,21 @@ fn reply(settings: &Settings, current: &Settings, host: crate::MockLimits) -> Re
     let mut items = serde_json::Map::new();
     for field in settings::fields() {
         let saved = settings.overrides().get(field.name).copied();
+        let timed = matches!(
+            field.name,
+            "idleMinutes" | "approval" | "approvalTimeoutMinutes"
+        );
         let effective = match field.name {
             "activeTurns" => Some(Value::Number(limits.turns().into())),
             "residentAgents" => Some(Value::Number(limits.residents().into())),
-            "history" | "approval" | "disconnect" => Some(field.default),
+            "history" | "disconnect" => Some(field.default),
+            _ if timed => Some(
+                current
+                    .overrides()
+                    .get(field.name)
+                    .copied()
+                    .unwrap_or(field.default),
+            ),
             _ => None,
         };
         let ceiling = host.ceiling(field.name);
@@ -72,6 +83,8 @@ fn reply(settings: &Settings, current: &Settings, host: crate::MockLimits) -> Re
                 (None, Some(_)) => "host",
                 (None, None) => "default",
             }
+        } else if timed && current.overrides().contains_key(field.name) {
+            "administrator"
         } else if effective.is_some() {
             "default"
         } else {
@@ -83,7 +96,7 @@ fn reply(settings: &Settings, current: &Settings, host: crate::MockLimits) -> Re
             "effective":effective.map(wire), "activation":field.activation,
             "effectiveSource":source,
             "editable":!matches!(field.limit,Limit::Fixed),
-            "enforced":budget || matches!(field.limit,Limit::Fixed),
+            "enforced":budget || timed || field.name == "history",
         });
         if let Some(cap) = ceiling {
             item["hostMax"] = cap.into();

@@ -26,16 +26,24 @@ impl PlaybackStore for Store {
         Ok(super::super::settings::current(&mut self.0).await?)
     }
 
-    async fn pending(&mut self, after: Option<SessionId>) -> ProjectResult<Option<SessionId>> {
-        let next: Option<String> = sqlx::query_scalar(
-            "SELECT session_id FROM available_dispatch WHERE namespace='mock-local'
-          AND (profile_id='mock' OR profile_id GLOB 'mock-*') ORDER BY session_id<=?, session_id LIMIT 1",
+    async fn pending(
+        &mut self,
+        after: Option<SessionId>,
+    ) -> ProjectResult<Option<(SessionId, String)>> {
+        let next: Option<(String,String)> = sqlx::query_as(
+            "SELECT d.session_id,c.binding_id FROM available_dispatch d JOIN commands c USING(command_id,session_id)
+          WHERE d.namespace='mock-local' AND (d.profile_id='mock' OR d.profile_id GLOB 'mock-*')
+          ORDER BY d.session_id<=?, d.session_id LIMIT 1",
         )
         .bind(after.map(|id|id.encode()).unwrap_or_default())
         .fetch_optional(&mut self.0)
         .await?;
         Ok(next
-            .map(|s| SessionId::decode(&s).ok_or(Failure::InvalidState))
+            .map(|(s, binding)| {
+                SessionId::decode(&s)
+                    .map(|id| (id, binding))
+                    .ok_or(Failure::InvalidState)
+            })
             .transpose()?)
     }
 

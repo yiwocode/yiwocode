@@ -87,8 +87,11 @@ pub(super) async fn respond(
     let kind = if *approval { "approval" } else { "input" };
     let operation = format!("{kind}.respond");
     let (turn,binding):(String,String)=sqlx::query_as(
-        "SELECT turn_id,binding_id FROM live_requests WHERE session_id=? AND request_id=? AND kind=?")
-        .bind(&id).bind(prompt).bind(kind).fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;
+        "SELECT turn_id,binding_id FROM live_requests l WHERE session_id=? AND request_id=? AND kind=?
+        AND NOT EXISTS(SELECT 1 FROM approval_deadlines d JOIN interaction_requests a USING(command_id)
+            WHERE d.command_id=l.command_id AND a.kind='approval' AND a.state IN ('pending','accepted')
+            AND d.expires_at<=?)")
+        .bind(&id).bind(prompt).bind(kind).bind(now).fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;
     let (revision,seq):(i64,i64)=sqlx::query_as(
         "UPDATE sessions SET revision=revision+1,last_seq=last_seq+1
          WHERE session_id=? AND revision=? AND revision<9007199254740991 AND last_seq<9007199254740991

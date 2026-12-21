@@ -106,7 +106,7 @@ pub(crate) async fn read(
             items,
         }
     } else {
-        snapshot(db, &session, user).await?
+        snapshot(db, &session, user, now).await?
     };
     // A quick revoke followed by a regrant must not revive an old socket.
     // Display also expires across archive/reopen, native resume and loss
@@ -223,6 +223,7 @@ fn body(
         | "input.requested"
         | "approval.resolved"
         | "input.resolved"
+        | "approval.expired"
         | "approval.invalidated"
         | "input.invalidated" => {
             if control.is_none() || (kind.starts_with("approval.") && control != Some(true)) {
@@ -302,7 +303,12 @@ fn body(
     }))
 }
 
-async fn snapshot(db: &mut SqliteConnection, session: &Session, user: &str) -> ProjectResult<Data> {
+async fn snapshot(
+    db: &mut SqliteConnection,
+    session: &Session,
+    user: &str,
+    now: i64,
+) -> ProjectResult<Data> {
     let row = sqlx::query(
         "SELECT b.binding_id,b.profile_id,b.profile_revision,t.turn_id,t.state,c.client,c.user_id,c.operation,a.attempt_id,o.state AS dispatch_state,
         CASE WHEN t.state='running' AND o.state='attempting' AND NOT EXISTS(
@@ -399,7 +405,10 @@ async fn snapshot(db: &mut SqliteConnection, session: &Session, user: &str) -> P
         .is_some_and(|t| matches!(t.state.as_str(), "waiting_approval" | "waiting_input"))
         && let Some(approve) = responder(db, session, user).await?
     {
-        for row in sqlx::query("SELECT request_id,turn_id,kind FROM live_requests WHERE session_id=? AND (kind='input' OR ?)").bind(session.id.encode()).bind(approve).fetch_all(&mut *db).await?{
+        for row in sqlx::query("SELECT request_id,turn_id,kind FROM live_requests l WHERE session_id=? AND (kind='input' OR ?)
+            AND NOT EXISTS(SELECT 1 FROM approval_deadlines d JOIN interaction_requests a USING(command_id)
+            WHERE d.command_id=l.command_id AND a.kind='approval' AND a.state IN ('pending','accepted')
+            AND d.expires_at<=?)").bind(session.id.encode()).bind(approve).bind(now).fetch_all(&mut *db).await?{
             prompts.push(crate::application::login::replay::Prompt{id:row.try_get("request_id")?,turn:row.try_get("turn_id")?,approval:row.try_get::<&str,_>("kind")?=="approval"});
         }
     }

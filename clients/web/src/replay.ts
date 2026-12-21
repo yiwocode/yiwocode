@@ -96,6 +96,7 @@ function frame(item: Data, sid: string) {
       break;
     case "approval.requested":
     case "approval.resolved":
+    case "approval.expired":
     case "approval.invalidated":
       text(payload.approvalId);
       if (type === "approval.requested") {
