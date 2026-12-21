@@ -94,6 +94,7 @@ fn decode(bytes: &[u8]) -> Result<Request, ErrorCode> {
 }
 
 struct Cursor {
+    _controller: Option<std::sync::Arc<()>>,
     id: SessionId,
     after: i64,
     high: i64,
@@ -151,6 +152,7 @@ impl Subscriptions {
     pub async fn control<S: SessionStore>(
         &mut self,
         flow: &mut LoginFlow<S>,
+        active: &mut crate::application::login::playback::Pool,
         actor: &PasswordSession,
         ws: &mut Socket,
         bytes: &[u8],
@@ -194,6 +196,11 @@ impl Subscriptions {
             ack["displayKinds"] = json!(display::names(&view.kinds))
         }
         self.0.push_back(Cursor {
+            _controller: if view.controller {
+                active.attach(id)
+            } else {
+                None
+            },
             id,
             after,
             high: view.high,
@@ -210,6 +217,7 @@ impl Subscriptions {
     pub async fn deliver<S: SessionStore>(
         &mut self,
         flow: &mut LoginFlow<S>,
+        active: &mut crate::application::login::playback::Pool,
         actor: &PasswordSession,
         ws: &mut Socket,
     ) -> SocketResult<()> {
@@ -231,6 +239,11 @@ impl Subscriptions {
         if !cursor.current(&view) {
             return Err(End::Rejected);
         }
+        cursor._controller = if view.controller {
+            active.attach(cursor.id)
+        } else {
+            None
+        };
         // Keep the first high fixed through replay. At the boundary read
         // again even if the append notification was already coalesced.
         if cursor.after == cursor.high {

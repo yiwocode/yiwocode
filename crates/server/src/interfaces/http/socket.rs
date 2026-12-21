@@ -226,7 +226,8 @@ async fn connected<S: CommandStore>(
             _ = tokio::task::yield_now(), if subscriptions.ready() => {
                 timeout(CONNECTION_LIMIT, async {
                     let mut guard = state.lock().await;
-                    subscriptions.deliver(guard.flow, actor, ws).await
+                    let State {flow,active,..} = &mut *guard;
+                    subscriptions.deliver(flow, active, actor, ws).await
                 }).await??;
                 continue;
             }
@@ -256,7 +257,8 @@ async fn connected<S: CommandStore>(
                         }
                         subscriptions::send(ws, reply.into_body()).await
                     } else {
-                        subscriptions.control(guard.flow, actor, ws, bytes).await
+                        let State { flow, active, .. } = &mut *guard;
+                        subscriptions.control(flow, active, actor, ws, bytes).await
                     }
                 })
                 .await??;

@@ -56,9 +56,64 @@ pub(crate) trait PlaybackStore: DispatchStore {
     ) -> ProjectResult<bool>;
 }
 
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+    time::{Duration, Instant},
+};
+
+#[derive(Default, Debug, PartialEq)]
+enum Presence {
+    #[default]
+    Unattached,
+    Connected,
+    Grace(Instant),
+    Interrupting,
+}
+
+impl Presence {
+    fn observe(&mut self, connected: bool, now: Instant, delay: Option<Duration>) {
+        match self {
+            Self::Interrupting => (),
+            Self::Grace(deadline) if now >= *deadline => *self = Self::Interrupting,
+            _ if connected => *self = Self::Connected,
+            Self::Connected => {
+                *self = match delay {
+                    Some(interval) => Self::Grace(now + interval),
+                    None => Self::Unattached,
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
+#[test]
+fn disconnect_freezes_policy_until_reconnect_and_never_revives_an_expired_turn() {
+    let now = Instant::now();
+    let delay = Duration::from_secs(10);
+    let mut state = Presence::default();
+    state.observe(false, now, Some(delay));
+    assert_eq!(state, Presence::Unattached);
+    state.observe(true, now, None);
+    state.observe(false, now, None);
+    state.observe(false, now, Some(delay));
+    assert_eq!(state, Presence::Unattached);
+    state.observe(true, now, None);
+    state.observe(false, now, Some(delay));
+    state.observe(false, now, None);
+    assert_eq!(state, Presence::Grace(now + delay));
+    state.observe(true, now, None);
+    assert_eq!(state, Presence::Connected);
+    state.observe(false, now, Some(delay));
+    state.observe(true, now + delay, None);
+    state.observe(true, now + delay, None);
+    assert_eq!(state, Presence::Interrupting);
+}
 
 struct Active {
+    presence: Presence,
+    controllers: Weak<()>,
     sample: u16,
     claim: MockClaim,
     stream: Box<dyn Output>,
@@ -131,6 +186,29 @@ pub(crate) struct Pool {
 }
 
 impl Pool {
+    // Count a subscription only after an authorized read for this turn.
+    // Every new turn starts with a fresh weak reference. A stale cursor
+    // awaiting its next authorization check cannot arm a new interrupt.
+    pub(crate) fn attach(&mut self, id: SessionId) -> Option<Arc<()>> {
+        let job = self
+            .running
+            .iter_mut()
+            .find(|job| job.claim.writer.session == id)?;
+        job.presence.observe(true, Instant::now(), None);
+        Some(job.controllers.upgrade().unwrap_or_else(|| {
+            let token = Arc::new(());
+            job.controllers = Arc::downgrade(&token);
+            token
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connected(&self, id: SessionId) -> bool {
+        self.running
+            .iter()
+            .any(|job| job.claim.writer.session == id && job.controllers.strong_count() > 0)
+    }
+
     pub(crate) fn running(&self) -> usize {
         self.running.len()
     }
@@ -177,10 +255,15 @@ impl<S: PlaybackStore> LoginFlow<S> {
     pub(crate) async fn tick(&mut self, pool: &mut Pool, open: Open) -> ProjectResult<bool> {
         // At most one observation per running turn per tick. Do not release
         // a slot on an interrupt request until the terminal write commits.
+        let settings = self.store.runtime_settings().await?;
+        let delay = settings.disconnect_grace();
         let started = pool.running();
         self.samples.0.clear();
         for _ in 0..started {
             let mut job = pool.running.pop_front().ok_or(Failure::InvalidState)?;
+            job.presence
+                .observe(job.controllers.strong_count() > 0, Instant::now(), delay);
+            job.claim.disconnected = job.presence == Presence::Interrupting;
             if self
                 .store
                 .advance(&job.claim, &mut *job.stream, &*self.clock)
@@ -198,7 +281,7 @@ impl<S: PlaybackStore> LoginFlow<S> {
                 pool.running.push_back(job);
             }
         }
-        let settings = self.store.runtime_settings().await?;
+
         let now = (self.clock)()?;
         pool.idle
             .retain(|job| !job.recoverable || !settings.reclaim_idle(job.since, now));
@@ -243,6 +326,8 @@ impl<S: PlaybackStore> LoginFlow<S> {
             None => fresh,
         };
         pool.running.push_back(Active {
+            presence: Presence::Unattached,
+            controllers: Weak::new(),
             sample: 0,
             claim,
             stream: open(&mut receiver).ok_or(Failure::InvalidState)?,

@@ -113,6 +113,7 @@ pub(crate) enum Data {
 }
 
 pub(crate) struct Recovery {
+    pub controller: bool,
     pub kinds: Vec<Kind>,
     pub display: Option<display::Frame>,
     pub revision: i64,

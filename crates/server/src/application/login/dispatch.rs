@@ -16,6 +16,7 @@ pub(crate) struct Attempt {
 pub type MockClaim = DispatchClaim;
 
 pub struct DispatchClaim {
+    pub(crate) disconnected: bool,
     pub(crate) binding: String,
     pub(crate) launch: Launch,
     pub(crate) writer: WriterLease,
@@ -37,7 +38,10 @@ impl MockReceiver {
 }
 
 pub(crate) trait DispatchStore: LoginStore {
-    async fn recover_mock(&mut self, clock: &Clock) -> ProjectResult<()>;
+    async fn recover_mock(
+        &mut self,
+        clock: &Clock,
+    ) -> ProjectResult<Option<crate::domain::settings::Value>>;
     async fn claim_turn(
         &mut self,
         session: SessionId,
@@ -50,7 +54,8 @@ pub(crate) trait DispatchStore: LoginStore {
 impl<S: DispatchStore> LoginFlow<S> {
     // Bootstrap holds the data-root lock. Call once before serving any request.
     pub(crate) async fn recover_mock(&mut self) -> ProjectResult<()> {
-        self.store.recover_mock(&*self.clock).await
+        self.boot_restart = self.store.recover_mock(&*self.clock).await?;
+        Ok(())
     }
 
     pub(crate) async fn claim_mock(&mut self, session: SessionId) -> ProjectResult<MockClaim> {

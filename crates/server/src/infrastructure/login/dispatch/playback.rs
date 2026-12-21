@@ -31,7 +31,7 @@ impl PlaybackStore for Store {
         after: Option<SessionId>,
     ) -> ProjectResult<Option<(SessionId, String)>> {
         let next: Option<(String,String)> = sqlx::query_as(
-            "SELECT d.session_id,c.binding_id FROM available_dispatch d JOIN commands c USING(command_id,session_id)
+            "SELECT d.session_id,c.binding_id FROM ready_dispatch d JOIN commands c USING(command_id,session_id)
           WHERE d.namespace='mock-local' AND (d.profile_id='mock' OR d.profile_id GLOB 'mock-*')
           ORDER BY d.session_id<=?, d.session_id LIMIT 1",
         )
@@ -85,7 +85,8 @@ impl PlaybackStore for Store {
         if waiting || state == "cancelling" {
             super::interactions::confirm(&mut tx, &claim.command).await?;
         }
-        let cancelled = state == "cancelling"
+        let cancelled = claim.disconnected
+            || state == "cancelling"
             || authorized(&mut tx, &job, now, exposure, self.3).await? != Some(claim.launch);
         if let Some(queue) = stream.native_queue()
             && matches!(state.as_str(), "running" | "cancelling")

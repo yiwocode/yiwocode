@@ -159,7 +159,7 @@ pub(super) async fn full(
         return Ok(used >= capacity);
     }
     let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM (SELECT 1 FROM available_dispatch
+        "SELECT count(*) FROM (SELECT 1 FROM ready_dispatch
         WHERE namespace='mock-local' LIMIT ?)",
     )
     .bind(capacity - used)
@@ -243,7 +243,10 @@ async fn commit(tx: Transaction<'_, Sqlite>) -> ProjectResult<()> {
 }
 
 impl DispatchStore for Store {
-    async fn recover_mock(&mut self, clock: &Clock) -> ProjectResult<()> {
+    async fn recover_mock(
+        &mut self,
+        clock: &Clock,
+    ) -> ProjectResult<Option<crate::domain::settings::Value>> {
         restart::recover(&mut self.0, clock).await
     }
 
@@ -257,7 +260,7 @@ impl DispatchStore for Store {
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let (command, login, namespace, binding): (String, Vec<u8>, String, String) =
             sqlx::query_as(
-                "SELECT d.command_id,d.login_id,d.namespace,c.binding_id FROM available_dispatch d
+                "SELECT d.command_id,d.login_id,d.namespace,c.binding_id FROM ready_dispatch d
              JOIN commands c USING(command_id,session_id) WHERE d.session_id=? LIMIT 1",
             )
             .bind(session.encode())
@@ -291,6 +294,7 @@ impl DispatchStore for Store {
         transition(&mut tx, &job, Step::Claim, now).await?;
         commit(tx).await?;
         Ok(DispatchClaim {
+            disconnected: false,
             binding,
             launch,
             writer,
