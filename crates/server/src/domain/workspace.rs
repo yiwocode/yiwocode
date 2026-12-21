@@ -37,3 +37,22 @@ fn valid_root(root: &str) -> bool {
                 && !part.chars().any(char::is_control)
         })
 }
+
+/// Local branch only. Never accept a revision expression or option.
+pub(crate) fn valid_branch(branch: &str, oid: &str) -> bool {
+    oid.len() == 40
+        && oid
+            .bytes()
+            .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+        && branch.len() <= 128
+        && valid_path(branch)
+        && !branch.starts_with('-')
+        && branch != "HEAD"
+        && !branch.contains("..")
+        && branch
+            .split('/')
+            .all(|part| !part.starts_with('.') && !part.ends_with(".lock"))
+        && branch
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._/-".contains(&c))
+}

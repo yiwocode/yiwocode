@@ -1,5 +1,6 @@
 //! Porcelain v2 separates index and worktree state. Match each selected
 //! UTF-8 path literally against the same snapshot used to produce its diff.
+pub(crate) mod managed;
 mod process;
 mod snapshot;
 use super::{Budget, Page, Workspace, invalid, io, valid_path};

@@ -22,7 +22,16 @@ pub(crate) struct Import {
     pub key: String,
 }
 
+pub(crate) struct Worktree {
+    pub project: ProjectId,
+    pub branch: String,
+    pub oid: String,
+    pub remove: Option<WorkspaceId>,
+    pub key: String,
+}
+
 pub(crate) enum Operation {
+    Worktree(Worktree),
     Import(Import),
     SaveProfile(SaveProfile),
     Register {
@@ -130,6 +139,7 @@ pub(crate) struct Project {
 }
 
 pub(crate) enum Output {
+    Worktree(WorkspaceId),
     Imported(SessionId, i64),
     Registered(Project),
     Removed,
@@ -152,6 +162,8 @@ pub(crate) enum Error {
     Forbidden,
     #[error("invalid registration")]
     Invalid,
+    #[error("worktree state unavailable")]
+    Worktree(#[source] std::io::Error),
     #[error("directory unavailable")]
     Directory(#[source] std::io::Error),
     #[error("project not found")]
@@ -222,6 +234,11 @@ impl<S: ProjectStore> LoginFlow<S> {
     ) -> ProjectResult<Output> {
         self.require_access(actor, actor.binding)?;
         op.authorize(actor.policy.role)?;
+        if let Operation::Worktree(plan) = &op
+            && !crate::domain::workspace::valid_branch(&plan.branch, &plan.oid)
+        {
+            return Err(Error::Invalid);
+        }
         if let Operation::Register { name, root, .. } = &op
             && (name.trim().is_empty()
                 || name.chars().count() > 128

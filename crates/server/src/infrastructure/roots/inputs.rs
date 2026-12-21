@@ -5,6 +5,7 @@ use super::Parent;
 use crate::application::login::preflight::{ProjectFile, WorkspaceReader};
 use crate::domain::attachments::{MAX_BYTES, Object};
 use crate::domain::workspace::valid_path;
+pub(crate) use pages::managed;
 use std::{
     fs::File,
     io::{self, Read},

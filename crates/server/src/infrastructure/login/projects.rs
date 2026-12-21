@@ -81,6 +81,9 @@ impl ProjectStore for Store {
         op: Operation,
         clock: &Clock,
     ) -> ProjectResult<Output> {
+        if let Operation::Worktree(plan) = op {
+            return super::worktrees::execute(self, actor, plan, clock).await;
+        }
         let resolved = if let Operation::Register { root, .. } = &op {
             let parent = self.2.clone().ok_or(Error::Forbidden)?;
             let path = root.clone();
@@ -108,6 +111,7 @@ impl ProjectStore for Store {
         op.authorize(role)?;
         let mut audit = None;
         let result = match op {
+            Operation::Worktree(_) => return Err(Error::Invalid),
             Operation::Register { name, root, key } => {
                 let resolved = resolved.ok_or(Failure::InvalidState)?;
                 if let Some(row) = sqlx::query(
@@ -193,6 +197,9 @@ impl ProjectStore for Store {
                         return Err(Error::Key);
                     }
                 } else {
+                    if super::worktrees::in_use(&mut tx, id).await? {
+                        return Err(Error::Busy);
+                    }
                     if current != revision {
                         return Err(Error::Conflict);
                     }

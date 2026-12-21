@@ -36,6 +36,60 @@ pub(super) fn revision(request: &Request<()>) -> Result<i64> {
 }
 
 pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<Operation> {
+    if request.method() == Method::POST
+        && let Some(project) = path
+            .strip_prefix("projects/")
+            .and_then(|s| s.strip_suffix("/worktrees"))
+    {
+        use crate::application::login::projects::Worktree;
+        use crate::domain::authorization::WorkspaceId;
+        #[derive(Deserialize)]
+        #[serde(
+            deny_unknown_fields,
+            tag = "action",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase"
+        )]
+        enum Body {
+            Create {
+                branch: String,
+                expected_oid: String,
+                confirm: bool,
+            },
+            Remove {
+                branch: String,
+                expected_oid: String,
+                confirm: bool,
+                workspace_id: String,
+            },
+        }
+        let (branch, oid, remove) =
+            match http::decode(http::VERSION, body).map_err(|_| InvalidArgument)? {
+                Body::Create {
+                    branch,
+                    expected_oid,
+                    confirm: true,
+                } => (branch, expected_oid, None),
+                Body::Remove {
+                    branch,
+                    expected_oid,
+                    workspace_id,
+                    confirm: true,
+                } => (
+                    branch,
+                    expected_oid,
+                    Some(WorkspaceId::decode(&workspace_id).ok_or(InvalidArgument)?),
+                ),
+                _ => return Err(InvalidArgument),
+            };
+        return Ok(Operation::Worktree(Worktree {
+            project: ProjectId::decode(project).ok_or(NotFound)?,
+            branch,
+            oid,
+            remove,
+            key: key(request)?,
+        }));
+    }
     if request.method() == Method::PUT
         && let Some((project, selector)) = path
             .strip_prefix("projects/")
@@ -303,6 +357,7 @@ pub(super) fn reply(output: Output) -> Reply {
         Output::Managed(p,admin) => (StatusCode::OK,managed_view(p,admin).to_string()),
         Output::Profiles(catalog,managed,admin) => (StatusCode::OK,json!({"items":catalog.profiles().map(profile_view).chain(managed.into_iter().map(|p|managed_view(p,admin))).collect::<Vec<_>>(),"nextCursor":null}).to_string()),
         Output::Profile(profile) => (StatusCode::OK,profile_view(profile).to_string()),
+        Output::Worktree(workspace) => (StatusCode::OK,json!({"workspaceId":workspace.encode()}).to_string()),
         Output::Registered(project) => (StatusCode::CREATED, view(project).to_string()),
         Output::Listed(page, next) => (
             StatusCode::OK,
@@ -334,7 +389,7 @@ pub(super) fn error(error: Error) -> ErrorCode {
         Error::Busy => SessionBusy,
         Error::Expired => PreviewExpired,
         Error::Cursor => CursorExpired,
-        Error::Conflict => Conflict,
+        Error::Conflict | Error::Worktree(_) => Conflict,
         Error::Key => IdempotencyConflict,
     }
 }
