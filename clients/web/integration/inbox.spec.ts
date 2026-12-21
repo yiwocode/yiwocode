@@ -146,9 +146,29 @@ test("Chinese keyboard inbox in dark mode on a narrow screen", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 640 });
-  await access(page, "admin", url);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/auth/login", async (route) => {
+    await pending;
+    await route.continue();
+  });
+  const sent = page.waitForRequest("**/auth/login");
+  try {
+    await access(page, "admin", url);
+    await sent;
+    await expect(page.getByLabel("Theme")).toBeDisabled();
+    await expect(button(page, "中文")).toBeDisabled();
+  } finally {
+    release();
+  }
   await page.getByLabel("Theme").selectOption("dark");
   await button(page, "中文").click();
+  await expect(page.locator("html")).toHaveCSS(
+    "background-color",
+    "rgb(16, 25, 28)",
+  );
   const launch = page.getByRole("button", { name: /^通知/ });
   await launch.focus();
   await page.keyboard.press("Enter");

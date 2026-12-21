@@ -87,11 +87,33 @@ function Switch({ t }: { t: Copy }) {
   );
 }
 
+type Presentation = { theme: string; zh: boolean };
+
 export function App() {
-  const [theme, setTheme] = useState("system");
-  const [zh, setZh] = useState(navigator.language.startsWith("zh"));
-  const t: Copy = (en, cn) => (zh ? cn : en);
   const [session, setSession] = useState<Login>();
+  // Use only the verified identity, never a username typed into the form.
+  const owner =
+    session?.state === "authenticated"
+      ? JSON.stringify([session.serverId, session.username])
+      : "";
+  const [choices, setChoices] = useState(() => new Map<string, Presentation>());
+  const { theme, zh } = choices.get(owner) ?? {
+    theme: "system",
+    zh: navigator.language.startsWith("zh"),
+  };
+  function choose(next: Presentation) {
+    setChoices((previous) => {
+      const result = new Map(previous);
+      result.delete(owner);
+      result.set(owner, next);
+      if (result.size > 64) {
+        const oldest = result.keys().next();
+        if (!oldest.done) result.delete(oldest.value);
+      }
+      return result;
+    });
+  }
+  const t: Copy = (en, cn) => (zh ? cn : en);
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
@@ -188,11 +210,14 @@ export function App() {
           YiwoCode
         </h1>
         <nav>
-          <button onClick={() => setZh(!zh)}>{zh ? "English" : "中文"}</button>
+          <button disabled={busy} onClick={() => choose({ theme, zh: !zh })}>
+            {zh ? "English" : "中文"}
+          </button>
           <select
             aria-label={t("Theme", "主题")}
+            disabled={busy}
             value={theme}
-            onChange={(e) => setTheme(e.target.value)}
+            onChange={(e) => choose({ theme: e.target.value, zh })}
           >
             <option value="system">{t("System theme", "跟随系统")}</option>
             <option value="light">{t("Light", "浅色")}</option>
