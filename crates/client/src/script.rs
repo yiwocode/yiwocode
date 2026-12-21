@@ -1,6 +1,8 @@
 //! One request on a private pipe. The caller owns the platform device and
 //! supplies an access token explicitly scoped to the selected connection.
 
+mod queue;
+
 use crate::{
     Error,
     directory::Directory,
@@ -84,6 +86,7 @@ fn present_attempt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Stri
 }
 
 enum Operation {
+    Queue(queue::Request),
     Settings,
     Git(Box<crate::git::Command>),
     Review(crate::review::Request),
@@ -105,6 +108,9 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, Error> {
 
 fn operation(name: &str, request: &str, wait: bool) -> Result<Operation, Error> {
     Ok(match name {
+        "queue-list" | "queue-edit" | "queue-cancel" | "approval-respond" if !wait => {
+            Operation::Queue(queue::Request::decode(name, request)?)
+        }
         "settings" if !wait => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -275,6 +281,12 @@ async fn watch(
                 return Ok(unknown(&lookup.request_id, Some(&lookup.session_id)));
             }
             Ok(Err(e)) => return Err(e),
+            Ok(Ok(Readback::Control(ack, state))) => {
+                if prior.is_some() {
+                    return Ok(unknown(&lookup.request_id, Some(&lookup.session_id)));
+                }
+                return Ok(queue::output(lookup, &ack, &state));
+            }
             Ok(Ok(Readback::Handoff(result))) => {
                 if prior.is_some() {
                     return Ok(unknown(&lookup.request_id, Some(&lookup.session_id)));
@@ -349,6 +361,7 @@ async fn execute(
     wire.request("auth/target", None, None, 204).await?;
     wire.request("auth/target", None, Some(token), 204).await?;
     match op {
+        Operation::Queue(request) => request.run(wire, token).await,
         Operation::Settings => Ok((serde_json::to_value(wire.settings(token).await?)?, 0)),
         Operation::Git(command) => command.run(wire, token).await,
         Operation::Review(input) => {
@@ -503,6 +516,10 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
                 | "resolve"
                 | "review"
                 | "settings"
+                | "queue-list"
+                | "queue-edit"
+                | "queue-cancel"
+                | "approval-respond"
                 | "git-trees"
                 | "git-preview"
                 | "git-confirm"

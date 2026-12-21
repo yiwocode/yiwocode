@@ -108,11 +108,21 @@ impl Receipt {
         accepted: &Outcome,
         binding: &str,
     ) -> Result<String, Error> {
+        self.checked_control(lookup, Some((accepted, binding)))
+            .map(|(_, state)| state)
+    }
+
+    pub(super) fn checked_control(
+        self,
+        lookup: &Lookup,
+        prior: Option<(&Outcome, &str)>,
+    ) -> Result<(Outcome, String), Error> {
         let saved = self.ack.validate(lookup, self.operation)?;
-        if saved.revision != accepted.revision
-            || saved.turn != accepted.turn
-            || saved.operation != accepted.operation
-        {
+        if prior.is_some_and(|(accepted, _)| {
+            saved.revision != accepted.revision
+                || saved.turn != accepted.turn
+                || saved.operation != accepted.operation
+        }) {
             return Err(Error::Protocol);
         }
         let status = self.state.as_str();
@@ -164,7 +174,8 @@ impl Receipt {
                 || matches!(status, "queued" | "claimed" | "blocked")
                 || !id(&attempt.attempt_id)
                 || attempt.operation != saved.operation
-                || attempt.binding_id != binding
+                || !id(&attempt.binding_id)
+                || prior.is_some_and(|(_, binding)| attempt.binding_id != binding)
                 || attempt.turn_id != saved.turn
                 || attempt.state != status
             {
@@ -178,7 +189,7 @@ impl Receipt {
         {
             return Err(Error::Protocol);
         }
-        Ok(self.state)
+        Ok((saved, self.state))
     }
 }
 
