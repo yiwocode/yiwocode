@@ -1,6 +1,7 @@
 //! Authenticate through the public API. Bind volatile device credentials
 //! only after validating the issuing service. Never retry a submitted proof.
 
+use crate::presentation::text as tr;
 use crate::{Connections, Error, directory::Directory, prompt::Prompts, wire::Wire};
 use serde_json::json;
 use std::{ffi::OsString, io::Write};
@@ -35,7 +36,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
             let action = async {
                 prompts.check().await?;
                 report("authenticated", json)?;
-                let command = prompts.ask("Type logout: ").await?;
+                let command = prompts.ask(tr("Type logout: ", "请输入 logout：")).await?;
                 if command.as_str() != "logout" {
                     return Err(Error::LoginUsage);
                 }
@@ -60,7 +61,9 @@ fn report(state: &str, machine: bool) -> Result<(), Error> {
 }
 
 async fn factor(prompts: &mut Prompts) -> Result<(&'static str, Zeroizing<String>), Error> {
-    let answer = prompts.ask("Factor or recovery code: ").await?;
+    let answer = prompts
+        .ask(tr("Factor or recovery code: ", "验证码或恢复码："))
+        .await?;
     let kind = if answer.len() == 6 {
         "code"
     } else {
@@ -95,7 +98,11 @@ impl Wire {
         {
             return Err(Error::Conflict);
         }
-        let message = format!("{} (memory only)\r\nPassword: ", target.identity());
+        let message = ui_format!(
+            "{} (memory only)\r\nPassword: ",
+            "{}（仅存于内存）\r\n密码：",
+            target.identity()
+        );
         for _ in 0..3 {
             let password = prompts.ask(&message).await?;
             let mut result: LoginResponse = self
@@ -192,7 +199,7 @@ impl Wire {
         challenged: bool,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
-        let password = prompts.ask("Current password: ").await?;
+        let password = prompts.ask(tr("Current password: ", "当前密码：")).await?;
         let action = match step {
             SetupStep::Password => "password",
             SetupStep::MfaEnroll => "mfaEnroll",
@@ -208,8 +215,8 @@ impl Wire {
         }
         match step {
             SetupStep::Password => {
-                let password = prompts.ask("New password: ").await?;
-                if password != prompts.ask("Confirm password: ").await? {
+                let password = prompts.ask(tr("New password: ", "新密码：")).await?;
+                if password != prompts.ask(tr("Confirm password: ", "确认密码：")).await? {
                     return Err(Error::Denied);
                 }
                 let _: http::PasswordResponse = self
@@ -235,8 +242,10 @@ impl Wire {
                 {
                     return Err(Error::Protocol);
                 }
-                let message =
-                    Zeroizing::new(format!("Import privately: {uri}\r\nEnrollment code: "));
+                let message = Zeroizing::new(ui_format!(
+                    "Import privately: {uri}\r\nEnrollment code: ",
+                    "请私下导入：{uri}\r\n登记验证码："
+                ));
                 let code = prompts.ask(&message).await?;
                 let http::VerifyResponse::LoginRequired { recovery_codes } = self
                     .submit(
@@ -245,8 +254,10 @@ impl Wire {
                         Some(token),
                     )
                     .await?;
-                let mut message =
-                    Zeroizing::new(String::from("Store these recovery codes privately:\r\n"));
+                let mut message = Zeroizing::new(String::from(tr(
+                    "Store these recovery codes privately:\r\n",
+                    "请妥善保存以下恢复码：\r\n",
+                )));
                 for secret in recovery_codes.into_codes() {
                     let code = secret.as_str();
                     if code.len() != 32

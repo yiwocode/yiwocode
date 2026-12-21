@@ -180,18 +180,27 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     if args.last() == Some(&"--json") {
         writeln!(out, "{}", serde_json::to_string(&view)?)?;
     } else {
-        writeln!(out, "Server settings   revision {}", view.revision)?;
+        writeln!(
+            out,
+            "{} {}",
+            crate::presentation::text("Server settings   revision", "服务设置   版本"),
+            view.revision
+        )?;
         for (key, item) in view.items {
             writeln!(
                 out,
-                "{key}   Saved {} ({})   Effective {} ({})   Default {}   {}   {}",
-                display(&item.value),
-                item.source,
-                display(&item.effective),
-                item.effective_source,
-                display(&item.default),
-                item.range(),
-                item.activation
+                "{}",
+                ui_format!(
+                    "{key}   Saved {} ({})   Effective {} ({})   Default {}   {}   {}",
+                    "{key}   保存值 {} ({})   生效值 {} ({})   默认值 {}   {}   {}",
+                    display(&item.value),
+                    item.source,
+                    display(&item.effective),
+                    item.effective_source,
+                    display(&item.default),
+                    item.range(),
+                    item.activation
+                )
             )?;
         }
     }

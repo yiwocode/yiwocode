@@ -7,6 +7,7 @@ use crate::inputs::{
     handoff::{Consent, Draft, Mode, Ticket},
     visible,
 };
+use crate::presentation::text as tr;
 use crossterm::event::{Event, KeyEventKind, KeyModifiers};
 use review::Review;
 use serde_json::Value;
@@ -42,7 +43,11 @@ impl Panel {
             && (r.data["revision"] != state.revision || state.handoff.is_none())
         {
             self.review = None;
-            self.notice = "Preview changed or expired. Review again.".into();
+            self.notice = tr(
+                "Preview changed or expired. Review again.",
+                "预览已变化或过期。请重新复核。",
+            )
+            .into();
         }
     }
 
@@ -50,22 +55,31 @@ impl Panel {
         if let Some(r) = &self.review {
             return r.render(frame, state);
         }
-        frame.title = "Switch provider".into();
+        frame.title = tr("Switch provider", "切换提供方").into();
         if let Some((field, value)) = &self.edit {
             frame.rows.push(
                 match field {
-                    Field::Target => "Target profile ID",
-                    Field::Summary => "Summary text (empty for local generation)",
-                    Field::First => "First message (optional)",
-                    Field::Path => "Project path (relative, empty clears)",
+                    Field::Target => tr("Target profile ID", "目标配置 ID"),
+                    Field::Summary => tr(
+                        "Summary text (empty for local generation)",
+                        "摘要文本（留空则本地生成）",
+                    ),
+                    Field::First => tr("First message (optional)", "首条消息（可选）"),
+                    Field::Path => tr(
+                        "Project path (relative, empty clears)",
+                        "项目相对路径（留空清除）",
+                    ),
                 }
                 .into(),
             );
             frame.rows.push(format!("> {}", serde_json::json!(value)));
             frame.keys = if self.invalid {
-                " Invalid input or paste. Esc cancel "
+                tr(
+                    " Invalid input or paste. Esc cancel ",
+                    " 输入或粘贴无效。Esc 取消 ",
+                )
             } else {
-                " Enter save   Esc cancel "
+                tr(" Enter save   Esc cancel ", " Enter 保存   Esc 取消 ")
             }
             .into();
             return false;
@@ -80,18 +94,28 @@ impl Panel {
             },
             d.target_profile_id
         ));
-        frame
-            .rows
-            .push("p target ID   s Summary   e Empty   f Full   n first message".into());
+        frame.rows.push(
+            tr(
+                "p target ID   s Summary   e Empty   f Full   n first message",
+                "p 目标 ID   s 摘要   e 空白   f 完整   n 首条消息",
+            )
+            .into(),
+        );
         frame
             .rows
             .push(format!("First  {}", serde_json::json!(d.first_message)));
         match d.mode {
-            Mode::Empty => frame.rows.push("No history or summary".into()),
+            Mode::Empty => frame
+                .rows
+                .push(tr("No history or summary", "无历史或摘要").into()),
             Mode::Summary => {
-                frame
-                    .rows
-                    .push("t summary text   r project reference".into());
+                frame.rows.push(
+                    tr(
+                        "t summary text   r project reference",
+                        "t 摘要文本   r 项目引用",
+                    )
+                    .into(),
+                );
                 frame
                     .rows
                     .push(format!("Summary  {}", serde_json::json!(d.summary)));
@@ -100,11 +124,16 @@ impl Panel {
                     .push(format!("References  {}", serde_json::json!(d.references)));
             }
             Mode::Full => {
-                frame
-                    .rows
-                    .push("j/k message   Space toggle in selection order".into());
-                frame.rows.push(format!(
+                frame.rows.push(
+                    tr(
+                        "j/k message   Space toggle in selection order",
+                        "j/k 消息   空格按选择顺序切换",
+                    )
+                    .into(),
+                );
+                frame.rows.push(ui_format!(
                     "Selected  {}",
+                    "已选     {}",
                     d.selection.as_ref().map_or(0, Vec::len)
                 ));
                 if let Some(m) = state.recent_items.get(self.cursor) {
@@ -130,12 +159,14 @@ impl Panel {
                         serde_json::json!(m.text)
                     ));
                 } else {
-                    frame.rows.push("No recent message".into());
+                    frame
+                        .rows
+                        .push(tr("No recent message", "无最近消息").into());
                 }
             }
         }
         frame.rows.push(self.notice.clone());
-        frame.keys = " v preview   Esc back ".into();
+        frame.keys = tr(" v preview   Esc back ", " v 预览   Esc 返回 ").into();
         false
     }
 
@@ -256,7 +287,7 @@ impl Panel {
                     };
                     let result = room.cancel(&ticket).await;
                     if result.is_ok() {
-                        self.notice = "Preview cancelled".into();
+                        self.notice = tr("Preview cancelled", "已取消预览").into();
                         if let Some(summary) = r.data["transfer"]["summary"].as_str() {
                             self.draft.summary = Some(summary.into());
                         }
@@ -280,9 +311,9 @@ impl Panel {
                     self.review = None;
                     room.confirm(&c, prompts.check()).await.map(|delivery| {
                         let label = match delivery.state {
-                            "completed" => "Transfer received",
-                            "failed" => "Transfer failed",
-                            _ => "Unknown. Do not resend",
+                            "completed" => tr("Transfer received", "交接已接收"),
+                            "failed" => tr("Transfer failed", "交接失败"),
+                            _ => tr("Unknown. Do not resend", "结果未知，切勿重发"),
                         };
                         Action::Sent(format!("{label}   Request {}", c.request_id))
                     })
@@ -298,9 +329,9 @@ impl Panel {
                 Key::Char('v') => {
                     self.draft.session_id = room.state.session_id.as_str().into();
                     self.draft.expected_revision = room.state.revision;
-                    room.reserve(&self.draft).await.map(|view| {
-                        self.review = Some(Review::new(view));
-                        Action::Refresh
+                    room.reserve(&self.draft).await.and_then(|view| {
+                        self.review = Some(Review::new(view)?);
+                        Ok(Action::Refresh)
                     })
                 }
                 _ => {
@@ -311,14 +342,18 @@ impl Panel {
         };
         match result {
             Err(Error::ScriptUsage | Error::Status(400)) => {
-                self.notice = "Check target, mode and selected content.".into()
+                self.notice = tr(
+                    "Check target, mode and selected content.",
+                    "请检查目标、模式和所选内容。",
+                )
+                .into()
             }
             Err(
                 e @ (Error::TransferContent(_)
                 | Error::TransferSize(_)
                 | Error::PreviewExpired(_)
                 | Error::Conflict),
-            ) => self.notice = e.to_string(),
+            ) => self.notice = e.localized(),
             other => return other,
         }
         Ok(Action::Refresh)

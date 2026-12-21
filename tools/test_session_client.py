@@ -90,6 +90,7 @@ class Device:
         self.assertFalse(err)
         if machine:
             self.assertEqual(len(out.splitlines()), 1)
+        self.assertNotRegex(out.decode(), r"[\x7f-\x9f\u2028-\u202e]")
         return json.loads(out)
 
 

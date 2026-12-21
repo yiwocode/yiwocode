@@ -1,10 +1,13 @@
 //! A resize resets the read position. Only the last fully drawn page can consent.
-use super::{Frame, Key, Snapshot, Value};
+use super::{Error, Frame, Key, Snapshot, Value};
+use crate::presentation::text as tr;
+use crate::tui::screen::wrap;
 use std::cell::Cell;
 use unicode_width::UnicodeWidthChar;
 
 pub(super) struct Review {
     pub data: Value,
+    expiry: String,
     page: Cell<usize>,
     layout: Cell<(usize, usize, usize)>,
 }
@@ -25,65 +28,66 @@ fn escaped(value: &Value) -> String {
     out
 }
 
-fn wrap(rows: &mut Vec<String>, line: &str, width: usize) {
-    let mut remaining = width;
-    let mut row = String::new();
-    for c in line.chars() {
-        let n = c.width().unwrap_or(1);
-        if remaining < n {
-            rows.push(std::mem::take(&mut row));
-            remaining = width;
-        }
-        row.push(c);
-        remaining -= n;
-    }
-    rows.push(row);
-}
-
 impl Review {
-    pub fn new(data: Value) -> Self {
-        Self {
+    pub fn new(data: Value) -> Result<Self, Error> {
+        let expiry =
+            crate::presentation::event_time(data["expiresAt"].as_str().ok_or(Error::Protocol)?)?;
+        Ok(Self {
+            expiry,
             data,
             page: Cell::default(),
             layout: Cell::default(),
-        }
+        })
     }
     pub fn render(&self, frame: &mut Frame, s: &Snapshot) -> bool {
         let p = &self.data;
         let w = frame.width;
         let h = frame.height;
-        frame.title = "Review transfer".into();
+        frame.title = tr("Review transfer", "复核交接").into();
         if w < 68 || h < 10 {
             self.layout.set((0, 0, 0));
-            frame.keys = " Enlarge terminal   Esc cancel ".into();
+            frame.keys = tr(" Enlarge terminal   Esc cancel ", " 请放大终端   Esc 取消 ").into();
             return false;
         }
         let mut rows = Vec::new();
         for line in [
-            format!("Server  {}   Session  {}",s.server_id.as_str(),s.session_id.as_str()),
-            format!("Binding  {}   Through {}   Revision {}",p["sourceBindingId"],p["sourceThroughSeq"],p["revision"]),
-            format!("From  {}@{}  {}  tools {}",p["sourceProfileId"],p["sourceProfileRevision"],p["sourceModel"],p["sourceTools"]),
-            format!("To  {}  {}  tools {}   {}",p["targetIdentity"],p["targetModel"],p["targetTools"],p["capabilityChanges"]),
-            "New context without earlier history. Local Mock, no external account. Check private data.".into(),
-            "Target can read the working directory and project settings. Extra usage possible. Cost and tokens unknown.".into(),
-            "Owner can execute. Shares keep view access. Control grants and approvals do not transfer.".into(),
-            format!("Queue stays on source  {}",p["heldEntryIds"]),
-            format!("Last departure  {}   Unsynced turns  {}",p["previousCoverage"],p["missingTurnIds"]),
-            format!("Expires  {}   {} / {} bytes",p["expiresAt"],p["transferBytes"],p["capacityBytes"]),
-            format!("Exact transfer  {}",escaped(&p["transfer"])),
-        ]{wrap(&mut rows,&line,w);}
+            ui_format!("Server  {}   Session  {}","服务  {}   会话  {}",s.server_id.as_str(),s.session_id.as_str()),
+            ui_format!("Binding  {}   Through {}   Revision {}","绑定  {}   进度 {}   版本 {}",p["sourceBindingId"],p["sourceThroughSeq"],p["revision"]),
+            ui_format!("From  {}@{}  {}  tools {}","来源  {}@{}  {}  工具 {}",p["sourceProfileId"],p["sourceProfileRevision"],p["sourceModel"],p["sourceTools"]),
+            ui_format!("To  {}  {}  tools {}   {}","目标  {}  {}  工具 {}   {}",p["targetIdentity"],p["targetModel"],p["targetTools"],p["capabilityChanges"]),
+            tr("New context without earlier history. Local Mock, no external account. Check private data.","新上下文不继承之前的历史。本地 Mock 不使用外部账号。请核对隐私数据。").into(),
+            tr("Target can read the working directory and project settings. Extra usage possible. Cost and tokens unknown.","目标可读取工作目录和项目设置。可能产生额外用量，费用和令牌数未知。").into(),
+            tr("Owner can execute. Shares keep view access. Control grants and approvals do not transfer.","所有者可执行操作，共享者保留查看权限。控制权与审批不会转移。").into(),
+            ui_format!("Queue stays on source  {}","队列保留在来源端  {}",p["heldEntryIds"]),
+            ui_format!("Last departure  {}   Unsynced turns  {}","上次离开  {}   未同步轮次  {}",p["previousCoverage"],p["missingTurnIds"]),
+            ui_format!("Expires  {}   {} / {} bytes","到期原值  {}   {} / {} 字节",p["expiresAt"],p["transferBytes"],p["capacityBytes"]),
+            ui_format!("Local expiry  {}","本地到期时间  {}",self.expiry),
+            ui_format!("Exact transfer  {}","交接原文  {}",escaped(&p["transfer"])),
+        ] {
+            wrap(&mut rows,&line,w);
+        }
         let pages = rows.len().div_ceil(h);
         if self.layout.replace((w, h, pages)) != (w, h, pages) {
             self.page.set(0);
         }
         let page = self.page.get();
-        frame.title = format!("Review transfer   {} / {pages}", page + 1);
+        frame.title = ui_format!(
+            "Review transfer   {} / {pages}",
+            "复核交接   {} / {pages}",
+            page + 1
+        );
         frame.rows = rows.into_iter().skip(page * h).take(h).collect();
         let last = page + 1 == pages;
         frame.keys = if last {
-            " y confirm switch   PgUp previous   Esc cancel "
+            tr(
+                " y confirm switch   PgUp previous   Esc cancel ",
+                " y 确认切换   PgUp 上一页   Esc 取消 ",
+            )
         } else {
-            " PgDn next   PgUp previous   Esc cancel "
+            tr(
+                " PgDn next   PgUp previous   Esc cancel ",
+                " PgDn 下一页   PgUp 上一页   Esc 取消 ",
+            )
         }
         .into();
         last

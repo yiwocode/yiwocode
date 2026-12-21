@@ -34,7 +34,7 @@ class TerminalTests(unittest.TestCase):
                        env=self.env, timeout=5, capture_output=True, check=True)
         return server
 
-    def start(self):
+    def start(self, marker="Enter choose"):
         import fcntl
         import pty
         import struct
@@ -59,7 +59,7 @@ class TerminalTests(unittest.TestCase):
 
         self.addCleanup(cleanup)
         self.pending = b""
-        self.expect("Enter choose")
+        self.expect(marker)
 
     def expect(self, label, keys=b""):
         import select
@@ -124,6 +124,97 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(session["id"].encode(), screen)
         self.assertIn(b"mock", screen)
         return session["id"]
+
+    def test_locale_system_and_denial(self):
+        self.project()
+        self.env.update(LC_ALL="zh_CN.UTF-8", LANG="en_US.UTF-8", YIWO_LOCALE="system")
+        self.start("Enter 选择")
+        self.expect("y 确认", b"\r")
+        self.expect("密码：", b"y")
+        result = self.expect("认证或目标核验失败", b"incorrect-secret\r")
+        self.assertNotIn(b"incorrect-secret", result)
+        self.stop()
+
+    def test_locale_transfer_consent(self):
+        self.env.update(TZ="Asia/Singapore", YIWO_LOCALE="en")
+        self.handoff_target()
+        self.expect("s switch", b"\x1b")
+        self.expect("F2 中文", b"\x1bOQ")
+        self.expect("Enter 重新打开", b"l")
+        self.expect("e 编辑", b"\r")
+        self.expect("v 预览", b"b")
+        self.expect("目标配置 ID", b"p")
+        self.expect("v 预览", b"mock-alt\r")
+        screen = self.expect("y 确认切换", b"v")
+        self.assertIn(b"+08:00", screen)
+        self.assertIn(b'Z"', screen)
+        for label in ["隐私", "工作目录", "费用", "控制权与审批"]:
+            self.assertIn(label.encode(), screen)
+        self.expect("已取消预览", b"\x1b")
+        self.stop(b"\x03")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (0,))
+
+    def test_locale_presentation(self):
+        import re
+        self.project()
+        self.env.update(YIWO_LOCALE="en", YIWO_THEME="system", TZ="Asia/Singapore")
+        self.env.pop("NO_COLOR", None)
+        self.request(self.address, "auth/logout", 204, self.admin, b"")
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE notifications SET recorded_at=1704067200")
+        self.start()
+        self.choose()
+        self.expect("F2 中文", b"\x1bOQ")
+        light = self.expect("F3 浅色", b"\x1bOR")
+        dark = self.expect("F3 深色", b"\x1bOR")
+        for frame in [light, dark]:
+            self.assertRegex(frame, rb"\x1b\[48;")
+        self.assertNotEqual(re.findall(rb"\x1b\[48;[^m]+m", light)[-1],
+                            re.findall(rb"\x1b\[48;[^m]+m", dark)[-1])
+        self.expect("F4 无色", b"\x1bOS")
+        page = self.expect("m 标为已读", b"n")
+        self.assertIn(b"2024-01-01 08:00:00 +08:00", page)
+        self.assertIn("登录已结束".encode(), page)
+        self.assertNotRegex(page, rb"\x1b\[(?:38|48);")
+        self.expect("F2 中文", b"\x1b")
+        self.expect("F3 跟随系统", b"\x1bOR")
+        self.expect("F2 English", b"\x1bOQ")
+        self.stop()
+
+    def test_locale_composition_and_json(self):
+        import test_session_client
+        self.run_mock = True
+        self.project()
+        self.env.update(YIWO_LOCALE="en", YIWO_THEME="dark", NO_COLOR="1", TZ="America/Los_Angeles")
+        self.start()
+        self.choose()
+        self.profiles()
+        sid = self.create()
+        self.expect("Ctrl-S send", b"e")
+        text = "中文e\u0301\nConnections\x13\x1b]2;unsafe-title\x07\u009b31m\u202e\u2028最后"
+        keys = "中文e\u0301".encode() + b"\r\x1b[200~" + text.split("\n")[1].encode() + b"\x1b[201~"
+        draft = self.expect("最后", keys)
+        self.assertNotRegex(draft, rb"\x1b\[(?:38|48);")
+        path = f"sessions/{sid}"
+        self.assertEqual(self.request(self.address, path + "/snapshot", 200, self.admin)[0]["throughSeq"], 0)
+        self.expect("turn.completed", b"\x13")
+        self.expect("Esc home   q disconnect")
+        self.expect("s switch", b"\x1b")
+        self.expect("F2 中文", b"\x1bOQ")
+        self.expect("Enter 重新打开   Esc 首页", b"l")
+        screen = self.expect("Esc 首页", b"\r")
+        self.assertIn(b"Connections", screen)
+        self.assertIn(b"Mock reply.", screen)
+        self.assertRegex(screen, rb" -0[78]:00")
+        self.stop()
+        server = self.request(self.address, "server", 200, self.admin)[0]["serverId"]
+        test_session_client.CLI = CLI
+        test_session_client.Device.connect_client(self, self.address, server, "admin")
+        self.env.update(YIWO_THEME="dark", YIWO_LOCALE="en")
+        for machine in [True, False]:
+            result = test_session_client.Device.call(self, "attach", sid, machine=machine)
+            self.assertEqual([item["text"] for item in result["items"]], [text, "Mock reply."])
 
     def test_notification_keyboard_and_cli(self):
         import test_session_client
@@ -407,6 +498,7 @@ class TerminalTests(unittest.TestCase):
         repo = self.root / "projects/demo"
         git = test_scripts.git_fixture(repo)
         head = git("rev-parse", "HEAD")
+        self.env.update(TZ="Asia/Singapore")
         self.start()
         self.choose()
         self.expect("Enter project", b"p")
@@ -421,6 +513,9 @@ class TerminalTests(unittest.TestCase):
                 if b"y confirm Git" in page:
                     self.assertNotIn(b"confirmDigest", seen)
                     self.assertNotIn(b"previewId", seen)
+                    if b"worktreeCreate" not in seen and b"worktreeRemove" not in seen:
+                        self.assertIn(b"expiresAt", seen)
+                        self.assertIn(b"+08:00", seen)
                     return seen
                 if b"n next page" in page:
                     keys = b"n"

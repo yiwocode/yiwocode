@@ -1,6 +1,7 @@
 //! Render exact JSON values with unambiguous controls, whitespace and Unicode.
-//! Wrap ASCII rows before drawing so confirmation never skips clipped text.
+//! Wrap rows by display width before drawing so confirmation never skips clipped text.
 use super::{Browser, Error, Git, Mode};
+use crate::presentation::text as tr;
 use crate::{
     git::{Consent, Review},
     tui::Frame,
@@ -63,7 +64,23 @@ impl Pages {
                 patch["patch"].to_string()
             });
         }
-        let lines = lines.iter().map(|line| ascii(line)).collect();
+        let mut lines: Vec<_> = lines.iter().map(|line| ascii(line)).collect();
+        if let Some(expiry) = v["details"].get("expiresAt") {
+            let local = crate::presentation::event_time(expiry.as_str().ok_or(Error::Protocol)?)?;
+            lines.insert(
+                3,
+                ui_format!("Local expiry  {local}", "本地到期时间  {local}"),
+            );
+        }
+        if crate::presentation::current().chinese {
+            lines.insert(
+                2,
+                "外部写入可能使预览失效。请核对操作范围与原始计划。".into(),
+            );
+            if v["details"].get("recovery").is_some() {
+                lines.insert(3,"移动和登记可能只完成一部分。结果未知时请停止，保留原目录、留存目录、仓库和数据库，核查登记和审计。切勿强制、清理或重放。".into());
+            }
+        }
         Ok(Self {
             consent: review.consent,
             lines,
@@ -88,18 +105,16 @@ impl Pages {
             self.size = size;
         }
         if frame.width < 40 || frame.height < 4 {
-            frame.keys = "Enlarge terminal".into();
+            frame.keys = tr("Enlarge terminal", "请放大终端").into();
             return false;
         }
         if self.rows.is_empty() {
             for line in &self.lines {
-                for chunk in line.as_bytes().chunks(frame.width) {
-                    self.rows.push(String::from_utf8_lossy(chunk).into_owned())
-                }
+                crate::tui::screen::wrap(&mut self.rows, line, frame.width);
             }
         }
         let count = self.rows.len().div_ceil(frame.height);
-        frame.title = format!("Review Git  {}/{}", self.page + 1, count);
+        frame.title = ui_format!("Review Git  {}/{}", "复核 Git  {}/{}", self.page + 1, count);
         frame.rows.extend(
             self.rows
                 .iter()
@@ -109,9 +124,15 @@ impl Pages {
         );
         let last = self.page + 1 == count;
         frame.keys = if last {
-            " y confirm Git   p back   Esc cancel"
+            tr(
+                " y confirm Git   p back   Esc cancel",
+                " y 确认 Git   p 返回   Esc 取消",
+            )
         } else {
-            " n next page   p back   Esc cancel"
+            tr(
+                " n next page   p back   Esc cancel",
+                " n 下一页   p 返回   Esc 取消",
+            )
         }
         .into();
         last
@@ -125,7 +146,7 @@ impl Browser {
         match &mut self.mode {
             Mode::Quit => return Ok(false),
             Mode::Stopped { outcome, request } => {
-                frame.title = "Git recovery".into();
+                frame.title = tr("Git recovery", "Git 恢复").into();
                 for text in [
                     *outcome,
                     "Request ID",
@@ -137,24 +158,33 @@ impl Browser {
                         frame.rows.push(String::from_utf8_lossy(chunk).into_owned())
                     }
                 }
-                frame.keys = " Esc reconnect".into();
+                frame.keys = tr(" Esc reconnect", " Esc 重连").into();
             }
             Mode::Review(pages) => confirm = pages.render(&mut frame),
             Mode::Edit(action, input) => {
                 frame.title = match action {
-                    'b' => "New branch and optional start branch (default HEAD)",
-                    'w' => "Switch to local branch",
-                    't' => "Managed worktree  /  local branch and exact tip OID",
-                    _ => "Commit message  /  all staged rows must be selected",
+                    'b' => tr(
+                        "New branch and optional start branch (default HEAD)",
+                        "新分支和可选起点（默认 HEAD）",
+                    ),
+                    'w' => tr("Switch to local branch", "切换到本地分支"),
+                    't' => tr(
+                        "Managed worktree  /  local branch and exact tip OID",
+                        "托管工作树  /  本地分支和完整提交 OID",
+                    ),
+                    _ => tr(
+                        "Commit message  /  all staged rows must be selected",
+                        "提交说明  /  须选择所有暂存行",
+                    ),
                 }
                 .into();
                 frame
                     .rows
                     .push(format!("> {}", serde_json::to_string(input)?));
-                frame.keys = " Enter preview   Esc cancel".into();
+                frame.keys = tr(" Enter preview   Esc cancel", " Enter 预览   Esc 取消").into();
             }
             Mode::Browse => {
-                frame.title = "Git controls".into();
+                frame.title = tr("Git controls", "Git 操作").into();
                 frame.rows = vec![
                     self.notice.clone(),
                     format!(
@@ -162,9 +192,9 @@ impl Browser {
                         self.status.branch.as_deref().unwrap_or("(detached)"),
                         self.status.head.as_deref().unwrap_or("(unborn)")
                     ),
-                    "b create branch   w switch   t new worktree   r remove selected worktree"
+                    tr("b create branch   w switch   t new worktree   r remove selected worktree", "b 新建分支   w 切换   t 新建工作树   r 删除所选工作树")
                         .into(),
-                    "Space select files   s stage   u unstage   c commit all selected staged rows"
+                    tr("Space select files   s stage   u unstage   c commit all selected staged rows", "空格选择文件   s 暂存   u 取消暂存   c 提交已选暂存行")
                         .into(),
                 ];
                 let height = frame.height.saturating_sub(frame.rows.len());
@@ -192,7 +222,11 @@ impl Browser {
                         if i == self.cursor { ">" } else { " " }
                     ))
                 }
-                frame.keys = " j/k move   f refresh   Esc projects".into();
+                frame.keys = tr(
+                    " j/k move   f refresh   Esc projects",
+                    " j/k 移动   f 刷新   Esc 项目",
+                )
+                .into();
             }
         }
         frame.draw()?;

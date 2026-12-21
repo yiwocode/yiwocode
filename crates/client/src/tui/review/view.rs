@@ -1,5 +1,6 @@
 //! The cursor and selection are logical line indices, independent of width.
 use super::{Error, Page, Position, Query, count};
+use crate::presentation::text as tr;
 use crate::{review::File, tui::Frame};
 use crossterm::style::Color;
 
@@ -49,15 +50,20 @@ fn shade(line: &str, diff: bool) -> Option<Color> {
 impl Position {
     fn heading(&self, page: &Page) -> String {
         match page {
-            Page::Tree(_) => format!("Workspace files  /{}", self.folder()),
-            Page::Search(_) => format!("Search results  /{}", self.folder()),
-            Page::Changes(_) => "Change evidence".into(),
-            Page::Status(status) => format!(
+            Page::Tree(_) => ui_format!("Workspace files  /{}", "工作区文件  /{}", self.folder()),
+            Page::Search(_) => ui_format!("Search results  /{}", "搜索结果  /{}", self.folder()),
+            Page::Changes(_) => tr("Change evidence", "变更证据").into(),
+            Page::Status(status) => ui_format!(
                 "Git changes  {}",
+                "Git 变更  {}",
                 status.branch.as_deref().unwrap_or("HEAD")
             ),
-            Page::File(File::Binary { size }) => format!("Binary  {size} bytes"),
-            Page::File(File::Text { offset, size, .. }) => format!("Text  byte {offset}/{size}"),
+            Page::File(File::Binary { size }) => {
+                ui_format!("Binary  {size} bytes", "二进制  {size} 字节")
+            }
+            Page::File(File::Text { offset, size, .. }) => {
+                ui_format!("Text  byte {offset}/{size}", "文本  字节 {offset}/{size}")
+            }
             Page::Diff(diff) => format!(
                 "{}  {}  {}",
                 if diff.binary { "Binary" } else { "Diff" },
@@ -126,31 +132,40 @@ impl Position {
         let len = count(page);
         frame.title = self.heading(page);
         frame.keys = if let Some(query) = search {
-            format!(" Search /{query}")
+            ui_format!(" Search /{query}", " 搜索 /{query}")
         } else if let Some(message) = notice {
             message.to_owned()
         } else if let Some(anchor) = self.anchor {
-            format!(" Selected {}   v clear", anchor.abs_diff(self.index) + 1)
+            ui_format!(
+                " Selected {}   v clear",
+                " 已选择 {}   v 清除",
+                anchor.abs_diff(self.index) + 1
+            )
         } else {
-            format!(
+            ui_format!(
                 " {}/{} {} / find  g git {} 0 root  Esc close  h/l pan  Backspace back  {}",
+                " {}/{} {} / 搜索  g Git {} 0 根目录  Esc 关闭  h/l 平移  Backspace 返回  {}",
                 (self.index + 1).min(len),
                 len,
                 if self.next(page).is_some() {
-                    "n next"
+                    tr("n next", "n 下一页")
                 } else {
                     ""
                 },
-                if session { "c evidence" } else { "" },
-                if content(page).is_some() {
-                    "v select"
+                if session {
+                    tr("c evidence", "c 证据")
                 } else {
-                    "Enter open"
+                    ""
+                },
+                if content(page).is_some() {
+                    tr("v select", "v 选择")
+                } else {
+                    tr("Enter open", "Enter 打开")
                 }
             )
         };
         if len == 0 {
-            frame.rows.push("No entries".into())
+            frame.rows.push(tr("No entries", "无条目").into())
         }
         let start = self
             .index

@@ -1,5 +1,6 @@
 //! Require a visible, complete confirmation before changing access or state.
 use super::{Frame, Key};
+use crate::presentation::text as tr;
 use crate::sessions::history::{Change, Members, member};
 
 pub(super) struct Import {
@@ -15,22 +16,29 @@ pub(super) fn confirm(frame: &mut Frame, keys: String) -> bool {
     frame.keys = if fits {
         keys
     } else {
-        " Enlarge terminal ".into()
+        tr(" Enlarge terminal ", " 请放大终端 ").into()
     };
     fits
 }
 
 impl Import {
     pub(super) fn render(&self, frame: &mut Frame) -> bool {
-        frame.title = "Import offline history".into();
+        frame.title = tr("Import offline history", "导入离线历史").into();
         frame.rows = vec![
-            format!("Project    {}", self.project),
-            format!("Workspace  {}", self.workspace),
-            "History selector".into(),
+            ui_format!("Project    {}", "项目      {}", self.project),
+            ui_format!("Workspace  {}", "工作区    {}", self.workspace),
+            tr("History selector", "历史选择器").into(),
             self.selector.clone(),
-            "Repeat to open the same read-only timeline.".into(),
+            tr(
+                "Repeat to open the same read-only timeline.",
+                "重复操作会打开同一只读时间线。",
+            )
+            .into(),
         ];
-        confirm(frame, " y import   Esc cancel ".into())
+        confirm(
+            frame,
+            tr(" y import   Esc cancel ", " y 导入   Esc 取消 ").into(),
+        )
     }
 }
 
@@ -81,24 +89,28 @@ impl Settings {
     }
 
     pub(super) fn render(&self, frame: &mut Frame, sid: &str) -> bool {
-        frame.title = "Session settings".into();
-        frame.rows.push(format!("Session  {sid}"));
+        frame.title = tr("Session settings", "会话设置").into();
+        frame.rows.push(ui_format!("Session  {sid}", "会话  {sid}"));
         match &self.step {
             Step::List => {
                 let state = if self.archived {
-                    "o reopen"
+                    tr("o reopen", "o 重新打开")
                 } else if self.history {
-                    "a archive   u resume offline"
+                    tr("a archive   u resume offline", "a 归档   u 恢复离线会话")
                 } else {
-                    "a archive"
+                    tr("a archive", "a 归档")
                 };
                 frame.rows.push(state.into());
                 if self.shareable {
-                    frame
-                        .rows
-                        .push("g grant view   x revoke selected   j/k move".into());
+                    frame.rows.push(
+                        tr(
+                            "g grant view   x revoke selected   j/k move",
+                            "g 授予查看权   x 撤销所选权限   j/k 移动",
+                        )
+                        .into(),
+                    );
                     if self.members.items.is_empty() {
-                        frame.rows.push("No viewers".into());
+                        frame.rows.push(tr("No viewers", "没有查看者").into());
                     }
                     let available = frame.height.saturating_sub(frame.rows.len());
                     let offset = (self.index + 1).saturating_sub(available);
@@ -114,47 +126,82 @@ impl Settings {
                         let scope = if v.approve {
                             "Control + approval"
                         } else if v.scope == "control" {
-                            "Control"
+                            tr("Control", "控制")
                         } else {
-                            "View only"
+                            tr("View only", "仅查看")
                         };
                         frame.rows.push(format!("{mark} {}   {scope}", v.user_id));
                     }
                 }
-                frame.keys = " Esc back ".into();
+                frame.keys = tr(" Esc back ", " Esc 返回 ").into();
             }
             Step::Target(target) => {
-                frame.rows.push(format!("Project member ID  {target}"));
+                frame.rows.push(ui_format!(
+                    "Project member ID  {target}",
+                    "项目成员 ID  {target}"
+                ));
                 if !target.is_empty() && !member(target) {
-                    frame.rows.push("Invalid project member ID".into());
-                }
-                frame.keys = " Enter review   Esc cancel ".into();
-            }
-            Step::Confirm(change) => {
-                frame
-                    .rows
-                    .push(format!("Revision  {}", self.revision(change)));
-                if let Some(target) = change.member() {
-                    frame.rows.push(format!("Project member ID  {target}"));
-                    if matches!(change, Change::Share(_)) {
-                        frame.rows.push("View past and future messages.".into());
-                        frame
-                            .rows
-                            .push("Known attachment IDs allow reads before sending.".into());
-                        frame.rows.push("No upload, control or approval.".into());
-                    } else {
-                        frame
-                            .rows
-                            .push("End access. Already received data cannot be recalled.".into());
-                    }
-                } else if matches!(change, Change::Resume) {
                     frame
                         .rows
-                        .push("Verify offline position only. History stays read only.".into());
-                } else if matches!(change, Change::Archive) {
-                    frame.rows.push("Existing viewers keep access.".into());
+                        .push(tr("Invalid project member ID", "项目成员 ID 无效").into());
                 }
-                return confirm(frame, format!(" y confirm {}   Esc cancel ", change.name()));
+                frame.keys = tr(" Enter review   Esc cancel ", " Enter 复核   Esc 取消 ").into();
+            }
+            Step::Confirm(change) => {
+                frame.rows.push(ui_format!(
+                    "Revision  {}",
+                    "版本  {}",
+                    self.revision(change)
+                ));
+                if let Some(target) = change.member() {
+                    frame.rows.push(ui_format!(
+                        "Project member ID  {target}",
+                        "项目成员 ID  {target}"
+                    ));
+                    if matches!(change, Change::Share(_)) {
+                        frame.rows.push(
+                            tr("View past and future messages.", "可查看过去和以后的消息。").into(),
+                        );
+                        frame.rows.push(
+                            tr(
+                                "Known attachment IDs allow reads before sending.",
+                                "知道附件 ID 即可在发送消息之前读取附件。",
+                            )
+                            .into(),
+                        );
+                        frame.rows.push(
+                            tr("No upload, control or approval.", "不能上传、控制或审批。").into(),
+                        );
+                    } else {
+                        frame.rows.push(
+                            tr(
+                                "End access. Already received data cannot be recalled.",
+                                "终止访问。已收到的数据无法撤回。",
+                            )
+                            .into(),
+                        );
+                    }
+                } else if matches!(change, Change::Resume) {
+                    frame.rows.push(
+                        tr(
+                            "Verify offline position only. History stays read only.",
+                            "仅核对离线位置。历史仍为只读。",
+                        )
+                        .into(),
+                    );
+                } else if matches!(change, Change::Archive) {
+                    frame.rows.push(
+                        tr("Existing viewers keep access.", "现有查看者保留访问权限。").into(),
+                    );
+                }
+                return confirm(
+                    frame,
+                    ui_format!(
+                        " y confirm {}   Esc cancel ",
+                        " y 确认 {}   Esc 取消 ",
+                        change.name()
+                    ),
+                );
             }
         }
         false

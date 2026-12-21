@@ -176,6 +176,8 @@ def main():
         if args.task == "check":
             cargo("build", "--locked", "--bins", "--target", triple)
         server = BUILD / "target" / triple / "debug" / ("yiwocoded" + bootstrap.EXE)
+        # PTY fixtures use literal English keys unless a case selects a locale.
+        env.update(YIWO_LOCALE="en", YIWO_THEME="system")
         execute(env, sys.executable, "-B", "tools/test_server.py", server)
         execute(env, sys.executable, "-B", "tools/test_http.py", server)
         execute(env, sys.executable, "-B", "-m", "tools.test_browser", server)

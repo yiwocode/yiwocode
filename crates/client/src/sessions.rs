@@ -191,15 +191,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
 
 pub(crate) fn output(result: &Value, machine: bool) -> Result<(), Error> {
     let mut out = std::io::stdout().lock();
-    if machine {
-        writeln!(out, "{result}")?;
-    } else {
-        let pretty = serde_json::to_string_pretty(result)?;
-        for line in pretty.lines() {
-            let line: String = line.chars().filter(|c| !c.is_control()).collect();
-            writeln!(out, "{line}")?;
-        }
-    }
+    writeln!(out, "{}", crate::review::safe_json(result, machine)?)?;
     Ok(())
 }
 

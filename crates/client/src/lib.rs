@@ -1,5 +1,17 @@
 //! Rust client shared by command-line and terminal front ends.
 
+// Only static UI templates are localized. Values such as paths, identifiers
+// and provider text are passed unchanged to the selected template.
+macro_rules! ui_format {
+    ($en:literal, $zh:literal $(, $value:expr)* $(,)?) => {
+        if crate::presentation::current().chinese {
+            format!($zh $(, $value)*)
+        } else {
+            format!($en $(, $value)*)
+        }
+    };
+}
+
 mod auth;
 mod connections;
 mod directory;
@@ -7,6 +19,7 @@ mod display;
 mod git;
 mod inputs;
 mod notifications;
+mod presentation;
 mod profiles;
 mod projects;
 mod prompt;
@@ -223,7 +236,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(std::io::stderr(), "{error}");
+            let _ = writeln!(std::io::stderr(), "{}", error.localized());
             let primary = match &error {
                 Error::Cleanup(primary, _) | Error::TerminalCleanup(primary, _) => primary.as_ref(),
                 other => other,
