@@ -4,7 +4,7 @@ use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{DisableBracketedPaste, EnableBracketedPaste},
     execute, queue,
-    style::{Attribute, Print, SetAttribute},
+    style::{Attribute, Color, Print, SetAttribute, SetForegroundColor},
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, Write};
@@ -120,6 +120,10 @@ impl Frame {
     }
 
     pub fn draw(self) -> io::Result<()> {
+        self.draw_marked(&[])
+    }
+
+    pub(super) fn draw_marked(self, marks: &[(Option<Color>, bool)]) -> io::Result<()> {
         let mut out = io::stdout().lock();
         queue!(
             out,
@@ -132,11 +136,23 @@ impl Frame {
             SetAttribute(Attribute::Reset)
         )?;
         for (i, line) in self.rows.iter().take(self.height).enumerate() {
-            queue!(
-                out,
-                MoveTo(1, 2 + i as u16),
-                Print(visible(line, self.width))
-            )?;
+            queue!(out, MoveTo(1, 2 + i as u16))?;
+            if let Some((color, selected)) = marks.get(i) {
+                if let Some(color) = color {
+                    queue!(
+                        out,
+                        SetAttribute(Attribute::Bold),
+                        SetForegroundColor(*color)
+                    )?;
+                }
+                if *selected {
+                    queue!(out, SetAttribute(Attribute::Reverse))?;
+                }
+            }
+            queue!(out, Print(visible(line, self.width)))?;
+            if i < marks.len() {
+                queue!(out, SetAttribute(Attribute::Reset))?;
+            }
         }
         queue!(
             out,

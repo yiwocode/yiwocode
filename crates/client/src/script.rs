@@ -84,6 +84,7 @@ fn present_attempt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Stri
 }
 
 enum Operation {
+    Review(crate::review::Request),
     Preview(Box<handoff::Draft>),
     Confirm(handoff::Consent),
     Cancel(handoff::Ticket),
@@ -116,6 +117,14 @@ fn operation(name: &str, request: &str, wait: bool) -> Result<Operation, Error> 
             let ticket: handoff::Ticket = parse(request)?;
             ticket.validate()?;
             Operation::Cancel(ticket)
+        }
+        "review" if !wait => {
+            let input: crate::review::Request = parse(request)?;
+            input
+                .query
+                .route(&input.target)
+                .map_err(|_| Error::ScriptUsage)?;
+            Operation::Review(input)
         }
         "files" if !wait => {
             let mut body: files::Request = parse(request)?;
@@ -328,6 +337,10 @@ async fn execute(
     wire.request("auth/target", None, None, 204).await?;
     wire.request("auth/target", None, Some(token), 204).await?;
     match op {
+        Operation::Review(input) => {
+            let page = input.query.load(wire, token, &input.target).await?;
+            Ok((serde_json::to_value(page)?, 0))
+        }
         Operation::Preview(draft) => {
             let replay = wire.snapshot(token, &draft.session_id).await?;
             let room = Room {
@@ -474,6 +487,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
                 | "interrupt"
                 | "inspect"
                 | "resolve"
+                | "review"
                 | "files"
                 | "catalog"
                 | "native"
@@ -512,7 +526,15 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
         .enable_all()
         .build()?
         .block_on(execute(&wire, input.access_token.as_str(), op, wait))?;
-    writeln!(io::stdout().lock(), "{value}")?;
+    if name == "review" {
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            crate::review::safe_json(&value, true)?
+        )?;
+    } else {
+        writeln!(io::stdout().lock(), "{value}")?;
+    }
     if code == 6 {
         let _ = writeln!(
             io::stderr(),

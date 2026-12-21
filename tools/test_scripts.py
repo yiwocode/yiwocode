@@ -53,6 +53,38 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         self.assertEqual(len(proc.stdout.splitlines()), 1)
         return json.loads(proc.stdout)
 
+    def test_review_workspace(self):
+        root = self.parent / "timeline"
+        name = "文 + #%.rs"
+        (root / name).write_bytes("🙂".encode() + b"fn marker() {}\n" * 2000)
+        (root / "binary").write_bytes(bytes(65536))
+        for i in range(64):
+            (root / f"x{i:02}").write_bytes(b"small")
+        wid = self.project["workspaceId"]
+
+        def page(kind, status=0, **args):
+            return self.pipe("review", dict(target=wid, query=dict(kind=kind, **args)), status=status)
+
+        first = page("tree")
+        self.assertEqual(len(first["items"]), 50)
+        self.assertIn(name, [i["name"] for i in page("tree", cursor=first["nextCursor"])["items"]])
+        hit, = page("search", q="marker")["items"]
+        self.assertEqual(hit, dict(path=name, offset=7))
+        text = page("read", **hit)
+        self.assertTrue(text["text"].startswith("marker"))
+        self.assertLessEqual(len(text["text"].encode()), 16384)
+        self.assertIsNone(page("read", path=name, offset=text["nextOffset"])["nextOffset"])
+        self.assertEqual(page("read", path="binary"), dict(kind="binary", size=65536))
+        page("read", path="../outside", status=2)
+        page("read", path="absent", status=5)
+        page("search", q="a", force=True, status=2)
+        page(0, status=2)
+        history = self.pipe("review", dict(target=self.session, query=dict(kind="changes")))
+        self.assertEqual(history["items"], [])
+        self.membership(self.project, "member", None, 2, "revoke")
+        page("tree", status=3)
+        page("search", q="marker", status=3)
+
     def test_reject_positional_settings_before_connection_lookup(self):
         self.env["YIWO_CLIENT_DIR"] = "invalid-relative-dir"
         for settings in [[], ["compact", "high"]]:
