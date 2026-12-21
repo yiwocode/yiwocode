@@ -63,6 +63,7 @@ fn public(error: Failure) -> ErrorCode {
 }
 
 struct State<'a, S> {
+    active: crate::application::login::playback::Pool,
     flow: &'a mut LoginFlow<S>,
     contexts: Contexts,
     tickets: tickets::Tickets,
@@ -89,6 +90,7 @@ where
         Self {
             state: flow.map(|flow| {
                 Mutex::new(State {
+                    active: Default::default(),
                     flow,
                     contexts: Contexts::default(),
                     tickets: tickets::Tickets::default(),
@@ -126,7 +128,6 @@ where
         let Some(state) = &self.state else {
             return std::future::pending().await;
         };
-        let mut active = crate::application::login::playback::Pool::default();
         let mut changes = self.changes.subscribe();
         #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
         let mut next_mock = tokio::time::Instant::now();
@@ -135,11 +136,11 @@ where
             if let Some(host) = probe.as_mut() {
                 let changed = {
                     let mut guard = state.lock().await;
-                    let flow = &mut *guard.flow;
+                    let State { flow, active, .. } = &mut *guard;
                     let observed = flow.store.poll_probe(host, &*flow.clock).await?;
                     if tokio::time::Instant::now() >= next_mock {
                         next_mock = tokio::time::Instant::now() + Duration::from_millis(100);
-                        flow.tick(&mut active, open).await? || observed
+                        flow.tick(active, open).await? || observed
                     } else {
                         observed
                     }
@@ -150,7 +151,11 @@ where
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 continue;
             }
-            let changed = state.lock().await.flow.tick(&mut active, open).await?;
+            let changed = {
+                let mut guard = state.lock().await;
+                let State { flow, active, .. } = &mut *guard;
+                flow.tick(active, open).await?
+            };
             if changed {
                 self.changes.send_replace(());
                 // Pace the deterministic fixture, never hold the lock while waiting.

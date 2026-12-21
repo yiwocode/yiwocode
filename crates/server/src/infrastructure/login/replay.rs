@@ -49,6 +49,11 @@ pub(crate) async fn read(
         kinds.retain(|kind| *kind == Kind::Status);
     }
     let high = session.last_seq;
+    let control = if page.is_some() && !session.archived {
+        responder(db, &session, user).await?
+    } else {
+        None
+    };
     let data = if let Some(page) = page {
         if page.epoch != EPOCH
             || !(0..=high).contains(&page.after)
@@ -81,14 +86,6 @@ pub(crate) async fn read(
         if rows.len() as i64 != (high - page.after).min(i64::from(page.limit)) {
             return Err(Error::Cursor);
         }
-        let control = if rows
-            .iter()
-            .any(|r| matches!(r.try_get::<Option<&str>, _>("prompt_id"), Ok(Some(_))))
-        {
-            responder(db, &session, user).await?
-        } else {
-            None
-        };
         let mut items = Vec::with_capacity(rows.len());
         for row in &rows {
             let seq = row.try_get("seq")?;
@@ -124,6 +121,7 @@ pub(crate) async fn read(
     .fetch_one(&mut **db)
     .await?;
     let mut result = Recovery {
+        controller: control.is_some(),
         revision: session.revision,
         kinds,
         display: None,

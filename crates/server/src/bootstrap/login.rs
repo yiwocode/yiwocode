@@ -38,6 +38,7 @@ pub(super) fn flow(db: sqlx::SqliteConnection) -> LoginFlow<Store> {
         i64::try_from(seconds).map_err(|e| Failure::Clock(Box::new(e)))
     };
     LoginFlow {
+        boot_restart: None,
         limits: crate::MockLimits::default(),
         samples: Default::default(),
         store: Store(db, None, None, None),

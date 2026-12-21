@@ -1274,6 +1274,126 @@ class MockTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM interaction_requests WHERE attempted_at IS NOT NULL AND state='completed'").fetchone(), (2,))
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def save_runtime(self, revision, **changes):
+        server = self.request(self.address, "server", 200, self.admin)[0]["serverId"]
+        admin = {**self.admin, "X-Yiwo-Server": server}
+        proof = self.request(self.address, "auth/reauth", 200, admin,
+                             dict(action="settings", password="fixture-password"))[0]
+        headers = {**admin, "Idempotency-Key": f"policy-{revision}", "If-Match": f'"{revision}"',
+                   "X-Recent-Auth": proof["recentAuth"]}
+        return self.request(self.address, "settings", 200, headers,
+                            dict(changes=changes), method="PATCH")[0]["items"]
+
+    def test_disconnect_policy(self):
+        self.membership(self.project, "peer", "execute", 2, "permit")
+        self.request(self.address, "sessions/" + self.session + "/members/peer", 200,
+                     {**self.member, "Idempotency-Key": "view", "If-Match": '"1"'},
+                     dict(scope="view", approve=False), method="PUT")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
+        first = self.follow(self.member, 0)
+        second = self.follow(self.login(self.address, "member"), 0)
+        reader = self.follow(self.login(self.address, "peer"), 0)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        self.until(first, "approval.requested")
+        self.until(second, "approval.requested")
+
+        def detach(ws):
+            ws.stream.close()
+            ws.conn.close()
+
+        detach(first)
+        detach(second)
+        time.sleep(1.4)
+        self.assertTrue(self.snapshot(self.member)["approvals"])
+        self.save_runtime(1, disconnect="interrupt", disconnectGraceSeconds=1)
+
+        def attach():
+            return self.follow(self.member, self.snapshot(self.member)["throughSeq"])
+
+        first, second = attach(), attach()
+        detach(first)
+        time.sleep(1.4)
+        self.assertTrue(self.snapshot(self.member)["approvals"])
+        detach(second)
+        time.sleep(0.35)
+        back = attach()
+        time.sleep(1.2)
+        self.assertTrue(self.snapshot(self.member)["approvals"])
+        back.send(dict(type="session.unsubscribe", sessionId=self.session))
+        self.assertEqual(back.read()["type"], "session.unsubscribed")
+        time.sleep(0.4)
+        self.assertTrue(self.snapshot(self.member)["approvals"])
+        deadline = time.monotonic() + 4
+        while self.snapshot(self.member)["activeTurn"] and time.monotonic() < deadline:
+            time.sleep(.08)
+        self.assertIsNone(self.snapshot(self.member)["activeTurn"])
+        self.until(reader, "turn.interrupted")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT sum(kind='turn.interrupted'),sum(kind='tool.started'),"
+                                        "sum(kind='approval.invalidated') FROM events").fetchone(), (1, 0, 1))
+
+    def test_disconnect_history_holds_queue_edits_without_blocking_fresh_work(self):
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused")
+        self.save_runtime(1, restart="historyOnly", activeTurns=1)
+        target = self.snapshot(self.member)["binding"]["bindingId"]
+        add = dict(self.command, type="queue.add", payload=dict(self.command["payload"], bindingId=target))
+        first = self.request(self.address, self.path, 202, self.member, add)[0]
+        self.address = self.restart()
+        edit = dict(add, id="edit", type="queue.update", expectedRevision=first["revision"],
+                    payload=dict(entryId=first["entryId"], content=[dict(type="text", text="replacement")]))
+        self.request(self.address, self.path, 202, self.member, edit)
+        other = self.request(self.address, "sessions", 201,
+                             {**self.member, "Idempotency-Key": "fresh-after-restart"},
+                             dict(workspaceId=self.project["workspaceId"], profileId="mock"))[0]["id"]
+        self.request(self.address, f"sessions/{other}/commands", 202, self.member,
+                     dict(self.command, sessionId=other))
+        deadline = time.monotonic() + 6
+        with closing(sqlite3.connect(self.db)) as db:
+            while time.monotonic() < deadline:
+                if db.execute("SELECT count(*) FROM turns WHERE state='completed'").fetchone() == (1,):
+                    break
+                time.sleep(.08)
+            self.assertEqual(db.execute("SELECT session_id,state FROM turns").fetchall(), [(other, "completed")])
+            self.assertEqual(db.execute("SELECT count(*) FROM ready_dispatch").fetchone(), (0,))
+        item = self.snapshot(self.member)["queue"][0]
+        self.assertEqual(item["entryId"], first["entryId"])
+        self.assertEqual(item["state"], "queued")
+
+    def test_disconnect_restart(self):
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
+        fields = self.save_runtime(1, restart="historyOnly")
+        self.request(self.address, self.path, 202, self.member, self.command)
+        deadline = time.monotonic() + 5
+        while not self.snapshot(self.member)["approvals"] and time.monotonic() < deadline:
+            time.sleep(.04)
+        self.assertTrue(self.snapshot(self.member)["approvals"])
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "paused")
+        self.assertEqual(self.snapshot(self.member)["activeTurn"]["state"], "unknown")
+        other = self.request(self.address, "sessions", 201,
+                             {**self.member, "Idempotency-Key": "waiting"},
+                             dict(workspaceId=self.project["workspaceId"], profileId="mock"))[0]["id"]
+        path = f"sessions/{other}/commands"
+        self.request(self.address, path, 202, self.member, dict(self.command, sessionId=other))
+        self.address = self.restart()
+        time.sleep(.6)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (1,))
+        self.assertEqual(fields["restart"]["effective"], "resumeRecoverable")
+        saved = self.save_runtime(2, restart="resumeRecoverable")
+        self.assertEqual(saved["restart"]["effective"], "historyOnly")
+        self.address = self.restart()
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            receipt = self.request(self.address, path + "/send", 200, self.member)[0]
+            if receipt["state"] == "completed":
+                break
+            time.sleep(.08)
+        self.assertEqual(receipt["state"], "completed")
+        self.assertEqual(self.snapshot(self.member)["activeTurn"]["state"], "unknown")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT count(*) FROM events WHERE kind='dispatch.unknown'").fetchone(), (1,))
+
     def test_settings_admission(self):
         server = self.request(self.address, "server", 200, self.admin)[0]["serverId"]
         admin = {**self.admin, "X-Yiwo-Server": server}

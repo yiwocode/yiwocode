@@ -52,27 +52,25 @@ fn wire(value: Value) -> serde_json::Value {
     }
 }
 
-fn reply(settings: &Settings, current: &Settings, host: crate::MockLimits) -> Reply {
+fn reply(
+    settings: &Settings,
+    current: &Settings,
+    host: crate::MockLimits,
+    boot: Option<Value>,
+) -> Reply {
     let limits = host.resolve(current);
     let mut items = serde_json::Map::new();
     for field in settings::fields() {
         let saved = settings.overrides().get(field.name).copied();
-        let timed = matches!(
-            field.name,
-            "idleMinutes" | "approval" | "approvalTimeoutMinutes"
-        );
+        let active = if field.name == "restart" {
+            boot
+        } else {
+            current.overrides().get(field.name).copied()
+        };
         let effective = match field.name {
-            "activeTurns" => Some(Value::Number(limits.turns().into())),
-            "residentAgents" => Some(Value::Number(limits.residents().into())),
-            "history" | "disconnect" => Some(field.default),
-            _ if timed => Some(
-                current
-                    .overrides()
-                    .get(field.name)
-                    .copied()
-                    .unwrap_or(field.default),
-            ),
-            _ => None,
+            "activeTurns" => Value::Number(limits.turns().into()),
+            "residentAgents" => Value::Number(limits.residents().into()),
+            _ => active.unwrap_or(field.default),
         };
         let ceiling = host.ceiling(field.name);
         let budget = matches!(field.name, "activeTurns" | "residentAgents");
@@ -83,20 +81,18 @@ fn reply(settings: &Settings, current: &Settings, host: crate::MockLimits) -> Re
                 (None, Some(_)) => "host",
                 (None, None) => "default",
             }
-        } else if timed && current.overrides().contains_key(field.name) {
+        } else if active.is_some() {
             "administrator"
-        } else if effective.is_some() {
-            "default"
         } else {
-            "inactive"
+            "default"
         };
         let mut item = json!({
             "value":wire(saved.unwrap_or(field.default)), "default":wire(field.default),
             "source":if saved.is_some() {"administrator"} else {"default"},
-            "effective":effective.map(wire), "activation":field.activation,
+            "effective":wire(effective), "activation":field.activation,
             "effectiveSource":source,
             "editable":!matches!(field.limit,Limit::Fixed),
-            "enforced":budget || timed || field.name == "history",
+            "enforced":true,
         });
         if let Some(cap) = ceiling {
             item["hostMax"] = cap.into();
@@ -148,8 +144,18 @@ impl<S: SetupStore> State<'_, S> {
             None
         };
         match self.flow.settings(actor, input).await.map_err(public)? {
-            Decision::Read(settings) => Ok(reply(&settings, &settings, self.flow.limits)),
-            Decision::Replay { saved, current } => Ok(reply(&saved, &current, self.flow.limits)),
+            Decision::Read(settings) => Ok(reply(
+                &settings,
+                &settings,
+                self.flow.limits,
+                self.flow.boot_restart,
+            )),
+            Decision::Replay { saved, current } => Ok(reply(
+                &saved,
+                &current,
+                self.flow.limits,
+                self.flow.boot_restart,
+            )),
             Decision::Denied => Err(Forbidden),
             Decision::Invalid => Err(InvalidArgument),
             Decision::Conflict => Err(Conflict),

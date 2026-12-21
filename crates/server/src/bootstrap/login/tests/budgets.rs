@@ -466,3 +466,51 @@ async fn expiry_preserves_nonrecoverable_resident_and_waits_for_space() -> sqlx:
     service.close().await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn disconnect_downgrade_before_admission_cannot_arm_a_new_turn() -> sqlx::Result<()> {
+    use crate::application::login::sessions::{Operation, Share};
+    let root = Root::new("disconnect-downgrade");
+    let mut service = root.open().await;
+    let owner = sessions(&mut service).await?;
+    service
+        .db()
+        .execute("INSERT INTO password_policy(user_id) VALUES('other')")
+        .await?;
+    let id = SessionId::from(3);
+    let share = |revision, control| {
+        Operation::Share(Share {
+            session: id,
+            target: "other".into(),
+            grant: true,
+            control,
+            revision,
+            key: format!("change-{revision}"),
+        })
+    };
+    service
+        .flow
+        .sessions(&owner, share(1, Some(false)))
+        .await
+        .unwrap();
+    let mut pool = Pool::default();
+    let stale = pool.attach(id);
+    service
+        .flow
+        .submit(&owner, &super::dispatch::input("send"))
+        .await
+        .unwrap();
+    service.flow.sessions(&owner, share(2, None)).await.unwrap();
+    // The old cursor has not yet observed the downgrade.
+    assert!(service.flow.tick(&mut pool, OPEN).await.unwrap());
+    assert_eq!(pool.running(), 1);
+    assert!(!pool.connected(id));
+    drop(stale);
+    let current = pool.attach(id);
+    assert!(pool.connected(id));
+    drop(current);
+    assert!(!pool.connected(id));
+    drain(&mut service, &mut pool, 1, 1).await;
+    service.close().await.unwrap();
+    Ok(())
+}

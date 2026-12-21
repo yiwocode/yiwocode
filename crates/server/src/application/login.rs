@@ -200,6 +200,7 @@ pub(crate) trait SetupStore:
 }
 
 pub(crate) struct LoginFlow<S> {
+    pub(crate) boot_restart: Option<crate::domain::settings::Value>,
     pub(crate) samples: playback::Samples,
     pub(crate) limits: crate::MockLimits,
     pub(crate) store: S,

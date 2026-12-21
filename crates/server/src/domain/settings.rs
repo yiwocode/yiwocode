@@ -136,6 +136,18 @@ impl Settings {
             .map(|f| self.overrides.get(name).copied().unwrap_or(f.default))
     }
 
+    pub fn disconnect_grace(&self) -> Option<std::time::Duration> {
+        match (
+            self.configured("disconnect"),
+            self.configured("disconnectGraceSeconds"),
+        ) {
+            (Some(Value::Choice("interrupt")), Some(Value::Number(n))) => {
+                Some(std::time::Duration::from_secs(n.into()))
+            }
+            _ => None,
+        }
+    }
+
     pub fn reclaim_idle(&self, since: i64, now: i64) -> bool {
         matches!(self.configured("idleMinutes"), Some(Value::Number(n)) if now.saturating_sub(since)>=i64::from(n)*60)
     }

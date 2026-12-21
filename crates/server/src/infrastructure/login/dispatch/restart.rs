@@ -2,9 +2,13 @@
 //! that a separately managed process has exited from a missing connection.
 
 use super::{Clock, Failure, Job, ProjectResult, SessionId, Step, commit, one, transition};
+use crate::domain::settings::Value;
 use sqlx::{Connection, Row, SqliteConnection};
 
-pub(super) async fn recover(db: &mut SqliteConnection, clock: &Clock) -> ProjectResult<()> {
+pub(super) async fn recover(
+    db: &mut SqliteConnection,
+    clock: &Clock,
+) -> ProjectResult<Option<Value>> {
     super::super::holds::restart(db, clock).await?;
     // Reconcile one claim per transaction. A second interruption leaves a
     // committed prefix. No listener exists until the entire scan succeeds.
@@ -23,7 +27,7 @@ pub(super) async fn recover(db: &mut SqliteConnection, clock: &Clock) -> Project
              ORDER BY o.command_id LIMIT 1")
             .fetch_optional(&mut *tx).await? else {
                 tx.rollback().await?;
-                return Ok(());
+                break;
             };
         let profile: &str = row.try_get("profile_id")?;
         if row.try_get::<&str, _>("namespace")? != "mock-local"
@@ -56,4 +60,27 @@ pub(super) async fn recover(db: &mut SqliteConnection, clock: &Clock) -> Project
         transition(&mut tx, &job, step, clock()?).await?;
         commit(tx).await?;
     }
+
+    // Freeze the pre-listener set, including work behind a blocked head.
+    // Queue edits replace the command but retain the logical turn ID.
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let settings = super::super::settings::current(&mut tx).await?;
+    let policy = settings.overrides().get("restart").copied();
+    sqlx::query("DELETE FROM history_holds")
+        .execute(&mut *tx)
+        .await?;
+    if policy == Some(Value::Choice("historyOnly")) {
+        sqlx::query(
+            "INSERT INTO history_holds(session_id,turn_id)
+            SELECT DISTINCT c.session_id,c.turn_id FROM outbox o JOIN commands c USING(command_id)
+            JOIN bindings b USING(binding_id,session_id)
+            WHERE b.namespace='mock-local' AND o.state='queued'
+            AND c.operation IN ('turn.start','queue.add','queue.update')
+            AND NOT EXISTS(SELECT 1 FROM dispatch_attempts a WHERE a.command_id=c.command_id)",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    commit(tx).await?;
+    Ok(policy)
 }
