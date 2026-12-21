@@ -546,15 +546,11 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
         .enable_all()
         .build()?
         .block_on(execute(&wire, input.access_token.as_str(), op, wait))?;
-    if name == "review" || name.starts_with("git-") {
-        writeln!(
-            io::stdout().lock(),
-            "{}",
-            crate::review::safe_json(&value, true)?
-        )?;
-    } else {
-        writeln!(io::stdout().lock(), "{value}")?;
-    }
+    writeln!(
+        io::stdout().lock(),
+        "{}",
+        crate::review::safe_json(&value, true)?
+    )?;
     if code == 6 {
         let _ = writeln!(
             io::stderr(),

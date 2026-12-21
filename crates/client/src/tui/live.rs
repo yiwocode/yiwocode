@@ -6,6 +6,7 @@ use super::{
     history::Settings,
 };
 use crate::connections::Position;
+use crate::presentation::text as tr;
 use crate::profiles::{Overrides, Parameters};
 use crate::turns::{
     Control, Intent, Lookup,
@@ -65,6 +66,8 @@ fn activity(events: &[Value]) -> Result<Activity, Error> {
     };
     for event in events {
         let seq = event["seq"].as_u64().ok_or(Error::Protocol)?;
+        let time =
+            crate::presentation::event_time(event["timestamp"].as_str().ok_or(Error::Protocol)?)?;
         let kind = event["type"].as_str().ok_or(Error::Protocol)?;
         let body = &event["payload"];
         let detail = match kind {
@@ -88,7 +91,7 @@ fn activity(events: &[Value]) -> Result<Activity, Error> {
                     }
                 }
                 activity.decisions |= matches!(kind, "approval.resolved" | "input.resolved");
-                activity.rows.push(format!("#{seq} {kind} {label}"));
+                activity.rows.push(format!("#{seq} {kind} {label}  {time}"));
                 continue;
             }
             "tool.started" => body["name"].as_str().ok_or(Error::Protocol)?,
@@ -99,7 +102,9 @@ fn activity(events: &[Value]) -> Result<Activity, Error> {
             | "tool.failed" | "dispatch.unknown" => "",
             _ => continue,
         };
-        activity.rows.push(format!("#{seq} {kind} {detail}"));
+        activity
+            .rows
+            .push(format!("#{seq} {kind} {detail}  {time}"));
     }
     Ok(activity)
 }
@@ -270,16 +275,18 @@ impl Room {
             return tools.render(frame, self.id());
         }
         let state = self.replay.snapshot();
-        frame.title = format!(
+        frame.title = ui_format!(
             "Session  {}  /  {}  /  Through {}",
+            "会话  {}  /  {}  /  进度 {}",
             self.id(),
             state.binding.profile_id.as_str(),
             state.through_seq
         );
         let mut footer = vec![];
         if let Some(h) = &state.handoff {
-            footer.push(format!(
+            footer.push(ui_format!(
                 "Transfer  {}  {}  {}",
+                "交接  {}  {}  {}",
                 h.state.as_str(),
                 h.target_profile_id.as_str(),
                 h.attempt_id.as_ref().map_or("", |a| a.as_str())
@@ -298,28 +305,36 @@ impl Room {
         }
         if let Some(p) = &self.preview {
             let scope = if self.settings.changed() {
-                "Only this turn"
+                tr("Only this turn", "仅此轮")
             } else {
-                "Session defaults"
+                tr("Session defaults", "会话默认值")
             };
-            let impact = if p.restart_required { " (restart)" } else { "" };
+            let impact = if p.restart_required {
+                tr(" (restart)", "（重启）")
+            } else {
+                ""
+            };
             footer.push(format!("{scope}: {} / {}{impact}", p.model, p.reasoning));
         }
         if !self.editing {
             let actions = if self.work_controls() {
-                "w work controls   "
+                tr("w work controls   ", "w 工作控制   ")
             } else {
                 ""
             };
             let files = if self.configurable() && !self.read_only() {
-                "f files   b switch   "
+                tr("f files   b switch   ", "f 文件   b 切换   ")
             } else {
                 ""
             };
-            footer.push(format!("{actions}{files}PgUp/PgDn messages   End latest"));
+            footer.push(ui_format!(
+                "{actions}{files}PgUp/PgDn messages   End latest",
+                "{actions}{files}PgUp/PgDn 消息   End 最新"
+            ));
             if !state.inputs.is_empty() || !state.approvals.is_empty() || !state.queue.is_empty() {
-                footer.push(format!(
+                footer.push(ui_format!(
                     "Queue {}   Inputs {}   Approvals {}",
+                    "队列 {}   输入 {}   审批 {}",
                     state.queue.len(),
                     state.inputs.len(),
                     state.approvals.len()
@@ -328,19 +343,32 @@ impl Room {
         }
         if self.read_only() {
             let label = if state.shared {
-                "Shared view"
+                tr("Shared view", "共享查看")
             } else if state.state.as_str() == "archived" {
-                "Archived"
+                tr("Archived", "已归档")
             } else {
-                "Imported history"
+                tr("Imported history", "导入历史")
             };
             if state.shared && (!state.inputs.is_empty() || !state.approvals.is_empty()) {
-                footer.push("Shared view   Respond to listed requests only".into());
+                footer.push(
+                    tr(
+                        "Shared view   Respond to listed requests only",
+                        "共享查看   仅能答复列出的请求",
+                    )
+                    .into(),
+                );
             } else {
-                footer.push(format!("{label}   Read only"));
+                footer.push(ui_format!("{label}   Read only", "{label}   只读"));
             }
-            let manage = if state.shared { "" } else { "a settings   " };
-            frame.keys = format!(" {manage}r reconnect   Esc home   q disconnect ");
+            let manage = if state.shared {
+                ""
+            } else {
+                tr("a settings   ", "a 设置   ")
+            };
+            frame.keys = ui_format!(
+                " {manage}r reconnect   Esc home   q disconnect ",
+                " {manage}r 重连   Esc 首页   q 断开 "
+            );
         } else if self.editing {
             let mut lines: Vec<_> = self
                 .draft
@@ -350,15 +378,23 @@ impl Room {
                 .collect();
             lines.reverse();
             footer.extend(lines);
-            frame.keys = " Enter newline   Ctrl-S send   Esc keep draft ".into();
+            frame.keys = tr(
+                " Enter newline   Ctrl-S send   Esc keep draft ",
+                " Enter 换行   Ctrl-S 发送   Esc 保留草稿 ",
+            )
+            .into();
         } else {
             let extras = if self.configurable() {
-                " m model   h reasoning   0 defaults"
+                tr(
+                    " m model   h reasoning   0 defaults",
+                    " m 模型   h 推理   0 默认值",
+                )
             } else {
                 ""
             };
-            frame.keys = format!(
-                " e edit   i interrupt   r reconnect   a settings {extras}   Esc home   q disconnect   v files "
+            frame.keys = ui_format!(
+                " e edit   i interrupt   r reconnect   a settings {extras}   Esc home   q disconnect   v files ",
+                " e 编辑   i 中断   r 重连   a 设置 {extras}   Esc 首页   q 断开   v 文件 "
             );
         }
         if !self.editing
@@ -378,7 +414,9 @@ impl Room {
                 .skip_while(|m| m.item_id.as_str() != anchor)
                 .peekable();
             if items.peek().is_some() {
-                frame.rows.push(format!("Reading from {anchor}"));
+                frame
+                    .rows
+                    .push(ui_format!("Reading from {anchor}", "从 {anchor} 开始阅读"));
                 for item in items {
                     if frame.rows.len() >= available {
                         break;
@@ -434,7 +472,7 @@ impl Room {
         if self.draft.len() + text.len() <= 8192 {
             self.draft.push_str(text);
         } else {
-            self.notice = "Draft limit reached".into();
+            self.notice = tr("Draft limit reached", "已达草稿长度上限").into();
         }
     }
 
@@ -458,7 +496,11 @@ impl Room {
         };
         let submission = match lookup.command(state.revision, intent) {
             Err(Error::ScriptUsage) if self.editing => {
-                self.notice = "Cannot send this message. Check size and contents.".into();
+                self.notice = tr(
+                    "Cannot send this message. Check size and contents.",
+                    "无法发送。请检查消息长度和内容。",
+                )
+                .into();
                 return Ok(());
             }
             other => other?,
@@ -469,7 +511,12 @@ impl Room {
             lookup.request_id
         ));
         let outcome = wire.submit_turn(token, &lookup, submission).await?;
-        self.notice = format!("{} accepted   {}", outcome.operation, lookup.request_id);
+        self.notice = ui_format!(
+            "{} accepted   {}",
+            "{} 已受理   {}",
+            outcome.operation,
+            lookup.request_id
+        );
         if self.editing {
             self.draft.clear();
             self.preview = None;
@@ -558,7 +605,11 @@ impl Room {
         let state = self.replay.snapshot();
         let submission = match lookup.command(state.revision, Intent::Control(&p.action, &p.text)) {
             Err(Error::ScriptUsage) => {
-                self.notice = "Invalid action or input size. Nothing sent.".into();
+                self.notice = tr(
+                    "Invalid action or input size. Nothing sent.",
+                    "操作或输入大小无效。未发送。",
+                )
+                .into();
                 return Ok(());
             }
             other => other?,
@@ -593,7 +644,11 @@ impl Room {
                 }
             }
             Err(Error::Conflict) => {
-                self.notice = format!("Conflict. Check request {}. No retry.", lookup.request_id)
+                self.notice = ui_format!(
+                    "Conflict. Check request {}. No retry.",
+                    "发生冲突。请核对请求 {}，未重试。",
+                    lookup.request_id
+                )
             }
             Err(error) => return Err(error),
         }
@@ -687,19 +742,23 @@ impl Room {
                     .await?;
                 self.refresh(wire, token, true).await?;
                 self.tools = None;
-                self.notice = format!("{} confirmed", change.name());
+                self.notice = ui_format!("{} confirmed", "{} 已确认", change.name());
             }
             return Ok(());
         }
         if self.editing {
             match key.code {
-                Key::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                Key::Char('s')
+                    if key.modifiers == KeyModifiers::CONTROL
+                        && key.kind == crossterm::event::KeyEventKind::Press =>
+                {
                     self.submit(wire, token, prompts).await?
                 }
                 Key::Enter => self.insert("\n"),
                 Key::Backspace => {
                     self.draft.pop();
                 }
+                Key::Char('s') if key.modifiers == KeyModifiers::CONTROL => (),
                 Key::Char(c) => self.insert(c.encode_utf8(&mut [0; 4])),
                 Key::Esc => self.editing = false,
                 _ => (),
@@ -738,7 +797,7 @@ impl Room {
                     wire.request("auth/target", None, None, 204).await?;
                     wire.request("auth/target", None, Some(token), 204).await?;
                     self.refresh(wire, token, true).await?;
-                    self.notice = "Reconnected".into();
+                    self.notice = tr("Reconnected", "已重连").into();
                 }
                 _ => (),
             }
@@ -789,9 +848,13 @@ impl Desk {
             Ok(redraw) => Ok(redraw),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => Err(e.into()),
             Err(error) => {
-                self.notice = format!("Reconnect and check history before retrying. {error}");
+                self.notice = ui_format!(
+                    "Reconnect and check history before retrying. {}",
+                    "请先重连并检查历史。{}",
+                    error.localized()
+                );
                 if let Some(notice) = &room.recovery_notice {
-                    self.notice = format!("{notice}   {error}");
+                    self.notice = format!("{notice}   {}", error.localized());
                 }
                 self.panel = Panel::Services;
                 Ok(true)

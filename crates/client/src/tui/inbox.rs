@@ -1,6 +1,7 @@
 //! Personal alerts are metadata. Only a fresh session can offer a decision.
 use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire, live::Room};
 use crate::notifications::{Alert, Kind, Page};
+use crate::presentation::text as tr;
 use crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -38,7 +39,7 @@ impl Inbox {
             .selected()
             .and_then(|item| next.data.items.iter().position(|n| n.id == item.id));
         next.notice = if next.index.is_none() && !next.data.items.is_empty() {
-            "List changed. Select an alert."
+            tr("List changed. Select an alert.", "列表已更新，请重新选择。")
         } else {
             self.notice
         };
@@ -48,10 +49,15 @@ impl Inbox {
 
     fn draw(&self, wire: &Wire) -> Result<bool, Error> {
         let mut frame = Frame::new()?;
-        frame.title = format!("Notifications   {} @ {}", wire.user, wire.address);
+        frame.title = ui_format!(
+            "Notifications   {} @ {}",
+            "通知   {} @ {}",
+            wire.user,
+            wire.address
+        );
         frame.rows.push(self.notice.into());
         if self.data.items.is_empty() {
-            frame.rows.push("No notifications".into());
+            frame.rows.push(tr("No notifications", "暂无通知").into());
         }
         let offset = (self.index.unwrap_or_default() + 2).saturating_sub(frame.height);
         let mut visible = false;
@@ -64,9 +70,12 @@ impl Inbox {
             frame.rows.push(row);
         }
         frame.keys = if !visible && self.index.is_some() {
-            " Enlarge terminal   Esc home "
+            tr(" Enlarge terminal   Esc home ", " 请放大终端   Esc 首页 ")
         } else {
-            " j/k move   Enter open   m mark read   r latest   ] older   Esc home   q quit "
+            tr(
+                " j/k move   Enter open   m mark read   r latest   ] older   Esc home   q quit ",
+                " j/k 移动   Enter 打开   m 标为已读   r 最新   ] 更早   Esc 首页   q 退出 ",
+            )
         }
         .into();
         frame.draw()?;
@@ -149,7 +158,10 @@ impl Desk {
         let token = session.token().ok_or(Error::Denied)?;
         let page = wire.notifications(token, None).await?;
         let unread = page.items.iter().filter(|a| !a.read).count();
-        Ok(format!("Notifications   {unread} unread on latest page"))
+        Ok(ui_format!(
+            "Notifications   {unread} unread on latest page",
+            "通知   最近一页有 {unread} 条未读"
+        ))
     }
 
     pub(super) async fn inbox(&mut self, prompts: &mut Prompts) -> Result<bool, Error> {
@@ -214,13 +226,15 @@ impl Desk {
                         continue;
                     }
                     let Some(sid) = &item.session_id else {
-                        list.notice = "Check your signed-in devices.";
+                        list.notice = tr("Check your signed-in devices.", "请检查已登录的设备。");
                         continue;
                     };
                     let mut room = Room::open(&wire, token, sid).await?;
                     if !matches(&wire, token, item, &room).await? {
-                        list.notice =
-                            "Request no longer pending or session changed. Refresh before acting.";
+                        list.notice = tr(
+                            "Request no longer pending or session changed. Refresh before acting.",
+                            "请求已失效或会话已变更。请刷新后再操作。",
+                        );
                         continue;
                     }
                     let position = session.position(sid).clone();

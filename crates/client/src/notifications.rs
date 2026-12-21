@@ -1,4 +1,5 @@
 //! Project only recognized inbox metadata onto interactive and redirected output.
+use crate::presentation::text as tr;
 use crate::{Error, auth, sessions::id, wire::Wire};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, ffi::OsString, io::Write};
@@ -33,12 +34,12 @@ pub(crate) struct Alert {
 impl Alert {
     pub fn label(&self) -> &'static str {
         match self.kind {
-            Kind::Success => "Turn completed",
-            Kind::Failure => "Turn failed or interrupted",
-            Kind::Input => "Input needed",
-            Kind::Approval => "Approval needed",
-            Kind::Auth => "Login ended. Check devices.",
-            Kind::Service => "Dispatch outcome unknown",
+            Kind::Success => tr("Turn completed", "轮次完成"),
+            Kind::Failure => tr("Turn failed or interrupted", "轮次失败或中断"),
+            Kind::Input => tr("Input needed", "等待输入"),
+            Kind::Approval => tr("Approval needed", "等待审批"),
+            Kind::Auth => tr("Login ended. Check devices.", "登录已结束。请检查设备。"),
+            Kind::Service => tr("Dispatch outcome unknown", "派发结果未知"),
         }
     }
 
@@ -58,11 +59,15 @@ impl Alert {
     }
 
     pub fn line(&self) -> String {
-        let status = if self.read { "read" } else { "unread" };
+        let status = if self.read {
+            tr("read", "已读")
+        } else {
+            tr("unread", "未读")
+        };
         format!(
             "{status}   {}   {}   {}",
             self.label(),
-            self.recorded_at,
+            crate::presentation::recorded(self.recorded_at),
             self.id
         )
     }
@@ -163,7 +168,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
             if machine {
                 writeln!(out, "{}", serde_json::to_string(&result)?)?;
             } else {
-                writeln!(out, "Read   {}", result.id)?;
+                writeln!(out, "{}   {}", tr("Read", "已读"), result.id)?;
             }
         }
         ["list"] | ["list", "--cursor", _] => {
@@ -186,7 +191,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
                     )?;
                 }
                 if let Some(next) = page.next_cursor {
-                    writeln!(out, "Next cursor   {next}")?;
+                    writeln!(out, "{}   {next}", tr("Next cursor", "下一页游标"))?;
                 }
             }
         }

@@ -1,6 +1,7 @@
 //! Each editor and confirmation pins its original snapshot and target.
 //! A stale editor remains modal so typing cannot become a room shortcut.
 use super::{Frame, Key, history::confirm};
+use crate::presentation::text as tr;
 use crate::turns::reconcile::{Evidence, Frozen, RISK};
 use crate::{connections::Position, turns::Control};
 use crossterm::event::Event;
@@ -138,18 +139,22 @@ impl Actions {
         notice: &str,
         evidence: &[Evidence],
     ) -> bool {
-        frame.title = "Work controls".into();
-        frame
-            .rows
-            .push(format!("Server  {}", state.server_id.as_str()));
-        frame.rows.push(format!(
+        frame.title = tr("Work controls", "工作控制").into();
+        frame.rows.push(ui_format!(
+            "Server  {}",
+            "服务  {}",
+            state.server_id.as_str()
+        ));
+        frame.rows.push(ui_format!(
             "Session {}   revision {}",
+            "会话 {}   版本 {}",
             state.session_id.as_str(),
             state.revision
         ));
         if let Some(turn) = &state.active_turn {
-            frame.rows.push(format!(
+            frame.rows.push(ui_format!(
                 "Turn    {}   {}",
+                "轮次    {}   {}",
                 turn.turn_id.as_str(),
                 turn.state.as_str()
             ));
@@ -160,19 +165,25 @@ impl Actions {
                     frame.rows.push(notice.into());
                 }
                 if Frozen::current(state).is_some() {
-                    frame.rows.push("r review unknown dispatch".into());
-                }
-                if !state.shared {
                     frame
                         .rows
-                        .push("n add to queue   j/k select   e replace   x cancel".into());
+                        .push(tr("r review unknown dispatch", "r 核对未知派发").into());
+                }
+                if !state.shared {
+                    frame.rows.push(
+                        tr(
+                            "n add to queue   j/k select   e replace   x cancel",
+                            "n 加入队列   j/k 选择   e 替换   x 取消",
+                        )
+                        .into(),
+                    );
                     if let Some(turn) = &state.active_turn {
                         for action in &turn.live_actions {
                             frame.rows.push(
                                 if action.as_str() == "turn.steer" {
-                                    "s steer current turn"
+                                    tr("s steer current turn", "s 引导当前轮次")
                                 } else {
-                                    "f native follow-up"
+                                    tr("f native follow-up", "f 原生跟进")
                                 }
                                 .into(),
                             );
@@ -180,9 +191,9 @@ impl Actions {
                     }
                 }
                 for (key, label) in [
-                    ('a', "a allow once"),
-                    ('d', "d deny"),
-                    ('p', "p answer input"),
+                    ('a', tr("a allow once", "a 允许一次")),
+                    ('d', tr("d deny", "d 拒绝")),
+                    ('p', tr("p answer input", "p 答复")),
                 ] {
                     if let Some(action) = select(state, pos.selected.as_deref(), key) {
                         frame.rows.push(format!("{label}   {}", action.reference()));
@@ -200,14 +211,14 @@ impl Actions {
                         item.state.as_str()
                     ));
                 }
-                frame.keys = " Esc back to timeline ".into();
+                frame.keys = tr(" Esc back to timeline ", " Esc 返回时间线 ").into();
             }
             Self::Edit(p) => {
                 let label = match &p.action {
-                    Control::Add(_) => "Queue text",
-                    Control::Replace(_) => "Replacement text",
-                    Control::Input { .. } => "Requested input",
-                    _ => "Live text",
+                    Control::Add(_) => tr("Queue text", "队列文本"),
+                    Control::Replace(_) => tr("Replacement text", "替换文本"),
+                    Control::Input { .. } => tr("Requested input", "请求输入"),
+                    _ => tr("Live text", "即时文本"),
                 };
                 frame
                     .rows
@@ -215,62 +226,90 @@ impl Actions {
                 if let Control::Input { .. } = p.action
                     && let Some(prompt) = state.inputs.first()
                 {
+                    frame.rows.push(
+                        tr(
+                            "Ordinary input only. Never enter credentials.",
+                            "仅输入普通文本。切勿输入凭据。",
+                        )
+                        .into(),
+                    );
                     frame
                         .rows
-                        .push("Ordinary input only. Never enter credentials.".into());
-                    frame
-                        .rows
-                        .push(format!("Prompt: {}", prompt.prompt.as_str()));
+                        .push(ui_format!("Prompt: {}", "提示：{}", prompt.prompt.as_str()));
                 }
                 frame.rows.push(format!("> {}", p.text.as_str()));
                 if !notice.is_empty() {
                     frame.rows.push(notice.into());
                 }
-                frame.keys = " Enter review   Esc discard ".into();
+                frame.keys = tr(" Enter review   Esc discard ", " Enter 复核   Esc 放弃 ").into();
             }
             Self::Review(p) => {
-                frame.rows.push(format!("Target  {}", p.action.reference()));
+                frame
+                    .rows
+                    .push(ui_format!("Target  {}", "目标  {}", p.action.reference()));
                 if let Control::Resolve(target) = &p.action {
-                    frame
-                        .rows
-                        .push(format!("Binding {}   {}", target.binding, target.operation));
-                    frame.rows.push(format!(
+                    frame.rows.push(ui_format!(
+                        "Binding {}   {}",
+                        "绑定 {}   {}",
+                        target.binding,
+                        target.operation
+                    ));
+                    frame.rows.push(ui_format!(
                         "Through {}   epoch {}",
+                        "进度 {}   周期 {}",
                         target.through,
                         state.epoch.as_str()
                     ));
                     for row in evidence {
                         frame.rows.push(format!("#{} {}", row.seq, row.kind));
                     }
-                    frame.rows.push(RISK.into());
                     frame
                         .rows
-                        .push("Close tracking only. No retry. Outcome stays unknown.".into());
-                    frame
-                        .rows
-                        .push("Type the target ID to accept this risk.".into());
+                        .push(tr(RISK, "任务可能已执行。重复操作可能造成重复效果。").into());
+                    frame.rows.push(
+                        tr(
+                            "Close tracking only. No retry. Outcome stays unknown.",
+                            "仅结束跟踪。不会重试，结果仍未知。",
+                        )
+                        .into(),
+                    );
+                    frame.rows.push(
+                        tr(
+                            "Type the target ID to accept this risk.",
+                            "输入目标 ID 接受此风险。",
+                        )
+                        .into(),
+                    );
                     frame.rows.push(format!("> {}", p.text.as_str()));
                     if !notice.is_empty() {
                         frame.rows.push(notice.into());
                     }
                     return confirm(
                         frame,
-                        " Enter close tracking   Esc cancel   v files ".into(),
+                        tr(
+                            " Enter close tracking   Esc cancel   v files ",
+                            " Enter 结束跟踪   Esc 取消   v 文件 ",
+                        )
+                        .into(),
                     );
                 }
                 let detail = match &p.action {
-                    Control::Approval { allow: true, .. } => {
-                        "Allow fixture tool once in the active Mock turn"
-                    }
-                    Control::Approval { allow: false, .. } => {
-                        "Deny and interrupt the active Mock turn"
-                    }
-                    Control::Cancel(_) => "Cancel the selected queue entry",
-                    _ => "Submit the reviewed text",
+                    Control::Approval { allow: true, .. } => tr(
+                        "Allow fixture tool once in the active Mock turn",
+                        "允许当前 Mock 轮次使用一次测试工具",
+                    ),
+                    Control::Approval { allow: false, .. } => tr(
+                        "Deny and interrupt the active Mock turn",
+                        "拒绝并中断当前 Mock 轮次",
+                    ),
+                    Control::Cancel(_) => tr("Cancel the selected queue entry", "取消选中的队列项"),
+                    _ => tr("Submit the reviewed text", "提交已复核的文本"),
                 };
                 frame.rows.push(detail.into());
                 if !p.text.is_empty() {
-                    frame.rows.push(format!("Text bytes: {}", p.text.len()));
+                    frame
+                        .rows
+                        .push(ui_format!("Text bytes: {}", "文本字节数：{}", p.text.len()));
                     // Prefix every line and bound by UTF-8 bytes, like confirm.
                     // Review cannot authorize text below the visible area.
                     for line in p.text.split('\n') {
@@ -287,12 +326,18 @@ impl Actions {
                 }
                 return confirm(
                     frame,
-                    format!(" y confirm {}   Esc cancel ", p.action.operation()),
+                    ui_format!(
+                        " y confirm {}   Esc cancel ",
+                        " y 确认 {}   Esc 取消 ",
+                        p.action.operation()
+                    ),
                 );
             }
             Self::Stale => {
-                frame.rows.push("Request changed. Nothing sent.".into());
-                frame.keys = " Esc review current state ".into();
+                frame
+                    .rows
+                    .push(tr("Request changed. Nothing sent.", "请求已变更。未发送。").into());
+                frame.keys = tr(" Esc review current state ", " Esc 查看当前状态 ").into();
             }
         }
         false

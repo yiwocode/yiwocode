@@ -1,6 +1,7 @@
 //! Only a locally entered path selects a file. Project references always
 //! travel as data to the authorized remote resolver.
 use super::{Error, Frame, Key, Prompts, history::confirm, navigation::command_id};
+use crate::presentation::text as tr;
 use crate::{
     inputs::{
         Room,
@@ -94,7 +95,13 @@ impl Inputs {
     pub(super) fn stale(&mut self) {
         self.review = None;
         self.callable = false;
-        self.notice = vec!["Review changed. Check the target and any prior uploads.".into()];
+        self.notice = vec![
+            tr(
+                "Review changed. Check the target and any prior uploads.",
+                "审阅已变更。请核对目标和已上传内容。",
+            )
+            .into(),
+        ];
     }
 
     pub(super) fn render(
@@ -102,7 +109,7 @@ impl Inputs {
         frame: &mut Frame,
         state: &yiwocode_protocol::events::snapshot::Snapshot,
     ) -> bool {
-        frame.title = "Files and native commands".into();
+        frame.title = tr("Files and native commands", "文件与原生命令").into();
         frame
             .rows
             .push(format!("Server   {}", state.server_id.as_str()));
@@ -119,18 +126,26 @@ impl Inputs {
         if let Some((local, value)) = &self.edit {
             frame.rows.push(
                 if *local {
-                    "Local path (regular file)"
+                    tr("Local path (regular file)", "本地路径（普通文件）")
                 } else {
-                    "Project path (relative)"
+                    tr("Project path (relative)", "项目路径（相对路径）")
                 }
                 .into(),
             );
             if self.invalid {
-                frame.keys = " Invalid path or paste. Esc cancel ".into();
+                frame.keys = tr(
+                    " Invalid path or paste. Esc cancel ",
+                    " 路径或粘贴无效。Esc 取消 ",
+                )
+                .into();
                 return false;
             }
             frame.rows.push(format!("> {value}"));
-            frame.keys = " Enter select   Esc cancel   Empty clears ".into();
+            frame.keys = tr(
+                " Enter select   Esc cancel   Empty clears ",
+                " Enter 选择   Esc 取消   留空清除 ",
+            )
+            .into();
             return false;
         }
         if let Some(local) = &self.local {
@@ -160,21 +175,45 @@ impl Inputs {
             frame
                 .rows
                 .push(format!("Request  {}", text(&review["requestId"])));
-            frame
-                .rows
-                .push("Review only. No files sent to an agent.".into());
+            frame.rows.push(
+                tr(
+                    "Review only. No files sent to an agent.",
+                    "仅供审阅。没有向 Agent 发送文件。",
+                )
+                .into(),
+            );
             if self.local.is_some() {
                 frame.rows.push(
-                    "Upload stores the file. Session readers with its ID can download it.".into(),
+                    tr(
+                        "Upload stores the file. Session readers with its ID can download it.",
+                        "上传会存储文件。知道附件 ID 的会话读者可以下载。",
+                    )
+                    .into(),
                 );
-                return confirm(frame, " y upload and verify   Esc cancel ".into());
+                return confirm(
+                    frame,
+                    tr(
+                        " y upload and verify   Esc cancel ",
+                        " y 上传并验证   Esc 取消 ",
+                    )
+                    .into(),
+                );
             }
-            return confirm(frame, " y verify reference   Esc cancel ".into());
+            return confirm(
+                frame,
+                tr(
+                    " y verify reference   Esc cancel ",
+                    " y 验证引用   Esc 取消 ",
+                )
+                .into(),
+            );
         }
         frame.rows.extend(self.notice.iter().cloned());
-        frame.keys =
-            " l local   p project   v review   c catalog   s /status   Esc discard selection "
-                .into();
+        frame.keys = tr(
+            " l local   p project   v review   c catalog   s /status   Esc discard selection ",
+            " l 本机   p 项目   v 审阅   c 目录   s /status   Esc 放弃选择 ",
+        )
+        .into();
         false
     }
 
@@ -272,8 +311,13 @@ impl Inputs {
                     self.review = Some(result);
                 } else {
                     self.request = None;
-                    self.notice
-                        .push("Files verified. No agent delivery.".into());
+                    self.notice.push(
+                        tr(
+                            "Files verified. No agent delivery.",
+                            "文件已核验。没有向 Agent 发送。",
+                        )
+                        .into(),
+                    );
                     if let Some(id) = result["attachmentId"].as_str() {
                         self.notice.push(format!("Attachment  {id}"));
                     }
@@ -351,12 +395,20 @@ impl Inputs {
         }
         match self.run(key, &room, settings, prompts).await {
             Err(Error::Conflict) => self.stale(),
-            Err(Error::Status(422)) => self
-                .notice
-                .push("Unsupported selection or command. Nothing sent to an agent.".into()),
-            Err(Error::ScriptUsage | Error::Status(400)) => self
-                .notice
-                .push("Invalid file or reference. Check selection and prior uploads.".into()),
+            Err(Error::Status(422)) => self.notice.push(
+                tr(
+                    "Unsupported selection or command. Nothing sent to an agent.",
+                    "不支持该选择或命令。没有向 Agent 发送。",
+                )
+                .into(),
+            ),
+            Err(Error::ScriptUsage | Error::Status(400)) => self.notice.push(
+                tr(
+                    "Invalid file or reference. Check selection and prior uploads.",
+                    "文件或引用无效。请核对选择和已上传内容。",
+                )
+                .into(),
+            ),
             Err(e) => return Err(e),
             Ok(()) => (),
         }

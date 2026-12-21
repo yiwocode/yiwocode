@@ -12,6 +12,8 @@ mod review;
 mod screen;
 mod settings;
 
+use crate::presentation;
+use crate::presentation::text as tr;
 use crate::{Connections, Error, Target, directory::Directory, prompt::Prompts, wire::Wire};
 use crossterm::event::{self, Event, KeyCode as Key, KeyEventKind, KeyModifiers};
 use screen::{Frame, Screen};
@@ -98,7 +100,7 @@ impl Desk {
         let mut confirm = false;
         match &self.panel {
             Panel::Services => {
-                frame.title = "Connections".into();
+                frame.title = tr("Connections", "连接").into();
                 frame.rows.push(self.notice.clone());
                 let offset = (self.index + 2).saturating_sub(frame.height);
                 for (i, t) in self.book.targets().iter().enumerate().skip(offset) {
@@ -111,14 +113,22 @@ impl Desk {
                     ));
                 }
                 if self.book.targets().is_empty() {
-                    frame
-                        .rows
-                        .push("Register a service with yiwo connection add".into());
+                    frame.rows.push(
+                        tr(
+                            "Register a service with yiwo connection add",
+                            "用 yiwo connection add 登记服务",
+                        )
+                        .into(),
+                    );
                 }
-                frame.keys = " j/k move   Enter choose   q quit ".into();
+                frame.keys = tr(
+                    " j/k move   Enter choose   q quit ",
+                    " j/k 移动   Enter 选择   q 退出 ",
+                )
+                .into();
             }
             Panel::Confirm => {
-                frame.title = "Verify service and account".into();
+                frame.title = tr("Verify service and account", "核对服务与账号").into();
                 let target = self.target()?;
                 for line in [target.name(), &target.identity()] {
                     for chunk in line.as_bytes().chunks(frame.width.max(1)) {
@@ -127,9 +137,9 @@ impl Desk {
                 }
                 confirm = frame.rows.len() <= frame.height && frame.width >= 20;
                 frame.keys = if confirm {
-                    " y confirm   Esc back "
+                    tr(" y confirm   Esc back ", " y 确认   Esc 返回 ")
                 } else {
-                    " Enlarge terminal "
+                    tr(" Enlarge terminal ", " 请放大终端 ")
                 }
                 .into();
             }
@@ -140,27 +150,32 @@ impl Desk {
             | Panel::Room(_) => confirm = self.navigation(&mut frame),
             Panel::Home => {
                 let target = self.target()?;
-                frame.title = format!("{}   /   Online", target.name());
+                frame.title = ui_format!("{}   /   Online", "{}   /   在线", target.name());
                 frame.rows.push(target.identity());
                 let view = self.view()?;
-                frame.rows.push(format!("Draft     {}", view.draft));
                 frame
                     .rows
-                    .push(format!("Selected  {}", view.attachments.join(", ")));
+                    .push(ui_format!("Draft     {}", "草稿     {}", view.draft));
+                frame.rows.push(ui_format!(
+                    "Selected  {}",
+                    "已选     {}",
+                    view.attachments.join(", ")
+                ));
                 frame.rows.push(summary.into());
+                frame.rows.push(presentation::current().labels());
                 frame.keys =
-                    " p projects   l sessions   d draft   a attachment   o settings   n notifications   s switch   q disconnect "
+                    tr(" p projects   l sessions   d draft   a attachment   o settings   n notifications   s switch   q disconnect ", " p 项目   l 会话   d 草稿   a 附件   o 设置   n 通知   s 切换   q 断开 ")
                         .into();
             }
             Panel::Draft(text) | Panel::Attachment(text) => {
                 frame.title = if matches!(self.panel, Panel::Draft(_)) {
-                    "Draft"
+                    tr("Draft", "草稿")
                 } else {
-                    "Local selection only"
+                    tr("Local selection only", "仅在本机选择")
                 }
                 .into();
                 frame.rows.push(format!("> {text}"));
-                frame.keys = " Enter save   Esc discard ".into();
+                frame.keys = tr(" Enter save   Esc discard ", " Enter 保存   Esc 放弃 ").into();
             }
         }
         frame.draw()?;
@@ -173,9 +188,23 @@ impl Desk {
     }
 
     async fn drive(&mut self, screen: &Screen, prompts: &mut Prompts) -> Result<(), Error> {
+        // Target order is immutable for the lifetime of this workbench.
+        let scope = presentation::Scope::enter();
+        let mut preferences = presentation::current();
+        let default_language = preferences.chinese;
+        let mut languages = vec![default_language; self.book.targets().len()];
         let mut summary = String::new();
         let mut next = std::time::Instant::now();
         'drive: loop {
+            preferences.chinese = if matches!(self.panel, Panel::Services | Panel::Confirm) {
+                default_language
+            } else {
+                languages
+                    .get(self.index)
+                    .copied()
+                    .unwrap_or(default_language)
+            };
+            scope.apply(preferences);
             if matches!(self.panel, Panel::Home) {
                 if summary.is_empty() || std::time::Instant::now() >= next {
                     summary = match tokio::time::timeout(Duration::from_millis(600), self.summary())
@@ -184,10 +213,10 @@ impl Desk {
                         Ok(Ok(line)) => line,
                         Ok(Err(Error::Denied)) => {
                             self.panel = Panel::Services;
-                            self.notice = "Check your login.".into();
+                            self.notice = tr("Check your login.", "请检查登录状态。").into();
                             continue;
                         }
-                        _ => "Notifications unavailable".into(),
+                        _ => tr("Notifications unavailable", "通知暂不可用").into(),
                     };
                     next = std::time::Instant::now() + Duration::from_secs(6);
                 }
@@ -211,6 +240,16 @@ impl Desk {
             }
             let event = event::read()?;
             if let Event::Key(k) = &event {
+                if matches!(self.panel, Panel::Home)
+                    && let Key::F(key @ 2..=4) = k.code
+                    && k.kind == KeyEventKind::Press
+                    && k.modifiers.is_empty()
+                {
+                    preferences.cycle(key);
+                    *languages.get_mut(self.index).ok_or(Error::Conflict)? = preferences.chinese;
+                    summary.clear();
+                    continue;
+                }
                 if k.kind == KeyEventKind::Release {
                     continue;
                 }
@@ -232,7 +271,11 @@ impl Desk {
                     }
                     Err(error) => {
                         self.panel = Panel::Services;
-                        self.notice = format!("Notifications unavailable. {error}");
+                        self.notice = ui_format!(
+                            "Notifications unavailable. {}",
+                            "通知暂不可用。{}",
+                            error.localized()
+                        );
                     }
                 }
                 continue;
@@ -248,7 +291,11 @@ impl Desk {
                     }
                     Err(error) => {
                         self.panel = Panel::Services;
-                        self.notice = format!("Settings unavailable. {error}");
+                        self.notice = ui_format!(
+                            "Settings unavailable. {}",
+                            "设置暂不可用。{}",
+                            error.localized()
+                        );
                     }
                 }
                 continue;
@@ -273,8 +320,10 @@ impl Desk {
                         return Err(e.into());
                     }
                     Err(e) => {
-                        self.notice = format!(
-                            "Git unavailable. Verify access and repository state before retrying. {e}"
+                        self.notice = ui_format!(
+                            "Git unavailable. Verify access and repository state before retrying. {}",
+                            "Git 暂不可用。请核对访问权限和仓库状态后再试。{}",
+                            e.localized()
                         );
                         self.panel = Panel::Services;
                     }
@@ -295,8 +344,11 @@ impl Desk {
                         return Err(e.into());
                     }
                     Err(e) => {
-                        self.notice =
-                            format!("File review unavailable. Reconnect to verify access. {e}");
+                        self.notice = ui_format!(
+                            "File review unavailable. Reconnect to verify access. {}",
+                            "文件审阅暂不可用。请重连核对访问权限。{}",
+                            e.localized()
+                        );
                         self.panel = Panel::Services;
                     }
                 }
@@ -360,7 +412,10 @@ impl Desk {
                         Err(Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
                             return Err(e.into());
                         }
-                        Err(e) => self.notice = format!("Cannot connect. {e}"),
+                        Err(e) => {
+                            self.notice =
+                                ui_format!("Cannot connect. {}", "无法连接。{}", e.localized())
+                        }
                     }
                     prompts.check().await?;
                 }
@@ -375,8 +430,11 @@ impl Desk {
                             return Err(error);
                         }
                         self.panel = Panel::Services;
-                        self.notice =
-                            format!("Check sessions and profiles before retrying. {error}");
+                        self.notice = ui_format!(
+                            "Check sessions and profiles before retrying. {}",
+                            "请先检查会话与配置。{}",
+                            error.localized()
+                        );
                     }
                 }
                 (Panel::Home, Key::Char('d')) => {

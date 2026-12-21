@@ -2,6 +2,7 @@
 //! details panel cannot become an action or a terminal command.
 use super::{Frame, Key};
 use crate::display::{Item, View};
+use crate::presentation::text as tr;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use unicode_width::UnicodeWidthChar;
 
@@ -147,8 +148,12 @@ impl Panel {
     }
 
     pub fn render(&self, frame: &mut Frame, layout: &Layout) -> bool {
-        frame.title = "Run details".into();
-        frame.keys = " Esc back  h hide/show  j/k select  J/K move  PgUp/PgDn scroll ".into();
+        frame.title = tr("Run details", "运行详情").into();
+        frame.keys = tr(
+            " Esc back  h hide/show  j/k select  J/K move  PgUp/PgDn scroll ",
+            " Esc 返回  h 隐藏/显示  j/k 选择  J/K 移动  PgUp/PgDn 滚动 ",
+        )
+        .into();
         let Some(view) = &self.view else {
             frame.rows.push("Unavailable".into());
             return false;

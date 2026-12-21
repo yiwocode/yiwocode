@@ -1,10 +1,11 @@
 //! Only screen commands may contain terminal control bytes.
 use crate::Error;
+use crate::presentation::{Theme, current};
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{DisableBracketedPaste, EnableBracketedPaste},
     execute, queue,
-    style::{Attribute, Color, Print, SetAttribute, SetForegroundColor},
+    style::{Attribute, Color, Print, SetAttribute, SetBackgroundColor, SetForegroundColor},
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, Write};
@@ -99,6 +100,22 @@ fn visible(text: &str, width: usize) -> String {
         .collect()
 }
 
+// Consent views wrap complete labels and escaped data at a minimum width of two cells.
+pub(super) fn wrap(rows: &mut Vec<String>, line: &str, width: usize) {
+    let mut remaining = width;
+    let mut row = String::new();
+    for c in line.chars() {
+        let n = c.width().unwrap_or(1);
+        if remaining < n {
+            rows.push(std::mem::take(&mut row));
+            remaining = width;
+        }
+        row.push(c);
+        remaining -= n;
+    }
+    rows.push(row);
+}
+
 pub(super) struct Frame {
     pub width: usize,
     pub height: usize,
@@ -125,6 +142,19 @@ impl Frame {
 
     pub(super) fn draw_marked(self, marks: &[(Option<Color>, bool)]) -> io::Result<()> {
         let mut out = io::stdout().lock();
+        let preferences = current();
+        let palette = match (preferences.plain, preferences.theme) {
+            (true, _) | (_, Theme::System) => None,
+            (_, Theme::Light) => Some((Color::Black, Color::White)),
+            (_, Theme::Dark) => Some((Color::White, Color::Black)),
+        };
+        let colors = |out: &mut io::StdoutLock<'_>| -> io::Result<()> {
+            if let Some((fg, bg)) = palette {
+                queue!(out, SetForegroundColor(fg), SetBackgroundColor(bg))?;
+            }
+            Ok(())
+        };
+        colors(&mut out)?;
         queue!(
             out,
             Hide,
@@ -136,9 +166,14 @@ impl Frame {
             SetAttribute(Attribute::Reset)
         )?;
         for (i, line) in self.rows.iter().take(self.height).enumerate() {
+            if i == 0 || i <= marks.len() {
+                colors(&mut out)?;
+            }
             queue!(out, MoveTo(1, 2 + i as u16))?;
             if let Some((color, selected)) = marks.get(i) {
-                if let Some(color) = color {
+                if !preferences.plain
+                    && let Some(color) = color
+                {
                     queue!(
                         out,
                         SetAttribute(Attribute::Bold),
@@ -154,6 +189,7 @@ impl Frame {
                 queue!(out, SetAttribute(Attribute::Reset))?;
             }
         }
+        colors(&mut out)?;
         queue!(
             out,
             MoveTo(1, self.height as u16 + 3),
