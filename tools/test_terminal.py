@@ -331,6 +331,88 @@ class TerminalTests(unittest.TestCase):
         self.expect("turn.start accepted", b"begin\x13")
         return sid
 
+    def test_review_workspace(self):
+        import fcntl
+        import struct
+        import termios
+
+        self.project()
+        repo = self.root / "projects/demo"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*args):
+            subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, check=True, timeout=6)
+
+        git("init", "-q", "--initial-branch=main", "--template=")
+        path = repo / "large.rs"
+        path.write_bytes(b"original\n")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+        path.write_bytes(b"fn marker() {}\n\x1b]2;unsafe-title\x07\n" + b"fn example() {}\n" * 4000)
+        self.env.pop("NO_COLOR", None)
+        (repo / "sample.bin").write_bytes(bytes(100000))
+        self.start()
+        self.choose()
+        self.expect("Enter project", b"p")
+        self.expect("Workspace files", b"v")
+        self.expect("large.rs")
+        self.expect("fn marker", b"j\r")
+        self.expect("Selected 1", b"v")
+        self.expect("Selected 2", b"j")
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 10, 36, 0, 0))
+        self.expect("Selected 2", b"\x0c")
+        self.expect("byte 16384", b"n")
+        self.expect("Workspace files", b"0")
+        self.expect("Binary", b"jj\r")
+        self.expect("Search", b"/")
+        self.expect("large.rs", b"marker\r")
+        self.expect("marker() {}", b"\r")
+        self.expect("Git changes", b"g")
+        self.expect("worktree")
+        self.expect("Diff  worktree", b"\r")
+        screen = self.expect("+fn marker", b"\x1b[6~")
+        self.assertIn(b"\x1b[38;5;10m", screen)
+        self.stop(b"\x03")
+
+    def test_review_revocation(self):
+        import test_projects
+
+        project = self.project()
+        repo = self.root / "projects/demo"
+        (repo / "sample").write_bytes(b"authorized fixture")
+        self.register("member", self.address, self.db, "member")
+        test_projects.ProjectTests.membership(self, project, "member", "view", 1, "read")
+        self.start()
+        self.choose(b"j")
+        self.expect("Enter project", b"p")
+        self.expect("Workspace files", b"v")
+        (repo / "sample").unlink()
+        (self.root / "outside").write_bytes(b"hidden fixture")
+        (repo / "sample").symlink_to(self.root / "outside")
+        self.assertNotIn(b"hidden fixture", self.expect("Unavailable or changed", b"\r"))
+        (repo / "sample").unlink()
+        (repo / "sample").write_bytes(b"authorized fixture")
+        self.expect("authorized fixture", b"\r")
+        test_projects.ProjectTests.membership(self, project, "member", None, 2, "revoke")
+        self.expect("File review unavailable")
+        self.assertNotIn(b"authorized fixture", self.expect("Enter choose"))
+        self.stop()
+
+    def test_review_evidence(self):
+        sid = self.start_controls("changes")
+        deadline = time.monotonic() + 5
+        while not self.request(self.address, f"sessions/{sid}/changes", 200, self.admin)[0]["items"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.05)
+        self.expect("Workspace files", b"v")
+        self.expect("Change evidence", b"c")
+        screen = self.expect("c evidence")
+        for marker in [b"toolReported", b"external", b"unknown", b"mixed.txt", b"fixture"]:
+            self.assertIn(marker, screen)
+        self.expect("Esc home   q disconnect", b"\x1b")
+        self.stop()
+
     def test_review_unknown(self):
         sid = self.start_controls("interactive")
         self.expect("waiting_approval")
@@ -355,6 +437,9 @@ class TerminalTests(unittest.TestCase):
         for marker in [sid, attempt, f"revision {revision}", "turn.start", "dispatch.unknown",
                        "may have run", "No retry"]:
             self.assertIn(marker.encode(), screen)
+        self.expect("Workspace files", b"v")
+        self.expect("Change evidence", b"c")
+        self.expect("Enter close tracking", b"\x1b")
         self.expect("ID mismatch", b"y\r")
         self.expect("ID mismatch", b"0"*32 + b"\r")
         self.expect("ID mismatch", attempt.encode() + b"0\r")

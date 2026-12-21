@@ -111,6 +111,9 @@ fn index(state: &Snapshot, pos: &Position) -> usize {
 }
 
 impl Actions {
+    pub(super) fn reviewing_unknown(&self) -> bool {
+        matches!(self,Self::Review(p) if matches!(p.action,Control::Resolve(_)) && p.text.is_empty())
+    }
     pub(super) fn list(&self) -> bool {
         matches!(self, Self::List)
     }
@@ -250,7 +253,10 @@ impl Actions {
                     if !notice.is_empty() {
                         frame.rows.push(notice.into());
                     }
-                    return confirm(frame, " Enter close tracking   Esc cancel ".into());
+                    return confirm(
+                        frame,
+                        " Enter close tracking   Esc cancel   v files ".into(),
+                    );
                 }
                 let detail = match &p.action {
                     Control::Approval { allow: true, .. } => {

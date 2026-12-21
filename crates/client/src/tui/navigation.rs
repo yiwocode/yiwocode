@@ -126,9 +126,18 @@ impl Menu {
             history: None,
         }
     }
+    pub(super) fn review_target(&self) -> Option<(String, String)> {
+        let (_, Action::Workspace(project)) = self.entries.get(self.index)? else {
+            return None;
+        };
+        Some((project.id.clone(), project.workspace_id.clone()))
+    }
     fn render(&self, frame: &mut Frame) {
         frame.title = self.title.into();
         frame.keys = format!(" j/k move   Enter {}   Esc home ", self.keys);
+        if self.review_target().is_some() {
+            frame.keys.push_str("  v files");
+        }
         if self.history.is_some() {
             frame.keys.push_str("  h histories (admin)");
         }

@@ -105,6 +105,15 @@ fn activity(events: &[Value]) -> Result<Activity, Error> {
 }
 
 impl Room {
+    pub(super) fn can_review_files(&self) -> bool {
+        !self.replay.snapshot().shared
+            && !self.editing
+            && !self.readings.open
+            && self.tools.is_none()
+            && self.transfer.is_none()
+            && self.inputs.is_none()
+            && self.actions.as_ref().is_none_or(Actions::reviewing_unknown)
+    }
     pub(super) fn reviewing_transfer(&self) -> bool {
         self.transfer.is_some()
     }
@@ -345,7 +354,7 @@ impl Room {
                 ""
             };
             frame.keys = format!(
-                " e edit   i interrupt   r reconnect   a settings {extras}   Esc home   q disconnect "
+                " e edit   i interrupt   r reconnect   a settings {extras}   Esc home   q disconnect   v files "
             );
         }
         if !self.editing

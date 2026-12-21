@@ -8,6 +8,7 @@ mod inputs;
 mod profiles;
 mod projects;
 mod prompt;
+mod review;
 mod script;
 mod sessions;
 #[cfg(test)]
@@ -32,7 +33,9 @@ pub enum Error {
     #[error("terminal restore failed")]
     Restore(#[source] std::io::Error),
     /// Interactive shell requires a terminal on both streams.
-    #[error("usage: yiwo on a terminal, or yiwo connection|login|project|profile|session|script")]
+    #[error(
+        "usage: yiwo on a terminal, or yiwo connection|login|project|file|profile|session|script"
+    )]
     TerminalUsage,
     /// Confirmed v1 cursor expiry, permitting a fresh authorized snapshot.
     #[error("cursor expired")]
@@ -48,7 +51,7 @@ pub enum Error {
     Logout(#[source] Box<Error>),
     /// Invalid arguments or redirected input.
     #[error(
-        "usage: yiwo script <create|send|watch|interrupt|inspect|resolve|files|catalog|native|handoff-preview|handoff-cancel|handoff-confirm> [--wait] with a scoped JSON request on stdin"
+        "usage: yiwo script <create|send|watch|interrupt|inspect|resolve|review|files|catalog|native|handoff-preview|handoff-cancel|handoff-confirm> [--wait] with a scoped JSON request on stdin"
     )]
     ScriptUsage,
     /// The exact handoff must be previewed again.
@@ -71,6 +74,11 @@ pub enum Error {
         "usage: yiwo project <list|register --name NAME --key KEY> [--server SELECTED] [--json]"
     )]
     ProjectUsage,
+    /// Invalid read-only workspace request.
+    #[error(
+        "usage: yiwo file <tree|read|search|status|diff|changes> ID [OPTIONS] [--server SELECTED] [--json]"
+    )]
+    FileUsage,
     /// Invalid profile command or unsupported parameter.
     #[error(
         "usage: yiwo profile <list PROJECT|probe PROJECT|preview SESSION [--model MODEL] [--reasoning LEVEL]|save PROJECT ALIAS --name NAME --model MODEL --environment ENV --key KEY [--revision EDIT]> [--server SELECTED] [--json]"
@@ -145,6 +153,11 @@ pub fn login(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(auth::run(args))
 }
 
+/// Browse one authorized file, change or Git page.
+pub fn file(args: impl Iterator<Item = OsString>) -> ExitCode {
+    report(review::run(args))
+}
+
 /// List authorized projects or register a directory on the selected service.
 pub fn project(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(projects::run(args))
@@ -184,6 +197,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 Error::TerminalUsage
                 | Error::Usage
                 | Error::LoginUsage
+                | Error::FileUsage
                 | Error::ProjectUsage
                 | Error::ProfileUsage
                 | Error::SessionUsage

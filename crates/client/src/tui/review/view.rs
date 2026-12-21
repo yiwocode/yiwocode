@@ -1,0 +1,192 @@
+//! The cursor and selection are logical line indices, independent of width.
+use super::{Error, Page, Position, Query, count};
+use crate::{review::File, tui::Frame};
+use crossterm::style::Color;
+
+pub(super) fn content(page: &Page) -> Option<&str> {
+    match page {
+        Page::File(File::Text { text, .. }) => Some(text.as_str()),
+        Page::Diff(diff) => diff.patch.as_deref(),
+        _ => None,
+    }
+}
+fn shade(line: &str, diff: bool) -> Option<Color> {
+    if diff {
+        return match line.as_bytes().first() {
+            Some(b'+') => Some(Color::Green),
+            Some(b'-') => Some(Color::Red),
+            Some(b'@') => Some(Color::Cyan),
+            _ => None,
+        };
+    }
+    let code = line.trim_start();
+    if code.starts_with("//") || code.starts_with('#') {
+        return Some(Color::DarkGrey);
+    }
+    matches!(
+        code.split_whitespace().next(),
+        Some(
+            "pub"
+                | "fn"
+                | "let"
+                | "def"
+                | "class"
+                | "const"
+                | "import"
+                | "function"
+                | "return"
+                | "use"
+                | "struct"
+                | "enum"
+                | "impl"
+                | "async"
+                | "export"
+        )
+    )
+    .then_some(Color::Cyan)
+}
+
+impl Position {
+    fn heading(&self, page: &Page) -> String {
+        match page {
+            Page::Tree(_) => format!("Workspace files  /{}", self.folder()),
+            Page::Search(_) => format!("Search results  /{}", self.folder()),
+            Page::Changes(_) => "Change evidence".into(),
+            Page::Status(status) => format!(
+                "Git changes  {}",
+                status.branch.as_deref().unwrap_or("HEAD")
+            ),
+            Page::File(File::Binary { size }) => format!("Binary  {size} bytes"),
+            Page::File(File::Text { offset, size, .. }) => format!("Text  byte {offset}/{size}"),
+            Page::Diff(diff) => format!(
+                "{}  {}  {}",
+                if diff.binary { "Binary" } else { "Diff" },
+                diff.scope,
+                diff.path
+            ),
+        }
+    }
+    fn label(&self, page: &Page, n: usize) -> Option<String> {
+        Some(match page {
+            Page::Tree(list) => {
+                let entry = list.items.get(n)?;
+                format!(
+                    "{}{}",
+                    entry.name,
+                    if entry.kind == "directory" { "/" } else { "" }
+                )
+            }
+            Page::Search(list) => {
+                let hit = list.items.get(n)?;
+                format!("{}  byte {}", hit.path, hit.offset)
+            }
+            Page::Changes(list) => {
+                let e = list.items.get(n)?;
+                format!(
+                    "#{} {}{} {}  {}  {}",
+                    e.seq,
+                    e.source,
+                    if e.fixture { " (fixture)" } else { "" },
+                    e.path,
+                    e.evidence.join("+"),
+                    e.binding_id.as_deref().unwrap_or("")
+                )
+            }
+            Page::Status(status) => {
+                let (item, scope) = if let Some(item) = status.staged.get(n) {
+                    (item, "staged")
+                } else {
+                    (
+                        status.changes.get(n.checked_sub(status.staged.len())?)?,
+                        "worktree",
+                    )
+                };
+                let old = item
+                    .original_path
+                    .as_deref()
+                    .map(|p| format!("{p} -> "))
+                    .unwrap_or_default();
+                format!("{scope} {} {old}{}", item.change, item.path)
+            }
+            Page::File(_) | Page::Diff(_) => match &self.query {
+                Query::Read { path, .. } | Query::Diff { path, .. } => path.clone(),
+                _ => return None,
+            },
+        })
+    }
+    pub(super) fn render(
+        &self,
+        page: &Page,
+        search: Option<&str>,
+        notice: Option<&str>,
+        session: bool,
+    ) -> Result<usize, Error> {
+        let mut frame = Frame::new()?;
+        let height = frame.height.clamp(1, 128);
+        let len = count(page);
+        frame.title = self.heading(page);
+        frame.keys = if let Some(query) = search {
+            format!(" Search /{query}")
+        } else if let Some(message) = notice {
+            message.to_owned()
+        } else if let Some(anchor) = self.anchor {
+            format!(" Selected {}   v clear", anchor.abs_diff(self.index) + 1)
+        } else {
+            format!(
+                " {}/{} {} / find  g git {} 0 root  Esc close  h/l pan  Backspace back  {}",
+                (self.index + 1).min(len),
+                len,
+                if self.next(page).is_some() {
+                    "n next"
+                } else {
+                    ""
+                },
+                if session { "c evidence" } else { "" },
+                if content(page).is_some() {
+                    "v select"
+                } else {
+                    "Enter open"
+                }
+            )
+        };
+        if len == 0 {
+            frame.rows.push("No entries".into())
+        }
+        let start = self
+            .index
+            .saturating_sub(height / 2)
+            .min(len.saturating_sub(height));
+        let mut lines = content(page).map(|s| s.lines().skip(start));
+        let mut marks = Vec::new();
+        for n in start..len.min(start + height) {
+            let label;
+            let (text, color) = if let Some(lines) = &mut lines {
+                let line = lines.next().unwrap_or_default();
+                (line, shade(line, matches!(page, Page::Diff(_))))
+            } else {
+                label = self.label(page, n).ok_or(Error::Protocol)?;
+                (label.as_str(), None)
+            };
+            let selected = self
+                .anchor
+                .is_some_and(|a| (a.min(self.index)..=a.max(self.index)).contains(&n));
+            let prefix = if n == self.index { "> " } else { "  " };
+            let visible: String = text
+                .chars()
+                .skip(self.column)
+                .take((frame.width + 32).min(4096))
+                .collect();
+            frame.rows.push(format!("{prefix}{visible}"));
+            marks.push((color, selected));
+        }
+        frame.draw_marked(&marks)?;
+        Ok(height)
+    }
+}
+
+#[test]
+fn highlight_diff_and_source() {
+    assert_eq!(shade("+line", true), Some(Color::Green));
+    assert_eq!(shade("-line", true), Some(Color::Red));
+    assert_eq!(shade(" fn main()", false), Some(Color::Cyan));
+}

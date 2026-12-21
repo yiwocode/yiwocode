@@ -6,6 +6,7 @@ mod inputs;
 mod live;
 mod navigation;
 mod readings;
+mod review;
 mod screen;
 
 use crate::{Connections, Error, Target, directory::Directory, prompt::Prompts, wire::Wire};
@@ -191,6 +192,27 @@ impl Desk {
                 {
                     return Ok(());
                 }
+            }
+            if matches!(&event,Event::Key(k) if k.code==Key::Char('v') && k.modifiers.is_empty())
+                && let Some(scope) = self.review_scope()
+            {
+                match self.review_files(scope, prompts).await {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => {
+                        if matches!(self.panel, Panel::Room(_)) {
+                            self.live(None, false, prompts).await?;
+                        }
+                    }
+                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
+                        return Err(e.into());
+                    }
+                    Err(e) => {
+                        self.notice =
+                            format!("File review unavailable. Reconnect to verify access. {e}");
+                        self.panel = Panel::Services;
+                    }
+                }
+                continue;
             }
             if matches!(self.panel, Panel::Room(_)) {
                 self.live(Some(event), confirm, prompts).await?;

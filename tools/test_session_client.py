@@ -25,7 +25,7 @@ class Device:
                      ["use", "local", "--confirm", server + "/" + account + "@" + host]):
             subprocess.run([CLI, "connection", *args], env=self.env, timeout=4, check=True, capture_output=True)
 
-    def call(self, *args, status=0, group="session", machine=True, project_root=None):
+    def call(self, *args, status=0, group="session", machine=True, project_root=None, review=None):
         import fcntl
         import pty
         import select
@@ -61,6 +61,16 @@ class Device:
                             self.assertLess(len(prompt), 4096)
                     self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
                     os.write(master, project_root.encode() + b"\n")
+                if review is not None:
+                    prompt = b""
+                    deadline = time.monotonic() + 6
+                    while b"Review input: " not in prompt:
+                        if proc.poll() is not None or time.monotonic() > deadline:
+                            self.fail("missing protected review prompt")
+                        if select.select([master], [], [], 0.05)[0]:
+                            prompt += os.read(master, 4096)
+                    self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
+                    os.write(master, review.encode() + b"\n")
                 out, err = proc.communicate(timeout=10)
             finally:
                 if proc.poll() is None:
@@ -93,6 +103,17 @@ class LiveTests(Device, unittest.TestCase):
     register = base.register
     membership = base.membership
     run_mock = True
+
+    def test_review_workspace(self):
+        server = self.request(self.address, "server", 200, self.member)[0]["serverId"]
+        self.connect_client(self.address, server)
+        wid = self.project["workspaceId"]
+        (self.parent / "timeline" / "report").write_bytes(b"marker\x1b]2;unsafe-title\x07\n")
+        self.assertEqual(self.call("tree", wid, group="file")["items"][0]["name"], "report")
+        hit, = self.call("search", wid, group="file", review="marker")["items"]
+        self.assertEqual(hit["path"], "report")
+        self.assertIn("marker", self.call("read", wid, group="file", review="report", machine=False)["text"])
+        self.call("read", wid, group="file", review="absent", status=5)
 
     def test_probe_login_guidance(self):
         self.address, _ = self.instance("--project-root", self.parent, "--rpi-fixture", "missing-login")
