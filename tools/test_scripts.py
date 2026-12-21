@@ -1,6 +1,6 @@
 """Noninteractive command routing using only synthetic stdin and disposable devices."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import base64
 import hashlib
 import sqlite3
@@ -56,7 +56,7 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         self.connect_client(self.address, self.server)
         self.identity = self.server + "/member@{}:{}".format(*self.address)
 
-    def pipe(self, op, request, *, status=0, wait=False, actor=None, identity=None, diagnostic=None):
+    def pipe(self, op, request, *, status=0, wait=False, actor=None, identity=None, diagnostic=None, conflict=False):
         token = (actor or self.member)["Authorization"].split()[1]
         data = json.dumps(dict(identity=identity or self.identity, accessToken=token, request=request))
         args = [test_session_client.CLI, "script", op]
@@ -66,7 +66,7 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         for marker in [token.encode(), b"private-prompt", b"\x1b", b"accessToken"]:
             self.assertFalse(marker in proc.stdout + proc.stderr)
         self.assertEqual(proc.returncode, status, proc.stderr)
-        if status in (2, 3, 4, 5):
+        if status in (2, 3, 4, 5) and not conflict:
             self.assertFalse(proc.stdout)
             self.assertTrue(proc.stderr)
             if diagnostic:
@@ -74,6 +74,118 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
             return
         self.assertEqual(len(proc.stdout.splitlines()), 1)
         return json.loads(proc.stdout)
+
+    def waiting_for_approval(self):
+        self.membership(self.project, "peer", "execute", 2, "grant-peer")
+        self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
+        self.bind()
+        peer = self.login(self.address, "peer")
+        sid = self.session
+        target = dict(sessionId=sid)
+        members = f"sessions/{sid}/members/peer"
+
+        def grant(rev, allowed):
+            self.request(self.address, members, 200, {**self.member, "Idempotency-Key": f"access-{rev}",
+                         "If-Match": f'"{rev}"'}, dict(scope="control", approve=allowed), method="PUT")
+
+        def snapshot():
+            return self.request(self.address, f"sessions/{sid}/snapshot", 200, self.member)[0]
+
+        grant(1, False)
+        self.request(self.address, self.path, 202, self.member, self.command)
+        deadline = time.monotonic() + 6
+        while not (state := snapshot())["approvals"] or not state["inputs"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.04)
+        return target, peer, grant, snapshot, state
+
+    def test_queue_dropped_approval_ack(self):
+        target, _, _, _, _ = self.waiting_for_approval()
+        current = self.pipe("queue-list", target)
+        approval, = current["approvals"]
+        key = dict(target, requestId="reject")
+        body = dict(key, approvalId=approval["approvalId"], decision="deny", expectedRevision=current["revision"])
+        self.pipe("approval-respond", dict(body, approvalId="."), status=2)
+        self.pipe("approval-respond", dict(body, expectedRevision=0), status=2)
+        with self.dropped_ack() as actions:
+            result = self.pipe("approval-respond", body, status=6)
+            self.assertEqual(result["state"], "unknown")
+            receipt = self.pipe("watch", key)
+            self.assertEqual(receipt["operation"], "approval.respond")
+            self.assertEqual(receipt["turnId"], approval["turnId"])
+            self.assertEqual(receipt["revision"], current["revision"] + 1)
+        self.assertEqual(actions, ["submit", "read"])
+
+    def test_queue_controls_and_approval(self):
+        target, peer, grant, snapshot, state = self.waiting_for_approval()
+        add = dict(self.command, id="queued", type="queue.add", expectedRevision=state["revision"],
+                   payload=dict(self.command["payload"], bindingId=state["binding"]["bindingId"]))
+        entry = self.request(self.address, self.path, 202, self.member, add)[0]["entryId"]
+        before = snapshot()
+        page = self.pipe("queue-list", target)
+        fields = ("entryId", "bindingId", "revision", "state")
+        queue = [{k: row[k] for k in fields} for row in before["queue"]]
+        self.assertEqual(page, dict(target, revision=before["revision"], queue=queue, approvals=before["approvals"]))
+        approval, = page["approvals"]
+        edit = dict(target, entryId=entry, requestId="edit", expectedRevision=page["revision"], text="private-prompt")
+        changed = self.pipe("queue-edit", edit)
+        self.assertEqual(changed, dict(target, state="accepted", operation="queue.update", entryId=entry,
+                                       requestId="edit", revision=page["revision"] + 1))
+        self.assertEqual(self.pipe("queue-edit", edit), changed)
+        edited = self.pipe("queue-list", target)
+        self.assertEqual(edited["queue"][0]["revision"], changed["revision"])
+        cancel = dict(target, entryId=entry, requestId="cancel", expectedRevision=page["revision"])
+        decision = dict(target, approvalId=approval["approvalId"], requestId="approve",
+                        expectedRevision=page["revision"], decision="allow")
+        for op, body in [("queue-edit", dict(edit, text="other")), ("queue-cancel", cancel),
+                         ("approval-respond", decision)]:
+            conflict = self.pipe(op, body, status=4, conflict=True)
+            self.assertEqual(conflict, dict(target, state="conflict", requestId=body["requestId"],
+                                             expectedRevision=page["revision"]))
+        self.assertEqual(self.pipe("queue-list", target), edited)
+        self.pipe("queue-cancel", dict(cancel, expectedRevision=changed["revision"]))
+        for key, op in [("edit", "queue.update"), ("cancel", "queue.cancel")]:
+            receipt = self.pipe("watch", dict(target, requestId=key))
+            self.assertEqual((receipt["entryId"], receipt["operation"], receipt["state"]), (entry, op, "cancelled"))
+        latest = self.pipe("queue-list", target)
+        self.assertFalse(latest["queue"])
+        decision["expectedRevision"] = latest["revision"]
+        for invalid in [None, "", "yes", True, {"allow": None}, "always"]:
+            self.pipe("approval-respond", dict(decision, decision=invalid), status=2)
+        self.pipe("approval-respond", dict(decision, yes=True), status=2)
+        self.pipe("approval-respond", decision, status=2, wait=True)
+        self.pipe("approval-respond", {k: v for k, v in decision.items() if k != "decision"}, status=2)
+        token = self.member["Authorization"].split()[1]
+        partial = json.dumps(dict(identity=self.identity, accessToken=token, request=decision)).encode()[:-1]
+        for data in [b"", partial]:
+            result = subprocess.run([test_session_client.CLI, "script", "approval-respond"], env=self.env,
+                                    input=data, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse(result.stdout or token.encode() in result.stderr or b"\x1b" in result.stderr)
+        self.assertEqual(self.pipe("queue-list", target), latest)
+        self.connect_client(self.address, self.server, "peer")
+        identity = self.server + "/peer@{}:{}".format(*self.address)
+
+        def other(op, body, **kwargs):
+            return self.pipe(op, body, identity=identity, actor=peer, **kwargs)
+
+        self.assertFalse(other("queue-list", target)["approvals"])
+        other("approval-respond", decision, status=3)
+        other("queue-edit", dict(edit, requestId="foreign"), status=3)
+        grant(2, True)
+        self.assertEqual(other("queue-list", target)["approvals"], [approval])
+        ack = other("approval-respond", decision)
+        self.assertEqual(ack, dict(target, requestId="approve", state="accepted", operation="approval.respond",
+                                   revision=latest["revision"] + 1, turnId=approval["turnId"]))
+        key = dict(target, requestId="approve")
+        receipt = other("watch", key)
+        self.assertEqual(receipt["turnId"], approval["turnId"])
+        self.assertIn(receipt["state"], ["accepted", "attempting", "completed"])
+        grant(3, False)
+        other("watch", key, status=3)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM commands WHERE operation='approval.respond'").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM commands WHERE operation='queue.update'").fetchone(), (1,))
 
     def test_settings_read(self):
         self.pipe("settings", {}, status=3)
@@ -351,10 +463,10 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (0,))
 
-    def test_handoff_dropped_ack(self):
+    @contextmanager
+    def dropped_ack(self):
         from http.client import HTTPConnection
 
-        body = self.handoff_setup()
         upstream = self.address
         actions = []
 
@@ -391,18 +503,24 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
             try:
                 self.connect_client(fixture.server_address, self.server)
                 self.identity = self.server + "/member@{}:{}".format(*fixture.server_address)
-                for key, target, code in [("recover", "mock-alt", 0), ("bad-receipt", "mock", 6)]:
-                    state = self.request(upstream, "sessions/" + self.session + "/snapshot", 200, self.member)[0]
-                    draft = dict(body, expectedRevision=state["revision"], targetProfileId=target)
-                    held = self.pipe("handoff-preview", draft)
-                    result = self.pipe("handoff-confirm", dict(sessionId=self.session, requestId=key,
-                                       expectedRevision=held["revision"], previewId=held["previewId"],
-                                       confirmDigest=held["confirmDigest"]), status=code)
-                    self.assertEqual(result["state"], "unknown" if code else "completed")
-                    self.assertEqual(result["requestId"], key)
+                yield actions
             finally:
                 fixture.shutdown()
                 loop.join(timeout=3)
+
+    def test_handoff_dropped_ack(self):
+        body = self.handoff_setup()
+        upstream = self.address
+        with self.dropped_ack() as actions:
+            for key, target, code in [("recover", "mock-alt", 0), ("bad-receipt", "mock", 6)]:
+                state = self.request(upstream, "sessions/" + self.session + "/snapshot", 200, self.member)[0]
+                draft = dict(body, expectedRevision=state["revision"], targetProfileId=target)
+                held = self.pipe("handoff-preview", draft)
+                result = self.pipe("handoff-confirm", dict(sessionId=self.session, requestId=key,
+                                   expectedRevision=held["revision"], previewId=held["previewId"],
+                                   confirmDigest=held["confirmDigest"]), status=code)
+                self.assertEqual(result["state"], "unknown" if code else "completed")
+                self.assertEqual(result["requestId"], key)
         self.assertEqual(actions, ["submit", "read"] * 2)
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (2,))

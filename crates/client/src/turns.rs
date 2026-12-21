@@ -120,6 +120,7 @@ struct Receipt {
 }
 
 pub(crate) enum Readback {
+    Control(Outcome, String),
     Turn(Outcome),
     Handoff(crate::inputs::handoff::Delivery),
 }
@@ -247,8 +248,14 @@ impl Wire {
         if http::decode::<Header>(VERSION, &raw)?.operation == "handoff.confirm" {
             return crate::inputs::handoff::Delivery::decode(&raw, lookup).map(Readback::Handoff);
         }
-        http::decode::<Receipt>(VERSION, &raw)?
-            .outcome(lookup)
-            .map(Readback::Turn)
+        let receipt = http::decode::<Receipt>(VERSION, &raw)?;
+        if matches!(
+            receipt.operation.as_str(),
+            "queue.update" | "queue.cancel" | "approval.respond"
+        ) {
+            let (ack, state) = receipt.checked_control(lookup, None)?;
+            return Ok(Readback::Control(ack, state));
+        }
+        receipt.outcome(lookup).map(Readback::Turn)
     }
 }
