@@ -35,6 +35,8 @@ const ACTIONS: &[&str] = &[
     "password.login",
     "password.reauth",
     "mfaEnroll.reauth",
+    "settings.reauth",
+    "settings.change",
     "password.change",
     "mfa.enroll",
     "mfa.confirm",
@@ -110,6 +112,9 @@ fn project(row: SqliteRow, query_limit: i64) -> AuthResult<AuditRecord> {
         .map(checked_id)
         .transpose()?;
     let resource = match action {
+        "settings.change" => AuditResource::Server {
+            created_user_id: None,
+        },
         "admin.init" => AuditResource::Server {
             created_user_id: owner,
         },

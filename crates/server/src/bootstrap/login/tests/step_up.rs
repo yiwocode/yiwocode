@@ -409,3 +409,72 @@ async fn step_up_concurrent_submissions_commit_once_and_invalidate_every_old_log
     reopened.close().await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn settings_require_live_authority_and_commit_proof_with_audit() -> sqlx::Result<()> {
+    use crate::application::login::settings::{Decision, Save};
+    use crate::domain::settings::Value;
+    let root = Root::new("settings");
+    let mut service = root.open().await;
+    service.seed("$argon2id$fixture").await?;
+    service
+        .db()
+        .execute("UPDATE users SET role='Admin'")
+        .await?;
+    let session = login_fixture(&mut service.flow, NAME, CLI).await;
+    let credentials = service.flow.issue_credentials(&session, CLI).await.unwrap();
+    let actor = service
+        .flow
+        .check_access(&credentials.access, CLI)
+        .await
+        .unwrap();
+    let make = |proof| {
+        Some(Save {
+            revision: 1,
+            key: "settings-test".into(),
+            changes: [("activeTurns", Some(Value::Number(1)))].into(),
+            proof,
+        })
+    };
+    let grant = issue_fixture(&mut service.flow, &actor, CLI, Purpose::Settings).await;
+    let copy = || RecentAuth {
+        secret: grant.secret.clone(),
+        expires: grant.expires,
+        scope: actor.scope(),
+    };
+    let mut invalid = make(Some(copy())).unwrap();
+    invalid
+        .changes
+        .insert("idleMinutes", Some(Value::Number(0)));
+    assert!(matches!(
+        service.flow.settings(&actor, Some(invalid)).await.unwrap(),
+        Decision::Invalid
+    ));
+    service
+        .db()
+        .execute(
+            "CREATE TEMP TRIGGER fail_audit BEFORE INSERT ON step_up_audit
+         WHEN NEW.action='settings.change' AND NEW.outcome='success'
+         BEGIN SELECT RAISE(ABORT,'private-marker'); END",
+        )
+        .await?;
+    let result = service.flow.settings(&actor, make(Some(copy()))).await;
+    assert!(matches!(result, Err(Failure::Storage(_))));
+    assert!(
+        matches!(service.flow.settings(&actor,None).await.unwrap(), Decision::Read(s) if s.revision()==1)
+    );
+    service.db().execute("DROP TRIGGER fail_audit").await?;
+    assert!(
+        matches!(service.flow.settings(&actor,make(Some(copy()))).await.unwrap(), Decision::Read(s) if s.revision()==2)
+    );
+    service
+        .db()
+        .execute("UPDATE users SET role='Viewer'")
+        .await?;
+    assert!(matches!(
+        service.flow.settings(&actor, make(None)).await,
+        Err(Failure::Denied(_))
+    ));
+    service.close().await.unwrap();
+    Ok(())
+}

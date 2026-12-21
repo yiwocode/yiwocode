@@ -20,6 +20,7 @@ mod projects;
 pub(crate) mod replay;
 mod revocation;
 mod sessions;
+mod settings;
 mod step_up;
 mod worktrees;
 mod writers;

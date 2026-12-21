@@ -21,6 +21,7 @@ pub(super) fn reauth_action(purpose: Purpose) -> &'static str {
     match purpose {
         Purpose::Password => "password.reauth",
         Purpose::MfaEnroll => "mfaEnroll.reauth",
+        Purpose::Settings => "settings.reauth",
     }
 }
 
@@ -83,6 +84,7 @@ async fn save(
     .bind(match purpose {
         Purpose::Password => "password",
         Purpose::MfaEnroll => "mfaEnroll",
+        Purpose::Settings => "settings",
     })
     .bind(now)
     .bind(proof.expires)
@@ -117,6 +119,7 @@ pub(super) async fn authorized(
     .bind(match purpose {
         Purpose::Password => "password",
         Purpose::MfaEnroll => "mfaEnroll",
+        Purpose::Settings => "settings",
     })
     .bind(now)
     .bind(now)

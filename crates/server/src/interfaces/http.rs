@@ -18,6 +18,7 @@ mod replay;
 mod request;
 mod response;
 mod sessions;
+mod settings;
 mod setup;
 mod socket;
 mod tickets;
@@ -270,6 +271,7 @@ where
                         "projects"
                             | "sessions"
                             | "server"
+                            | "settings"
                             | "auth/browser"
                             | "auth/csrf"
                             | "auth/login"
@@ -325,7 +327,8 @@ where
                 "auth/login" | "auth/reauth" | "auth/password" | "auth/mfa/enroll"
                 | "auth/mfa/verify" | "auth/mfa" | "projects" | "sessions",
             ) => true,
-            (&Method::GET, "projects" | "sessions") => false,
+            (&Method::PATCH, "settings") => true,
+            (&Method::GET, "settings" | "projects" | "sessions") => false,
             (&Method::POST, path) if git::route(path).is_some() => true,
             (&Method::GET, path) if git::route(path).is_some() => false,
             (&Method::GET, path) if workspace::route(path).is_some() => false,
@@ -407,9 +410,16 @@ where
             }
             "auth/mfa" | "auth/reauth" | "auth/password" | "auth/mfa/enroll"
             | "auth/mfa/verify" => {
-                if (matches!(transport, Transport::Cli(_)) && expected.is_none())
-                    || !state.flow.store.factor_support()
-                {
+                if matches!(transport, Transport::Cli(_)) && expected.is_none() {
+                    return Err(Forbidden);
+                }
+                if path == "auth/reauth" && setup::settings_action(&data)? {
+                    let actor = state.authenticate(transport, true).await?;
+                    return state
+                        .settings_proof(&actor, &data, peer, &self.verify)
+                        .await;
+                }
+                if !state.flow.store.factor_support() {
                     return Err(Forbidden);
                 }
                 state
@@ -463,6 +473,9 @@ where
                         || device != hex(&session.binding.device))
                 {
                     return Err(Forbidden);
+                }
+                if path == "settings" {
+                    return state.settings(&session, &request, &data).await;
                 }
                 if matches!(*method, Method::GET | Method::POST)
                     && let Some(id) = native::session(path)

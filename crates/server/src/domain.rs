@@ -9,6 +9,7 @@ pub(crate) mod handoff;
 pub(crate) mod history;
 pub(crate) mod login;
 pub(crate) mod profiles;
+pub(crate) mod settings;
 pub(crate) mod workspace;
 
 use zeroize::Zeroizing;
