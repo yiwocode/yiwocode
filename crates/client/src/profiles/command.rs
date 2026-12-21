@@ -85,7 +85,9 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     let request = parse(args)?;
     let data = auth::once(name, async |wire, token, _| {
         Ok(match request {
-            Request::List(project) => json!({"items":wire.profiles(token,project).await?}),
+            Request::List(project) => {
+                json!({"items":wire.profiles(token,project).await?,"nextCursor":null})
+            }
             Request::Probe(project) => {
                 let probes = wire.probe(token, project).await?;
                 let mut items = Vec::new();
