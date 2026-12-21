@@ -6,6 +6,14 @@ const button = (page: Page, name: string) =>
 async function open(page: Page) {
   await button(page, "Server settings").click();
   await expect(page.getByLabel("Active turns", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(
+      "Last successful settings check · Service ready · Browser connection HTTP",
+      {
+        exact: true,
+      },
+    ),
+  ).toBeVisible();
 }
 async function confirm(page: Page) {
   await button(page, "Review changes").click();
@@ -162,6 +170,9 @@ if (process.env.YIWO_SETTINGS_STAGE === "reset") {
       .getByLabel("最后一个控制端离开", { exact: true })
       .selectOption("interrupt");
     const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText(
+      "上次成功读取设置时 · 服务就绪 · 浏览器连接 HTTP",
+    );
     expect(await dialog.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(
       true,
     );

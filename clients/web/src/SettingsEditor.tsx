@@ -409,6 +409,15 @@ export function Settings({ user, t }: { user: Identity; t: Copy }) {
             {view.revision}
           </strong>
         )}
+        {view && !plan && (
+          <p>
+            {t(
+              "Last successful settings check · Service ready · Browser connection",
+              "上次成功读取设置时 · 服务就绪 · 浏览器连接",
+            )}{" "}
+            {location.protocol === "https:" ? "HTTPS" : "HTTP"}
+          </p>
+        )}
         {status && (
           <p role={status === "saved" ? "status" : "alert"}>
             {notice(status, t)}

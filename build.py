@@ -186,6 +186,7 @@ def main():
         execute(env, sys.executable, "-B", "tools/test_subscriptions.py", server)
         execute(env, sys.executable, "-B", "tools/test_backup.py", server)
         execute(env, sys.executable, "-B", "tools/test_restore.py", server)
+        execute(env, sys.executable, "-B", "tools/test_operations.py", server)
         execute(env, sys.executable, "-B", "tools/test_retention.py", server)
         execute(env, sys.executable, "-B", "tools/test_administration.py", server)
         execute(env, sys.executable, "-B", "tools/test_mock.py", server)

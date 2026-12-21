@@ -10,6 +10,7 @@ pub(crate) mod pi;
 pub(crate) mod rpi;
 
 pub(crate) mod admin;
+pub(crate) mod control;
 pub(crate) mod data;
 pub(crate) mod database;
 pub(crate) mod roots;

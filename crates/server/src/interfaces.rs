@@ -75,6 +75,7 @@ enum Endpoint<'a> {
 }
 
 pub(crate) async fn serve<
+    F: Future<Output = ()>,
     S: DeviceStore
         + AuthorizationStore
         + ManagementStore
@@ -82,8 +83,8 @@ pub(crate) async fn serve<
         + PlaybackStore
         + crate::application::login::SetupStore,
 >(
-    listen: std::net::SocketAddr,
-    tls: Option<Tls>,
+    (listen, tls): (std::net::SocketAddr, Option<Tls>),
+    publish: impl FnOnce(bool, bool) -> io::Result<F>,
     auto_mock: bool,
     handoff: crate::application::login::delivery::Receive,
     open: Open,
@@ -141,6 +142,7 @@ pub(crate) async fn serve<
         }
         None => serde_json::json!({"event":"ready", "listen":address}),
     };
+    let stop = publish(login.is_some(), tls.is_some()).map_err(ListenerError::Ready)?;
     writeln!(io::stdout(), "{ready}").map_err(ListenerError::Ready)?;
 
     // Borrow the one service for the lifetime of this listener. Dropping the
@@ -157,10 +159,11 @@ pub(crate) async fn serve<
             probe,
         );
         let expiry = api.expire_previews();
-        tokio::pin!(worker, expiry);
+        tokio::pin!(worker, expiry, stop);
         loop {
             tokio::select! {
                 biased;
+                _ = &mut stop => break,
                 _ = interrupt.recv() => break,
                 _ = terminate.recv() => break,
                 result=&mut expiry=>return result.map_err(ListenerError::Playback),

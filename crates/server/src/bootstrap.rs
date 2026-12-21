@@ -7,7 +7,7 @@ mod retention;
 mod tls;
 
 use crate::application::{self, AdminError};
-use crate::infrastructure::{admin, data, database, login::replacement};
+use crate::infrastructure::{admin, control, data, database, login::replacement};
 use crate::interfaces;
 use std::error::Error;
 use std::io::{self, Write};
@@ -32,6 +32,10 @@ pub(crate) enum StartupError {
     Usage,
     #[error("usage: yiwo server backup --data-dir ABSOLUTE_PATH")]
     BackupUsage,
+    #[error("usage: yiwo server <start|status|stop> --data-dir ABSOLUTE_PATH")]
+    ServiceUsage,
+    #[error("{0}")]
+    Service(#[from] control::Error),
     #[error(
         "usage: yiwo server retention --data-dir ABSOLUTE_PATH --days 1..36500 [--confirm SHA256]"
     )]
@@ -116,6 +120,46 @@ pub(crate) fn run_admin() -> StartupResult<()> {
     let group = args.next();
     if group.as_deref() == Some(std::ffi::OsStr::new("server")) {
         let operation = args.next();
+        if let Some(op @ ("start" | "status" | "stop")) =
+            operation.as_ref().and_then(|s| s.to_str())
+        {
+            if args.next().is_none_or(|s| s != "--data-dir") {
+                return Err(StartupError::ServiceUsage);
+            }
+            let root = std::path::PathBuf::from(args.next().ok_or(StartupError::ServiceUsage)?);
+            if !root.is_absolute() {
+                return Err(StartupError::ServiceUsage);
+            }
+            if op == "start" {
+                data::verify_owner(&root)?;
+                let config = config::load(
+                    [
+                        std::ffi::OsString::from("--data-dir"),
+                        root.into_os_string(),
+                    ]
+                    .into_iter()
+                    .chain(args),
+                )?;
+                if config.tls.is_some() {
+                    return Err(StartupError::ServiceUsage);
+                }
+                return run(config, Command::Serve);
+            }
+            if args.len() != 0 {
+                return Err(StartupError::ServiceUsage);
+            }
+            use control::State;
+            use serde_json::json;
+            let state = match control::inspect(&root, op == "stop")? {
+                State::Ready { initialized, tls } => {
+                    json!({"state":"ready","initialized":initialized,"transport":if tls {"https"} else {"http"}})
+                }
+                State::Stopped => json!({"state":"stopped"}),
+                State::Busy => json!({"state":"busy"}),
+                State::StopRequested => json!({"state":"stopRequested"}),
+            };
+            return writeln!(io::stdout(), "{state}").map_err(StartupError::Output);
+        }
         if operation.as_deref() == Some(std::ffi::OsStr::new("retention")) {
             return retention::run(args);
         }
@@ -244,8 +288,11 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                     flow.limits = config.limits;
                     let result = match flow.recover_mock().await {
                         Ok(()) => interfaces::serve(
-                            config.listen,
-                            tls,
+                            (config.listen, tls),
+                            |initialized, secure| {
+                                control::Ready::publish(&config.data_dir, initialized, secure)
+                                    .map(control::Ready::stopping)
+                            },
                             config.auto_mock,
                             config.handoff,
                             if config.changes {
