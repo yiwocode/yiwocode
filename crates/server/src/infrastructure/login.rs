@@ -1,6 +1,7 @@
 //! Bounded password verification and the SQLite password-stage adapter.
 
 mod accounts;
+mod administration;
 mod audit;
 mod authorization;
 mod commands;

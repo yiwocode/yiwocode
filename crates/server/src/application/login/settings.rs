@@ -39,7 +39,7 @@ impl<S: SettingsStore> LoginFlow<S> {
 }
 
 impl PasswordSession {
-    pub(crate) fn settings_admin(&self) -> bool {
+    pub(crate) fn active_admin(&self) -> bool {
         self.policy.role.is_admin() && self.generation.is_some()
     }
 }

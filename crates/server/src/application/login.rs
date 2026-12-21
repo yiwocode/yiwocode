@@ -1,6 +1,7 @@
 //! Password checks and in-process authorization. Never accept a client-claimed login state.
 
 pub(crate) mod accounts;
+pub(crate) mod administration;
 pub(crate) mod audit;
 pub(crate) mod authorization;
 pub(crate) mod commands;
@@ -56,6 +57,8 @@ pub(crate) enum Failure {
     Commit(#[source] Cause),
     #[error("invalid credential state")]
     InvalidState,
+    #[error("administrative request key conflict")]
+    KeyConflict,
     #[error("password verification failed")]
     Verification(#[source] Cause),
     #[error("password verification busy")]
@@ -190,7 +193,12 @@ impl PasswordSession {
 
 /// Host capabilities for completing restricted authentication over HTTP.
 pub(crate) trait SetupStore:
-    notifications::NotificationStore + settings::SettingsStore + mfa::FactorStore + step_up::StepUpStore
+    administration::DirectoryStore
+    + audit::AuditStore
+    + notifications::NotificationStore
+    + settings::SettingsStore
+    + mfa::FactorStore
+    + step_up::StepUpStore
 {
     fn factor_support(&self) -> bool;
     async fn matches_server(&mut self, expected: &str) -> AuthResult<bool>;

@@ -36,6 +36,11 @@ const ACTIONS: &[&str] = &[
     "password.reauth",
     "mfaEnroll.reauth",
     "settings.reauth",
+    "role.reauth",
+    "disable.reauth",
+    "revokeDevice.reauth",
+    "project.grant",
+    "project.revoke",
     "settings.change",
     "password.change",
     "mfa.enroll",
@@ -88,6 +93,7 @@ const REASONS: &[&str] = &[
     "revoked",
     "denied",
     "forbidden",
+    "owner_change",
 ];
 
 fn label(value: &str, choices: &'static [&'static str]) -> AuthResult<&'static str> {
@@ -130,6 +136,11 @@ fn project(row: SqliteRow, query_limit: i64) -> AuthResult<AuditRecord> {
             }
         }
         "audit.query" => AuditResource::Audit,
+        "project.grant" | "project.revoke" => AuditResource::Membership {
+            project_id: checked_id(row.try_get("project_id")?)?,
+            target_id: owner.ok_or(Failure::InvalidState)?,
+            device_id: identifier(row.try_get("device_id")?)?,
+        },
         _ => AuditResource::Account(owner),
     };
     // A candidate account or the owner of a replayed refresh token is not

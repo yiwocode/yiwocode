@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::domain::accounts::TEMPORARY_SECONDS;
 
-fn role_name(role: Role) -> &'static str {
+pub(super) fn role_name(role: Role) -> &'static str {
     match role {
         Role::Admin => "Admin",
         Role::Member => "Member",
@@ -160,7 +160,7 @@ async fn create(
     Ok(id)
 }
 
-async fn update(
+pub(super) async fn update(
     db: &mut SqliteConnection,
     id: &str,
     change: AccountChange<'_>,
@@ -236,7 +236,7 @@ async fn update(
     Ok(Some(target.id))
 }
 
-async fn record(
+pub(super) async fn record(
     db: &mut SqliteConnection,
     actor: &PasswordSession,
     now: i64,

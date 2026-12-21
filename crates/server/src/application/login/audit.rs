@@ -23,6 +23,11 @@ pub enum AuditResource {
         owner_id: Option<String>,
         login_id: Option<DeviceLoginId>,
     },
+    Membership {
+        project_id: String,
+        target_id: String,
+        device_id: [u8; 16],
+    },
     Audit,
 }
 

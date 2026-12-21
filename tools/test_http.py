@@ -53,17 +53,23 @@ class HttpTests(unittest.TestCase):
         verifier = ("$argon2id$v=19$m=19456,t=2,p=1$9SFBtk00WkyevMWrVfzW+A$"
                     "gud7zP2k1l4q3dkpb2YQZlecmOWpZ9Z+8P/4AQHh6Yw")
         with closing(sqlite3.connect(harness.database)) as db, db:
-            db.execute("INSERT INTO users VALUES ('first', 'admin', 'Admin', ?, 1)", (verifier,))
-            db.execute("INSERT INTO password_policy(user_id) VALUES ('first')")
+            ids = getattr(self, "account_ids", {})
+            first = ids.get("admin", "first")
+            db.execute("INSERT INTO users VALUES (?, 'admin', 'Admin', ?, 1)", (first, verifier))
+            db.execute("INSERT INTO password_policy(user_id) VALUES (?)", (first,))
             db.execute("INSERT INTO bootstrap_audit(event_id, server_id, action, resource_type, "
                        "request_id, result, reason, created_user_id) "
                        "SELECT lower(hex(randomblob(16))), server_id, 'admin.init', 'server', "
-                       "lower(hex(randomblob(16))), 'created', 'first_admin', 'first' FROM server_meta")
+                       "lower(hex(randomblob(16))), 'created', 'first_admin', ? FROM server_meta", (first,))
             for name in ("member", "peer", "setup", "temporary"):
-                db.execute("INSERT INTO users VALUES (?, ?, 'Member', ?, 1)", (name, name, verifier))
+                user = ids.get(name, name)
+                db.execute("INSERT INTO users VALUES (?, ?, 'Member', ?, 1)", (user, name, verifier))
                 db.execute("INSERT INTO password_policy(user_id, enroll_required) VALUES (?, ?)",
-                           (name, int(name == "setup")))
-            db.execute("UPDATE password_policy SET temporary_until=4102444800 WHERE user_id='temporary'")
+                           (user, int(name == "setup")))
+            db.execute("UPDATE password_policy SET temporary_until=4102444800 WHERE user_id=?",
+                       (ids.get("temporary", "temporary"),))
+            if ids:
+                db.execute("UPDATE users SET role='Viewer' WHERE user_id=?", (ids["peer"],))
             if getattr(self, "settings_accounts", False):
                 db.execute("UPDATE users SET role='Admin' WHERE user_id='peer'")
                 db.execute("UPDATE users SET role='Viewer' WHERE user_id='member'")
