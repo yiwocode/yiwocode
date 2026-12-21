@@ -4,6 +4,7 @@ mod auth;
 mod connections;
 mod directory;
 mod display;
+mod git;
 mod inputs;
 mod profiles;
 mod projects;
@@ -51,7 +52,7 @@ pub enum Error {
     Logout(#[source] Box<Error>),
     /// Invalid arguments or redirected input.
     #[error(
-        "usage: yiwo script <create|send|watch|interrupt|inspect|resolve|review|files|catalog|native|handoff-preview|handoff-cancel|handoff-confirm> [--wait] with a scoped JSON request on stdin"
+        "usage: yiwo script <create|send|watch|interrupt|inspect|resolve|review|git-trees|git-preview|git-confirm|git-receipt|files|catalog|native|handoff-preview|handoff-cancel|handoff-confirm> [--wait] with a scoped JSON request on stdin"
     )]
     ScriptUsage,
     /// The exact handoff must be previewed again.
@@ -121,6 +122,16 @@ pub enum Error {
         "usage: yiwo connection <list|add NAME URL SERVER_ID ACCOUNT|use NAME --confirm IDENTITY|remove NAME --confirm IDENTITY> [--json]"
     )]
     Usage,
+    /// Receipt access failed after a write was sent.
+    #[error(
+        "Git access unavailable after dispatch. The write may have taken effect. Keep the original request ID and verify before further action."
+    )]
+    GitAccessLost(#[source] Box<Error>),
+    /// A worktree move and its database update can fail independently.
+    #[error(
+        "Worktree conflict. Effects may be partial. Preserve and inspect the repository, retained directories and registrations before further action."
+    )]
+    WorktreeConflict(#[source] Box<Error>),
     /// Duplicate or unconfirmed target.
     #[error("conflict: check identity, revision and external use")]
     Conflict,
@@ -202,8 +213,11 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 | Error::ProfileUsage
                 | Error::SessionUsage
                 | Error::ScriptUsage => 2,
-                Error::Denied | Error::RateLimited | Error::Status(404) => 3,
-                Error::Conflict | Error::PreviewExpired(_) => 4,
+                Error::Denied
+                | Error::RateLimited
+                | Error::Status(404)
+                | Error::GitAccessLost(_) => 3,
+                Error::Conflict | Error::WorktreeConflict(_) | Error::PreviewExpired(_) => 4,
                 _ => 5,
             })
         }

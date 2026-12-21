@@ -125,6 +125,205 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(b"mock", screen)
         return session["id"]
 
+    def test_git_recovery(self):
+        from http.client import HTTPConnection
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import test_scripts
+        import threading
+
+        self.project()
+        repo = self.root / "projects/demo"
+        git = test_scripts.git_fixture(repo)
+        upstream = self.address
+        writes = []
+        blocked = threading.Event()
+        release = threading.Event()
+
+        class Outage(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if writes and mode == "denied" and "/git/actions/" in self.path:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                if writes and not (mode == "denied" and self.path.endswith("/git-write-check")):
+                    self.close_connection = True
+                    return
+                if mode == "interrupt" and "/git/diff?" in self.path:
+                    blocked.set()
+                    release.wait(8)
+                    self.close_connection = True
+                    return
+                size = int(self.headers.get("Content-Length", 0))
+                headers = {k: v for k, v in self.headers.items() if k.lower() != "host"}
+                with closing(HTTPConnection(*upstream, timeout=5)) as client:
+                    client.request(self.command, self.path, self.rfile.read(size) if size else None, headers)
+                    response = client.getresponse()
+                    data = response.read()
+                    if self.path.endswith("/git/actions"):
+                        writes.append(self.headers["idempotency-key"])
+                        if mode in ("drop", "denied"):
+                            self.close_connection = True
+                            return
+                    self.send_response(response.status)
+                    self.end_headers()
+                    self.wfile.write(data)
+
+            do_POST = do_GET
+
+        with HTTPServer(("127.0.0.1", 0), Outage) as fixture:
+            loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
+            loop.start()
+            try:
+                for mode in ("drop", "denied", "refresh", "interrupt"):
+                    writes.clear()
+                    self.env["YIWO_CLIENT_DIR"] = str(self.root / mode)
+                    self.register("proxy", fixture.server_address, self.db)
+                    (repo / "file").write_text(mode + "\n")
+                    self.start()
+                    self.choose()
+                    self.expect("Enter project", b"p")
+                    self.expect("Git controls", b"g")
+                    if mode == "interrupt":
+                        (repo / "second").write_bytes(b"second\n")
+                        self.expect("Refreshed", b"f")
+                        os.write(self.master, b"j j s")
+                        self.assertTrue(blocked.wait(6))
+                        self.stop(b"\x03")
+                        self.assertFalse(writes)
+                        self.assertEqual(git("show", ":file"), "refresh")
+                        continue
+                    self.expect("y confirm Git", b" s" if mode == "drop" else b"j s")
+                    screen = self.expect("Esc reconnect", b"y")
+                    self.assertEqual(len(writes), 1)
+                    self.assertIn(writes[0].encode(), screen)
+                    self.assertIn(b"Git completed" if mode == "refresh" else b"Git result unknown", screen)
+                    if mode == "denied":
+                        self.assertIn(b"may have taken effect", screen)
+                    self.assertNotIn(b"confirmDigest", screen)
+                    self.assertEqual(git("show", ":file"), mode)
+                    self.stop(b"\x03")
+            finally:
+                release.set()
+                fixture.shutdown()
+                loop.join(timeout=3)
+
+    def test_git_revocation(self):
+        import test_projects
+        import test_scripts
+
+        project = self.project()
+        repo = self.root / "projects/demo"
+        git = test_scripts.git_fixture(repo)
+        (repo / "file").write_bytes(b"private fixture\x1b]2;unsafe-title\x07\n")
+        self.register("member", self.address, self.db, "member")
+        test_projects.ProjectTests.membership(self, project, "member", "gitWrite", 1, "write")
+        self.start()
+        self.choose(b"j")
+        self.expect("Enter project", b"p")
+        self.expect("Git controls", b"g")
+        self.assertIn(b"+private", self.expect("y confirm Git", b" s"))
+        test_projects.ProjectTests.membership(self, project, "member", "view", 2, "revoke")
+        self.expect("Git unavailable")
+        self.assertNotIn(b"+private", self.expect("Enter choose"))
+        self.assertFalse(git("diff", "--cached", "--name-only"))
+        self.stop()
+
+    def test_git_keys(self):
+        import test_scripts
+        import test_session_client
+
+        project = self.project()
+        repo = self.root / "projects/demo"
+        git = test_scripts.git_fixture(repo)
+        head = git("rev-parse", "HEAD")
+        self.start()
+        self.choose()
+        self.expect("Enter project", b"p")
+        self.expect("Git controls", b"g")
+
+        def preview(keys):
+            seen = b""
+            for _ in range(10):
+                self.expect("Review Git", keys)
+                page = self.expect("Esc cancel")
+                seen += page
+                if b"y confirm Git" in page:
+                    self.assertNotIn(b"confirmDigest", seen)
+                    self.assertNotIn(b"previewId", seen)
+                    return seen
+                if b"n next page" in page:
+                    keys = b"n"
+                else:
+                    keys = b""
+            self.fail("preview did not finish")
+
+        def apply(keys):
+            preview(keys)
+            self.expect("Git completed", b"y")
+
+        apply(b"tmanaged " + head.encode() + b"\r")
+        self.expect("managed managed")
+        removal = preview(b"r")
+        self.assertIn(b"retired-yiwo-", removal)
+        self.assertIn(b"partial", removal)
+        self.expect("Git completed", b"y")
+        apply(b"btopic\r")
+        apply(b"wtopic\r")
+        self.assertEqual(git("branch", "--show-current"), "topic")
+        (repo / "file").write_bytes(b"approved\n")
+        self.expect("working M", b"f")
+        self.expect("y confirm Git", b" sy")
+        self.expect("y confirm Git", b"\x1b[200~y\x1b[201~")
+        self.assertFalse(git("diff", "--cached", "--name-only"))
+        self.expect("Git completed", b"y")
+        apply(b" u")
+        self.assertFalse(git("diff", "--cached", "--name-only"))
+        apply(b" s")
+        preview(b" cstale\r")
+        (repo / "other").write_bytes(b"external\n")
+        git("add", "other")
+        self.expect("Git refused", b"y")
+        self.assertEqual(git("rev-parse", "HEAD"), head)
+        self.assertEqual(git("diff", "--cached", "--name-only"), "file\nother")
+        (repo / "file").write_bytes(b"unapproved\n")
+        self.expect("Refreshed", b"f")
+        self.expect("Commit requires every staged", b" cpartial\r")
+        seen = preview(b"j cfinal\r")
+        self.assertIn(b"treeId", seen)
+        self.assertIn(b"+approved", seen)
+        self.assertIn(b"+external", seen)
+        self.assertNotIn(b"unapproved", seen)
+        self.expect("Git completed", b"y")
+        self.expect(git("rev-parse", "HEAD"))
+        self.assertEqual(git("show", "HEAD:file"), "approved")
+        self.assertEqual(git("show", "HEAD:other"), "external")
+        self.assertEqual(git("rev-list", "--count", "HEAD"), "2")
+        self.expect("Enter project", b"\x1b")
+        self.stop(b"\x03")
+
+        # A separate scripted client sees the keyboard effects on this repository.
+        server = self.request(self.address, "server", 200, self.admin)[0]["serverId"]
+        test_session_client.CLI = CLI
+        test_session_client.Device.connect_client(self, self.address, server, "admin")
+        self.identity = server + "/admin@{}:{}".format(*self.address)
+        status = test_scripts.ScriptTests.pipe(self, "review", dict(target=project["workspaceId"],
+                                               query=dict(kind="status")), actor=self.admin)
+        self.assertEqual(status["head"], git("rev-parse", "HEAD"))
+        self.assertEqual(status["branch"], "topic")
+        self.assertFalse(status["staged"])
+        self.assertEqual(status["changes"][0]["path"], "file")
+        draft = dict(projectId=project["id"], workspaceId=project["workspaceId"],
+                     plan=dict(action="stage", revision=status["revision"], paths=["file"]))
+        preview = test_scripts.ScriptTests.pipe(self, "git-preview", draft, actor=self.admin)
+        confirmed = dict(draft, requestId=preview["requestId"], previewId=preview["previewId"], confirmDigest=preview["confirmDigest"])
+        result = test_scripts.ScriptTests.pipe(self, "git-confirm", confirmed, actor=self.admin)
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual(git("show", ":file"), "unapproved")
+        self.assertEqual(git("show", "HEAD:file"), "approved")
+
     def test_history_keys(self):
         import test_projects
 

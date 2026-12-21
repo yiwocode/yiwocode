@@ -7,6 +7,7 @@ import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import threading
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +17,24 @@ import unittest
 import test_server
 import test_session_client
 import test_subscriptions
+
+
+def git_fixture(repo):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True,
+                              timeout=6, check=True).stdout.decode().strip()
+
+    git("init", "-q", "--initial-branch=main", "--template=")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "cli@example.invalid")
+    (repo / "file").write_bytes(b"base\n")
+    git("add", ".")
+    git("commit", "-qm", "initial")
+    git("branch", "managed")
+    return git
 
 
 class ScriptTests(test_session_client.Device, unittest.TestCase):
@@ -36,7 +55,7 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         self.connect_client(self.address, self.server)
         self.identity = self.server + "/member@{}:{}".format(*self.address)
 
-    def pipe(self, op, request, *, status=0, wait=False, actor=None, identity=None):
+    def pipe(self, op, request, *, status=0, wait=False, actor=None, identity=None, diagnostic=None):
         token = (actor or self.member)["Authorization"].split()[1]
         data = json.dumps(dict(identity=identity or self.identity, accessToken=token, request=request))
         args = [test_session_client.CLI, "script", op]
@@ -49,9 +68,167 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
         if status in (2, 3, 4, 5):
             self.assertFalse(proc.stdout)
             self.assertTrue(proc.stderr)
+            if diagnostic:
+                self.assertIn(diagnostic, proc.stderr)
             return
         self.assertEqual(len(proc.stdout.splitlines()), 1)
         return json.loads(proc.stdout)
+
+    def test_git_controls(self):
+        repo = self.parent / "timeline"
+        git = git_fixture(repo)
+        scope = dict(projectId=self.project["id"], workspaceId=self.project["workspaceId"])
+        head = git("rev-parse", "HEAD")
+        self.pipe("git-trees", scope, status=3)
+        self.membership(self.project, "member", "gitWrite", 2, "git-access")
+
+        def prepare(action, **fields):
+            if not action.startswith("worktree"):
+                fields["revision"] = self.pipe("review", dict(target=scope["workspaceId"],
+                                                               query=dict(kind="status")))["revision"]
+            draft = dict(scope, plan=dict(action=action, **fields))
+            view = self.pipe("git-preview", draft)
+            self.assertEqual(view["plan"], draft["plan"])
+            return dict(draft, requestId=view["requestId"], previewId=view["previewId"], confirmDigest=view["confirmDigest"]), view
+
+        def execute(action, **fields):
+            body, _ = prepare(action, **fields)
+            result = self.pipe("git-confirm", body)
+            self.assertEqual(result["state"], "completed")
+            return result
+
+        tree = execute("worktreeCreate", branch="managed", expectedOid=head)
+        row, = self.pipe("git-trees", scope)["items"]
+        self.assertEqual(row["workspaceId"], tree["workspaceId"])
+        removal, warning = prepare("worktreeRemove", **row)
+        self.assertIn("retired-yiwo-" + row["workspaceId"], warning["details"]["operation"])
+        self.assertIn("partial", warning["details"]["recovery"])
+        outside = self.parent / ("yiwo-" + row["workspaceId"]) / "external"
+        outside.write_bytes(b"keep")
+        self.pipe("git-confirm", removal, status=4, diagnostic=b"partial")
+        self.assertEqual(outside.read_bytes(), b"keep")
+        outside.unlink()
+        execute("worktreeRemove", **row)
+        self.assertFalse(self.pipe("git-trees", scope)["items"])
+        execute("branchCreate", branch="topic", startPoint="HEAD")
+        execute("branchSwitch", branch="topic")
+        self.assertEqual(git("branch", "--show-current"), "topic")
+        (repo / "file").write_bytes(b"changed\n")
+        body, _ = prepare("stage", paths=["file"])
+        self.pipe("git-preview", dict(scope, requestId=body["requestId"], plan=body["plan"]), status=2)
+        other, _ = prepare("stage", paths=["file"])
+        self.assertNotEqual(body["requestId"], other["requestId"])
+        self.pipe("git-confirm", dict(other, requestId=body["requestId"]), status=4)
+        self.pipe("git-confirm", dict(scope, requestId=body["requestId"], plan=body["plan"], yes=True), status=2)
+        self.pipe("git-confirm", dict(body, yes=True), status=2)
+        self.pipe("git-confirm", dict(body, requestId="fresh"), status=4)
+        self.pipe("git-confirm", dict(body, plan=dict(body["plan"], paths=["other"])), status=4)
+        self.assertFalse(git("diff", "--cached", "--name-only"))
+        self.assertEqual(self.pipe("git-confirm", body)["state"], "completed")
+        execute("unstage", paths=["file"])
+        self.assertFalse(git("diff", "--cached", "--name-only"))
+        execute("stage", paths=["file"])
+        stale, _ = prepare("commit", paths=["file"], message="stale")
+        (repo / "other").write_bytes(b"external\n")
+        git("add", "other")
+        self.pipe("git-confirm", stale, status=4)
+        self.assertEqual(git("rev-parse", "HEAD"), head)
+        self.assertEqual(git("diff", "--cached", "--name-only"), "file\nother")
+        (repo / "file").write_bytes(b"unapproved\n")
+        final, view = prepare("commit", paths=["file", "other"], message="reviewed\n\n中文")
+        self.assertNotIn("unapproved", json.dumps(view))
+        self.assertIn("+external", json.dumps(view))
+        result = self.pipe("git-confirm", final)
+        self.assertEqual(self.pipe("git-receipt", dict(scope, requestId=final["requestId"])), result)
+        self.assertEqual(result["commitId"], git("rev-parse", "HEAD"))
+        self.assertEqual(view["details"]["treeId"], git("rev-parse", "HEAD^{tree}"))
+        self.assertEqual(git("show", "HEAD:file"), "changed")
+        self.assertEqual(git("show", "HEAD:other"), "external")
+        self.assertEqual(git("rev-parse", "HEAD^"), head)
+        self.assertEqual(self.pipe("git-confirm", final), result)
+        self.assertEqual(git("rev-list", "--count", "HEAD"), "2")
+        revoked, _ = prepare("stage", paths=["file"])
+        self.membership(self.project, "member", "view", 3, "revoke")
+        self.pipe("git-confirm", revoked, status=3)
+        self.pipe("git-receipt", dict(scope, requestId=final["requestId"]), status=3)
+        self.assertFalse(git("diff", "--cached", "--name-only"))
+
+    def test_git_readback(self):
+        from http.client import HTTPConnection
+
+        git = git_fixture(self.parent / "timeline")
+        self.membership(self.project, "member", "gitWrite", 2, "git-access")
+        upstream = self.address
+        actions = []
+        scenario = ""
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                size = int(self.headers.get("Content-Length", 0))
+                headers = {k: v for k, v in self.headers.items() if k.lower() != "host"}
+                with closing(HTTPConnection(*upstream, timeout=4)) as client:
+                    client.request(self.command, self.path, self.rfile.read(size) if size else None, headers)
+                    response = client.getresponse()
+                    data = response.read()
+                    if self.path.endswith("/git/actions"):
+                        actions.append("submit")
+                        if scenario == "denied-post":
+                            self.send_response(403)
+                            self.end_headers()
+                            return
+                        if scenario in ("lost", "denied-read"):
+                            self.close_connection = True
+                            return
+                        row = json.loads(data)
+                        if scenario == "unknown":
+                            row["state"] = "unknown"
+                        else:
+                            row["requestId"] = "wrong"
+                        data = json.dumps(row).encode()
+                    if "/git/actions/" in self.path:
+                        actions.append("read")
+                        row = json.loads(data)
+                        row["extension"] = "private-prompt"
+                        if scenario == "denied-read":
+                            self.send_response(403)
+                            self.end_headers()
+                            return
+                        if scenario == "wrong-receipt":
+                            row["revision"] += 1
+                        data = json.dumps(row).encode()
+                    self.send_response(response.status)
+                    self.end_headers()
+                    self.wfile.write(data)
+
+            do_POST = do_GET
+
+        scope = dict(projectId=self.project["id"], workspaceId=self.project["workspaceId"])
+        with HTTPServer(("127.0.0.1", 0), Handler) as fixture:
+            loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
+            loop.start()
+            try:
+                self.connect_client(fixture.server_address, self.server)
+                self.identity = self.server + "/member@{}:{}".format(*fixture.server_address)
+                for key, code in [("lost", 0), ("unknown", 0), ("wrong-receipt", 6),
+                                  ("denied-read", 3), ("denied-post", 3)]:
+                    scenario = key
+                    state = self.pipe("review", dict(target=scope["workspaceId"], query=dict(kind="status")))
+                    plan = dict(action="branchCreate", revision=state["revision"], branch=key, startPoint="HEAD")
+                    draft = dict(scope, plan=plan)
+                    view = self.pipe("git-preview", draft)
+                    result = self.pipe("git-confirm", dict(draft, requestId=view["requestId"], previewId=view["previewId"],
+                                       confirmDigest=view["confirmDigest"]), status=code,
+                                       diagnostic=b"may have taken effect" if code == 3 else None)
+                    if code != 3:
+                        self.assertEqual(result["state"], "unknown" if code else "completed")
+                    self.assertEqual(git("rev-parse", key), git("rev-parse", "HEAD"))
+            finally:
+                fixture.shutdown()
+                loop.join(timeout=3)
+        self.assertEqual(actions, ["submit", "read"] * 4 + ["submit"])
 
     def test_review_workspace(self):
         root = self.parent / "timeline"

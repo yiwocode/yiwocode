@@ -84,6 +84,7 @@ fn present_attempt<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Stri
 }
 
 enum Operation {
+    Git(Box<crate::git::Command>),
     Review(crate::review::Request),
     Preview(Box<handoff::Draft>),
     Confirm(handoff::Consent),
@@ -103,6 +104,9 @@ fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, Error> {
 
 fn operation(name: &str, request: &str, wait: bool) -> Result<Operation, Error> {
     Ok(match name {
+        "git-trees" | "git-preview" | "git-confirm" | "git-receipt" if !wait => {
+            Operation::Git(Box::new(crate::git::Command::parse(name, request)?))
+        }
         "handoff-preview" if !wait => {
             let draft: handoff::Draft = parse(request)?;
             draft.validate()?;
@@ -337,6 +341,7 @@ async fn execute(
     wire.request("auth/target", None, None, 204).await?;
     wire.request("auth/target", None, Some(token), 204).await?;
     match op {
+        Operation::Git(command) => command.run(wire, token).await,
         Operation::Review(input) => {
             let page = input.query.load(wire, token, &input.target).await?;
             Ok((serde_json::to_value(page)?, 0))
@@ -488,6 +493,10 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
                 | "inspect"
                 | "resolve"
                 | "review"
+                | "git-trees"
+                | "git-preview"
+                | "git-confirm"
+                | "git-receipt"
                 | "files"
                 | "catalog"
                 | "native"
@@ -513,7 +522,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
     }
     let input: Input = http::decode(VERSION, &raw).map_err(|_| Error::ScriptUsage)?;
     let op = operation(&name, input.request.get(), wait)?;
-    if matches!(op, Operation::Preview(_)) && io::stdout().is_terminal() {
+    if (matches!(op, Operation::Preview(_)) || name == "git-preview") && io::stdout().is_terminal()
+    {
         return Err(Error::ScriptUsage);
     }
     let book = Directory::open()?.read()?;
@@ -526,7 +536,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
         .enable_all()
         .build()?
         .block_on(execute(&wire, input.access_token.as_str(), op, wait))?;
-    if name == "review" {
+    if name == "review" || name.starts_with("git-") {
         writeln!(
             io::stdout().lock(),
             "{}",

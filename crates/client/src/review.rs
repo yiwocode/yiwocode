@@ -1,7 +1,7 @@
 //! Shared, read-only workspace requests for keyboard, one-shot and pipe clients.
 mod page;
 use crate::{Error, auth, sessions::id, wire::Wire};
-pub(crate) use page::{File, Page};
+pub(crate) use page::{Change, File, Page, Status};
 use serde::Deserialize;
 use std::ffi::OsString;
 
@@ -58,7 +58,7 @@ pub(crate) enum Query {
     },
 }
 
-fn valid(path: &str) -> bool {
+pub(crate) fn valid(path: &str) -> bool {
     path.len() <= 4096
         && path.split('/').count() <= 64
         && path.split('/').all(|s| {
