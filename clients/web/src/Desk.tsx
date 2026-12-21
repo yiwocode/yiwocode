@@ -1,3 +1,5 @@
+import { displayName } from "./administration";
+import { AdministrationPanel } from "./AdministrationPanel";
 import { Inbox } from "./Inbox";
 import { GitControls } from "./GitControls";
 import { FileReview } from "./FileReview";
@@ -226,9 +228,12 @@ export function Desk({ user, t, busy, expired }: Props) {
   return (
     <section className="desk">
       <div className="eyebrow">{location.host}</div>
-      <h2>{user.username}</h2>
+      <h2>
+        <bdi>{displayName(user.username)}</bdi>
+      </h2>
       <p className="origin">{user.serverId}</p>
       <fieldset disabled={busy || pending}>
+        <AdministrationPanel user={user} t={t} expired={clearIdentity} />
         <Inbox
           expired={clearIdentity}
           user={user}

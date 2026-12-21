@@ -106,9 +106,12 @@ async function list<T extends { id: string }>(
   }
   throw new Failure(0);
 }
+export function projectList(user: Identity, signal?: AbortSignal) {
+  return list(user, "projects", project, signal);
+}
 export async function library(user: Identity) {
   const [projects, sessions] = await Promise.all([
-    list(user, "projects", project),
+    projectList(user),
     list(user, "sessions", card),
   ]);
   return { projects, sessions: sessions.filter((s) => s.profileId && s.model) };

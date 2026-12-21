@@ -25,6 +25,16 @@ class BrowserTests(unittest.TestCase):
     login = test_projects.ProjectTests.login
     register = test_projects.ProjectTests.register
     membership = test_projects.ProjectTests.membership
+
+    def administration(self, projects):
+        self.account_ids = {name: f"{i:032x}" for i, name in
+                            enumerate(["admin", "member", "peer", "setup", "temporary"], 1)}
+        self.address, _ = self.instance("--project-root", projects)
+        self.admin = self.login(self.address, "admin")
+        project = self.register("studio", "manage", name="Studio")
+        self.membership(project, self.account_ids["member"], "execute", 1, "initial")
+        del self.account_ids
+        return f"http://127.0.0.1:{self.address[1]}"
     run_mock = True
 
     def contention(self, projects):
@@ -318,8 +328,10 @@ class BrowserTests(unittest.TestCase):
             self.membership(inbox, "member", "execute", 1, "grant")
             self.membership(inbox, "peer", "execute", 2, "peer")
             inbox_url = f"http://127.0.0.1:{self.address[1]}"
+            administration = self.administration(projects)
             policy, _ = self.instance("--mock-turns", "2", "--mock-residents", "16")
             with web.workspace(triple, base, True) as (work, env, run):
+                env["YIWO_ADMINISTRATION"] = administration
                 env["YIWO_INBOX"] = inbox_url
                 env.update(YIWO_SETTINGS=f"http://127.0.0.1:{policy[1]}", YIWO_SETTINGS_STAGE="edit")
                 env.update(registration, **review, **controls)
