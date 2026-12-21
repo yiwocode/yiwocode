@@ -94,14 +94,16 @@ impl<'a> Source<'a> {
         }
         if req.uri().authority().is_some()
             || (req.uri().query().is_some()
-                && !((matches!(req.uri().path(), "/api/v1/projects" | "/api/v1/sessions")
-                    || req
-                        .uri()
-                        .path()
-                        .strip_prefix("/api/v")
-                        .and_then(|rest| rest.split_once('/'))
-                        .and_then(|(_, path)| super::workspace::route(path))
-                        .is_some()
+                && !((matches!(
+                    req.uri().path(),
+                    "/api/v1/projects" | "/api/v1/sessions" | "/api/v1/notifications"
+                ) || req
+                    .uri()
+                    .path()
+                    .strip_prefix("/api/v")
+                    .and_then(|rest| rest.split_once('/'))
+                    .and_then(|(_, path)| super::workspace::route(path))
+                    .is_some()
                     || req
                         .uri()
                         .path()

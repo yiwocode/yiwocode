@@ -117,6 +117,35 @@ class HttpTests(unittest.TestCase):
                         cookies[name] = token
             return obj, cookies
 
+    def test_notification_browser(self):
+        address, db = self.instance()
+        origin = {"Origin": f"http://{address[0]}:{address[1]}"}
+        csrf, cookies = self.request(address, "auth/csrf", 200, origin)
+        pre = {**origin, "Cookie": "yiwo_pre=" + cookies["yiwo_pre"], "X-CSRF-Token": csrf["csrfToken"]}
+        login = dict(username="member", password="fixture-password", clientKind="web")
+        _, cookies = self.request(address, "auth/login", 200, pre, login)
+        web = {**origin, "Cookie": "yiwo_session=" + cookies["yiwo_session"]}
+        token, _ = self.request(address, "auth/csrf", 200, web)
+        cli = self.request(address, "auth/login", 200, {}, dict(login, clientKind="cli"))[0]
+        second = {"Authorization": "Bearer " + cli["accessToken"]}
+        with closing(sqlite3.connect(db)) as conn:
+            conn.execute("CREATE TRIGGER reject_notice BEFORE INSERT ON notifications "
+                         "BEGIN SELECT RAISE(ABORT,'fixture'); END")
+            self.request(address, "auth/logout", (500, 503), second, b"")
+            conn.execute("DROP TRIGGER reject_notice")
+        self.assertFalse(self.request(address, "notifications", 200, second)[0]["items"])
+        self.request(address, "auth/logout", 204, second, b"")
+        item, = self.request(address, "notifications", 200, web)[0]["items"]
+        self.assertEqual(item["kind"], "auth")
+        path = "notifications/" + item["id"] + "/read"
+        headers = {**web, "Idempotency-Key": "seen"}
+        self.request(address, path, 403, headers, b"")
+        headers["X-CSRF-Token"] = token["csrfToken"]
+        self.request(address, path, 400, headers, {"userId": "peer"})
+        self.assertFalse(self.request(address, "notifications", 200, web)[0]["items"][0]["read"])
+        self.request(address, path, 200, headers, b"")
+        self.assertTrue(self.request(address, "notifications", 200, web)[0]["items"][0]["read"])
+
     def test_settings_browser(self):
         address, _ = self.instance()
         origin = {"Origin": f"http://{address[0]}:{address[1]}"}

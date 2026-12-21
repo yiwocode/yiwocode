@@ -13,6 +13,7 @@ mod holds;
 mod imports;
 mod membership;
 mod mfa;
+mod notifications;
 mod parameters;
 mod profiles;
 mod projections;

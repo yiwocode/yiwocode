@@ -12,6 +12,7 @@ mod handoff;
 pub(crate) use handoff::project as project_handoff;
 mod holds;
 mod native;
+mod notifications;
 mod preflight;
 mod projects;
 mod replay;
@@ -277,6 +278,7 @@ where
                             | "sessions"
                             | "server"
                             | "settings"
+                            | "notifications"
                             | "auth/browser"
                             | "auth/csrf"
                             | "auth/login"
@@ -289,7 +291,8 @@ where
                             | "auth/logout"
                             | "auth/ws-ticket"
                             | "ws"
-                    ) || path.starts_with("projects/")
+                    ) || notifications::target(path).is_some()
+                        || path.starts_with("projects/")
                         || git::route(path).is_some()
                         || workspace::route(path).is_some()
                         || path.starts_with("sessions/"))))
@@ -333,7 +336,8 @@ where
                 | "auth/mfa/verify" | "auth/mfa" | "projects" | "sessions",
             ) => true,
             (&Method::PATCH, "settings") => true,
-            (&Method::GET, "settings" | "projects" | "sessions") => false,
+            (&Method::GET, "settings" | "projects" | "sessions" | "notifications") => false,
+            (&Method::POST, path) if notifications::target(path).is_some() => false,
             (&Method::POST, path) if git::route(path).is_some() => true,
             (&Method::GET, path) if git::route(path).is_some() => false,
             (&Method::GET, path) if workspace::route(path).is_some() => false,
@@ -478,6 +482,9 @@ where
                         || device != hex(&session.binding.device))
                 {
                     return Err(Forbidden);
+                }
+                if path == "notifications" || notifications::target(path).is_some() {
+                    return state.notifications(&session, &request, path).await;
                 }
                 if path == "settings" {
                     return state.settings(&session, &request, &data).await;
