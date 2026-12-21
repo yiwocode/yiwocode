@@ -803,3 +803,29 @@ dialog.policy {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.inbox-toggle {
+  margin-block: 0 16px;
+}
+dialog.inbox {
+  width: min(94vw, 540px);
+  max-width: 94vw;
+  max-height: 85dvh;
+  overflow: auto;
+}
+.inbox ul {
+  list-style: none;
+  margin: 1rem 0;
+  padding: 0;
+}
+.inbox li {
+  border-block-start: 1px solid var(--line);
+  padding-block: 14px;
+  overflow-wrap: anywhere;
+}
+.inbox li span {
+  display: block;
+  color: var(--muted);
+  font-size: 14px;
+  margin-top: 4px;
+}

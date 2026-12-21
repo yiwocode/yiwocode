@@ -312,8 +312,15 @@ class BrowserTests(unittest.TestCase):
             review = self.file_review(projects)
             recovery = self.reconciliation(projects)
             race = self.contention(projects) if os.name == "posix" else {}
+            self.address, _ = self.instance("--project-root", projects, "--mock-runtime", "interactive")
+            self.admin = self.login(self.address, "admin")
+            inbox = self.register("studio", "inbox", name="Studio")
+            self.membership(inbox, "member", "execute", 1, "grant")
+            self.membership(inbox, "peer", "execute", 2, "peer")
+            inbox_url = f"http://127.0.0.1:{self.address[1]}"
             policy, _ = self.instance("--mock-turns", "2", "--mock-residents", "16")
             with web.workspace(triple, base, True) as (work, env, run):
+                env["YIWO_INBOX"] = inbox_url
                 env.update(YIWO_SETTINGS=f"http://127.0.0.1:{policy[1]}", YIWO_SETTINGS_STAGE="edit")
                 env.update(registration, **review, **controls)
                 env.update(race, **handoff, YIWO_RECOVERY=recovery[0])
