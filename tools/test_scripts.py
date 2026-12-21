@@ -20,6 +20,26 @@ import test_session_client
 import test_subscriptions
 
 
+OPENAPI = None
+
+
+def check_response(path, value):
+    """Optional cross-check against the separate documentation checkout."""
+    from jsonschema import Draft202012Validator
+    from referencing import Registry
+    from referencing.jsonschema import DRAFT202012
+
+    base = "https://contracts.invalid/"
+    registry = Registry().with_resources(
+        (base + name, DRAFT202012.create_resource(json.loads((OPENAPI / name).read_text(encoding="utf-8"))))
+        for name in ["openapi.json", "wire.schema.json"])
+    pointer = path.replace("/", "~1")
+    ref = f"{base}openapi.json#/paths/{pointer}/get/responses/200/content/application~1json/schema"
+    validator = Draft202012Validator({"$ref": ref}, registry=registry)
+    if not validator.is_valid(value):
+        raise AssertionError(f"Unexpected CLI response for {path}")
+
+
 def git_fixture(repo):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
@@ -76,6 +96,10 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
             if diagnostic:
                 self.assertIn(diagnostic, proc.stderr)
             return
+        if status == 6:
+            self.assertIn(b"Result unknown", proc.stderr)
+        elif not status:
+            self.assertFalse(proc.stderr)
         self.assertEqual(len(proc.stdout.splitlines()), 1)
         return json.loads(proc.stdout)
 
@@ -485,7 +509,7 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
                     client.request(self.command, self.path, self.rfile.read(size) if size else None, headers)
                     response = client.getresponse()
                     data = response.read()
-                    if self.path.endswith("/commands") or self.command == "PATCH":
+                    if self.path.endswith("/commands") or self.command in ("PATCH", "PUT"):
                         actions.append("submit")
                         self.close_connection = True
                         return
@@ -499,7 +523,7 @@ class ScriptTests(test_session_client.Device, unittest.TestCase):
                     self.end_headers()
                     self.wfile.write(data)
 
-            do_POST = do_PATCH = do_GET
+            do_POST = do_PATCH = do_PUT = do_GET
 
         with HTTPServer(("127.0.0.1", 0), Handler) as fixture:
             loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
@@ -884,6 +908,104 @@ class AdministrationScriptTests(test_session_client.Device, unittest.TestCase):
     def recent(self, purpose):
         return self.proof(purpose, self.actor)["X-Recent-Auth"]
 
+    def test_automation_redirects(self):
+        import tempfile
+
+        def invoke(args, stdin, status):
+            with tempfile.TemporaryFile(dir=os.environ["TMP"]) as output:
+                proc = subprocess.run([test_session_client.CLI, *args], env=self.env,
+                                      stdin=stdin, stdout=output, stderr=subprocess.PIPE,
+                                      start_new_session=True, timeout=6)
+                output.seek(0)
+                data = output.read()
+            self.assertEqual(proc.returncode, status)
+            self.assertEqual(bool(proc.stderr), bool(status))
+            for value in (data, proc.stderr):
+                self.assertFalse(any(marker in value for marker in
+                                     [b"\x1b", b"private-prompt", b"Password:", b"accessToken", b"recentAuth"]))
+            if status:
+                self.assertFalse(data)
+                return
+            self.assertEqual(len(data.splitlines()), 1)
+            return json.loads(data)
+
+        # Never put a live token in a file. Redirect malformed input and EOF.
+        with tempfile.TemporaryFile(dir=os.environ["TMP"]) as source:
+            source.write(b'{"identity":"private-prompt","accessToken":"private-prompt","request":')
+            source.seek(0)
+            invoke(["script", "approval-respond"], source, 2)
+            invoke(["script", "user-disable"], source, 2)
+            state = invoke(["connection", "list", "--json"], source, 0)
+            self.assertEqual(state["selected"], "local")
+            self.assertEqual(state["connections"][0]["identity"], self.identity)
+            self.assertEqual(invoke(["connection", "list", "--json"], subprocess.DEVNULL, 0), state)
+            invoke(["connection", "use", "local", "--confirm", "private-prompt", "--json"], source, 4)
+            if os.name == "posix":
+                invoke(["user", "list", "--json"], source, 5)
+        self.assertEqual(self.command("user-list", {}), self.get("users"))
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix controlling terminal")
+    def test_automation_corpus(self):
+        (self.parent / "shared").mkdir()
+        project = self.register("shared", "new")
+        pid, workspace = project["id"], project["workspaceId"]
+        created = self.call("save", pid, "mock-alt", "--name", "Alternate", "--model", "compact",
+                            "--environment", "alternate", "--key", "save", group="profile")
+        self.call("create", "--workspace", workspace, "--profile", "mock", "--key", "new")
+        cases = [
+            ("/projects", "project", ["list"]),
+            ("/projects/{id}/profiles", "profile", ["list", pid]),
+            ("/sessions", "session", ["list"]),
+            ("/notifications", "notifications", ["list"]),
+            ("/workspaces/{id}/tree", "file", ["tree", workspace]),
+            ("/settings", "settings", []),
+            ("/users", "user", ["list"]),
+            ("/projects/{id}/members", "member", ["list", pid]),
+            ("/users/{userId}/devices", "device", ["list", self.member_id]),
+            ("/audit", "audit", ["list"]),
+        ]
+        results = {}
+        for path, group, args in cases:
+            with self.subTest(group=group):
+                value = self.call(*args, group=group)
+                self.assertIsInstance(value["items"], dict if group == "settings" else list)
+                self.assertFalse(any(key in json.dumps(value) for key in
+                                     ["recentAuth", "passwordHash", "Type yes:", "private-prompt"]))
+                results[group] = value
+                if OPENAPI:
+                    check_response(path, value)
+        self.assertEqual(results["profile"], dict(items=[dict(id="mock", adapter="mock", revision=1,
+                          models=["deterministic"], available=True, fixture=False, remedy=None), created],
+                          nextCursor=None))
+        self.assertEqual((created["adapter"], created["executable"]), ("mock", "mock"))
+        for group, op, request in [("settings", "settings", {}), ("user", "user-list", {}),
+                                   ("device", "device-list", dict(userId=self.member_id)),
+                                   ("member", "member-list", dict(projectId=pid)),
+                                   ("file", "review", dict(target=workspace, query=dict(kind="tree", path="")))]:
+            self.assertEqual(results[group], self.command(op, request))
+        self.select("peer")
+        self.call("list", group="user", status=3)
+        self.command("user-list", {}, 3)
+
+    @unittest.skipUnless(os.name == "posix", "requires a Unix controlling terminal")
+    def test_automation_confirmation(self):
+        (self.parent / "shared").mkdir()
+        pid = self.register("shared", "new")["id"]
+        args = ("grant", pid, self.member_id, "execute", "1")
+        before = self.command("member-list", dict(projectId=pid))
+        self.call(*args, group="member", confirm="\x04", status=5)
+        self.assertEqual(before, self.command("member-list", dict(projectId=pid)))
+        with self.dropped_ack("admin") as observations:
+            diagnostic = self.call(*args, group="member", confirm="yes", status=5)
+            self.assertIn(b"outcome unknown", diagnostic)
+        self.assertEqual(observations, ["submit"])
+        self.select("admin")
+        confirmed = self.command("member-list", dict(projectId=pid))
+        self.assertEqual(confirmed["items"], [dict(userId=self.member_id, scope="execute")])
+        self.assertEqual(confirmed["aclRevision"], 2)
+        self.call(*args, group="member", confirm="yes", status=4)
+        self.assertEqual(confirmed, self.command("member-list", dict(projectId=pid)))
+
     def test_directory_and_proof(self):
         before = self.command("user-list", {})
         self.assertEqual(before, self.get("users"))
@@ -998,4 +1120,7 @@ class AdministrationScriptTests(test_session_client.Device, unittest.TestCase):
 if __name__ == "__main__":
     test_server.SERVER = Path(sys.argv.pop(1)).resolve()
     test_session_client.CLI = test_server.SERVER.with_name("yiwo" + test_server.SERVER.suffix)
+    if len(sys.argv) > 2 and sys.argv[1] == "--protocol-dir":
+        sys.argv.pop(1)
+        OPENAPI = Path(sys.argv.pop(1)).resolve()
     unittest.main()

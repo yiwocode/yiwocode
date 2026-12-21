@@ -37,6 +37,15 @@ class Device:
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
         master, slave = pty.openpty()
+        original = termios.tcgetattr(slave)
+        transcript = bytearray()
+
+        def receive():
+            block = os.read(master, 4096)
+            transcript.extend(block)
+            self.assertLess(len(transcript), 32768)
+            return block
+
         try:
             proc = subprocess.Popen([CLI, group, *args, *(["--json"] if machine else [])], env=self.env, preexec_fn=control,
                                     stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -47,7 +56,7 @@ class Device:
                     if proc.poll() is not None or time.monotonic() > deadline:
                         self.fail("session command did not request protected authentication")
                     if select.select([master], [], [], 0.05)[0]:
-                        prompt += os.read(master, 4096)
+                        prompt += receive()
                         self.assertLess(len(prompt), 4096)
                 self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
                 os.write(master, b"fixture-password\n")
@@ -61,12 +70,12 @@ class Device:
                             if proc.poll() is not None or time.monotonic() > deadline:
                                 self.fail("missing protected administration prompt")
                             if select.select([master], [], [], 0.05)[0]:
-                                prompt += os.read(master, 4096)
+                                prompt += receive()
                         self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
                         if label == b"Type yes: ":
                             self.assertIn(self.server.encode(), prompt)
                             self.assertIn(args[2].encode(), prompt)
-                        os.write(master, answer + b"\n")
+                        os.write(master, answer if answer == b"\x04" else answer + b"\n")
                 if project_root is not None:
                     prompt = b""
                     deadline = time.monotonic() + 6
@@ -74,7 +83,7 @@ class Device:
                         if proc.poll() is not None or time.monotonic() > deadline:
                             self.fail("project command did not request the directory")
                         if select.select([master], [], [], 0.05)[0]:
-                            prompt += os.read(master, 4096)
+                            prompt += receive()
                             self.assertLess(len(prompt), 4096)
                     self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
                     os.write(master, project_root.encode() + b"\n")
@@ -85,10 +94,16 @@ class Device:
                         if proc.poll() is not None or time.monotonic() > deadline:
                             self.fail("missing protected review prompt")
                         if select.select([master], [], [], 0.05)[0]:
-                            prompt += os.read(master, 4096)
+                            prompt += receive()
                     self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
                     os.write(master, review.encode() + b"\n")
                 out, err = proc.communicate(timeout=10)
+                while select.select([master], [], [], 0)[0]:
+                    if not receive():
+                        break
+                self.assertEqual(original, termios.tcgetattr(slave))
+                self.assertFalse(b"fixture-password" in transcript or b"\x1b" in transcript)
+                self.assertFalse(b"Password: " in out + err or b"Type yes: " in out + err)
             finally:
                 if proc.poll() is None:
                     proc.kill()

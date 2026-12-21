@@ -69,6 +69,9 @@ impl Remedy {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Profile {
     pub id: String,
+    adapter: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    executable: Option<String>,
     pub revision: u64,
     pub available: bool,
     pub models: Vec<String>,
@@ -101,7 +104,10 @@ impl Profile {
                     && (self.models == ["deterministic"] || self.models == ["compact"])
             }
         };
+        let rpi = matches!(self.id.as_str(), "rpi-test" | "rpi-probe");
         valid_model
+            && self.adapter == if rpi { "rpi" } else { "mock" }
+            && self.executable.as_deref() == self.edit_revision.map(|_| "mock")
             && (1..=MAX).contains(&self.revision)
             && self.available == !self.models.is_empty()
             && self.available == self.remedy.is_none()
@@ -283,4 +289,18 @@ mod tests {
             assert!(http::decode::<Overrides>(VERSION, invalid.as_bytes()).is_err());
         }
     }
+}
+
+#[test]
+fn profile_projection_rejects_unrecognized_adapter_and_executable() -> Result<(), Error> {
+    let mut raw = serde_json::json!({"id":"mock-test","name":"Test","adapter":"mock","revision":1,
+        "models":["compact"],"available":true,"fixture":true,"remedy":null,
+        "environment":"alternate","editRevision":1,"executable":"mock"});
+    assert!(serde_json::from_value::<Profile>(raw.clone())?.valid());
+    for key in ["adapter", "executable"] {
+        raw[key] = "unrecognized".into();
+        assert!(!serde_json::from_value::<Profile>(raw.clone())?.valid());
+        raw[key] = "mock".into();
+    }
+    Ok(())
 }
