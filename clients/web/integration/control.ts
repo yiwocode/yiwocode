@@ -269,11 +269,94 @@ async function verifyLimits() {
   }
 }
 
+const exactButton = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true });
+
+async function login(page: Page, name: string) {
+  await page.getByLabel("Username").fill(name);
+  await page.getByLabel("Password", { exact: true }).fill("fixture-password");
+  await exactButton(page, "Sign in").click();
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+}
+
+async function beforeRead(page: Page, origin: string, seconds: number) {
+  page.setDefaultTimeout(6000);
+  await page.goto(origin);
+  await login(page, "admin");
+  await exactButton(page, "中文").press("Enter");
+  await page.getByLabel("主题", { exact: true }).selectOption("dark");
+  await expect(page.locator("html")).toHaveCSS(
+    "background-color",
+    "rgb(16, 25, 28)",
+  );
+  await exactButton(page, "通知 · 1").press("Enter");
+  const item = page.locator(".inbox li");
+  await expect(item).toHaveCount(1);
+  const when = new Intl.DateTimeFormat("zh-CN", {
+    dateStyle: "short",
+    timeStyle: "medium",
+    timeZone: "America/Los_Angeles",
+  }).format(new Date(seconds * 1000));
+  await expect(item).toContainText("轮次已完成");
+  await expect(item).toContainText("未读 · " + when);
+  await page.context().setOffline(true);
+}
+
+async function afterRead(page: Page) {
+  await page.context().setOffline(false);
+  await exactButton(page, "刷新通知").click();
+  await expect(page.locator(".inbox li")).toHaveCount(1);
+  await expect(page.locator(".inbox li")).toContainText("已读 ·");
+  await expect(exactButton(page, "标为已读")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(exactButton(page, "通知")).toBeFocused();
+  await expect(page.getByLabel("主题", { exact: true })).toHaveValue("dark");
+}
+
+async function switchAccounts(page: Page) {
+  await exactButton(page, "退出登录").click();
+  await login(page, "peer");
+  await expect(page.getByLabel("Theme", { exact: true })).toHaveValue("system");
+  await expect(page.locator("html")).toHaveCSS(
+    "background-color",
+    "rgb(241, 245, 244)",
+  );
+  await exactButton(page, "Notifications").click();
+  await expect(
+    page.getByText("No notifications", { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await exactButton(page, "Sign out").click();
+  await login(page, "admin");
+  await expect(page.getByLabel("主题", { exact: true })).toHaveValue("dark");
+  // The explicit logout added one new auth alert. The old success stays read.
+  await exactButton(page, "通知 · 1").click();
+  const success = page.locator(".inbox li").filter({ hasText: "轮次已完成" });
+  await expect(success).toContainText("已读 ·");
+  await expect(success.getByRole("button", { name: "标为已读" })).toHaveCount(
+    0,
+  );
+}
+
 async function command(op: string, arg: string) {
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
   const panel = () => page.locator(".display-panel");
   switch (op) {
+    case "preferences-open":
+      page = await browser.newPage({
+        locale: "en-US",
+        timezoneId: "America/Los_Angeles",
+        colorScheme: "light",
+      });
+      await beforeRead(page, origin, Number(arg));
+      break;
+    case "preferences-online":
+      await afterRead(page);
+      break;
+    case "preferences-switch":
+      await switchAccounts(page);
+      break;
     case "policy-open":
     case "git-open":
       page = await context.newPage();

@@ -190,21 +190,17 @@ impl Desk {
     async fn drive(&mut self, screen: &Screen, prompts: &mut Prompts) -> Result<(), Error> {
         // Target order is immutable for the lifetime of this workbench.
         let scope = presentation::Scope::enter();
-        let mut preferences = presentation::current();
-        let default_language = preferences.chinese;
-        let mut languages = vec![default_language; self.book.targets().len()];
+        let defaults = presentation::current();
+        let mut choices = vec![defaults; self.book.targets().len()];
         let mut summary = String::new();
         let mut next = std::time::Instant::now();
         'drive: loop {
-            preferences.chinese = if matches!(self.panel, Panel::Services | Panel::Confirm) {
-                default_language
+            let active = if matches!(self.panel, Panel::Services | Panel::Confirm) {
+                defaults
             } else {
-                languages
-                    .get(self.index)
-                    .copied()
-                    .unwrap_or(default_language)
+                choices.get(self.index).copied().ok_or(Error::Conflict)?
             };
-            scope.apply(preferences);
+            scope.apply(active);
             if matches!(self.panel, Panel::Home) {
                 if summary.is_empty() || std::time::Instant::now() >= next {
                     summary = match tokio::time::timeout(Duration::from_millis(600), self.summary())
@@ -245,8 +241,10 @@ impl Desk {
                     && k.kind == KeyEventKind::Press
                     && k.modifiers.is_empty()
                 {
-                    preferences.cycle(key);
-                    *languages.get_mut(self.index).ok_or(Error::Conflict)? = preferences.chinese;
+                    choices
+                        .get_mut(self.index)
+                        .ok_or(Error::Conflict)?
+                        .cycle(key);
                     summary.clear();
                     continue;
                 }

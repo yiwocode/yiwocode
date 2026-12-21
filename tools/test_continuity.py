@@ -89,6 +89,58 @@ class Continuity(unittest.TestCase):
                                     visible=["Compressing"], absent=sorted(labels)))
         return json.dumps(replacements)
 
+    def test_preferences(self):
+        from datetime import datetime, timedelta, timezone
+
+        t = test_terminal.TerminalTests()
+        t.setUp()
+        self.addCleanup(t.doCleanups)
+        t.run_mock = True
+        t.project()
+        t.register("other", t.address, t.db, "peer")
+        t.env.update(TZ="Asia/Singapore", YIWO_LOCALE="en", YIWO_THEME="system")
+        t.env.pop("NO_COLOR", None)
+        triple = boot.host()
+        with web.workspace(triple, boot.environment(boot.BUILD), True) as (work, env, _):
+            with closing(Browser(triple, work, env, t.address)) as web_device:
+                t.start()
+                t.choose()
+                t.profiles()
+                sid = t.create()
+                t.expect("Ctrl-S send", b"e")
+                t.expect("turn.completed", b"first\x13")
+
+                def alerts():
+                    return t.request(t.address, "notifications", 200, t.admin)[0]["items"]
+
+                alert, = alerts()
+                self.assertEqual((alert["sessionId"], alert["kind"], alert["read"]), (sid, "success", False))
+                web_device.call("preferences-open", alert["recordedAt"])
+                t.expect("1 unread on latest page", b"\x1b")
+                t.expect("F3 Light", b"\x1bOR")
+                page = t.expect("Enter open", b"n")
+                clock = datetime.fromtimestamp(alert["recordedAt"], timezone(timedelta(hours=8)))
+                self.assertIn(clock.strftime("%Y-%m-%d %H:%M:%S +08:00").encode(), page)
+                self.assertIn(alert["id"].encode(), page)
+                t.expect("> read   Turn completed", b"m")
+                self.assertEqual(alerts(), [dict(alert, read=True)])
+                t.expect("0 unread on latest page", b"\x1b")
+                web_device.call("preferences-online")
+                with self.subTest(device="terminal"):
+                    t.expect("F2 中文", b"\x1bOQ")
+                    t.expect("Enter choose", b"s")
+                    other = t.choose(b"j")
+                    self.assertIn(b"F2 English   F3 System", other)
+                    self.assertIn(b"0 unread on latest page", other)
+                    t.expect("No notifications", b"n")
+                    t.expect("s switch", b"\x1b")
+                    t.expect("Enter choose", b"s")
+                    t.expect("y confirm", b"k\r")
+                    t.expect("F2 中文   F3 浅色", b"y")
+                t.stop()
+                web_device.call("preferences-switch")
+                self.assertIn(dict(alert, read=True), alerts())
+
     def test_policy_effects(self):
         from tools.policy_effects import exercise
 
