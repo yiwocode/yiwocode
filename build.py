@@ -147,7 +147,8 @@ def main():
     print("Rust", bootstrap.PINS["rust"], origin, flush=True)
 
     def cargo(*cmd, capture=False):
-        return execute(env, tools / ("cargo" + bootstrap.EXE), *cmd, capture=capture)
+        cargo_env = bootstrap.cargo_environment(triple, env)
+        return execute(cargo_env, tools / ("cargo" + bootstrap.EXE), *cmd, capture=capture)
 
     metadata = json.loads(cargo("metadata", "--locked", "--format-version", "1",
                                 "--no-deps", capture=True))
