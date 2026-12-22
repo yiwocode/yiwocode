@@ -150,7 +150,9 @@ pub(crate) fn run_admin() -> StartupResult<()> {
             operation.as_ref().and_then(|s| s.to_str())
         {
             let root = match args.next() {
-                None if op == "status" => config::load(std::iter::empty())?.data_dir,
+                None if matches!(op, "status" | "stop") => {
+                    config::load(std::iter::empty())?.data_dir
+                }
                 Some(flag) if flag == "--data-dir" => {
                     std::path::PathBuf::from(args.next().ok_or(StartupError::ServiceUsage)?)
                 }

@@ -5,17 +5,18 @@ use crate::{
     sessions::{id, key, output},
     wire::Wire,
 };
+use crate::{directory::Directory, presentation::text as tr, prompt};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{collections::HashSet, ffi::OsString};
 use yiwocode_protocol::http;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Project {
-    id: String,
-    name: String,
-    workspace_id: String,
+pub(super) struct Project {
+    pub id: String,
+    pub name: String,
+    pub workspace_id: String,
     revision: u64,
     acl_revision: u64,
 }
@@ -46,7 +47,7 @@ struct Page {
     next_cursor: Option<String>,
 }
 
-async fn list(wire: &Wire, token: &str, prompts: &mut Prompts) -> Result<Value, Error> {
+async fn list(wire: &Wire, token: &str, prompts: &mut Prompts) -> Result<Vec<Project>, Error> {
     let mut projects = Vec::new();
     let mut seen = HashSet::new();
     let mut path = String::from("projects?limit=100");
@@ -68,11 +69,38 @@ async fn list(wire: &Wire, token: &str, prompts: &mut Prompts) -> Result<Value, 
             projects.push(row);
         }
         let Some(cursor) = page.next_cursor else {
-            return Ok(json!({"items":projects}));
+            return Ok(projects);
         };
         path = format!("projects?limit=100&cursor={cursor}");
     }
     Err(Error::Protocol)
+}
+
+pub(super) async fn resolve(
+    wire: &Wire,
+    token: &str,
+    prompts: &mut Prompts,
+    name: Option<&str>,
+) -> Result<Project, Error> {
+    let saved = if name.is_none() {
+        Directory::open()?.project(wire, None)?
+    } else {
+        None
+    };
+    let projects = list(wire, token, prompts).await?;
+    let mut rows = projects
+        .into_iter()
+        .filter(|p| match (name, saved.as_deref()) {
+            (Some(value), _) if id(value) => p.id == value,
+            (Some(value), _) => p.name == value,
+            (None, Some(id)) => p.id == id,
+            (None, None) => true,
+        });
+    let item = rows.next().ok_or(Error::Missing)?;
+    if rows.next().is_some() {
+        return Err(Error::Ambiguous);
+    }
+    Ok(item)
 }
 
 pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
@@ -86,22 +114,64 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         [rest @ .., "--server", name] => (rest, Some(*name)),
         _ => (args, None),
     };
+    let interactive = !machine && prompt::interactive();
+    if let ["open", name] = args
+        && interactive
+    {
+        return crate::tui::open(target, crate::tui::Resource::Project(name));
+    }
+    if let ["use", name] = args
+        && interactive
+    {
+        let selected = auth::once(target, async |wire, token, prompts| {
+            let project = resolve(wire, token, prompts, Some(name)).await?;
+            Directory::open()?.project(wire, Some(&project.id))?;
+            Ok(project.id)
+        })?;
+        println!("{}  {selected}", tr("Selected", "已选项目"));
+        return Ok(());
+    }
     let registration = match args {
         ["list"] => None,
         ["register", "--name", name, "--key", request] if valid_name(name) && key(request) => {
-            Some((*name, *request))
+            Some((*name, Some(*request)))
+        }
+        ["register", name] | ["register", "--name", name]
+            if interactive && valid_name(name) && !name.starts_with('-') =>
+        {
+            Some((*name, None))
+        }
+        ["register", name, "--key", request] if interactive && valid_name(name) && key(request) => {
+            Some((*name, Some(*request)))
         }
         _ => return Err(Error::ProjectUsage),
     };
     let result = auth::once(target, async |wire, token, prompts| {
         let Some((name, request)) = registration else {
-            return list(wire, token, prompts).await;
+            return Ok(json!({"items":list(wire, token, prompts).await?}));
         };
-        let root = prompts.ask("Relative directory: ").await?;
+        if interactive
+            && wire
+                .readiness(token)
+                .await?
+                .is_some_and(|s| !s.project_root_configured)
+        {
+            return Err(Error::NoRoot);
+        }
+        let root = prompts
+            .path(tr("Relative directory: ", "相对目录："), machine)
+            .await?;
         if root.is_empty() {
             return Err(Error::ProjectUsage);
         }
         prompts.check().await?;
+        let generated;
+        let request = if let Some(key) = request {
+            key
+        } else {
+            generated = prompt::request_id()?;
+            &generated
+        };
         let body = json!({"name":name,"root":root.as_str()});
         let raw = wire
             .exchange(
@@ -119,5 +189,8 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         }
         Ok(serde_json::to_value(project)?)
     })?;
+    if interactive && registration.is_none() {
+        return crate::sessions::brief(&result, "name", tr("Projects", "项目"));
+    }
     output(&result, machine)
 }

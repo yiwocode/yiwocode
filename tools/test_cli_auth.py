@@ -81,6 +81,21 @@ class LoginTests(unittest.TestCase):
             self.assertEqual(result.returncode, status)
             self.assertFalse(result.stdout or b"secret-marker" in result.stderr)
 
+    def test_cli_status_requires_device_and_pin(self):
+        def check(headers, code):
+            return self.request(self.address, "auth/status", code, headers)[0]
+
+        check(self.headers, 403)
+        login = self.request(self.address, "auth/login", 200, self.headers,
+                             dict(self.login, username="member"))[0]
+        bearer = {"Authorization": "Bearer " + login["accessToken"]}
+        check(bearer, 403)
+        check({**bearer, "X-Yiwo-Server": "0" * 32}, 403)
+        headers = {**bearer, **self.headers}
+        self.assertEqual(check(headers, 200), {"web": True, "projectRootConfigured": False})
+        self.request(self.address, "auth/logout", 204, headers, method="POST")
+        check(headers, 401)
+
     def test_personal_factor(self):
         def post(token, status=200, **body):
             headers = {**self.headers, "Authorization": "Bearer " + token}

@@ -205,6 +205,7 @@ pub(crate) trait SetupStore:
     + step_up::StepUpStore
 {
     fn factor_support(&self) -> bool;
+    fn project_root_configured(&self) -> bool;
     async fn matches_server(&mut self, expected: &str) -> AuthResult<bool>;
     async fn replacement(
         encoded: Zeroizing<String>,

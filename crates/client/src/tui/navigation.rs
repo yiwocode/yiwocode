@@ -399,6 +399,28 @@ impl Wire {
         Ok(menu)
     }
 
+    pub(super) async fn open_named(
+        &self,
+        resource: super::Resource<'_>,
+        token: &str,
+        prompts: &mut Prompts,
+    ) -> Result<Panel, Error> {
+        let action = match resource {
+            super::Resource::Project(name) => {
+                let p = crate::projects::resolve(self, token, prompts, Some(name)).await?;
+                Action::Workspace(Project {
+                    id: p.id,
+                    name: p.name,
+                    workspace_id: p.workspace_id,
+                })
+            }
+            super::Resource::Session(name) => {
+                Action::Attach(self.session_id(name, token, prompts).await?)
+            }
+        };
+        self.open_panel(action, token, prompts).await
+    }
+
     async fn open_panel(
         &self,
         action: Action,
@@ -509,6 +531,7 @@ impl Wire {
                         &choice.project.workspace_id,
                         &choice.profile,
                         Some((&choice.model, choice.revision)),
+                        None,
                         &command_id()?,
                     )
                     .await?;

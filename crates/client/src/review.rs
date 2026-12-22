@@ -197,19 +197,20 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         [rest @ .., "--server", name] => (rest, Some(*name)),
         _ => (args, None),
     };
-    let [kind, target, rest @ ..] = args else {
-        return Err(Error::FileUsage);
+    let (kind, target, rest) = match args {
+        [kind, target, rest @ ..] if id(target) => (*kind, Some(*target), rest),
+        [kind, rest @ ..] if *kind != "changes" && !machine && crate::prompt::interactive() => {
+            (*kind, None, rest)
+        }
+        _ => return Err(Error::FileUsage),
     };
-    if !id(target) {
-        return Err(Error::FileUsage);
-    }
     let (rest, cursor) = match rest {
-        [opts @ .., "--cursor", c] if matches!(*kind, "tree" | "search" | "changes") => {
+        [opts @ .., "--cursor", c] if matches!(kind, "tree" | "search" | "changes") => {
             (opts, Some((*c).to_owned()))
         }
         _ => (rest, None),
     };
-    let mut query = match (*kind, rest) {
+    let mut query = match (kind, rest) {
         ("tree", [] | ["--folder"]) => Query::Tree {
             path: String::new(),
             cursor,
@@ -237,12 +238,31 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         _ => return Err(Error::FileUsage),
     };
     let value = auth::once(server, async |wire, token, prompts| {
+        let project;
+        let target = if let Some(id) = target {
+            id
+        } else {
+            project = crate::projects::resolve(wire, token, prompts, None).await?;
+            &project.workspace_id
+        };
         match &mut query {
             Query::Read { path, .. } | Query::Diff { path, .. } => {
-                *path = prompts.ask("Review input: ").await?.to_string()
+                *path = prompts
+                    .path(
+                        crate::presentation::text("Review input: ", "文件路径："),
+                        machine,
+                    )
+                    .await?
+                    .to_string()
             }
             Query::Tree { path, .. } | Query::Search { path, .. } if !rest.is_empty() => {
-                *path = prompts.ask("Relative directory: ").await?.to_string()
+                *path = prompts
+                    .path(
+                        crate::presentation::text("Relative directory: ", "相对目录："),
+                        machine,
+                    )
+                    .await?
+                    .to_string()
             }
             _ => (),
         }

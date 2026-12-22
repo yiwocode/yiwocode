@@ -115,6 +115,12 @@ fn render(daemon: bool, topic: &[&str], zh: bool) -> Option<String> {
             "可按顺序追加 [--server NAME] [--json]，NAME 必须是当前连接。\n",
         );
     }
+    if matches!(group, "project" | "session" | "file" | "profile") {
+        output += text(
+            "In an interactive terminal, omit --key to generate a request ID. File commands can omit the workspace ID after project use. Scripts keep explicit IDs and keys.\n",
+            "交互终端中可省略 --key 自动生成请求号。用 project use 选择项目后，文件命令可省略工作区 ID。脚本继续使用明确的 ID 和请求号。\n",
+        );
+    }
     if group == "connection" {
         output += text(
             "Append --json for machine output.\n",
@@ -148,7 +154,7 @@ fn render(daemon: bool, topic: &[&str], zh: bool) -> Option<String> {
             "yiwo setup  (127.0.0.1:8000)\n  yiwo setup --service\n  yiwo connect ./connect.json"
         }
         (false, "" | "add" | "connect") => {
-            "yiwo setup\n  yiwo add 127.0.0.1:8000 --name local --user admin\n  yiwo connect local\n  yiwo help session create"
+            "yiwo\n  yiwo status\n  yiwo connect local\n  yiwo project list\n  yiwo help session create"
         }
         _ => "",
     };

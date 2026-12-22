@@ -4,7 +4,7 @@
 pub(crate) mod history;
 mod recovery;
 
-use crate::{Error, auth, wire::Wire};
+use crate::{Error, auth, prompt, wire::Wire};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{ffi::OsString, io::Write};
@@ -23,7 +23,9 @@ pub(crate) fn key(s: &str) -> bool {
 
 enum Request<'a> {
     Create {
-        workspace: &'a str,
+        workspace: Option<&'a str>,
+        project: Option<&'a str>,
+        title: Option<&'a str>,
         profile: &'a str,
         key: &'a str,
     },
@@ -111,15 +113,41 @@ impl Wire {
         Err(Error::Protocol)
     }
 
+    pub(crate) async fn session_id(
+        &self,
+        name: &str,
+        token: &str,
+        prompts: &mut prompt::Prompts,
+    ) -> Result<String, Error> {
+        if id(name) {
+            return Ok(name.into());
+        }
+        let page = self.sessions(token, prompts).await?;
+        let mut matches = page["items"]
+            .as_array()
+            .ok_or(Error::Protocol)?
+            .iter()
+            .filter(|row| row["title"] == name);
+        let item = matches.next().ok_or(Error::Missing)?;
+        if matches.next().is_some() {
+            return Err(Error::Ambiguous);
+        }
+        Ok(item["id"].as_str().ok_or(Error::Protocol)?.into())
+    }
+
     pub(crate) async fn create(
         &self,
         token: &str,
         workspace: &str,
         profile: &str,
         selected: Option<(&str, u64)>,
+        title: Option<&str>,
         key: &str,
     ) -> Result<Value, Error> {
         let mut body = json!({"workspaceId":workspace,"profileId":profile});
+        if let Some(value) = title {
+            body["title"] = json!(value);
+        }
         if let Some((model, revision)) = selected {
             body["model"] = json!(model);
             body["profileRevision"] = json!(revision);
@@ -135,7 +163,10 @@ impl Wire {
             .await?;
         let item: Summary = yiwocode_protocol::http::decode(1, &raw)?;
         item.check()?;
-        if item.workspace_id != workspace || item.profile_id.as_deref() != Some(profile) {
+        if title.is_some_and(|value| value != item.title)
+            || item.workspace_id != workspace
+            || item.profile_id.as_deref() != Some(profile)
+        {
             return Err(Error::Protocol);
         }
         if let Some((model, revision)) = selected
@@ -154,39 +185,125 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     let args: Vec<_> = strings.iter().map(String::as_str).collect();
     let machine = args.last() == Some(&"--json");
     let args = args.strip_suffix(&["--json"]).unwrap_or(&args);
-    let (args, name) = match args {
+    let (args, name_for_server) = match args {
         [rest @ .., "--server", name] => (rest, Some(*name)),
         _ => (args, None),
     };
-    let request = match args {
-        [
-            "create",
-            "--workspace",
-            workspace,
-            "--profile",
-            profile,
-            "--key",
-            k,
-        ] if id(workspace) && key(profile) && key(k) => Request::Create {
-            workspace,
-            profile,
-            key: k,
-        },
-        ["list"] => Request::List,
-        ["attach", session] if id(session) => Request::Attach(session),
-        _ => Request::History(history::Command::parse(args)?),
+    let interactive = !machine && prompt::interactive();
+    if let ["open", name] = args
+        && interactive
+    {
+        return crate::tui::open(name_for_server, crate::tui::Resource::Session(name));
+    }
+    let mut words = args.to_vec();
+    let generated = if interactive
+        && matches!(
+            args.first(),
+            Some(&("create" | "import" | "archive" | "reopen" | "resume" | "share" | "revoke"))
+        )
+        && !args.contains(&"--key")
+    {
+        Some(crate::git::unique()?)
+    } else {
+        None
     };
-    let result = auth::once(name, async |wire, token, prompts| match request {
-        Request::History(op) => op.run(wire, token).await,
-        Request::List => wire.sessions(token, prompts).await,
-        Request::Create {
-            workspace,
-            profile,
-            key,
-        } => wire.create(token, workspace, profile, None, key).await,
-        Request::Attach(session) => wire.attach(token, session, prompts).await,
+    if let Some(key) = &generated {
+        words.extend(["--key", key.as_str()]);
+    }
+    let request = match words.as_slice() {
+        ["create", parts @ .., "--key", request] if key(request) => {
+            let (parts, title) = match parts {
+                [parts @ .., "--title", title]
+                    if interactive
+                        && !title.trim().is_empty()
+                        && title.chars().count() <= 128
+                        && !title.chars().any(char::is_control) =>
+                {
+                    (parts, Some(*title))
+                }
+                _ => (parts, None),
+            };
+            let (workspace, project, profile) = match parts {
+                ["--workspace", workspace, "--profile", profile] if id(workspace) => {
+                    (Some(*workspace), None, *profile)
+                }
+                [project, "--profile", profile] if interactive && !project.starts_with('-') => {
+                    (None, Some(*project), *profile)
+                }
+                ["--profile", profile] if interactive => (None, None, *profile),
+                _ => return Err(Error::SessionUsage),
+            };
+            if !key(profile) {
+                return Err(Error::SessionUsage);
+            }
+            Request::Create {
+                workspace,
+                project,
+                profile,
+                title,
+                key: request,
+            }
+        }
+        ["list"] => Request::List,
+        ["attach", session] if id(session) || interactive => Request::Attach(session),
+        _ => Request::History(history::Command::parse(&words)?),
+    };
+    let result = auth::once(name_for_server, async |wire, token, prompts| {
+        if let Some(id) = generated.as_ref() {
+            prompt::show_request(id)?;
+        }
+        match request {
+            Request::History(op) => op.run(wire, token).await,
+            Request::List => wire.sessions(token, prompts).await,
+            Request::Create {
+                workspace,
+                project,
+                profile,
+                title,
+                key,
+            } => {
+                let resolved;
+                let workspace = if let Some(id) = workspace {
+                    id
+                } else {
+                    resolved = crate::projects::resolve(wire, token, prompts, project).await?;
+                    &resolved.workspace_id
+                };
+                wire.create(token, workspace, profile, None, title, key)
+                    .await
+            }
+            Request::Attach(session) => {
+                let sid = wire.session_id(session, token, prompts).await?;
+                wire.attach(token, &sid, prompts).await
+            }
+        }
     })?;
+    if interactive && args == ["list"] {
+        return brief(
+            &result,
+            "title",
+            crate::presentation::text("Sessions", "会话"),
+        );
+    }
     output(&result, machine)
+}
+
+pub(crate) fn brief(result: &Value, label: &str, heading: &str) -> Result<(), Error> {
+    let mut out = std::io::stdout().lock();
+    let rows = result["items"].as_array().ok_or(Error::Protocol)?;
+    writeln!(out, "{heading} ({})", rows.len())?;
+    for row in rows {
+        let name = crate::review::safe_json(&row[label], true)?;
+        let id = row["id"].as_str().ok_or(Error::Protocol)?;
+        let state = row["state"].as_str().unwrap_or_default();
+        let sharing = match row.get("shared").and_then(Value::as_bool) {
+            Some(true) => crate::presentation::text("  shared with me", "  他人共享"),
+            Some(false) => crate::presentation::text("  owned", "  本人所有"),
+            None => "",
+        };
+        writeln!(out, "  {name}  {id}  {state}{sharing}")?;
+    }
+    Ok(())
 }
 
 pub(crate) fn output(result: &Value, machine: bool) -> Result<(), Error> {

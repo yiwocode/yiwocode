@@ -29,6 +29,7 @@ mod review;
 mod script;
 mod sessions;
 mod settings;
+mod status;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -59,6 +60,8 @@ pub enum Error {
     TerminalUsage,
     #[error("usage: yiwo add|list|use|remove|connect (see yiwo --help)")]
     QuickUsage,
+    #[error("usage: yiwo status [--json]")]
+    StatusUsage,
     #[error("Cancelled")]
     Cancelled,
     #[error("No initialized local HTTP service found. Run yiwo setup or check --data-dir")]
@@ -109,9 +112,23 @@ pub enum Error {
     /// An upload may have persisted before verification failed.
     #[error("upload {0} may have been stored, check before retrying")]
     UploadUnconfirmed(String, #[source] Box<Error>),
+    /// A name cannot choose between multiple authorized records.
+    #[error("Multiple matches. Use the exact ID from the list.")]
+    Ambiguous,
+    /// A selected record is absent or no longer accessible.
+    #[error("No visible match. Check the list and your selection.")]
+    Missing,
+    /// Server project registration was never configured.
+    #[error(
+        "No project directory configured. Ask the owner to start the service with --project-root."
+    )]
+    NoRoot,
+    /// A named connection is required.
+    #[error("No selected connection. Run yiwo or yiwo use NAME.")]
+    NoSelection,
     /// Registration directory is read only at the protected terminal.
     #[error(
-        "usage: yiwo project <list|register --name NAME --key KEY> [--server SELECTED] [--json]"
+        "usage: yiwo project <list|open NAME|use NAME|register NAME [--key KEY]|register --name NAME --key KEY> [--server SELECTED] [--json]"
     )]
     ProjectUsage,
     /// Invalid read-only workspace request.
@@ -146,7 +163,7 @@ pub enum Error {
     ProfileUsage,
     /// Invalid session operation.
     #[error(
-        "usage: yiwo session <list|create --workspace ID --profile ID --key KEY|attach ID|histories PROJECT|import PROJECT SELECTOR --workspace ID --key KEY|members ID|(archive|reopen|resume) ID --revision REV --key KEY|(share|revoke) ID USER --revision REV --key KEY> [--server SELECTED] [--json]"
+        "usage: yiwo session <list|open TITLE|create [PROJECT] --profile ID [--title TITLE]|create --workspace ID --profile ID --key KEY|attach ID|histories PROJECT|import PROJECT SELECTOR --workspace ID --key KEY|members ID|(archive|reopen|resume) ID --revision REV --key KEY|(share|revoke) ID USER --revision REV --key KEY> [--server SELECTED] [--json]"
     )]
     SessionUsage,
     /// A fresh authorized recovery view is required.
@@ -283,6 +300,11 @@ pub fn chinese() -> bool {
     presentation::current().chinese
 }
 
+/// Inspect the selected target without starting an interactive login.
+pub fn status(args: impl Iterator<Item = OsString>) -> ExitCode {
+    report(status::run(args))
+}
+
 /// Execute a local connection command. Persist changes before reporting
 /// success so output failure may require rereading the directory.
 pub fn connection(args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -362,6 +384,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
             ExitCode::from(match primary {
                 Error::TerminalUsage
                 | Error::QuickUsage
+                | Error::StatusUsage
                 | Error::Usage
                 | Error::LoginUsage
                 | Error::FactorUsage
@@ -378,7 +401,13 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 | Error::RateLimited
                 | Error::Status(404)
                 | Error::GitAccessLost(_) => 3,
-                Error::Conflict | Error::WorktreeConflict(_) | Error::PreviewExpired(_) => 4,
+                Error::Conflict
+                | Error::Ambiguous
+                | Error::Missing
+                | Error::NoSelection
+                | Error::NoRoot
+                | Error::WorktreeConflict(_)
+                | Error::PreviewExpired(_) => 4,
                 _ => 5,
             })
         }
