@@ -76,19 +76,27 @@ class ReleaseTests(unittest.TestCase):
         original = "9847dcd174d629cff610f6006e52c2e028cf4a25a476c9bda1e2be8db9c1b6c0"
         assets = [dict(name=n, id=i, size=12, state="uploaded", digest="sha256:" + d)
                   for n, (i, d) in zip(sorted(rc.names(tag)), hashes)]
-        release = self.release | dict(id=492245438, tag_name=tag, body="old", immutable=False, assets=assets)
+        release = self.release | dict(id=492245438, tag_name=tag, body="old", immutable=False,
+                                      draft=True, assets=assets)
+        sha = "4635a4453eee920101af39228a63d89eb7377855"
+        run = 51014543052
         expected = {n: (4, "sha256:" + rc.digest(b"data")) for n in rc.names(tag)}
         deleted = []
         uploads = []
 
         def api(path, *args):
-            if path == "git/ref/heads/main":
-                return {"object": {"sha": self.sha}}
             self.assertEqual(path, "releases/492245438")
+            self.assertTrue(release["draft"])
+            if "draft=false" in args:
+                rc.verify(release, tag, expected, draft=True)
+                self.assertIn("prerelease=true", args)
+                self.assertIn("make_latest=false", args)
+                release["draft"] = False
             release["body"] = args[-1].removeprefix("body=")
             return release
 
         def upload(*args):
+            self.assertTrue(release["draft"])
             if "DELETE" in args:
                 identifier = int(args[-1].split("/")[-1])
                 deleted.append(identifier)
@@ -102,18 +110,22 @@ class ReleaseTests(unittest.TestCase):
                                    digest=expected[args[3].name][1]))
 
         def refresh():
-            rc.publish(tag, self.sha, 19, expected, Path("build"))
+            rc.publish(tag, sha, run, expected, Path("build"))
 
         with patch.object(rc, "api", side_effect=api), patch.object(rc, "gh", side_effect=upload), \
                 patch.object(rc, "lookup", return_value=release), patch.object(rc, "check_tag"), \
                 patch.object(rc, "digest", return_value=original):
-            for change in (dict(id=1), dict(immutable=True), dict(prerelease=False),
+            for bad_sha, bad_run in [(self.sha, run), (sha, 19)]:
+                with self.assertRaises(ValueError):
+                    rc.publish(tag, bad_sha, bad_run, expected, Path("build"))
+            for change in (dict(id=1), dict(draft=False), dict(immutable=True), dict(prerelease=False),
                            dict(assets=assets[:-1]), dict(assets=assets[:-1] + [assets[-1] | dict(id=1)])):
                 with self.assertRaises(ValueError):
-                    rc.refresh_rc1(release | change, tag, self.sha, 19, expected, Path("build"))
+                    rc.refresh_rc1(release | change, tag, sha, run, expected, Path("build"))
             self.assertFalse(deleted)
             with self.assertRaises(OSError):
                 refresh()
+            self.assertTrue(release["draft"])
             refresh()
             refresh()
             self.assertEqual(deleted, [i for i, _ in hashes])
