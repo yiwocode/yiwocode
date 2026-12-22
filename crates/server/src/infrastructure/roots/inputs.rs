@@ -178,16 +178,32 @@ impl Workspace {
 #[cfg(windows)]
 impl Workspace {
     fn open_node(&self, path: &str, directory: bool) -> io::Result<Node> {
+        self.open_guarded(path, directory, false)
+    }
+
+    fn open_install_parent(&self, path: &str) -> io::Result<Node> {
+        self.open_guarded(path, true, true)
+    }
+
+    fn open_guarded(&self, path: &str, directory: bool, install: bool) -> io::Result<Node> {
         use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
+        const SHARE_READ: u32 = 1;
+        const SHARE_WRITE: u32 = 2;
         let mut guards = Vec::new();
         let mut absolute = self.parent.directory.clone();
-        let mut add = |part: &str, dir: bool| -> io::Result<(File, String)> {
+        let mut add = |part: &str, dir: bool, destination: bool| -> io::Result<(File, String)> {
             if !part.is_empty() {
                 absolute.push(part);
             }
             let file = OpenOptions::new()
                 .read(true)
-                .share_mode(1)
+                // Hard-link creation opens its destination directory for writing.
+                // Keep delete sharing disabled on it and all ancestors.
+                .share_mode(if destination {
+                    SHARE_READ | SHARE_WRITE
+                } else {
+                    SHARE_READ
+                })
                 .custom_flags(0x0200_0000 | 0x0020_0000)
                 .open(&absolute)?;
             let meta = file.metadata()?;
@@ -199,14 +215,16 @@ impl Workspace {
             let id = super::windows_info(&absolute, !dir)?;
             Ok((file, id))
         };
-        let (parent, base) = add("", true)?;
+        let (parent, base) = add("", true, false)?;
         if base != self.parent.identity {
             return Err(invalid());
         }
         guards.push(parent);
         let mut root = String::new();
-        for part in self.root.split('/') {
-            let (file, id) = add(part, true)?;
+        let mut roots = self.root.split('/').peekable();
+        while let Some(part) = roots.next() {
+            let destination = install && path.is_empty() && roots.peek().is_none();
+            let (file, id) = add(part, true, destination)?;
             guards.push(file);
             root = id;
         }
@@ -223,14 +241,14 @@ impl Workspace {
         let mut components = path.split('/').peekable();
         while let Some(part) = components.next() {
             if components.peek().is_none() {
-                let (file, identity) = add(part, directory)?;
+                let (file, identity) = add(part, directory, install)?;
                 return Ok(Node {
                     file,
                     identity,
                     _guards: guards,
                 });
             }
-            guards.push(add(part, true)?.0);
+            guards.push(add(part, true, false)?.0);
         }
         Err(invalid())
     }

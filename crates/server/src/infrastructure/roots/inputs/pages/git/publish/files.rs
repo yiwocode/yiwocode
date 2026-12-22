@@ -44,6 +44,12 @@ pub(super) fn transfer(
     op: Move<'_>,
 ) -> io::Result<()> {
     let (parent, name) = split(path);
+    #[cfg(windows)]
+    let dir = match &op {
+        Move::Install(_) | Move::Replace => ws.open_install_parent(parent)?,
+        Move::Withdraw => ws.open_node(parent, true)?,
+    };
+    #[cfg(unix)]
     let dir = ws.open_node(parent, true)?;
     #[cfg(unix)]
     {
@@ -65,15 +71,7 @@ pub(super) fn transfer(
         let live = ws.parent.location.join(&ws.root).join(parent).join(name);
         let private = area.join(item);
         let install = |installed: &mut dyn FnMut()| -> io::Result<()> {
-            let linked = fs::hard_link(&private, &live);
-            #[cfg(test)]
-            if let Err(error) = &linked {
-                eprintln!(
-                    "Git hard link failed with OS code {:?}",
-                    error.raw_os_error()
-                );
-            }
-            linked?;
+            fs::hard_link(&private, &live)?;
             installed();
             fs::remove_file(&private)
         };
@@ -123,4 +121,34 @@ fn counts_public_lock_before_parent_recheck() {
         b"external"
     );
     assert_eq!(fs::read(project.join("moved/HEAD.lock")).unwrap(), b"test");
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn install_pins_the_destination_until_after_the_link() {
+    let (fixture, ws) = crate::infrastructure::roots::inputs::tests::setup("git-pin");
+    let area = fixture.0.join("data");
+    let project = fixture.0.join("allowed/project");
+    for (i, path) in ["HEAD.lock", "sub/HEAD.lock"].into_iter().enumerate() {
+        let parent = project.join(split(path).0);
+        let item = format!("source-{i}");
+        fs::write(area.join(&item), b"private").unwrap();
+        let mut installed = false;
+        transfer(
+            &ws,
+            path,
+            &area,
+            &item,
+            Move::Install(&mut || {
+                installed = true;
+                assert!(fs::rename(&parent, fixture.0.join("moved")).is_err());
+            }),
+        )
+        .unwrap();
+        assert!(installed);
+        assert_eq!(fs::read(project.join(path)).unwrap(), b"private");
+        fs::write(area.join(&item), b"other").unwrap();
+        assert!(transfer(&ws, path, &area, &item, Move::Install(&mut || {})).is_err());
+        assert_eq!(fs::read(project.join(path)).unwrap(), b"private");
+    }
 }
