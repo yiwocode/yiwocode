@@ -155,14 +155,21 @@ class BrowserTests(unittest.TestCase):
         oid = git("rev-parse", "HEAD")
         git("branch", "dirty")
         git("branch", "clean")
-        self.address, _ = self.instance("--project-root", projects)
+        self.address, database = self.instance("--project-root", projects)
         self.admin = self.login(self.address, "admin")
         project = self.register("controls", "controls", name="Controls")
         self.membership(project, "member", "view", 1, "reader")
         self.membership(project, "peer", "gitWrite", 2, "writer")
-        tree = self.request(self.address, f"projects/{project['id']}/worktrees", 200,
-                            {**self.admin, "Idempotency-Key": "tree"},
-                            dict(action="create", branch="dirty", expectedOid=oid, confirm=True))[0]
+        try:
+            tree = self.request(self.address, f"projects/{project['id']}/worktrees", 200,
+                                {**self.admin, "Idempotency-Key": "tree"},
+                                dict(action="create", branch="dirty", expectedOid=oid, confirm=True))[0]
+        except AssertionError:
+            with closing(sqlite3.connect(database)) as db:
+                counts = db.execute("SELECT (SELECT count(*) FROM worktree_attempts), "
+                                    "(SELECT count(*) FROM worktree_results)").fetchone()
+                print("Worktree attempts and results", counts, flush=True)
+            raise
         marker = projects / ("yiwo-" + tree["workspaceId"]) / "untracked"
         marker.write_bytes(b"preserve")
         return dict(YIWO_CONTROLS=f"http://127.0.0.1:{self.address[1]}", YIWO_REPO=str(repo),
@@ -263,18 +270,46 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(result["items"], items)
             self.assertNotIn("private-", str(result))
 
+    def login_origins(self, folder):
+        origins = []
+        for host in ("127.0.0.1", "localhost"):
+            key = folder / host
+            key.write_bytes(os.urandom(32))
+            key.chmod(0o600)
+            address, _ = self.instance("--mfa-key-file", str(key))
+            origins.append(f"http://{host}:{address[1]}")
+        return origins
+
+    def sign_in(self):
+        """Explicitly selected standalone check with its own users and profile."""
+        triple = boot.host()
+        base = boot.environment(boot.BUILD)
+        with tempfile.TemporaryDirectory(dir=boot.BUILD / "tmp") as tmp:
+            first, second = self.login_origins(Path(tmp))
+            policy, database = self.instance("--mock-turns", "2", "--mock-residents", "16")
+            with web.workspace(triple, base, True) as (work, env, run):
+                env.update(YIWO_A=first, YIWO_B=second, YIWO_PROFILE_DB=str(database),
+                           YIWO_PROFILE=str(Path(tmp) / "renewal-profile"),
+                           YIWO_SETTINGS=f"http://127.0.0.1:{policy[1]}", YIWO_SETTINGS_STAGE="edit")
+                web.browser_tests(triple, work, env, run, "integration/login.spec.ts")
+                web.browser_tests(triple, work, env, run, "integration/renewal.spec.ts")
+                self.restart_profile(database, triple, work, env, run)
+
+    def restart_profile(self, database, triple, work, env, run, *, settings=False):
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE device_tokens SET issued_at=1,access_until=901")
+        policy = self.restart()
+        env.update(YIWO_SETTINGS=f"http://127.0.0.1:{policy[1]}", YIWO_SETTINGS_STAGE="reset")
+        if settings:
+            web.browser_tests(triple, work, env, run, "integration/settings.spec.ts")
+        web.browser_tests(triple, work, env, run, "integration/renewal.spec.ts")
+
     def test_browser(self):
         triple = boot.host()
         base = boot.environment(boot.BUILD)
         with tempfile.TemporaryDirectory(dir=boot.BUILD / "tmp") as tmp:
             registration = self.registration(Path(tmp))
-            origins = []
-            for host in ("127.0.0.1", "localhost"):
-                key = Path(tmp) / host
-                key.write_bytes(os.urandom(32))
-                key.chmod(0o600)
-                address, _ = self.instance("--mfa-key-file", str(key))
-                origins.append(f"http://{host}:{address[1]}")
+            origins = self.login_origins(Path(tmp))
             projects = Path(tmp) / "projects"
             (projects / "studio").mkdir(parents=True)
             (projects / "studio" / "same.txt").write_text("project")
@@ -345,12 +380,7 @@ class BrowserTests(unittest.TestCase):
                            YIWO_HISTORY=f"http://127.0.0.1:{history[1]}",
                            YIWO_IMPORT=f"http://127.0.0.1:{import_port}")
                 web.browser_tests(triple, work, env, run, "integration")
-                with closing(sqlite3.connect(policy_db)) as db, db:
-                    db.execute("UPDATE device_tokens SET issued_at=1,access_until=901")
-                policy = self.restart()
-                env.update(YIWO_SETTINGS=f"http://127.0.0.1:{policy[1]}", YIWO_SETTINGS_STAGE="reset")
-                web.browser_tests(triple, work, env, run, "integration/settings.spec.ts")
-                web.browser_tests(triple, work, env, run, "integration/renewal.spec.ts")
+                self.restart_profile(policy_db, triple, work, env, run, settings=True)
             self.verify_registration()
             self.verify_reconciliation(*recovery[1:])
             if race:

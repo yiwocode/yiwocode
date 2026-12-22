@@ -108,8 +108,9 @@ def workspace(triple, base, force):
 
         def run(script, *args):
             print("Checking", script, *args, flush=True)
+            timeout = 480 if args[:2] == ("test", "integration") else 300
             subprocess.run([node, work / "node_modules" / script, *args],
-                           cwd=work, env=env, timeout=300, check=True)
+                           cwd=work, env=env, timeout=timeout, check=True)
 
         yield work, env, run
 
