@@ -156,6 +156,10 @@ impl SessionScope {
 }
 
 impl PasswordSession {
+    pub(crate) fn has_factor(&self) -> bool {
+        self.policy.has_factor
+    }
+
     pub(crate) fn account_name(&self) -> &str {
         &self.name
     }

@@ -10,7 +10,11 @@ export type Login =
   | Identity
   | ({ csrfToken: string } & (
       | { state: "guest"; canEnrollMfa: boolean }
-      | { state: "restricted"; next: "password" | "mfaEnroll" }
+      | {
+          state: "restricted";
+          next: "password" | "mfaEnroll";
+          hasFactor: boolean;
+        }
       | { state: "challenge"; challengeId: string }
     ));
 export class Failure extends Error {
@@ -48,7 +52,12 @@ export function login(value: unknown): Login {
       };
     case "restricted":
       if (data.next === "password" || data.next === "mfaEnroll")
-        return { state: data.state, csrfToken, next: data.next };
+        return {
+          state: data.state,
+          csrfToken,
+          next: data.next,
+          hasFactor: data.hasFactor === true,
+        };
       break;
     case "challenge":
       return {

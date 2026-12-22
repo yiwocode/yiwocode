@@ -173,8 +173,8 @@ impl Desk {
                 frame.rows.push(presentation::current().labels());
                 frame.rows.push(
                     tr(
-                        "u accounts   b my devices   i audit",
-                        "u 账号   b 我的设备   i 审计",
+                        "u accounts   b my devices   i audit   m MFA",
+                        "u 账号   b 我的设备   i 审计   m 双因素验证",
                     )
                     .into(),
                 );
@@ -271,6 +271,41 @@ impl Desk {
                 {
                     return Ok(());
                 }
+            }
+            if matches!(self.panel, Panel::Home)
+                && matches!(&event,Event::Key(k) if k.kind==KeyEventKind::Press && k.code==Key::Char('m') && k.modifiers.is_empty())
+            {
+                let wire = Wire::new(self.target()?);
+                let mut session = self.book.session(&wire.server, &wire.user)?;
+                let token = session.token().ok_or(Error::Denied)?;
+                screen.prompt()?;
+                match crate::auth::manage_factor("manage", &wire, token, prompts).await {
+                    Ok(false) => (),
+                    Ok(true) => {
+                        session.clear();
+                        self.panel = Panel::Services;
+                        prompts
+                            .ask(tr(
+                                "Press Enter after saving any codes. ",
+                                "保存恢复码后按回车。",
+                            ))
+                            .await?;
+                    }
+                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
+                        return Err(e.into());
+                    }
+                    Err(error) => {
+                        prompts
+                            .ask(tr(
+                                "Check MFA status before retrying. Press Enter. ",
+                                "重试前请检查双因素验证状态。按回车继续。",
+                            ))
+                            .await?;
+                        self.notice = error.localized();
+                        self.panel = Panel::Services;
+                    }
+                }
+                continue;
             }
             if let Event::Key(k) = &event
                 && k.kind == KeyEventKind::Press

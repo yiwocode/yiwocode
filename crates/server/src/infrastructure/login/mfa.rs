@@ -26,6 +26,7 @@ async fn audit(
     action: &str,
     now: i64,
     success: bool,
+    reason: &str,
 ) -> AuthResult<()> {
     let inserted = sqlx::query(
         "INSERT INTO mfa_audit(event_id,recorded_at,server_id,user_id,device_id,client,action,request_id,outcome,reason)
@@ -36,7 +37,7 @@ async fn audit(
         .bind(client(login.binding))
         .bind(action)
         .bind(if success { "success" } else { "denied" })
-        .bind(if success { "accepted" } else { "invalid_or_stale" })
+        .bind(if success { reason } else { "invalid_or_stale" })
         .execute(db).await?;
     one(inserted.rows_affected())
 }
@@ -220,6 +221,63 @@ async fn activate(
 }
 
 impl FactorStore for Store {
+    async fn disable_factor(
+        &mut self,
+        actor: &PasswordSession,
+        attempt: &Attempt,
+        verified: bool,
+        factor: &FactorCode,
+        clock: &Clock,
+    ) -> AuthResult<()> {
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let now = clock()?;
+        let current = current_account(&mut tx, actor, now).await?;
+        let allowed = verified
+            && actor.generation.is_some()
+            && actor.next() == Next::Authenticated
+            && actor.has_factor()
+            && current.is_some()
+            && current == attempt.account
+            && (attempt.at..attempt.at.saturating_add(WINDOW)).contains(&now)
+            && verify_active(&mut tx, self.1.as_ref(), actor, Some(factor), now).await?;
+        if allowed {
+            let updated = sqlx::query("UPDATE users SET credential_version=credential_version+1 WHERE user_id=? AND credential_version=?")
+                .bind(&actor.user).bind(actor.version).execute(&mut *tx).await?;
+            one(updated.rows_affected())?;
+            sqlx::query("DELETE FROM mfa_recovery WHERE user_id=?")
+                .bind(&actor.user)
+                .execute(&mut *tx)
+                .await?;
+            let removed = sqlx::query("DELETE FROM mfa_factors WHERE user_id=?")
+                .bind(&actor.user)
+                .execute(&mut *tx)
+                .await?;
+            one(removed.rows_affected())?;
+            let cleared = sqlx::query(
+                "UPDATE password_policy SET enroll_required=0 WHERE user_id=? AND disabled=0",
+            )
+            .bind(&actor.user)
+            .execute(&mut *tx)
+            .await?;
+            one(cleared.rows_affected())?;
+            sqlx::query("DELETE FROM recent_auth WHERE user_id=?")
+                .bind(&actor.user)
+                .execute(&mut *tx)
+                .await?;
+            revoke(&mut tx, &actor.user).await?;
+            release(&mut tx, attempt).await?;
+        }
+        audit(&mut tx, actor, "mfa.confirm", now, allowed, "disabled").await?;
+        tx.commit()
+            .await
+            .map_err(|e| Failure::Commit(Box::new(e)))?;
+        if allowed {
+            Ok(())
+        } else {
+            Err(Failure::Denied(Denial::Invalid))
+        }
+    }
+
     async fn enroll(
         &mut self,
         login: &PasswordSession,
@@ -267,7 +325,15 @@ impl FactorStore for Store {
         } else {
             None
         };
-        audit(&mut tx, login, "mfa.enroll", now, result.is_some()).await?;
+        audit(
+            &mut tx,
+            login,
+            "mfa.enroll",
+            now,
+            result.is_some(),
+            "accepted",
+        )
+        .await?;
         tx.commit()
             .await
             .map_err(|e| Failure::Commit(Box::new(e)))?;
@@ -310,7 +376,15 @@ impl FactorStore for Store {
                 result = Some(codes);
             }
         }
-        audit(&mut tx, login, "mfa.confirm", now, result.is_some()).await?;
+        audit(
+            &mut tx,
+            login,
+            "mfa.confirm",
+            now,
+            result.is_some(),
+            "accepted",
+        )
+        .await?;
         tx.commit()
             .await
             .map_err(|e| Failure::Commit(Box::new(e)))?;
@@ -348,7 +422,7 @@ impl FactorStore for Store {
         } else {
             None
         };
-        audit(&mut tx, login, action, now, result.is_some()).await?;
+        audit(&mut tx, login, action, now, result.is_some(), "accepted").await?;
         tx.commit()
             .await
             .map_err(|e| Failure::Commit(Box::new(e)))?;

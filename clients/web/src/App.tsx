@@ -1,3 +1,4 @@
+import { FactorSettings } from "./FactorSettings";
 import { Settings } from "./SettingsEditor";
 import { errorHint } from "./locale";
 import { Desk, remember } from "./Desk";
@@ -90,6 +91,10 @@ function Switch({ t }: { t: Copy }) {
 type Presentation = { theme: string; zh: boolean };
 
 export function App() {
+  // Revocation can reach a polling view before the one-time recovery response.
+  const factorChange = useRef<{ expired: boolean } | null>(null);
+  const [hideDesk, setHideDesk] = useState(false);
+  const [recovery, setRecovery] = useState<string[]>([]);
   const [session, setSession] = useState<Login>();
   // Use only the verified identity, never a username typed into the form.
   const owner =
@@ -133,6 +138,9 @@ export function App() {
     let active = true;
     function reset() {
       if (active) {
+        factorChange.current = null;
+        setHideDesk(false);
+        setRecovery([]);
         listener.current = null;
         setSession(undefined);
         setBusy(true);
@@ -223,7 +231,37 @@ export function App() {
             <option value="light">{t("Light", "浅色")}</option>
             <option value="dark">{t("Dark", "深色")}</option>
           </select>
-          {!busy && <Switch t={t} />}
+          {!busy && !recovery.length && <Switch t={t} />}
+          {!busy && session?.state === "authenticated" && (
+            <FactorSettings
+              user={session}
+              t={t}
+              key={"factor-" + session.deviceId}
+              begin={() => {
+                const channel = listener.current;
+                const change = { expired: false };
+                factorChange.current = change;
+                return (codes) => {
+                  if (
+                    !channel ||
+                    channel !== listener.current ||
+                    factorChange.current !== change
+                  )
+                    return;
+                  factorChange.current = null;
+                  setHideDesk(false);
+                  if (codes) {
+                    remember(session);
+                    setRecovery(codes);
+                    void run(async () => true);
+                  } else if (change.expired) {
+                    setSession(undefined);
+                    setFailed("");
+                  }
+                };
+              }}
+            />
+          )}
           {!busy && session?.state === "authenticated" && (
             <Settings user={session} key={session.deviceId} t={t} />
           )}
@@ -256,21 +294,42 @@ export function App() {
             </button>
           </div>
         )}
-        {!session ? (
+        {recovery.length && session?.state !== "authenticated" ? (
+          <section className="access">
+            <h2>{t("Save your recovery codes", "保存恢复码")}</h2>
+            <p>
+              {t(
+                "Store these codes privately. Each works once.",
+                "请单独妥善保存，每个恢复码仅可使用一次。",
+              )}
+            </p>
+            <pre>{recovery.join("\n")}</pre>
+            <button onClick={() => setRecovery([])}>
+              {t("I have saved the codes", "已保存恢复码")}
+            </button>
+          </section>
+        ) : !session ? (
           busy && <p role="status">{t("Connecting…", "正在连接…")}</p>
         ) : session.state === "authenticated" ? (
-          <Desk
-            expired={() => {
-              listener.current = null;
-              setSession(undefined);
-              setBusy(false);
-              setFailed("");
-            }}
-            key={session.deviceId}
-            user={session}
-            t={t}
-            busy={busy}
-          />
+          !hideDesk && (
+            <Desk
+              expired={() => {
+                if (factorChange.current) {
+                  factorChange.current.expired = true;
+                  setHideDesk(true);
+                  return;
+                }
+                listener.current = null;
+                setSession(undefined);
+                setBusy(false);
+                setFailed("");
+              }}
+              key={session.deviceId}
+              user={session}
+              t={t}
+              busy={busy}
+            />
+          )
         ) : (
           <Access key={version} session={session} t={t} run={run} busy={busy} />
         )}

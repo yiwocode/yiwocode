@@ -81,6 +81,87 @@ class LoginTests(unittest.TestCase):
             self.assertEqual(result.returncode, status)
             self.assertFalse(result.stdout or b"secret-marker" in result.stderr)
 
+    def test_personal_factor(self):
+        def post(token, status=200, **body):
+            headers = {**self.headers, "Authorization": "Bearer " + token}
+            return self.request(self.address, "auth/factor", status, headers, body or None)[0]
+
+        def sign_in():
+            return self.request(self.address, "auth/login", 200, self.headers,
+                                dict(self.login, username="member"))[0]
+
+        password = self.login["password"]
+        token = sign_in()["accessToken"]
+        second = sign_in()["accessToken"]
+        self.assertEqual(post(token), {"available": True, "enabled": False})
+        post(token, 401, action="enroll", password="incorrect")
+        for cancel in (True, False):
+            setup = post(token, action="enroll", password=password)
+            _, code = enrollment_code(self, setup["provisioningUri"].encode())
+            confirm = dict(action="verify", challengeId=setup["challengeId"], code=code.decode())
+            post(second, 401, **confirm)
+            if cancel:
+                post(token, action="cancel", challengeId=setup["challengeId"])
+                post(token, 401, **confirm)
+                self.assertFalse(post(token)["enabled"])
+        codes = post(token, **confirm)["recoveryCodes"]
+        self.assertEqual(len(codes), 8)
+        post(token, 401)
+        post(second, 401)
+        challenge = sign_in()
+        verified = self.request(self.address, "auth/mfa", 200, self.headers,
+                                dict(challengeId=challenge["challengeId"], recoveryCode=codes[0]))[0]
+        active = verified["accessToken"]
+        self.assertTrue(post(active)["enabled"])
+        post(active, 401, action="disable", password=password, code=codes[0])
+        post(active, 401, action="disable", password="incorrect", code=codes[1])
+        self.assertTrue(post(active)["enabled"])
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("CREATE TRIGGER abort_factor BEFORE INSERT ON mfa_audit "
+                       "WHEN NEW.reason='disabled' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+        post(active, 503, action="disable", password=password, code=codes[1])
+        self.assertTrue(post(active)["enabled"])
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DROP TRIGGER abort_factor")
+        post(active, action="disable", password=password, code=codes[1])
+        post(active, 401)
+        self.assertFalse(post(sign_in()["accessToken"])["enabled"])
+
+    def test_factor_write_counts(self):
+        codes = enroll_admin(self, self.address, self.server)
+        challenge = self.request(self.address, "auth/login", 200, self.headers,
+                                 dict(self.login, username="admin"))[0]
+        verified = self.request(self.address, "auth/mfa", 200, self.headers,
+                                dict(challengeId=challenge["challengeId"], recoveryCode=codes[0]))[0]
+        headers = {**self.headers, "Authorization": "Bearer " + verified["accessToken"]}
+        body = dict(action="disable", password=self.login["password"], code=codes[1])
+        for operation in ("DELETE ON mfa_factors", "UPDATE ON password_policy"):
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute(f"CREATE TRIGGER ignore_factor BEFORE {operation} BEGIN SELECT RAISE(IGNORE); END")
+            self.request(self.address, "auth/factor", 503, headers, body)
+            self.assertTrue(self.request(self.address, "auth/factor", 200, headers)[0]["enabled"])
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute("DROP TRIGGER ignore_factor")
+                self.assertEqual(db.execute("SELECT count(*) FROM mfa_recovery").fetchone(), (7,))
+        self.request(self.address, "auth/factor", 200, headers, body)
+
+    def test_factor_restart_and_missing_protection(self):
+        login = dict(self.login, username="member")
+        token = self.request(self.address, "auth/login", 200, self.headers, login)[0]["accessToken"]
+        headers = {**self.headers, "Authorization": "Bearer " + token}
+        start = dict(action="enroll", password=login["password"])
+        self.request(self.address, "auth/factor", 400, headers, dict(start, username="admin"))
+        self.request(self.address, "auth/factor", 403, {"Authorization": "Bearer " + token}, start)
+        setup = self.request(self.address, "auth/factor", 200, headers, start)[0]
+        self.address = self.restart()
+        _, code = enrollment_code(self, setup["provisioningUri"].encode())
+        self.request(self.address, "auth/factor", 401, headers,
+                     dict(action="verify", challengeId=setup["challengeId"], code=code.decode()))
+        self.address = self.restart("--listen", "127.0.0.1:0")
+        state = self.request(self.address, "auth/factor", 200, headers)[0]
+        self.assertEqual(state, {"available": False, "enabled": False})
+        self.request(self.address, "auth/factor", 403, headers, start)
+
     def test_reused_enrollment_proof(self):
         login = dict(self.login, enrollMfa=True, username="setup")
         def post(path, data, status=200, bearer=None):

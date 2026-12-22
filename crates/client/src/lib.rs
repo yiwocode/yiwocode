@@ -53,7 +53,7 @@ pub enum Error {
     Restore(#[source] std::io::Error),
     /// Interactive shell requires a terminal on both streams.
     #[error(
-        "usage: yiwo on a terminal, or yiwo connection|login|project|file|profile|settings|notifications|user|member|device|audit|session|script"
+        "usage: yiwo on a terminal, or yiwo connection|login|mfa|project|file|profile|settings|notifications|user|member|device|audit|session|script"
     )]
     TerminalUsage,
     #[error("usage: yiwo add|list|use|remove|connect (see yiwo --help)")]
@@ -165,6 +165,9 @@ pub enum Error {
     /// Authentication requires a confirmed connection.
     #[error("usage: yiwo login [--server SELECTED] [--json]")]
     LoginUsage,
+    /// Invalid personal authentication setting.
+    #[error("usage: yiwo mfa [status|enable|disable]")]
+    FactorUsage,
     /// Invalid connection management command.
     #[error(
         "usage: yiwo connection <list|add NAME URL SERVER_ID ACCOUNT [--ca-file PEM]|use NAME --confirm IDENTITY|remove NAME --confirm IDENTITY> [--json]"
@@ -243,6 +246,11 @@ pub fn login(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(auth::run(args))
 }
 
+/// Manage two-factor authentication using only the controlling terminal.
+pub fn mfa(args: impl Iterator<Item = OsString>) -> ExitCode {
+    report(auth::mfa(args))
+}
+
 /// Browse one authorized file, change or Git page.
 pub fn file(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(review::run(args))
@@ -303,6 +311,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 | Error::QuickUsage
                 | Error::Usage
                 | Error::LoginUsage
+                | Error::FactorUsage
                 | Error::FileUsage
                 | Error::ProjectUsage
                 | Error::NotificationUsage

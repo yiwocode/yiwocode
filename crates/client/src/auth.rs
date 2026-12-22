@@ -298,18 +298,10 @@ impl Wire {
                         Some(token),
                     )
                     .await?;
-                let uri = challenge.provisioning_uri.as_str();
-                if !uri.starts_with("otpauth://totp/")
-                    || uri.len() > 4096
-                    || !uri.bytes().all(|b| b.is_ascii_graphic())
-                {
-                    return Err(Error::Protocol);
+                let code = enrollment_input(prompts, &challenge).await?;
+                if code.is_empty() {
+                    return Err(Error::Denied);
                 }
-                let message = Zeroizing::new(ui_format!(
-                    "Import privately: {uri}\r\nEnrollment code: ",
-                    "请私下导入：{uri}\r\n登记验证码："
-                ));
-                let code = prompts.ask(&message).await?;
                 let http::VerifyResponse::LoginRequired { recovery_codes } = self
                     .submit(
                         "auth/mfa/verify",
@@ -317,23 +309,7 @@ impl Wire {
                         Some(token),
                     )
                     .await?;
-                let mut message = Zeroizing::new(String::from(tr(
-                    "Store these recovery codes privately:\r\n",
-                    "请妥善保存以下恢复码：\r\n",
-                )));
-                for secret in recovery_codes.into_codes() {
-                    let code = secret.as_str();
-                    if code.len() != 32
-                        || !code
-                            .bytes()
-                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                    {
-                        return Err(Error::Protocol);
-                    }
-                    message.push_str(code);
-                    message.push_str("\r\n");
-                }
-                crate::prompt::display(&message)?;
+                show_codes(recovery_codes)?;
             }
         }
         Ok(())
@@ -383,5 +359,181 @@ pub(crate) fn once<T>(
             };
             prompts.check().await?;
             Ok(value)
+        })
+}
+
+async fn enrollment_input(
+    prompts: &mut Prompts,
+    challenge: &http::EnrollResponse,
+) -> Result<Zeroizing<String>, Error> {
+    let uri = challenge.provisioning_uri.as_str();
+    if !uri.starts_with("otpauth://totp/")
+        || uri.len() > 4096
+        || !uri.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(Error::Protocol);
+    }
+    let message = Zeroizing::new(ui_format!(
+        "Import privately: {uri}\r\nEnrollment code (empty to cancel): ",
+        "请私下导入：{uri}\r\n登记验证码（留空取消）："
+    ));
+    let code = prompts.ask(&message).await?;
+    Ok(code)
+}
+
+fn show_codes(recovery_codes: http::RecoveryCodes) -> Result<(), Error> {
+    let mut message = Zeroizing::new(String::from(tr(
+        "Store these recovery codes privately:\r\n",
+        "请妥善保存以下恢复码：\r\n",
+    )));
+    for secret in recovery_codes.into_codes() {
+        let code = secret.as_str();
+        if code.len() != 32
+            || !code
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            return Err(Error::Protocol);
+        }
+        message.push_str(code);
+        message.push_str("\r\n");
+    }
+    crate::prompt::display(&message)?;
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FactorState {
+    enabled: bool,
+    available: bool,
+}
+
+pub(crate) async fn manage_factor(
+    action: &str,
+    wire: &Wire,
+    token: &str,
+    prompts: &mut Prompts,
+) -> Result<bool, Error> {
+    let raw = wire.request("auth/factor", None, Some(token), 200).await?;
+    let state: FactorState = http::decode(http::VERSION, &raw)?;
+    if !state.available {
+        crate::prompt::display(tr(
+            "Factor protection is unavailable. Ask the server owner to configure --mfa-key-file.\r\n",
+            "未配置因子保护密钥，请联系服务管理员设置 --mfa-key-file。\r\n",
+        ))?;
+        return Err(Error::Denied);
+    }
+    if action == "manage" {
+        let prompt = if state.enabled {
+            tr(
+                "MFA is on. Disable and sign out all devices? [y/N] ",
+                "双因素验证已开启。关闭并注销所有设备？[y/N] ",
+            )
+        } else {
+            tr(
+                "MFA is off. Enable and sign out all devices? [y/N] ",
+                "双因素验证未开启。开启并注销所有设备？[y/N] ",
+            )
+        };
+        if !prompts.ask(prompt).await?.eq_ignore_ascii_case("y") {
+            return Ok(false);
+        }
+    } else if action == "status" || (action == "enable") == state.enabled {
+        crate::prompt::display(if state.enabled {
+            tr("MFA is on.\r\n", "双因素验证已开启。\r\n")
+        } else {
+            tr("MFA is off.\r\n", "双因素验证已关闭。\r\n")
+        })?;
+        return Ok(false);
+    }
+    crate::prompt::display(tr(
+        "Changing MFA signs out all devices.\r\n",
+        "更改双因素验证会注销所有设备。\r\n",
+    ))?;
+    let password = prompts.ask(tr("Current password: ", "当前密码：")).await?;
+    if state.enabled {
+        let code = prompts
+            .ask(tr(
+                "New authenticator or recovery code to disable MFA: ",
+                "输入新的动态码或恢复码以关闭双因素验证：",
+            ))
+            .await?;
+        let _: http::PasswordResponse = wire
+            .submit(
+                "auth/factor",
+                json!({"action":"disable","password":password.as_str(),"code":code.as_str()}),
+                Some(token),
+            )
+            .await?;
+        crate::prompt::display(tr(
+            "MFA disabled. Sign in again.\r\n",
+            "双因素验证已关闭，请重新登录。\r\n",
+        ))?;
+    } else {
+        let challenge: http::EnrollResponse = wire
+            .submit(
+                "auth/factor",
+                json!({"action":"enroll","password":password.as_str()}),
+                Some(token),
+            )
+            .await?;
+        let code = enrollment_input(prompts, &challenge).await?;
+        if code.is_empty() {
+            wire.request(
+                "auth/factor",
+                Some(json!({"action":"cancel","challengeId":challenge.challenge_id}).to_string()),
+                Some(token),
+                200,
+            )
+            .await?;
+            return Ok(false);
+        }
+        let http::VerifyResponse::LoginRequired{recovery_codes}=wire.submit("auth/factor",json!({"action":"verify","challengeId":challenge.challenge_id,"code":code.as_str()}),Some(token)).await?;
+        show_codes(recovery_codes)?;
+        crate::prompt::display(tr(
+            "MFA enabled. Sign in again.\r\n",
+            "双因素验证已开启，请重新登录。\r\n",
+        ))?;
+    }
+    Ok(true)
+}
+
+pub(crate) fn mfa(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
+    let args = args.collect::<Vec<_>>();
+    let action = match args.as_slice() {
+        [] => "status",
+        [value] => value
+            .to_str()
+            .filter(|v| matches!(*v, "enable" | "disable" | "status"))
+            .ok_or(Error::FactorUsage)?,
+        _ => return Err(Error::FactorUsage),
+    };
+    let mut book = Directory::open()?.read()?;
+    let wire = Wire::new(book.selected().ok_or(Error::Conflict)?);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut prompts = Prompts::open()?;
+            wire.login(&mut book, &mut prompts).await?;
+            let result = {
+                let session = book.session(&wire.server, &wire.user)?;
+                manage_factor(
+                    action,
+                    &wire,
+                    session.token().ok_or(Error::Denied)?,
+                    &mut prompts,
+                )
+                .await
+            };
+            match result {
+                Ok(true) => Ok(()),
+                Ok(false) => wire.logout(&mut book).await,
+                Err(primary) => match wire.logout(&mut book).await {
+                    Ok(()) => Err(primary),
+                    Err(cleanup) => Err(Error::Cleanup(Box::new(primary), Box::new(cleanup))),
+                },
+            }
         })
 }

@@ -65,6 +65,7 @@ struct Csrf {
 pub(super) struct Contexts {
     csrf: HashMap<[u8; 32], Csrf>,
     proofs: HashMap<[u8; 32], (i64, SessionScope)>,
+    pub(super) pending_factors: HashMap<Vec<u8>, crate::application::login::mfa::Enrollment>,
     setup: HashMap<[u8; 32], PasswordSession>,
 }
 
@@ -79,6 +80,15 @@ fn scope(host: &str, cookie: &str) -> [u8; 32] {
 
 impl Contexts {
     // Never reconstruct the original issuer or token generation from a new login.
+    pub fn reserve_factor(&mut self, now: i64) -> Result<()> {
+        self.pending_factors
+            .retain(|_, value| value.expires_at() > now);
+        if self.pending_factors.len() >= MAX_CONTEXTS {
+            return Err(CapacityExceeded);
+        }
+        Ok(())
+    }
+
     pub fn reserve_proofs(&mut self, now: i64) -> Result<()> {
         self.proofs.retain(|_, (deadline, _)| *deadline > now);
         if self.proofs.len() >= MAX_CONTEXTS {
