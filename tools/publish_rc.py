@@ -71,7 +71,7 @@ def collect(run_id, directory):
     jobs = api(path + "/jobs")
     require(jobs["total_count"] == 4 and all(j["conclusion"] == "success" for j in jobs["jobs"])
             and {j["name"] for j in jobs["jobs"]} == {
-                f"build ({os_name})" for os_name in ("ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "windows-2025")})
+                f"build ({os_name})" for os_name in ("ubuntu-24.04", "ubuntu-24.04-arm", "macos-latest", "windows-2025")})
     assets = api(path + "/artifacts")
     require(assets["total_count"] == 4)
     expected = inventory(tag, sha, run_id, assets["artifacts"])

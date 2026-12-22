@@ -19,7 +19,7 @@ on:
         options:
           - ubuntu-24.04
           - ubuntu-24.04-arm
-          - macos-15
+          - macos-latest
           - windows-2025
           - all
 
@@ -36,9 +36,9 @@ jobs:
           ${{ fromJSON('{
             "ubuntu-24.04": ["ubuntu-24.04"],
             "ubuntu-24.04-arm": ["ubuntu-24.04-arm"],
-            "macos-15": ["macos-15"],
+            "macos-latest": ["macos-latest"],
             "windows-2025": ["windows-2025"],
-            "all": ["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "windows-2025"]
+            "all": ["ubuntu-24.04", "ubuntu-24.04-arm", "macos-latest", "windows-2025"]
           }')[inputs.target] }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ inputs.candidate && 60 || 30 }}
