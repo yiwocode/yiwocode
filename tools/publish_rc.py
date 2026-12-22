@@ -110,9 +110,9 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
     }
     prior = {"yiwocode-0.1.0-rc.1-" + name: (identifier, "sha256:" + checksum)
              for name, (identifier, checksum) in old.items()}
-    # The reviewed package source and publisher must share the current main commit.
-    require(tag == "v0.1.0-rc.1" and sha != "4635a4453eee920101af39228a63d89eb7377855"
-            and sha != "252d61c135e8e23450620e7c2a657c8d08cefdcb"
+    # The publisher repair follows the successfully built, frozen package commit.
+    require(tag == "v0.1.0-rc.1" and run_id == 51015792882
+            and sha == "1931350606a51fbe636eb0b0b4463405ba4db9aa"
             and set(expected) == set(prior))
     header = f"RC1 refresh from {sha} via [Tagged packages {run_id}](https://github.com/{REPO}/actions/runs/{run_id})."
     pending = header + "\n\nInstallation paused while the four test archives are being replaced."
@@ -138,13 +138,24 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
 
     def update(body):
         flags = ["-F", "draft=false", "-F", "prerelease=true", "-f", "make_latest=false"] if body == notes else []
-        return api("releases/492245438", "-X", "PATCH", *flags, "-f", "body=" + body)
+        return api("releases/492245438", "-X", "PATCH", "-f", "tag_name=" + tag,
+                   *flags, "-f", "body=" + body)
 
+    if release is None:
+        # GitHub detached this draft on the initial notes update after retagging.
+        # Only restore its association before any attachment has been replaced.
+        draft = api("releases/492245438")
+        require(draft["tag_name"] == "untagged-fa5989cdc9529481e4e8"
+                and draft["body"].replace("\r", "").strip() == pending)
+        _, assets = inspect(draft | {"tag_name": tag})
+        require({n: (a["id"], a["digest"]) for n, a in assets.items()} == prior)
+        check_tag(tag, sha)
+        require(inspect(update(pending))[0] == pending)
+        release = lookup(tag)
     body, _ = inspect(release)
     if body == notes:
         return
     check_tag(tag, sha)
-    require(api("git/ref/heads/main")["object"]["sha"] == sha)
     if body != pending:
         require(inspect(update(pending))[0] == pending)
     for name in sorted(expected):
