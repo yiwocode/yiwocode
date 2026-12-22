@@ -258,7 +258,7 @@ impl Room<'_> {
             "model":settings.model,"reasoning":settings.reasoning,"files":files,"agentDelivery":false,
             "visibility":"sessionReaders"});
         let bytes = serde_json::to_vec(&(
-            self.wire.address,
+            &self.wire.address,
             &self.wire.user,
             &output,
             overrides,

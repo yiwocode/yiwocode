@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const MAX_DIRECTORY: usize = 64 * 1024;
+
 pub(crate) struct Directory {
     root: PathBuf,
     _lock: File,
@@ -96,10 +98,11 @@ impl Directory {
             }
             other => other?,
         }
-        const MAX: u64 = 64 * 1024;
         let mut data = Vec::new();
-        File::open(path)?.take(MAX + 1).read_to_end(&mut data)?;
-        if data.len() > MAX as usize {
+        File::open(path)?
+            .take(MAX_DIRECTORY as u64 + 1)
+            .read_to_end(&mut data)?;
+        if data.len() > MAX_DIRECTORY {
             return Err(Error::Invalid);
         }
         Connections::parse(&data)
@@ -107,6 +110,9 @@ impl Directory {
 
     pub fn write(&self, records: &Connections) -> Result<(), Error> {
         let data = serde_json::to_vec(records)?;
+        if data.len() > MAX_DIRECTORY {
+            return Err(Error::Invalid);
+        }
         let tmp = self
             .root
             .join(format!("connections.{}.tmp", std::process::id()));

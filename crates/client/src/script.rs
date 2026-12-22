@@ -263,6 +263,12 @@ fn uncertain(error: &Error) -> bool {
     )
 }
 
+// Receipt reads follow a potentially successful write. A new TLS handshake
+// failure cannot tell us whether that write took effect.
+fn receipt_uncertain(error: &Error) -> bool {
+    matches!(error, Error::Tls(_)) || uncertain(error)
+}
+
 async fn watch(
     wire: &Wire,
     token: &str,
@@ -285,8 +291,10 @@ async fn watch(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         match tokio::time::timeout_at(deadline, wire.receipt(token, lookup)).await {
-            Err(_) => return Ok(unknown(&lookup.request_id, Some(&lookup.session_id))),
-            Ok(Err(e)) if uncertain(&e) => {
+            Err(_) => {
+                return Ok(unknown(&lookup.request_id, Some(&lookup.session_id)));
+            }
+            Ok(Err(e)) if receipt_uncertain(&e) => {
                 return Ok(unknown(&lookup.request_id, Some(&lookup.session_id)));
             }
             Ok(Err(e)) => return Err(e),
@@ -601,6 +609,14 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8, Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tls_uncertainty_starts_after_dispatch() {
+        let error = Error::Tls(io::ErrorKind::InvalidData.into());
+        assert!(!uncertain(&error));
+        assert!(receipt_uncertain(&error));
+        assert!(!receipt_uncertain(&Error::Denied));
+    }
+
     #[test]
     fn script_disallows_ambiguous_input() {
         let id = "1".repeat(32);

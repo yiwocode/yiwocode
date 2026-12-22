@@ -110,7 +110,7 @@ impl Desk {
                         "{marker} {}   {} @ {}",
                         t.name(),
                         t.account(),
-                        t.address()
+                        t.endpoint()
                     ));
                 }
                 if self.book.targets().is_empty() {

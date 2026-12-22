@@ -1,4 +1,4 @@
-//! Bounded, single-attempt HTTP/1 on the registered loopback socket.
+//! Bounded, single-attempt HTTP/1 on the registered transport.
 //! No proxy, redirect, connection pool or automatic retry.
 
 use crate::{Error, Target};
@@ -14,7 +14,9 @@ use tokio::{net::TcpStream, time::timeout};
 use zeroize::Zeroizing;
 
 pub(crate) struct Wire {
-    pub address: std::net::SocketAddr,
+    pub address: String,
+    socket: std::net::SocketAddr,
+    trust: Option<crate::tls::Trust>,
     pub server: String,
     pub user: String,
 }
@@ -22,7 +24,9 @@ pub(crate) struct Wire {
 impl Wire {
     pub fn new(target: &Target) -> Self {
         Self {
-            address: target.address(),
+            address: target.endpoint(),
+            socket: target.address(),
+            trust: target.tls.clone(),
             server: target.server_id().into(),
             user: target.account().into(),
         }
@@ -174,7 +178,7 @@ impl Wire {
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
         let mut request = builder
             .uri(format!("/api/v1/{path}"))
-            .header("host", self.address.to_string())
+            .header("host", self.socket.to_string())
             .header("connection", "close")
             .header("x-yiwo-server", &self.server);
         if post.is_some() {
@@ -194,55 +198,13 @@ impl Wire {
             .map_err(|_| Error::Protocol)?;
         let mut reading_error = false;
         let result = timeout(Duration::from_secs(7), async {
-            let io = TokioIo::new(TcpStream::connect(self.address).await?);
-            let (mut client, connection) = http1::Builder::new()
-                .max_buf_size(32 * 1024)
-                .max_headers(48)
-                .handshake(io)
-                .await?;
-            let read = async {
-                let response = client.send_request(request).await?;
-                let actual = response.status().as_u16();
-                reading_error = actual != status;
-                if reading_error && actual != 410 {
-                    return Err(match actual {
-                        401 | 403 => Error::Denied,
-                        409 => Error::Conflict,
-                        429 => Error::RateLimited,
-                        _ => Error::Status(actual),
-                    });
-                }
-                let limit = if reading_error {
-                    16 * 1024
-                } else {
-                    4 * 1024 * 1024
-                };
-                let mut body = response.into_body();
-                let mut buffer = Zeroizing::new(Vec::new());
-                while let Some(frame) =
-                    std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
-                {
-                    let bytes = frame?.into_data().map_err(|_| Error::Protocol)?;
-                    if buffer.len() + bytes.len() > limit {
-                        return Err(Error::Protocol);
-                    }
-                    buffer.extend_from_slice(&bytes);
-                }
-                if reading_error {
-                    use yiwocode_protocol::error::{ErrorCode, ErrorEnvelope};
-                    // One outstanding request per socket. GET uses the server's
-                    // trace ID and never carries a caller-supplied command ID.
-                    let envelope = ErrorEnvelope::decode(yiwocode_protocol::VERSION, &buffer)?;
-                    if envelope.code() == ErrorCode::CursorExpired {
-                        return Err(Error::CursorExpired);
-                    }
-                    return Err(Error::Status(actual));
-                }
-                Ok(buffer)
-            };
-            let (_, bytes) =
-                tokio::try_join!(async { connection.await.map_err(Error::from) }, read)?;
-            Ok(bytes)
+            let socket = TcpStream::connect(self.socket).await?;
+            if let Some(trust) = &self.trust {
+                let tls = trust.connect(self.socket.ip(), socket).await?;
+                Self::send(tls, request, status, &mut reading_error).await
+            } else {
+                Self::send(socket, request, status, &mut reading_error).await
+            }
         })
         .await
         .map_err(Error::Timeout)
@@ -253,5 +215,61 @@ impl Wire {
             }
             other => other,
         }
+    }
+
+    async fn send(
+        stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        request: Request<String>,
+        status: u16,
+        reading_error: &mut bool,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let io = TokioIo::new(stream);
+        let (mut client, connection) = http1::Builder::new()
+            .max_buf_size(32 * 1024)
+            .max_headers(48)
+            .handshake(io)
+            .await?;
+        let read = async {
+            let response = client.send_request(request).await?;
+            let actual = response.status().as_u16();
+            *reading_error = actual != status;
+            if *reading_error && actual != 410 {
+                return Err(match actual {
+                    401 | 403 => Error::Denied,
+                    409 => Error::Conflict,
+                    429 => Error::RateLimited,
+                    _ => Error::Status(actual),
+                });
+            }
+            let limit = if *reading_error {
+                16 * 1024
+            } else {
+                4 * 1024 * 1024
+            };
+            let mut body = response.into_body();
+            let mut buffer = Zeroizing::new(Vec::new());
+            while let Some(frame) =
+                std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
+            {
+                let bytes = frame?.into_data().map_err(|_| Error::Protocol)?;
+                if buffer.len() + bytes.len() > limit {
+                    return Err(Error::Protocol);
+                }
+                buffer.extend_from_slice(&bytes);
+            }
+            if *reading_error {
+                use yiwocode_protocol::error::{ErrorCode, ErrorEnvelope};
+                // One outstanding request per socket. GET uses the server's
+                // trace ID and never carries a caller-supplied command ID.
+                let envelope = ErrorEnvelope::decode(yiwocode_protocol::VERSION, &buffer)?;
+                if envelope.code() == ErrorCode::CursorExpired {
+                    return Err(Error::CursorExpired);
+                }
+                return Err(Error::Status(actual));
+            }
+            Ok(buffer)
+        };
+        let (_, bytes) = tokio::try_join!(async { connection.await.map_err(Error::from) }, read)?;
+        Ok(bytes)
     }
 }

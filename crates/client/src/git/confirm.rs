@@ -76,7 +76,7 @@ impl Git<'_> {
             "yiwo-git-v1",
             &self.wire.server,
             &self.wire.user,
-            self.wire.address,
+            &self.wire.address,
             &self.target,
             &draft.request_id,
             &draft.plan,

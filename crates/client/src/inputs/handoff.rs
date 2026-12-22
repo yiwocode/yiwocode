@@ -191,7 +191,7 @@ impl Room<'_> {
         mac.update(
             json!([
                 self.wire.server,
-                self.wire.address.to_string(),
+                self.wire.address.clone(),
                 self.wire.user,
                 self.state.epoch.as_str(),
                 view

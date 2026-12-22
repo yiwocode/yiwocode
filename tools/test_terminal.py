@@ -6,6 +6,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -433,6 +434,37 @@ class TerminalTests(unittest.TestCase):
         call("list", project, group="member", status=3)
         call("grant", project, self.user, "execute", "3", group="member", confirm="yes", status=3)
         self.assertFalse(self.get(f"projects/{project}/members")["items"])
+
+    @unittest.skipUnless(shutil.which("openssl"), "Requires OpenSSL")
+    def test_https_settings_identity(self):
+        import ssl
+
+        import test_cli_auth
+
+        address, db = self.instance(*test_http.tls_fixture(self.root))
+        with closing(sqlite3.connect(db)) as conn:
+            server = conn.execute("SELECT server_id FROM server_meta").fetchone()[0]
+        ca = self.root / "ca.pem"
+        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca.read_text())).hexdigest()
+        subprocess.run([CLI, "connection", "add", "dev", "https://%s:%s" % address, server,
+                        "admin", "--ca-file", ca], env=self.env, timeout=5, capture_output=True, check=True)
+        self.start()
+        self.expect("y confirm", b"\r")
+        self.expect("Password: ", b"y")
+        self.expect("Current password: ", b"fixture-password\r")
+        uri = self.expect("Enrollment code: ", b"fixture-password\r")
+        _, code = test_cli_auth.enrollment_code(self, uri)
+        codes = re.findall(rb"\b[A-Z2-7]{32}\b", self.expect("Password: ", code + b"\r"))
+        self.assertEqual(len(codes), 8)
+        self.expect("Factor or recovery code: ", b"fixture-password\r")
+        self.expect("s switch", codes[0] + b"\r")
+        first = self.expect("Enter review", b"o")
+        self.assertIn(digest[-12:].encode(), first)
+        self.expect("Proposed 4", b"4")
+        self.expect("y save policy", b"\r")
+        self.expect("Enter review", b"\x1b")
+        self.expect("s switch", b"\x1b")
+        self.stop()
 
     def test_settings_keyboard(self):
         self.project("--mock-turns", "8")
