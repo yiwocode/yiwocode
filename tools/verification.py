@@ -96,7 +96,18 @@ def _invoke(executable, *args, payload=b""):
     env = {k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "WINDIR")}
     with tempfile.TemporaryDirectory(dir=bootstrap.BUILD) as tmp:
         env.update(HOME=tmp, USERPROFILE=tmp, TMP=tmp, TEMP=tmp, TMPDIR=tmp, OPENSSL_CONF=os.devnull)
-        result = subprocess.run([str(Path(executable).resolve()), *args], env=env, cwd=tmp,
+        # Every file argument is an internal scratch path. Keep the Unicode
+        # checkout prefix in the native working directory, outside OpenSSL argv.
+        command = [str(Path(executable).resolve())]
+        for arg in args:
+            if isinstance(arg, Path):
+                if arg.parent.parent != bootstrap.BUILD or not arg.is_absolute():
+                    raise ValueError("Unexpected signing workspace")
+                arg = os.path.relpath(arg, tmp)
+                if not arg.isascii():
+                    raise ValueError("Unexpected signing filename")
+            command.append(arg)
+        result = subprocess.run(command, env=env, cwd=tmp,
                                 input=payload, capture_output=True, timeout=10)
     if result.returncode != 0:
         raise ValueError("Signature operation rejected")

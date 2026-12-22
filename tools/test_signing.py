@@ -146,3 +146,47 @@ class SigningTests(unittest.TestCase):
         source.write_bytes(freeze({**self.files, name: b"unreviewed"}))
         with self.assertRaises(ValueError):
             signing.approved(self.origin, self.selection, pin)
+
+
+class PortableSigningTests(unittest.TestCase):
+    def test_unicode_checkout(self):
+        try:
+            check.require_openssl()
+        except check.Unavailable as error:
+            self.skipTest(str(error))
+        original = subprocess.run
+        observed = set()
+
+        def inspect(args, **kwargs):
+            cwd = Path(kwargs["cwd"])
+            for option in ("-out", "-in", "-inkey", "-sigfile"):
+                if option in args:
+                    name = Path(args[args.index(option) + 1])
+                    self.assertTrue(str(name).isascii() and not name.is_absolute())
+                    self.assertEqual((cwd / name).resolve().parent.parent, bootstrap.BUILD)
+                    observed.add(option)
+            return original(args, **kwargs)
+
+        with tempfile.TemporaryDirectory(prefix="Test 构建 ", dir=bootstrap.BUILD) as tmp, \
+                patch.object(bootstrap, "BUILD", Path(tmp)), patch.object(subprocess, "run", inspect):
+            case = SigningTests("test_complete_verified_snapshot")
+            try:
+                case.setUp()
+                case.test_complete_verified_snapshot()
+            finally:
+                case.doCleanups()
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            self.assertEqual(observed, {"-out", "-in", "-inkey", "-sigfile"})
+
+    def test_no_raw_error(self):
+        result = subprocess.CompletedProcess([], 1, b"", b"private failure details")
+        with patch.object(subprocess, "run", return_value=result), \
+                self.assertRaisesRegex(ValueError, "^Signature operation rejected$"):
+            check._invoke("openssl", "version")
+
+    def test_reject_invalid_scratch_paths(self):
+        with patch.object(subprocess, "run") as run:
+            for path in (Path("key"), bootstrap.ROOT / "key", bootstrap.BUILD / "临时" / "key"):
+                with self.assertRaises(ValueError):
+                    check._invoke("openssl", "pkey", "-in", path)
+            run.assert_not_called()
