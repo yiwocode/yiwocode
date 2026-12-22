@@ -151,6 +151,11 @@ impl Error {
             return self.to_string();
         }
         match self {
+            Self::Cancelled => "操作已取消",
+            Self::NotRunning => {
+                "未发现已初始化的本机 HTTP 服务，请检查 --data-dir 或启动 yiwocoded"
+            }
+            Self::IdentityChanged => "服务身份不匹配，请核对后移除旧连接并重新添加",
             Self::Denied => "认证或目标核验失败",
             Self::Conflict => "发生冲突，请核对身份、版本及其他操作",
             Self::Status(404) => "记录不存在或不可见",

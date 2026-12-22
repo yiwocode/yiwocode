@@ -65,39 +65,57 @@ class ReleaseTests(unittest.TestCase):
             gh.assert_not_called()
 
 
-    def test_migration_refuses_changed_files_or_unexpected_dispatch(self):
-        release = self.release | dict(id=492245438, tag_name="v0.1.0-rc.1", immutable=False,
-                                      assets=self.assets + [dict(name="test-key.der", id=919501719, digest="bad")])
-        expected = rc.inventory(self.tag, self.sha, 17, self.records)
-        for event in ("workflow_run", "workflow_dispatch"):
-            with patch.dict(rc.os.environ, GITHUB_EVENT_NAME=event), patch.object(rc, "gh") as gh:
-                with self.assertRaises(ValueError):
-                    rc.migrate_rc1(release, release["tag_name"], "252d61c135e8e23450620e7c2a657c8d08cefdcb", expected)
-                gh.assert_not_called()
+    def test_rc1_refresh_and_interrupted_retry(self):
+        tag = "v0.1.0-rc.1"
+        hashes = [
+            (919501720, "3173902c9570ee45bce9c5e605f3e1ed0f3c4407dff1eaaaced1625c2892e24c"),
+            (919501785, "103d64349730b0f5618ece5e043c66c5b2891c873a0a79a5cdf4c8154205f498"),
+            (919501792, "6fe89d11be4195127957b5a56dc827f7a5f777816960db8de3e6f28f028fa02b"),
+            (919501802, "800147b5f2f59a431a1d31893f16c5cb35656897af55d057735a6e303464c106"),
+        ]
+        original = "9847dcd174d629cff610f6006e52c2e028cf4a25a476c9bda1e2be8db9c1b6c0"
+        assets = [dict(name=n, id=i, size=12, state="uploaded", digest="sha256:" + d)
+                  for n, (i, d) in zip(sorted(rc.names(tag)), hashes)]
+        release = self.release | dict(id=492245438, tag_name=tag, body="old", immutable=False, assets=assets)
+        expected = {n: (4, "sha256:" + rc.digest(b"data")) for n in rc.names(tag)}
+        deleted = []
+        uploads = []
 
-    @patch.dict(rc.os.environ, GITHUB_EVENT_NAME="workflow_dispatch")
-    @patch.object(rc, "check_tag")
-    @patch.object(rc, "lookup")
-    @patch.object(rc, "gh")
-    def test_original_rc_requires_existing_release_and_current_notes(self, gh, lookup, check_tag):
-        tag, sha, run = "v0.1.0-rc.1", "252d61c135e8e23450620e7c2a657c8d08cefdcb", 50969776923
-        notes = Path(".github/releases/v0.1.0-rc.1.md").read_text()
-        assets = [asset | dict(name=asset["name"].replace(self.tag[1:], tag[1:])) for asset in self.assets]
-        current = self.release | dict(id=492245438, tag_name=tag, body=notes, immutable=False, assets=assets)
-        expected = {a["name"]: (a["size"], a["digest"]) for a in assets}
-        for initial, final, number in (
-                (None, current, run), (current | dict(id=10), current, run),
-                (current | dict(body="unexpected"), current, run), (current, current, run + 1),
-                (current, current | dict(id=10), run), (current, current | dict(body="stale"), run)):
-            lookup.side_effect = [initial, final]
-            with self.assertRaises(ValueError):
-                rc.publish(tag, sha, number, expected, Path("build"))
-        gh.assert_not_called()
-        lookup.side_effect = [current, current]
-        rc.publish(tag, sha, run, expected, Path("build"))
-        gh.assert_not_called()
-        remaining = dict(name="test-key.der", id=919501719,
-                         digest="sha256:6be240ca77606ca43e5393b7db4a0e9a3ce580b4fc2e771a74544b5cbe83f714")
-        lookup.side_effect = [current | dict(assets=assets + [remaining]), current]
-        rc.publish(tag, sha, run, expected, Path("build"))
-        gh.assert_called_once_with("api", "-X", "DELETE", "repos/yiwocode/yiwocode/releases/assets/919501719")
+        def api(path, *args):
+            if path == "git/ref/heads/main":
+                return {"object": {"sha": self.sha}}
+            self.assertEqual(path, "releases/492245438")
+            release["body"] = args[-1].removeprefix("body=")
+            return release
+
+        def upload(*args):
+            if "DELETE" in args:
+                identifier = int(args[-1].split("/")[-1])
+                deleted.append(identifier)
+                assets[:] = [a for a in assets if a["id"] != identifier]
+            else:
+                self.assertEqual(args[:3], ("release", "upload", tag))
+                uploads.append(args[3].name)
+                if len(uploads) == 2:
+                    raise OSError("interrupted")
+                assets.append(dict(name=args[3].name, size=4, id=len(uploads), state="uploaded",
+                                   digest=expected[args[3].name][1]))
+
+        def refresh():
+            rc.publish(tag, self.sha, 19, expected, Path("build"))
+
+        with patch.object(rc, "api", side_effect=api), patch.object(rc, "gh", side_effect=upload), \
+                patch.object(rc, "lookup", return_value=release), patch.object(rc, "check_tag"), \
+                patch.object(rc, "digest", return_value=original):
+            for change in (dict(id=1), dict(immutable=True), dict(prerelease=False),
+                           dict(assets=assets[:-1]), dict(assets=assets[:-1] + [assets[-1] | dict(id=1)])):
+                with self.assertRaises(ValueError):
+                    rc.refresh_rc1(release | change, tag, self.sha, 19, expected, Path("build"))
+            self.assertFalse(deleted)
+            with self.assertRaises(OSError):
+                refresh()
+            refresh()
+            refresh()
+            self.assertEqual(deleted, [i for i, _ in hashes])
+            self.assertEqual(len(uploads), 5)
+            rc.verify(release, tag, expected, draft=False)

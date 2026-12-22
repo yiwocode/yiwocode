@@ -36,7 +36,7 @@ class TerminalTests(unittest.TestCase):
                        env=self.env, timeout=5, capture_output=True, check=True)
         return server
 
-    def start(self, marker="Enter choose", wrapper=()):
+    def start(self, marker="Enter choose", wrapper=(), args=()):
         import fcntl
         import pty
         import struct
@@ -49,7 +49,7 @@ class TerminalTests(unittest.TestCase):
             self.addCleanup(os.close, fd)
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 114, 0, 0))
         self.original = termios.tcgetattr(self.slave)
-        self.client = terminal_fixture.spawn([*wrapper, CLI], env=self.env,
+        self.client = terminal_fixture.spawn([*wrapper, CLI, *args], env=self.env,
                                        stdin=self.slave, stdout=self.slave, stderr=self.slave)
         self.addCleanup(terminal_fixture.release, self.client)
 
@@ -1189,7 +1189,7 @@ class TerminalTests(unittest.TestCase):
         # No login or fixture data. Fail one frame write after alternate-screen
         # entry, leaving the output usable for the actual cleanup sequence.
         trace = self.root / "writes"
-        self.start("\x1b[?1049h", wrapper=[tracer, "-s", "0", "-o", str(trace), "-e", "trace=write",
+        self.start("\x1b[?1049h", args=("connect",), wrapper=[tracer, "-s", "0", "-o", str(trace), "-e", "trace=write",
                                         "-e", "inject=write:error=EIO:when=2"])
         self.restored(b"", status=5)
         writes = [line for line in trace.read_text().splitlines() if line.startswith("write(")]
@@ -2053,6 +2053,61 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(offsets, sorted(offsets))
         self.assertNotIn("行-001".encode(), screen)
         self.stop()
+
+    def test_guided_registration(self):
+        address, db = self.instance()
+        self.env["YIWO_DATA_DIR"] = str(db.parent)
+        self.start("Name [local]")
+        self.expect("Account [admin]", b"\r")
+        self.expect("Save and select", b"\r")
+        self.expect("y confirm", b"\r")
+        self.expect("Password: ", b"y")
+        self.expect("s switch", b"fixture-password\r")
+        self.stop()
+        endpoint = "%s:%s" % address
+        listing = subprocess.check_output([CLI, "list"], env=self.env, timeout=5)
+        self.assertIn(f"* local  http://{endpoint}  admin".encode(), listing)
+        for args in ((), ("connect", "local"), ("connect", endpoint)):
+            self.start("y confirm", args=args)
+            self.expect("Enter choose", b"\x1b")
+            self.stop()
+
+    def test_shortcut_management(self):
+        address, db = self.instance()
+        self.env["YIWO_DATA_DIR"] = str(db.parent)
+
+        def listing():
+            return subprocess.check_output([CLI, "list"], env=self.env, timeout=5)
+
+        def confirm(prompt, *words):
+            self.start(prompt, args=words)
+            os.write(self.master, b"y\r")
+            self.assertEqual(self.client.wait(timeout=6), 0)
+
+        endpoint = "%s:%s" % address
+        confirm("Save and select", "add", endpoint, "-n", "one", "-u", "admin")
+        before = listing()
+        self.assertIn(b"* one ", before)
+        self.start("Service identity mismatch", args=("add", endpoint, "--server-id", "wrong"))
+        self.assertNotEqual(self.client.wait(timeout=6), 0)
+        self.assertNotIn(b"Password:", self.pending)
+        self.assertEqual(listing(), before)
+        confirm("Save connection?", "add", endpoint, "-n", "two", "-u", "member", "--no-default")
+        self.assertIn(b"* one ", listing())
+        confirm("Use as default?", "use", "two")
+        self.assertIn(b"* two ", listing())
+        confirm("Remove local record?", "remove", "one")
+        self.assertNotIn(b" one ", listing())
+        self.assertIn(b"* two ", listing())
+
+    def test_shortcut_cancellation(self):
+        address, db = self.instance()
+        self.start("Save and select", args=("add", "%s:%s" % address, "--name", "dev",
+                                            "--user", "admin", "--data-dir", str(db.parent)))
+        os.write(self.master, b"n\r")
+        self.assertNotEqual(self.client.wait(timeout=6), 0)
+        result = subprocess.check_output([CLI, "list", "--json"], env=self.env, timeout=5)
+        self.assertEqual(json.loads(result)["connections"], [])
 
     def test_empty_service(self):
         self.register("empty", *self.instance())

@@ -97,6 +97,23 @@ class OperationsTests(unittest.TestCase):
         self.restore(self.root / "backups" / (receipt["id"] + ".sqlite3"), receipt)
         self.assertEqual(self.command("status"), {"state": "stopped"})
 
+    def test_help_is_offline(self):
+        absent = self.root / "absent"
+        env = dict(self.env, YIWO_CONFIG=str(absent), YIWO_CLIENT_DIR=str(absent))
+        for cmd, expected in (([test_restore.CLI], b"connect"), (self.cli, b"retention"),
+                              ([test_restore.CLI, "session", "create"], b"--workspace"),
+                              ([test_server.SERVER, "service"], b"uninstall"),
+                              ([test_server.SERVER], b"--tls-cert-file")):
+            for option in ("--help", "-h"):
+                output = subprocess.check_output([*cmd, option], env=env, timeout=5)
+                self.assertIn(expected, output)
+        self.assertFalse(absent.exists())
+        output = subprocess.check_output([test_restore.CLI, "help", "add"],
+                                         env=env | dict(YIWO_LOCALE="zh"), timeout=5)
+        self.assertIn("连接名称".encode(), output)
+        self.assertEqual(subprocess.check_output([test_restore.CLI, "-V"], env=env, timeout=5),
+                         subprocess.check_output([test_server.SERVER, "--version"], env=env, timeout=5))
+
     def test_operations_stale(self):
         marker = self.root / "server.ready"
         original = marker.read_bytes()

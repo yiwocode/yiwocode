@@ -1,0 +1,26 @@
+add|-n, --name NAME|Connection name|连接名称
+add|-u, --user USER|Account (default admin)|登录账号，默认 admin
+add|--data-dir PATH|Discover an initialized local service|发现已初始化的本机服务
+add|--server-id HEX|Expected server ID from the administrator|管理员提供的预期服务 ID
+add|--ca-file PEM|Trusted CA for HTTPS|HTTPS 可信 CA 证书
+add|--no-default|Keep the existing default|保留原默认连接
+add|IP:PORT|HTTP on loopback, HTTPS otherwise. Numeric IP only|回环地址使用 HTTP，其他地址使用 HTTPS，仅支持数字 IP
+daemon|--config FILE|Server TOML configuration|服务端 TOML 配置
+daemon|--listen IP:PORT|Bind to an address (0 selects a port)|监听地址，端口 0 表示自动分配
+daemon|--data-dir PATH|Private service data|私有数据目录
+daemon|--project-root PATH|Allowed project parent|项目根目录
+daemon|--mode local|Local mode|本机模式
+daemon|--mfa-key-file PATH|Independent factor key|独立二次验证密钥
+daemon|--allow-non-loopback|Requires explicit listen, all TLS files, host and MFA key|必须显式指定监听地址、全部 TLS 文件、主机名和二次验证密钥
+daemon|--tls-host HOST|TLS host|TLS 主机名
+daemon|--tls-cert-file PATH|Certificate chain|证书链
+daemon|--tls-key-file PATH|Private key file|私钥文件
+daemon|--tls-ca-file PATH|CA file|CA 证书文件
+daemon|--trusted-proxy IP|Trusted proxy with loopback TLS|可信回环 TLS 代理
+daemon|--proxy-port PORT|Proxy port|代理端口
+daemon|--proxy-ca-file PATH|Proxy CA file|代理 CA 文件
+daemon|--rpi-fixture SCENARIO|Offline RPi scenario|离线 RPi 场景
+daemon|--mock-runtime MODE|auto, changes, interactive, follow-up, paused|模拟运行模式 auto, changes, interactive, follow-up, paused
+daemon|--mock-handoff MODE|accept, reject, lose-reply|模拟交接 accept, reject, lose-reply
+daemon|--mock-turns N|1–8 mock turns|1–8 个模拟轮次
+daemon|--mock-residents N|1–32 residents|1–32 个常驻实例

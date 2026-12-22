@@ -1,0 +1,105 @@
+add [IP:PORT or URL] [OPTIONS]|Register a service and select it by default|添加服务并默认选中
+list [--json]|List connections (* marks the default)|列出连接（* 表示默认）
+use NAME|Change the default after confirmation|确认后切换默认连接
+connect [NAME or IP:PORT or URL]|Open the workbench or add a new address|打开工作台或引导添加新地址
+remove NAME|Confirm removal of a local record|确认删除本地连接记录
+login [--server NAME] [--json]|Log in until logout in this terminal|在当前终端登录，输入 logout 退出
+connection|Advanced connection management|高级连接管理
+admin|Local administrator maintenance|本机管理员维护
+server|Local foreground server and data maintenance|本机前台服务与数据维护
+project|Manage projects|项目管理
+session|Manage sessions and history|会话和历史管理
+profile|Manage agent profiles|管理 Agent 配置
+file|Review files and changes|查看文件和变更
+user|View users|查看用户
+member|Manage project permissions|管理项目权限
+device|Manage logins|管理登录设备
+audit|View audit events|查看审计记录
+settings [--server NAME] [--json]|Read server settings|查看服务设置
+notifications|Read notifications|管理通知
+script|Automation via JSON on stdin|从标准输入读取 JSON 自动化请求
+connection list|Show identities and selection|查看身份及当前选择
+connection add NAME URL SERVER_ID ACCOUNT [--ca-file PEM]|Register a trusted target|登记已核实的服务
+connection use NAME --confirm IDENTITY|Select the exact listed identity|选中列表中的完整身份
+connection remove NAME --confirm IDENTITY|Remove an exact local record|移除指定的本地记录
+admin init [--config FILE] [--data-dir PATH]|Initialize the first administrator while stopped|停服后初始化管理员
+admin recover [--config FILE] [--data-dir PATH]|Recover local administrator access while stopped|停服后恢复管理员访问
+server start --data-dir PATH [--listen IP:PORT] [--config FILE]|Run in the foreground|前台启动
+server status --data-dir PATH|Inspect the local instance|查询本机实例
+server stop --data-dir PATH|Request graceful shutdown|请求平稳停止
+server backup --data-dir PATH|Create a backup|创建备份
+server retention --data-dir PATH --days N [--confirm SHA256]|Preview or confirm retention (1–36500 days)|预览或确认清理（1–36500 天）
+server restore --backup FILE --sha256 HEX --into PRIVATE_PARENT --mode recover/clone [--mfa-key-file FILE] [--fenced-backup FILE --fenced-sha256 HEX]|Restore into a private directory|恢复至私有目录
+project list|List visible projects|列出可见项目
+project register --name NAME --key KEY|Register a directory interactively|交互式登记目录
+file tree ID [--folder] [--cursor ID]|Browse files|浏览目录
+file read ID [--offset N]|Read a file|读取文件
+file search ID [--folder] [--cursor ID]|Search a workspace|搜索工作区
+file status ID|Show repository status|查看仓库状态
+file diff ID worktree/staged REVISION|Inspect a diff|查看差异
+file changes ID [--cursor ID]|List changes|列出变更
+user list [--cursor ID]|List users|列出用户
+audit list [--cursor ID]|List audit records|列出审计记录
+member list PROJECT [--cursor ID]|List members|列出成员
+member grant PROJECT USER SCOPE REVISION|Grant project access|授予项目权限
+member remove PROJECT USER REVISION|Remove access|收回项目权限
+device list OWNER [--cursor ID]|List devices|列出设备
+device revoke OWNER LOGIN|Revoke a device login|撤销设备登录
+notifications list [--cursor ID]|List notifications|列出通知
+notifications read ID|Mark as read|标记已读
+profile list PROJECT|List profiles|列出配置
+profile probe PROJECT|Check availability|检查可用性
+profile preview SESSION [--model MODEL] [--reasoning LEVEL]|Preview a change|预览变更
+profile save PROJECT ALIAS --name NAME --model MODEL --environment ENV --key KEY [--revision EDIT]|Save a profile|保存配置
+session list|List sessions|列出会话
+session create --workspace ID --profile ID --key KEY|Create a session|创建会话
+session attach ID|Enter a session|进入会话
+session histories PROJECT|Discover history|查看历史
+session import PROJECT SELECTOR --workspace ID --key KEY|Import history|导入历史
+session members ID|List participants|列出参与者
+session archive ID --revision REV --key KEY|Archive|归档
+session reopen ID --revision REV --key KEY|Reopen|重新打开
+session resume ID --revision REV --key KEY|Resume|恢复
+session share ID USER --revision REV --key KEY|Share|共享
+session revoke ID USER --revision REV --key KEY|Revoke sharing|取消共享
+service|Manage systemd or Windows services|管理 systemd 或 Windows 服务
+service install [--now] [--listen IP:PORT] [--config FILE] [--data-dir PATH]|Register and enable automatic startup. --now also starts it|注册并启用自动启动，--now 同时启动
+service uninstall|Remove a stopped registration and keep data|移除已停止的服务注册，保留数据
+service start|Start the registered service|启动已注册服务
+service stop|Stop the service gracefully|停止服务
+service restart|Restart the service|重启服务
+service status|Inspect service state and startup policy|查看运行状态和启动策略
+service enable|Enable automatic startup|启用自动启动
+service disable|Disable automatic startup without stopping|禁用自动启动，保持当前运行状态
+script create|JSON request for create|创建会话 JSON 请求
+script send [--wait]|JSON request for send|发送消息 JSON 请求
+script watch [--wait]|JSON request for watch|观察会话 JSON 请求
+script interrupt [--wait]|JSON request for interrupt|中断轮次 JSON 请求
+script inspect|JSON request for inspect|检查状态 JSON 请求
+script resolve|JSON request for resolve|处理决定 JSON 请求
+script review|JSON request for review|审阅 JSON 请求
+script settings|JSON request for settings|查看设置 JSON 请求
+script user-list|JSON request for user-list|用户列表 JSON 请求
+script user-role|JSON request for user-role|用户角色 JSON 请求
+script user-disable|JSON request for user-disable|禁用用户 JSON 请求
+script member-list|JSON request for member-list|成员列表 JSON 请求
+script member-grant|JSON request for member-grant|授予权限 JSON 请求
+script member-remove|JSON request for member-remove|移除成员 JSON 请求
+script device-list|JSON request for device-list|设备列表 JSON 请求
+script device-revoke|JSON request for device-revoke|撤销设备 JSON 请求
+script audit|JSON request for audit|查询审计 JSON 请求
+script settings-update|JSON request for settings-update|更新设置 JSON 请求
+script queue-list|JSON request for queue-list|队列列表 JSON 请求
+script queue-edit|JSON request for queue-edit|修改队列 JSON 请求
+script queue-cancel|JSON request for queue-cancel|取消排队 JSON 请求
+script approval-respond|JSON request for approval-respond|响应审批 JSON 请求
+script git-trees|JSON request for git-trees|工作树列表 JSON 请求
+script git-preview|JSON request for git-preview|预览操作 JSON 请求
+script git-confirm|JSON request for git-confirm|确认操作 JSON 请求
+script git-receipt|JSON request for git-receipt|查询回执 JSON 请求
+script files|JSON request for files|文件操作 JSON 请求
+script catalog|JSON request for catalog|模型目录 JSON 请求
+script native|JSON request for native|原生历史 JSON 请求
+script handoff-preview|JSON request for handoff-preview|预览交接 JSON 请求
+script handoff-cancel|JSON request for handoff-cancel|取消交接 JSON 请求
+script handoff-confirm|JSON request for handoff-confirm|确认交接 JSON 请求

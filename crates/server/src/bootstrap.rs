@@ -4,6 +4,7 @@ pub(crate) mod login;
 mod config;
 mod restore;
 mod retention;
+mod service;
 mod tls;
 
 use crate::application::{self, AdminError};
@@ -18,6 +19,8 @@ type StartupResult<T> = Result<T, StartupError>;
 pub(crate) enum StartupError {
     #[error("{0}")]
     Config(#[from] config::ConfigError),
+    #[error("{0}")]
+    Registration(#[from] service::Error),
     #[error("{0}")]
     Tls(#[from] tls::Error),
     #[error("listen: initialize the administrator locally first")]
@@ -212,17 +215,13 @@ enum Command {
 
 pub(crate) fn run_server() -> StartupResult<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    if args.len() == 1 {
-        let message = match args.peek().and_then(|arg| arg.to_str()) {
-            Some("--help") => Some(
-                "Usage: yiwocoded [--config FILE] [--mode local] [--listen IP:PORT] [--data-dir PATH] [--project-root PATH] [--rpi-fixture SCENARIO] [--mock-runtime auto|changes|interactive|follow-up|paused] [--mock-handoff accept|reject|lose-reply] [--mock-turns N] [--mock-residents N] [--mfa-key-file PATH]\nNetwork TLS requires --allow-non-loopback --listen IP:PORT --tls-host HOST --tls-cert-file PATH --tls-key-file PATH --tls-ca-file PATH --mfa-key-file PATH\nTrusted proxy additionally requires loopback TLS, --trusted-proxy IP --proxy-port PORT --proxy-ca-file PATH",
-            ),
-            Some("--version") => Some(crate::VERSION),
-            _ => None,
-        };
-        if let Some(message) = message {
-            return writeln!(io::stdout(), "{message}").map_err(StartupError::Output);
-        }
+    if args.peek().is_some_and(|a| a == "service") {
+        args.next();
+        return service::manage(args);
+    }
+    #[cfg(windows)]
+    if args.peek().is_some_and(|a| a == "--windows-service") {
+        return service::windows::dispatch();
     }
     run(config::load(args)?, Command::Serve)
 }
@@ -278,9 +277,10 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
     runtime.block_on(async {
         let mut database = database::open(path).await?;
         let result = match command {
-            Command::Serve => match admin::initialized(&mut database).await {
-                Ok(false) if tls.is_some() => Err(StartupError::Uninitialized),
-                Ok(initialized) => {
+            Command::Serve => match admin::initialized_id(&mut database).await {
+                Ok(None) if tls.is_some() => Err(StartupError::Uninitialized),
+                Ok(server_id) => {
+                    let initialized = server_id.is_some();
                     let mut flow = login::flow(database);
                     flow.store.1 = protection;
                     flow.store.2 = roots;
@@ -289,9 +289,20 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                     let result = match flow.recover_mock().await {
                         Ok(()) => interfaces::serve(
                             (config.listen, tls),
-                            |initialized, secure| {
-                                control::Ready::publish(&config.data_dir, initialized, secure)
-                                    .map(control::Ready::stopping)
+                            |address, secure| {
+                                let ready = control::Ready::publish(
+                                    &config.data_dir,
+                                    server_id.as_deref(),
+                                    secure,
+                                    address,
+                                )?;
+                                #[cfg(windows)]
+                                service::windows::running()?;
+                                #[cfg(windows)]
+                                let host_stop = service::windows::stopping;
+                                #[cfg(not(windows))]
+                                let host_stop = || false;
+                                Ok(ready.stopping(host_stop))
                             },
                             config.auto_mock,
                             config.handoff,

@@ -84,7 +84,7 @@ pub(crate) async fn serve<
         + crate::application::login::SetupStore,
 >(
     (listen, tls): (std::net::SocketAddr, Option<Tls>),
-    publish: impl FnOnce(bool, bool) -> io::Result<F>,
+    publish: impl FnOnce(std::net::SocketAddr, bool) -> io::Result<F>,
     auto_mock: bool,
     handoff: crate::application::login::delivery::Receive,
     open: Open,
@@ -142,7 +142,7 @@ pub(crate) async fn serve<
         }
         None => serde_json::json!({"event":"ready", "listen":address}),
     };
-    let stop = publish(login.is_some(), tls.is_some()).map_err(ListenerError::Ready)?;
+    let stop = publish(address, tls.is_some()).map_err(ListenerError::Ready)?;
     writeln!(io::stdout(), "{ready}").map_err(ListenerError::Ready)?;
 
     // Borrow the one service for the lifetime of this listener. Dropping the

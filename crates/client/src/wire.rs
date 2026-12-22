@@ -32,6 +32,16 @@ impl Wire {
         }
     }
 
+    pub(crate) async fn verify_target(&self) -> Result<(), Error> {
+        self.request("auth/target", None, None, 204)
+            .await
+            .map(|_| ())
+            .map_err(|error| match error {
+                Error::Denied => Error::IdentityChanged,
+                other => other,
+            })
+    }
+
     pub async fn request(
         &self,
         path: &str,

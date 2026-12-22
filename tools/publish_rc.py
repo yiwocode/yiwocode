@@ -99,43 +99,73 @@ def verify(release, tag, expected, *, draft):
             and {a["name"]: (a["size"], a["digest"]) for a in assets} == expected)
 
 
-def migrate_rc1(release, tag, sha, expected):
-    # One-time, operator-dispatched retirement of the old site dependencies after site verification.
-    require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
-            and tag == "v0.1.0-rc.1" and sha == "252d61c135e8e23450620e7c2a657c8d08cefdcb"
-            and release["id"] == 492245438 and not release["immutable"])
-    retired = {
-        "install-test.py": (919501721, "481859ac0dc15f5b873bedb664c9671afe738f95fdbea2571defe30f821dc82a"),
-        "manifest.json": (919501726, "f1e87e350e27e0346d5d110bab63dbd1238773484be5e4339fea65ed9da4c2fe"),
-        "manifest.json.sig": (919501722, "3a3b4f333fcf687b545e0c08d45f17e71d2ef26b95f6c615988da8a8d1ac20ee"),
-        "test-key.der": (919501719, "6be240ca77606ca43e5393b7db4a0e9a3ce580b4fc2e771a74544b5cbe83f714"),
+def refresh_rc1(release, tag, sha, run_id, expected, directory):
+    # One authorized refresh. Accept only the four audited prior assets or bytes
+    # from this exact build. Never clear a release or clobber a name on conflict.
+    old = {
+        "linux-arm64.tar.gz": (919501720, "3173902c9570ee45bce9c5e605f3e1ed0f3c4407dff1eaaaced1625c2892e24c"),
+        "linux-x64.tar.gz": (919501785, "103d64349730b0f5618ece5e043c66c5b2891c873a0a79a5cdf4c8154205f498"),
+        "macos-arm64.tar.gz": (919501792, "6fe89d11be4195127957b5a56dc827f7a5f777816960db8de3e6f28f028fa02b"),
+        "windows-x64.zip": (919501802, "800147b5f2f59a431a1d31893f16c5cb35656897af55d057735a6e303464c106"),
     }
-    archives = [a for a in release["assets"] if a["name"] in expected]
-    verify(release | dict(assets=archives), tag, expected, draft=False)
-    obsolete = [a for a in release["assets"] if a["name"] not in expected]
-    for item in obsolete:
-        identifier, checksum = retired[item["name"]]
-        require(item["id"] == identifier and item["digest"] == "sha256:" + checksum)
-    notes = Path(".github/releases/v0.1.0-rc.1.md").read_text().strip()
-    current = release["body"].replace("\r", "").strip()
-    if current != notes:
-        require(digest(current.encode()) == "459fa44aafc3378c467e9d4a93d5857141b1c9dfd23fc7494cabcc1a5113d78d")
-        updated = api("releases/492245438", "-X", "PATCH", "-f", "body=" + notes)
-        require(updated["body"].replace("\r", "").strip() == notes)
-    for item in obsolete:
-        gh("api", "-X", "DELETE", f'repos/{REPO}/releases/assets/{item["id"]}')
-        print("Retired", item["name"])
-    final = lookup(tag)
-    verify(final, tag, expected, draft=False)
-    require(final["id"] == release["id"] and final["body"].replace("\r", "").strip() == notes)
+    prior = {"yiwocode-0.1.0-rc.1-" + name: (identifier, "sha256:" + checksum)
+             for name, (identifier, checksum) in old.items()}
+    require(tag == "v0.1.0-rc.1" and sha != "252d61c135e8e23450620e7c2a657c8d08cefdcb"
+            and set(expected) == set(prior))
+    header = f"RC1 refresh from {sha} via [Tagged packages {run_id}](https://github.com/{REPO}/actions/runs/{run_id})."
+    pending = header + "\n\nInstallation paused while the four test archives are being replaced."
+    notes = header + "\n\n" + Path(".github/releases/v0.1.0-rc.1.md").read_text(encoding="utf-8").strip()
+
+    def inspect(current):
+        require(current and current["id"] == 492245438 and current["tag_name"] == tag
+                and not current["immutable"] and current["prerelease"] and not current["draft"])
+        body = current["body"].replace("\r", "").strip()
+        assets = {item["name"]: item for item in current["assets"]}
+        require(len(assets) == len(current["assets"]) and assets.keys() <= prior.keys())
+        if body == notes:
+            verify(current, tag, expected, draft=False)
+        elif body != pending:
+            require(digest(body.encode()) == "9847dcd174d629cff610f6006e52c2e028cf4a25a476c9bda1e2be8db9c1b6c0"
+                    and assets.keys() == prior.keys())
+        for name, item in assets.items():
+            require(item["state"] == "uploaded" and (
+                (item["id"], item["digest"]) == prior[name]
+                or (body in (pending, notes) and (item["size"], item["digest"]) == expected[name])))
+        return body, assets
+
+    def update(body):
+        return api("releases/492245438", "-X", "PATCH", "-f", "body=" + body)
+
+    body, _ = inspect(release)
+    if body == notes:
+        return
+    require(api("git/ref/heads/main")["object"]["sha"] == sha)
+    if body != pending:
+        require(inspect(update(pending))[0] == pending)
+    for name in sorted(expected):
+        check_tag(tag, sha)
+        body, assets = inspect(lookup(tag))
+        require(body == pending)
+        if name in assets:
+            if (assets[name]["size"], assets[name]["digest"]) == expected[name]:
+                continue
+            identifier = prior[name][0]
+            gh("api", "-X", "DELETE", f"repos/{REPO}/releases/assets/{identifier}")
+        gh("release", "upload", tag, directory / name, "--repo", REPO)
+        print("Uploaded", name, expected[name][1])
+    check_tag(tag, sha)
+    current = lookup(tag)
+    require(inspect(current)[0] == pending)
+    verify(current, tag, expected, draft=False)
+    require(inspect(update(notes))[0] == notes)
+    require(inspect(lookup(tag))[0] == notes)
 
 
 def publish(tag, sha, run_id, expected, directory):
     check_tag(tag, sha)
     release = lookup(tag)
     if tag == "v0.1.0-rc.1":
-        require(run_id == 50969776923 and release is not None)
-        migrate_rc1(release, tag, sha, expected)
+        refresh_rc1(release, tag, sha, run_id, expected, directory)
     elif release is None:
         notes = (f"Controlled test build from {sha}. "
                  f"[Four-platform build](https://github.com/{REPO}/actions/runs/{run_id}). "

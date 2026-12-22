@@ -20,14 +20,14 @@ pub(crate) fn hash(password: Password) -> AdminResult<Verifier> {
 
 /// Initialization requires the exclusive instance lock. This decision remains
 /// valid until shutdown because no remote route can initialize the instance.
-pub(crate) async fn initialized(db: &mut SqliteConnection) -> AdminResult<bool> {
+pub(crate) async fn initialized_id(db: &mut SqliteConnection) -> AdminResult<Option<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM bootstrap_audit b
+        "SELECT m.server_id FROM bootstrap_audit b
          JOIN users u ON u.user_id=b.created_user_id
          JOIN server_meta m ON m.singleton=1 AND m.server_id=b.server_id
-         WHERE b.result='created' AND b.action='admin.init')",
+         WHERE b.result='created' AND b.action='admin.init' LIMIT 1",
     )
-    .fetch_one(db)
+    .fetch_optional(db)
     .await?)
 }
 
