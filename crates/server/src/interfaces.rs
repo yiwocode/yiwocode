@@ -61,6 +61,12 @@ pub(crate) struct Proxy {
     pub port: u16,
 }
 
+fn accepts_peer(proxy: Option<Proxy>, peer: std::net::IpAddr) -> bool {
+    // Local HTTP is constrained at bind time. NAT can rewrite even local peers.
+    // Only a configured proxy may supply forwarded identity.
+    proxy.is_none_or(|proxy| peer == proxy.peer)
+}
+
 pub(crate) struct Tls {
     pub proxy: Option<Proxy>,
     pub host: String,
@@ -171,10 +177,7 @@ pub(crate) async fn serve<
                 Some(()) = clients.next(), if !clients.is_empty() => {}
                 accepted = listener.accept(), if clients.len() < MAX_CONNECTIONS => {
                     match accepted {
-                        Ok((stream, peer)) if proxy.map_or_else(
-                            || tls.is_some() || peer.ip().is_loopback(),
-                            |proxy| peer.ip() == proxy.peer
-                        ) => {
+                        Ok((stream, peer)) if accepts_peer(proxy, peer.ip()) => {
                             clients.push(api.serve(stream, address, tls.as_ref(), peer.ip(), stopping.clone()));
                         }
                         Ok(_) => {}
@@ -190,4 +193,22 @@ pub(crate) async fn serve<
     let drain = async { while clients.next().await.is_some() {} };
     let _ = tokio::time::timeout(DRAIN_TIMEOUT, drain).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_listener_accepts_translated_source_but_proxy_requires_exact_peer() {
+        let translated = [10, 0, 8, 2].into();
+        let proxy = Proxy {
+            peer: [127, 0, 0, 1].into(),
+            port: 443,
+        };
+        assert!(accepts_peer(None, translated));
+        assert!(accepts_peer(Some(proxy), proxy.peer));
+        assert!(!accepts_peer(Some(proxy), translated));
+        assert!(!accepts_peer(Some(proxy), [127, 0, 0, 2].into()));
+    }
 }

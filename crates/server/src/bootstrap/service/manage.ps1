@@ -15,6 +15,9 @@ function Read-Registration {
         $Pattern = '\A"--data-dir" "([^"%\r\n]+)"(?: "--config" "[^"%\r\n]+")?(?: "--listen" "[0-9a-f:.\[\]]+")?\z'
         if ($Arguments -cnotmatch $Pattern) { throw 'Unexpected service arguments' }
         $DataPath = $Matches[1]
+        if ($env:YC_OPERATION -in 'probe','resume' -and $DataPath -cne $env:YC_DATA) {
+            throw 'Different service data directory'
+        }
         if (![IO.Path]::IsPathRooted($DataPath)) { throw 'Expected an absolute data directory' }
         $Owner = (Get-Acl -LiteralPath $DataPath).GetOwner([Security.Principal.SecurityIdentifier])
         $Account = $Item.StartName -replace '^\.\\', "$env:COMPUTERNAME\"
@@ -33,7 +36,12 @@ function Wait-State([string]$State) {
     (Get-Service -Name $Name).WaitForStatus($State, $Limit)
 }
 $Existing = Read-Registration
-if ($env:YC_OPERATION -eq 'install') {
+if ($env:YC_OPERATION -eq 'probe') {
+    if (!$Existing) { exit 3 }
+    exit 0
+}
+if ($env:YC_OPERATION -in 'install','register') {
+    if ($Existing -and $env:YC_OPERATION -eq 'register') { throw 'Service already exists' }
     if ($Existing) {
         if ($Existing.PathName -cne $env:YC_LINE) { throw 'Stop and uninstall before changing parameters' }
         Set-Service -Name $Name -StartupType Automatic
@@ -50,6 +58,7 @@ if ($env:YC_OPERATION -eq 'install') {
     throw 'Service is not installed'
 } else {
     switch ($env:YC_OPERATION) {
+        'resume' { Start-Service $Name; Wait-State Running }
         'start' { Start-Service $Name; Wait-State Running }
         'stop' { Stop-Service $Name; Wait-State Stopped }
         'restart' { Restart-Service $Name; Wait-State Running }

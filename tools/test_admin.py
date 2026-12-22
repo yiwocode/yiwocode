@@ -27,6 +27,12 @@ class AdminTests(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("YIWO_")}
         self.env["YIWO_DATA_DIR"] = str(self.data)
 
+    def test_setup_requires_terminal_before_creating_data(self):
+        result = subprocess.run([ADMIN, "setup"], input=b"y\n", capture_output=True,
+                                env=self.env, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(self.data.exists())
+
     def test_no_remote_or_redirected_setup(self):
         for args in (["--server", "https://secret.invalid"], ["--password", "secret"], []):
             result = subprocess.run([ADMIN, "admin", "init", *args], input=b"secret\n",

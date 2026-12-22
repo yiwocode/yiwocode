@@ -91,6 +91,34 @@ fn registration(args: &[String]) -> Result<Install, StartupError> {
     })
 }
 
+// The wizard runs inside yiwo. Resolve the installed sibling, never a PATH lookup.
+#[cfg(any(target_os = "linux", windows))]
+pub(super) fn wizard(
+    op: &str,
+    addr: std::net::SocketAddr,
+    root: &std::path::Path,
+) -> StartupResult<bool> {
+    let exe = std::env::current_exe()
+        .map_err(Error::Io)?
+        .with_file_name(format!("yiwocoded{}", std::env::consts::EXE_SUFFIX));
+    let meta = exe.symlink_metadata().map_err(Error::Io)?;
+    if !meta.is_file() || crate::infrastructure::data::redirected(&meta) {
+        return Err(Error::Path.into());
+    }
+    let mut spec = registration(&[
+        "--listen".into(),
+        addr.to_string(),
+        "--data-dir".into(),
+        path(root.to_owned())?,
+    ])?;
+    spec.exe = path(exe)?;
+    #[cfg(target_os = "linux")]
+    let result = systemd::manage(op, Some(spec), true)?;
+    #[cfg(windows)]
+    let result = windows::manage(op, Some(spec), true)?;
+    Ok(result)
+}
+
 pub(super) fn manage(mut words: impl Iterator<Item = std::ffi::OsString>) -> StartupResult<()> {
     let op = words
         .next()

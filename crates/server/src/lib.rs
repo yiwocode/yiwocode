@@ -52,6 +52,11 @@ pub fn serve() -> ExitCode {
     bootstrap::exit(bootstrap::run_server())
 }
 
+/// Guide the owner through local initialization, startup and verified registration.
+pub fn setup() -> ExitCode {
+    bootstrap::setup::run()
+}
+
 /// Run local maintenance using process arguments and the controlling terminal.
 /// Failure after a commit requires checking durable state before any retry.
 pub fn maintain() -> ExitCode {
@@ -64,8 +69,7 @@ pub fn local_instance(
 ) -> Option<(std::net::SocketAddr, String, String)> {
     let dir = root
         .map(std::path::Path::to_owned)
-        .or_else(|| std::env::var_os("YIWO_DATA_DIR").map(Into::into))
-        .or_else(|| std::env::home_dir().map(|p| p.join(".yiwocode")))?;
+        .or_else(bootstrap::configured_data_dir)?;
     if !dir.is_absolute() {
         return None;
     }
