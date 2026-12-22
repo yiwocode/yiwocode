@@ -71,7 +71,7 @@ fn protected_folder(root: &Path) -> Result<PathBuf, Error> {
             let sid = utilities::current_process_sid()?;
             let sd = wrappers::ConvertStringSecurityDescriptorToSecurityDescriptor(&format!(
                 "D:P(A;OICI;FA;;;{})",
-                &*sid
+                *sid
             ))?;
             let acl = sd.dacl().ok_or(Error::Invalid)?;
             wrappers::SetNamedSecurityInfo(

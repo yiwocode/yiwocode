@@ -62,13 +62,7 @@ impl Snapshot {
             .parent
             .scratch
             .join(format!("git-read-{nonce:032x}"));
-        let mut dir = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            dir.mode(0o700);
-        }
-        dir.create(&root)?;
+        crate::infrastructure::data::create_directory(&root)?;
         let mut copy = Self {
             root,
             entries: 0,

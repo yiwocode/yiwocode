@@ -56,13 +56,7 @@ fn relocate(
 
 fn quarantine(data: &Path, name: &str) -> io::Result<std::path::PathBuf> {
     let path = data.join(format!("retired-{name}"));
-    let mut dir = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        dir.mode(0o700);
-    }
-    dir.create(&path)?;
+    crate::infrastructure::data::create_directory(&path)?;
     fs::create_dir(path.join("worktrees"))?;
     Ok(path)
 }

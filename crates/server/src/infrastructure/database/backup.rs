@@ -212,16 +212,14 @@ pub(crate) async fn create(root: &Path) -> Result<Value> {
         }
     }
     let folder = root.join("backups");
-    let mut dir = fs::DirBuilder::new();
     let mut file = OpenOptions::new();
     file.create_new(true).write(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        dir.mode(0o700);
+        use std::os::unix::fs::OpenOptionsExt;
         file.mode(0o600);
     }
-    if let Err(e) = dir.create(&folder)
+    if let Err(e) = crate::infrastructure::data::create_directory(&folder)
         && e.kind() != io::ErrorKind::AlreadyExists
     {
         return Err(Error::Create(e));

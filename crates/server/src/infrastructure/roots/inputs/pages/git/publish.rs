@@ -214,13 +214,7 @@ impl Transaction {
             "git-write-{}",
             data_encoding::HEXLOWER.encode(attempt)
         ));
-        let mut dir = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            dir.mode(0o700);
-        }
-        if dir.create(&area).is_err() {
+        if crate::infrastructure::data::create_directory(&area).is_err() {
             return Ok(false);
         }
         let parent = Parent::pin(ws.parent.scratch.clone(), ws.parent.scratch.clone())?;
