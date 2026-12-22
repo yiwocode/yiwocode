@@ -1,4 +1,6 @@
 $ErrorActionPreference = 'Stop'
+# The caller may be PowerShell 7. Load only this Windows PowerShell host's modules.
+$env:PSModulePath = "$PSHOME\Modules"
 $Name = 'YiwoCode'
 $Label = 'YiwoCode server (managed)'
 $Prefix = '"' + $env:YC_EXE + '" --windows-service '
