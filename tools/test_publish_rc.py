@@ -78,16 +78,18 @@ class ReleaseTests(unittest.TestCase):
                   for n, (i, d) in zip(sorted(rc.names(tag)), hashes)]
         release = self.release | dict(id=492245438, tag_name=tag, body="old", immutable=False,
                                       draft=True, assets=assets)
-        sha = self.sha
-        run = 19
+        sha = "1931350606a51fbe636eb0b0b4463405ba4db9aa"
+        run = 51015792882
         expected = {n: (4, "sha256:" + rc.digest(b"data")) for n in rc.names(tag)}
         deleted = []
         uploads = []
 
         def api(path, *args):
-            if path == "git/ref/heads/main":
-                return {"object": {"sha": sha}}
             self.assertEqual(path, "releases/492245438")
+            if not args:
+                return release
+            self.assertIn("tag_name=" + tag, args)
+            release["tag_name"] = tag
             self.assertTrue(release["draft"])
             if "draft=false" in args:
                 rc.verify(release, tag, expected, draft=True)
@@ -125,8 +127,20 @@ class ReleaseTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     rc.refresh_rc1(release | change, tag, sha, run, expected, Path("build"))
             self.assertFalse(deleted)
+            pending = (f"RC1 refresh from {sha} via [Tagged packages {run}](https://github.com/{rc.REPO}/actions/runs/{run})."
+                       "\n\nInstallation paused while the four test archives are being replaced.")
+            release.update(tag_name="untagged-other", body=pending)
+            with self.assertRaises(ValueError):
+                rc.refresh_rc1(None, tag, sha, run, expected, Path("build"))
+            release["tag_name"] = "untagged-fa5989cdc9529481e4e8"
+            release["body"] = "unexpected"
+            with self.assertRaises(ValueError):
+                rc.refresh_rc1(None, tag, sha, run, expected, Path("build"))
+            release["body"] = pending
+            self.assertFalse(deleted)
             with self.assertRaises(OSError):
-                refresh()
+                rc.refresh_rc1(None, tag, sha, run, expected, Path("build"))
+            self.assertEqual(release["tag_name"], tag)
             self.assertTrue(release["draft"])
             with self.assertRaises(ValueError):
                 rc.publish(tag, sha, run + 1, expected, Path("build"))
