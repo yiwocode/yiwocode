@@ -46,6 +46,8 @@ class Observed:
         self.args = list(command)
         self.returncode = None
         self.output = None
+        self.monitor = None
+        self.terminal_bytes = 0
         self.channel, remote = Pipe()
         with remote:
             self.owner = subprocess.Popen(
@@ -76,29 +78,48 @@ class Observed:
     def communicate(self, timeout):
         import select
 
+        end = time.monotonic() + timeout
         if self.output is None:
-            end = time.monotonic() + timeout
-            buffers = {}
-            streams = []
-            for stream in (self.owner.stdout, self.owner.stderr):
-                if stream is not None:
-                    streams.append(stream)
-                    buffers[stream] = bytearray()
-            while streams:
-                ready = select.select(streams, [], [], max(0, end - time.monotonic()))[0]
-                if not ready:
+            streams = [s for s in (self.owner.stdout, self.owner.stderr) if s is not None]
+            buffers = {s: bytearray() for s in streams}
+            while streams or self.returncode is None:
+                sources = list(streams)
+                if self.returncode is None:
+                    sources.append(self.channel)
+                if self.monitor is not None:
+                    sources.append(self.monitor)
+                remaining = end - time.monotonic()
+                if remaining <= 0:
                     raise subprocess.TimeoutExpired("terminal fixture", timeout)
-                for stream in ready:
-                    chunk = os.read(stream.fileno(), 65536)
-                    if not chunk:
-                        streams.remove(stream)
+                for stream in select.select(sources, [], [], remaining)[0]:
+                    if stream is self.channel:
+                        self.returncode = self.number(0)
+                    elif stream == self.monitor:
+                        self.read_terminal()
                     else:
-                        buffers[stream].extend(chunk)
-                        if len(buffers[stream]) > 8 * 1024 * 1024:
-                            raise ValueError("Oversized fixture output")
+                        chunk = os.read(stream.fileno(), 65536)
+                        if not chunk:
+                            streams.remove(stream)
+                        else:
+                            buffers[stream].extend(chunk)
+                            if len(buffers[stream]) > 8 * 1024 * 1024:
+                                raise ValueError("Oversized fixture output")
             self.output = tuple(bytes(buffers[s]) if s else None for s in (self.owner.stdout, self.owner.stderr))
-        self.wait(timeout)
+        if self.monitor is not None:
+            while select.select([self.monitor], [], [], 0)[0]:
+                if time.monotonic() >= end:
+                    raise subprocess.TimeoutExpired("terminal fixture", timeout)
+                self.read_terminal()
         return self.output
+
+    def read_terminal(self):
+        data = os.read(self.monitor, 4096)
+        if not data:
+            raise EOFError("Terminal closed before observation")
+        self.terminal_bytes += len(data)
+        if self.terminal_bytes > 8 * 1024 * 1024:
+            raise ValueError("Terminal output limit exceeded")
+        self.consume(data)
 
     def send_signal(self, sig):
         if self.poll() is None:
@@ -151,6 +172,27 @@ def observe(channel, command):
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def reject_marker(marker):
+    """Retain just enough overlap to detect a marker across arbitrary reads."""
+    tail = b""
+
+    def check(block):
+        nonlocal tail
+        data = tail + block
+        if marker in data:
+            raise AssertionError("Protected output appeared on terminal")
+        tail = data[1 - len(marker):] if len(marker) > 1 else b""
+
+    return check
+
+
+def drain(proc, master, consume):
+    """Keep the terminal moving while waiting on separate output pipes."""
+    if isinstance(proc, Observed):
+        proc.monitor = master
+        proc.consume = consume
 
 
 def release(proc):

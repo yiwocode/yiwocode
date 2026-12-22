@@ -236,6 +236,11 @@ class LoginTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM password_audit").fetchone(), (0,))
             return
 
+        def trailing(data):
+            self.assertFalse(data.strip(b"\r\n"), "Unexpected protected terminal output")
+
+        terminal_fixture.drain(proc, master, trailing)
+
         def read(prompt):
             deadline = time.monotonic() + 9
             result = b""
@@ -262,7 +267,8 @@ class LoginTests(unittest.TestCase):
                 deadline = time.monotonic() + 2
                 while termios.tcgetattr(slave) != original:
                     self.assertLess(time.monotonic(), deadline)
-                    time.sleep(0.01)
+                    if select.select([master], [], [], 0.01)[0]:
+                        trailing(os.read(master, 4096))
                 time.sleep(0.1)
                 proc.send_signal(signal.SIGTERM)
                 time.sleep(0.15)
