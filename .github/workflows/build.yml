@@ -3,6 +3,10 @@ name: Workspace checks
 on:
   workflow_dispatch:
     inputs:
+      candidate:
+        description: Exercise local RC packages and temporary login registrations on disposable runners
+        type: boolean
+        default: false
       target:
         description: Native runner or full matrix
         type: choice
@@ -20,6 +24,7 @@ permissions:
 
 jobs:
   build:
+    if: ${{ !inputs.candidate || (github.ref == 'refs/heads/main' && github.repository == 'yiwocode/yiwocode') }}
     strategy:
       fail-fast: false
       matrix:
@@ -32,14 +37,40 @@ jobs:
             "all": ["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "windows-2025"]
           }')[inputs.target] }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.candidate && 60 || 30 }}
+    defaults:
+      run:
+        working-directory: Yiwo 构建
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           path: Yiwo 构建
       - name: Bootstrap, check and package
-        working-directory: Yiwo 构建
+        if: ${{ !inputs.candidate }}
         env:
           PYTHONIOENCODING: cp1252
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B build.py ci --provision
+
+      - name: Build native RC pair
+        id: package
+        if: inputs.candidate
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B build.py package --provision
+      - name: Use installed OpenSSL 3 on macOS
+        if: inputs.candidate && runner.os == 'macOS'
+        run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - name: Rehearse signature checks, opt-out, health and removal
+        if: inputs.candidate
+        env:
+          NATIVE_REHEARSAL: enabled
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B -m tools.native offline
+      - name: Exercise temporary user registration and cleanup
+        if: ${{ !cancelled() && inputs.candidate && steps.package.outcome == 'success' }}
+        env:
+          NATIVE_REHEARSAL: enabled
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B -m tools.native managed
+      - name: Exercise installed clients
+        if: ${{ !cancelled() && inputs.candidate && steps.package.outcome == 'success' }}
+        env:
+          NATIVE_REHEARSAL: enabled
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B -m tools.native clients
