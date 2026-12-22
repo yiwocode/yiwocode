@@ -1,0 +1,22 @@
+name: Windows service verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  service:
+    if: github.repository == 'yiwocode/yiwocode' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build reviewed binaries
+        run: python -B build.py package --provision
+      - name: Verify native service control and cleanup
+        shell: pwsh
+        run: ./tools/test_service.ps1

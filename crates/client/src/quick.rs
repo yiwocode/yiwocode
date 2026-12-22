@@ -1,0 +1,315 @@
+//! Interactive shortcuts. Never hold the connection file lock across user input or I/O.
+use crate::{
+    Connections, Error, Target, directory::Directory, presentation::text as tr, tui, wire::Wire,
+};
+use std::{
+    io::{self, BufRead, IsTerminal, Read, Write},
+    net::SocketAddr,
+    path::Path,
+};
+
+pub type Discover = fn(Option<&Path>) -> Option<(SocketAddr, String, String)>;
+
+fn ask(prompt: &str, default: &str) -> Result<String, Error> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(Error::TerminalUsage);
+    }
+    print!("{prompt}");
+    io::stdout().flush()?;
+    let mut value = String::new();
+    io::stdin().lock().take(4097).read_line(&mut value)?;
+    if !value.ends_with('\n') || value.len() > 4096 {
+        return Err(Error::Cancelled);
+    }
+    let value = value.trim();
+    if value.chars().any(char::is_control) {
+        return Err(Error::QuickUsage);
+    }
+    Ok(if value.is_empty() { default } else { value }.into())
+}
+
+fn confirm(prompt: &str, default: bool) -> Result<(), Error> {
+    let response = ask(prompt, if default { "y" } else { "n" })?;
+    if !matches!(response.to_ascii_lowercase().as_str(), "y" | "yes") {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Options<'a> {
+    endpoint: Option<&'a str>,
+    name: Option<&'a str>,
+    user: Option<&'a str>,
+    server: Option<&'a str>,
+    ca: Option<&'a str>,
+    data: Option<&'a str>,
+    no_default: bool,
+}
+
+impl<'a> Options<'a> {
+    fn parse(words: &[&'a str]) -> Result<Self, Error> {
+        let mut options = Self::default();
+        let mut iter = words.iter().copied();
+        while let Some(word) = iter.next() {
+            let slot = match word {
+                "--name" | "-n" => &mut options.name,
+                "--user" | "-u" => &mut options.user,
+                "--server-id" => &mut options.server,
+                "--ca-file" => &mut options.ca,
+                "--data-dir" => &mut options.data,
+                "--no-default" if !options.no_default => {
+                    options.no_default = true;
+                    continue;
+                }
+                value if !value.starts_with('-') && options.endpoint.is_none() => {
+                    options.endpoint = Some(value);
+                    continue;
+                }
+                _ => return Err(Error::QuickUsage),
+            };
+            if slot.is_some() {
+                return Err(Error::QuickUsage);
+            }
+            *slot = Some(
+                iter.next()
+                    .filter(|v| !v.is_empty() && !v.starts_with('-'))
+                    .ok_or(Error::QuickUsage)?,
+            );
+        }
+        if options.data.is_some_and(|v| !Path::new(v).is_absolute()) {
+            return Err(Error::QuickUsage);
+        }
+        Ok(options)
+    }
+}
+
+fn endpoint(raw: &str) -> Result<(SocketAddr, bool), Error> {
+    let (ip, secure) = if let Some(v) = raw.strip_prefix("https://") {
+        (v, Some(true))
+    } else if let Some(v) = raw.strip_prefix("http://") {
+        (v, Some(false))
+    } else {
+        (raw, None)
+    };
+    let addr: SocketAddr = ip.parse().map_err(|_| Error::QuickUsage)?;
+    let tls = secure.unwrap_or(!addr.ip().is_loopback());
+    if addr.port() == 0 || (!tls && !addr.ip().is_loopback()) {
+        return Err(Error::QuickUsage);
+    }
+    Ok((addr, tls))
+}
+
+fn describe(target: &Target) {
+    println!(
+        "{}  {}  {}",
+        target.name(),
+        if target.tls.is_some() {
+            "HTTPS"
+        } else {
+            "HTTP"
+        },
+        target.identity()
+    );
+}
+
+fn register(
+    options: Options<'_>,
+    discover: Discover,
+    first: bool,
+) -> Result<(String, String), Error> {
+    let local = discover(options.data.map(Path::new));
+    let (addr, tls) = match options.endpoint {
+        Some(raw) => endpoint(raw)?,
+        None => match &local {
+            Some((addr, ..)) => (*addr, false),
+            None if first => endpoint(&ask(
+                tr(
+                    "No local service found. Server IP:PORT or URL: ",
+                    "未发现本机服务。请输入地址或 URL：",
+                ),
+                "",
+            )?)?,
+            None => return Err(Error::NotRunning),
+        },
+    };
+    let instance = local.filter(|(ip, ..)| *ip == addr && !tls);
+    if options.data.is_some() && instance.is_none() {
+        return Err(Error::NotRunning);
+    }
+    let scheme = if tls { "https" } else { "http" };
+    let url = format!("{scheme}://{addr}");
+    if !tls && options.ca.is_some() {
+        return Err(Error::QuickUsage);
+    }
+    println!("YiwoCode  {url}");
+    let server = match (instance, options.server) {
+        (Some((_, id, version)), pin) => {
+            if pin.is_some_and(|p| p != id) {
+                return Err(Error::IdentityChanged);
+            }
+            println!("v{version}  ID {id}");
+            id
+        }
+        (None, Some(pin)) => pin.into(),
+        (None, None) => ask(tr("Trusted server ID: ", "可信服务 ID："), "")?,
+    };
+    let name = match options.name {
+        Some(value) => value.to_owned(),
+        None if addr.ip().is_loopback() => {
+            ask(tr("Name [local]: ", "连接名称 [local]："), "local")?
+        }
+        None => ask(tr("Name [remote]: ", "连接名称 [remote]："), "remote")?,
+    };
+    let user = match options.user {
+        Some(value) => value.to_owned(),
+        None => ask(tr("Account [admin]: ", "登录账号 [admin]："), "admin")?,
+    };
+    let target = if tls {
+        let ca = match options.ca {
+            Some(path) => path.to_owned(),
+            None => ask(tr("Trusted CA file: ", "可信 CA 文件："), "")?,
+        };
+        Target::https(&name, &url, &server, &user, Path::new(&ca))?
+    } else {
+        Target::new(&name, &url, &server, &user)?
+    };
+    let identity = target.identity();
+    describe(&target);
+    if options.no_default {
+        confirm(tr("Save connection? [Y/n] ", "保存连接？[Y/n] "), true)?;
+    } else {
+        confirm(
+            tr(
+                "Save and select as default? [Y/n] ",
+                "保存并设为默认连接？[Y/n] ",
+            ),
+            true,
+        )?;
+    }
+    // This probe is credential-free and only checks the confirmed identity.
+    let wire = Wire::new(&target);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(wire.verify_target())?;
+    let directory = Directory::open()?;
+    let mut latest = directory.read()?;
+    latest.add(target)?;
+    if !options.no_default {
+        latest.select(&name, &identity)?;
+    }
+    directory.write(&latest)?;
+    println!("{}", tr("Connection saved", "连接已保存"));
+    Ok((name, identity))
+}
+
+fn change(book: &Connections, name: &str, remove: bool) -> Result<(), Error> {
+    let target = book
+        .targets()
+        .iter()
+        .find(|t| t.name() == name)
+        .ok_or(Error::Conflict)?;
+    let id = target.identity();
+    describe(target);
+    let question = if remove {
+        tr("Remove local record? [y/N] ", "删除本地连接记录？[y/N] ")
+    } else {
+        tr("Use as default? [y/N] ", "设为默认连接？[y/N] ")
+    };
+    confirm(question, false)?;
+    let directory = Directory::open()?;
+    let mut latest = directory.read()?;
+    if remove {
+        latest.remove(name, &id)?;
+    } else {
+        latest.select(name, &id)?;
+    }
+    directory.write(&latest)?;
+    println!("{}", tr("Connections updated", "连接已更新"));
+    Ok(())
+}
+
+fn connect(book: &Connections, raw: &str, discover: Discover) -> Result<(), Error> {
+    if let Some(target) = book.targets().iter().find(|t| t.name() == raw) {
+        return tui::run(Some((raw, &target.identity())));
+    }
+    let (addr, tls) = endpoint(raw)?;
+    let mut matches = book
+        .targets()
+        .iter()
+        .filter(|t| t.address() == addr && t.tls.is_some() == tls);
+    if let Some(t) = matches.next() {
+        if matches.next().is_some() {
+            return Err(Error::Conflict);
+        }
+        return tui::run(Some((t.name(), &t.identity())));
+    }
+    let (name, id) = register(
+        Options {
+            endpoint: Some(raw),
+            ..Options::default()
+        },
+        discover,
+        false,
+    )?;
+    tui::run(Some((&name, &id)))
+}
+
+pub(super) fn run(args: &[&str], discover: Discover) -> Result<(), Error> {
+    if args == ["list", "--json"] {
+        return crate::run(["list".into(), "--json".into()].into_iter());
+    }
+    if args != ["list"] && (!io::stdin().is_terminal() || !io::stdout().is_terminal()) {
+        return Err(Error::TerminalUsage);
+    }
+    let book = Directory::open()?.read()?;
+    match args {
+        [] if book.targets().is_empty() => {
+            let (name, id) = register(Options::default(), discover, true)?;
+            tui::run(Some((&name, &id)))
+        }
+        [] | ["connect"] => tui::run(
+            book.selected()
+                .map(|t| (t.name(), t.identity()))
+                .as_ref()
+                .map(|(a, b)| (*a, b.as_str())),
+        ),
+        ["list"] => {
+            println!("{}", tr("  NAME  ADDRESS  USER", "  名称  地址  账号"));
+            for t in book.targets() {
+                let marker = if book.selected().is_some_and(|s| s.name() == t.name()) {
+                    "*"
+                } else {
+                    " "
+                };
+                let scheme = if t.tls.is_some() { "https" } else { "http" };
+                println!(
+                    "{marker} {}  {scheme}://{}  {}",
+                    t.name(),
+                    t.address(),
+                    t.account()
+                );
+            }
+            Ok(())
+        }
+        ["add", words @ ..] => register(Options::parse(words)?, discover, false).map(|_| ()),
+        ["use" | "remove", name] => change(&book, name, args[0] == "remove"),
+        ["connect", raw] => connect(&book, raw, discover),
+        _ => Err(Error::QuickUsage),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scheme_and_options() {
+        assert!(matches!(endpoint("127.0.0.8:8000"), Ok((_, false))));
+        assert!(matches!(endpoint("192.0.2.1:8000"), Ok((_, true))));
+        assert!(endpoint("http://192.0.2.1:8000").is_err());
+        assert!(endpoint("http://127.0.0.1:0").is_err());
+        assert!(Options::parse(&["-n", "a", "--name", "b"]).is_err());
+        assert!(Options::parse(&["--data-dir", "relative"]).is_err());
+    }
+}

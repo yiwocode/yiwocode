@@ -4,6 +4,8 @@ mod bootstrap;
 mod domain;
 mod infrastructure;
 mod interfaces;
+mod usage;
+pub use usage::usage;
 
 use std::process::ExitCode;
 
@@ -42,6 +44,11 @@ pub use infrastructure::rpi::{Rpi, RpiError, RpiQuery, RpiResume};
 
 /// Run the service until shutdown. The default listener is loopback only. Report only sanitized startup failures.
 pub fn serve() -> ExitCode {
+    let raw: Vec<_> = std::env::args_os().skip(1).collect();
+    let words: Vec<_> = raw.iter().map(|s| s.to_str().unwrap_or("")).collect();
+    if let Some(status) = usage(true, &words) {
+        return status;
+    }
     bootstrap::exit(bootstrap::run_server())
 }
 
@@ -49,6 +56,20 @@ pub fn serve() -> ExitCode {
 /// Failure after a commit requires checking durable state before any retry.
 pub fn maintain() -> ExitCode {
     bootstrap::exit(bootstrap::run_admin())
+}
+
+/// Resolve only the owner's initialized, live loopback instance. No remote discovery.
+pub fn local_instance(
+    root: Option<&std::path::Path>,
+) -> Option<(std::net::SocketAddr, String, String)> {
+    let dir = root
+        .map(std::path::Path::to_owned)
+        .or_else(|| std::env::var_os("YIWO_DATA_DIR").map(Into::into))
+        .or_else(|| std::env::home_dir().map(|p| p.join(".yiwocode")))?;
+    if !dir.is_absolute() {
+        return None;
+    }
+    infrastructure::control::discover(&dir).ok()
 }
 
 /// Package version embedded at compile time.

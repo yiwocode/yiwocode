@@ -24,6 +24,7 @@ mod presentation;
 mod profiles;
 mod projects;
 mod prompt;
+mod quick;
 mod review;
 mod script;
 mod sessions;
@@ -55,6 +56,16 @@ pub enum Error {
         "usage: yiwo on a terminal, or yiwo connection|login|project|file|profile|settings|notifications|user|member|device|audit|session|script"
     )]
     TerminalUsage,
+    #[error("usage: yiwo add|list|use|remove|connect (see yiwo --help)")]
+    QuickUsage,
+    #[error("Cancelled")]
+    Cancelled,
+    #[error("No initialized local HTTP service found. Check --data-dir or start yiwocoded")]
+    NotRunning,
+    #[error(
+        "Service identity mismatch. Check the service before removing and adding the connection again"
+    )]
+    IdentityChanged,
     /// Confirmed v1 cursor expiry, permitting a fresh authorized snapshot.
     #[error("cursor expired")]
     CursorExpired,
@@ -192,6 +203,16 @@ impl std::fmt::Debug for Error {
     }
 }
 
+/// Short interactive commands use the host's trusted local discovery callback.
+pub fn quick_command(args: &[&str], discover: quick::Discover) -> ExitCode {
+    report(quick::run(args, discover))
+}
+
+/// Current CLI language for the host's usage and version screens.
+pub fn chinese() -> bool {
+    presentation::current().chinese
+}
+
 /// Execute a local connection command. Persist changes before reporting
 /// success so output failure may require rereading the directory.
 pub fn connection(args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -261,6 +282,7 @@ fn report(result: Result<(), Error>) -> ExitCode {
             };
             ExitCode::from(match primary {
                 Error::TerminalUsage
+                | Error::QuickUsage
                 | Error::Usage
                 | Error::LoginUsage
                 | Error::FileUsage
@@ -271,7 +293,8 @@ fn report(result: Result<(), Error>) -> ExitCode {
                 | Error::ProfileUsage
                 | Error::SessionUsage
                 | Error::ScriptUsage => 2,
-                Error::Denied
+                Error::IdentityChanged
+                | Error::Denied
                 | Error::RateLimited
                 | Error::Status(404)
                 | Error::GitAccessLost(_) => 3,
@@ -334,5 +357,5 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
 
 /// Open the interactive terminal workbench on a trusted local terminal.
 pub fn terminal() -> ExitCode {
-    report(tui::run())
+    report(tui::run(None))
 }

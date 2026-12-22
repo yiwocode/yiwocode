@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: Successful Tagged packages run to reconcile after website verification
+        description: Successful Tagged packages run to reconcile with the current RC tag
         type: string
         required: true
 
@@ -23,7 +23,7 @@ jobs:
         contains(github.event.workflow_run.head_branch, '-rc.')))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    concurrency: rc-${{ github.event.workflow_run.id || inputs.run_id }}
+    concurrency: publish-rc-archives
     permissions:
       actions: read
       contents: write

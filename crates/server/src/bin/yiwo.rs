@@ -1,10 +1,18 @@
 //! Compose local host maintenance and the independent Rust client.
 
 fn main() -> std::process::ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    if args.len() == 0 {
-        return yiwocode_client::terminal();
+    let raw: Vec<_> = std::env::args_os().skip(1).collect();
+    let words: Vec<_> = raw.iter().map(|s| s.to_str().unwrap_or("")).collect();
+    if let Some(status) = yiwocode_server::usage(false, &words) {
+        return status;
     }
+    if matches!(
+        words.first(),
+        None | Some(&("add" | "list" | "use" | "remove" | "connect"))
+    ) {
+        return yiwocode_client::quick_command(&words, yiwocode_server::local_instance);
+    }
+    let mut args = std::env::args_os().skip(1);
     match args.next().and_then(|s| s.into_string().ok()).as_deref() {
         Some("connection") => yiwocode_client::connection(args),
         Some("script") => yiwocode_client::script(args),
@@ -18,6 +26,10 @@ fn main() -> std::process::ExitCode {
         Some("profile") => yiwocode_client::profile(args),
         Some("session") => yiwocode_client::session(args),
         Some("login") => yiwocode_client::login(args),
-        _ => yiwocode_server::maintain(),
+        Some("server" | "admin") => yiwocode_server::maintain(),
+        _ => {
+            eprintln!("Unknown command. See yiwo --help");
+            std::process::ExitCode::from(2)
+        }
     }
 }

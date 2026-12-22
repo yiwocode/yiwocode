@@ -43,11 +43,14 @@ struct Desk {
     notice: String,
 }
 
-pub(super) fn run() -> Result<(), Error> {
+pub(super) fn run(choice: Option<(&str, &str)>) -> Result<(), Error> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(Error::TerminalUsage);
     }
-    let book = Directory::open()?.read()?;
+    let mut book = Directory::open()?.read()?;
+    if let Some((name, identity)) = choice {
+        book.select(name, identity)?;
+    }
     let index = book
         .targets()
         .iter()
@@ -56,7 +59,11 @@ pub(super) fn run() -> Result<(), Error> {
     let mut desk = Desk {
         book,
         index,
-        panel: Panel::Services,
+        panel: if choice.is_some() {
+            Panel::Confirm
+        } else {
+            Panel::Services
+        },
         notice: String::new(),
     };
     tokio::runtime::Builder::new_current_thread()

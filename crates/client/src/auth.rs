@@ -153,7 +153,7 @@ impl Wire {
         book: &mut Connections,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
-        self.request("auth/target", None, None, 204).await?;
+        self.verify_target().await?;
         let target = book.selected().ok_or(Error::Conflict)?;
         if target.endpoint() != self.address
             || target.account() != self.user
