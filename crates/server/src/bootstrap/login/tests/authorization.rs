@@ -104,6 +104,7 @@ async fn authorization_rechecks_role_binding_and_live_device() -> sqlx::Result<(
         .await
         .unwrap();
     assert_eq!(service.authorize(&viewer, CLI, read, &grants).await, denied);
+    service.close().await.unwrap();
     Ok(())
 }
 
@@ -192,5 +193,6 @@ async fn private_and_unknown_sessions_return_the_same_denial_to_admin() -> sqlx:
             .await,
         Err(LoginError::Denied)
     );
+    service.close().await.unwrap();
     Ok(())
 }

@@ -261,6 +261,13 @@ impl Transaction {
             }
             Ok(())
         })();
+        #[cfg(test)]
+        if let Err(error) = &ready {
+            eprintln!(
+                "Git fixture preparation failed with {:?} after {held} locks",
+                error.kind()
+            );
+        }
         let result = if ready.is_ok() && allowed() && check(ws, budget, false).is_ok() {
             self.apply(&area, &private, budget, check)
                 .and_then(|()| check(ws, budget, true))
@@ -369,13 +376,19 @@ fn unverified_lock_cleanup_preserves_foreign_lock_and_unknown_outcome() {
         locks: vec!["sub/HEAD.lock".to_owned()],
     };
     let lock = fixture.0.join("allowed/project/sub/HEAD.lock");
+    let changed = std::cell::Cell::new(false);
     let result = tx.publish(
         &[1; 16],
         &|| {
+            changed.set(true);
             fs::write(&lock, b"external").unwrap();
             false
         },
         &|_, _, _| Ok(()),
+    );
+    assert!(
+        changed.get(),
+        "Expected the lock to be installed and verified"
     );
     assert!(result.is_err());
     assert_eq!(fs::read(lock).unwrap(), b"external");
