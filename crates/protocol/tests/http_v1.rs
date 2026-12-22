@@ -51,7 +51,7 @@ fn round_trip<T: DeserializeOwned + Serialize>(value: &Value, valid: bool) {
     for field in value.as_object().unwrap().keys() {
         let mut changed = value.clone();
         changed.as_object_mut().unwrap().remove(field);
-        let optional = field == "deviceName"
+        let optional = matches!(field.as_str(), "deviceName" | "enrollMfa")
             || (value.get("action").is_some() && matches!(field.as_str(), "code" | "recoveryCode"));
         let bytes = serde_json::to_vec(&changed).unwrap();
         assert_eq!(

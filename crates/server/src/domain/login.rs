@@ -22,6 +22,13 @@ pub enum Exposure {
     Public,
 }
 
+/// A request to enroll can only narrow a successful password login.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginIntent {
+    SignIn,
+    EnrollMfa,
+}
+
 /// State after the password check. No bearer or refresh credential is issued here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Next {
@@ -92,12 +99,12 @@ pub(crate) enum Denial {
 }
 
 impl Policy {
-    pub(crate) fn after_password(&self, now: i64, exposure: Exposure) -> Result<Next, Denial> {
+    pub(crate) fn after_password(&self, now: i64, intent: LoginIntent) -> Result<Next, Denial> {
         let next = self.decide(now)?;
         if self.has_factor {
             return Ok(Next::VerifyMfa);
         }
-        if next == Next::Authenticated && self.role.is_admin() && exposure == Exposure::Public {
+        if next == Next::Authenticated && intent == LoginIntent::EnrollMfa {
             return Ok(Next::EnrollMfa);
         }
         Ok(next)
@@ -165,8 +172,8 @@ impl Policy {
         self.role.is_admin() || actor == owner
     }
 
-    pub(crate) fn permits_device(&self, now: i64, exposure: Exposure) -> bool {
+    // A verified device remains eligible across changes in listener exposure.
+    pub(crate) fn permits_device(&self, now: i64, _exposure: Exposure) -> bool {
         self.decide(now) == Ok(Next::Authenticated)
-            && (exposure != Exposure::Public || !self.role.is_admin() || self.has_factor)
     }
 }

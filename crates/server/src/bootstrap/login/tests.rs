@@ -303,7 +303,9 @@ async fn login_commit_rechecks_expiry_version_and_one_use_and_rolls_back_failed_
         .await
         .unwrap();
     assert!(matches!(
-        store.finish(&expired, true, CLI, &|| Ok(1001)).await,
+        store
+            .finish(&expired, Some(LoginIntent::SignIn), CLI, &|| Ok(1001))
+            .await,
         Err(Failure::Denied(Denial::Expired))
     ));
     store
@@ -319,7 +321,9 @@ async fn login_commit_rechecks_expiry_version_and_one_use_and_rolls_back_failed_
         .execute("UPDATE users SET credential_version=2")
         .await?;
     assert!(matches!(
-        store.finish(&stale, true, CLI, &|| Ok(1003)).await,
+        store
+            .finish(&stale, Some(LoginIntent::SignIn), CLI, &|| Ok(1003))
+            .await,
         Err(Failure::Denied(Denial::Changed))
     ));
     let first = store
@@ -339,7 +343,7 @@ async fn login_commit_rechecks_expiry_version_and_one_use_and_rolls_back_failed_
         )
         .await?;
     let error = store
-        .finish(&first, true, CLI, &|| Ok(1005))
+        .finish(&first, Some(LoginIntent::SignIn), CLI, &|| Ok(1005))
         .await
         .unwrap_err();
     assert!(matches!(error, Failure::Storage(_)));
@@ -350,11 +354,16 @@ async fn login_commit_rechecks_expiry_version_and_one_use_and_rolls_back_failed_
     assert_eq!(consumed, None);
     store.0.execute("DROP TRIGGER fail_event").await?;
     assert_eq!(
-        store.finish(&first, true, CLI, &|| Ok(1006)).await.unwrap(),
+        store
+            .finish(&first, Some(LoginIntent::SignIn), CLI, &|| Ok(1006))
+            .await
+            .unwrap(),
         (Next::ChangePassword, 1006)
     );
     assert!(matches!(
-        store.finish(&rival, true, CLI, &|| Ok(1006)).await,
+        store
+            .finish(&rival, Some(LoginIntent::SignIn), CLI, &|| Ok(1006))
+            .await,
         Err(Failure::Denied(Denial::Changed))
     ));
     service.close().await.unwrap();

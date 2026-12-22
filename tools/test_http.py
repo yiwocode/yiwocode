@@ -302,15 +302,24 @@ class HttpTests(unittest.TestCase):
         origin = {"Origin": f"https://{host}"}
         csrf, jar = self.request(address, "auth/csrf", 200, origin)
         login = {**origin, "Cookie": "yiwo_pre=" + jar["yiwo_pre"], "X-CSRF-Token": csrf["csrfToken"]}
-        body = dict(username="member", password="fixture-password", clientKind="web")
-        _, cookies = self.request(address, "auth/login", 200, login, body)
+        body = dict(username="admin", password="fixture-password", clientKind="web")
+        response, cookies = self.request(address, "auth/login", 200, login, body)
+        self.assertEqual(response["state"], "authenticated")
         self.assertEqual(set(cookies), {"yiwo_session", "yiwo_refresh"})
         browser = {**origin, "Cookie": "yiwo_session=" + cookies["yiwo_session"]}
-        self.request(address, "server", 200, browser)
+        info, _ = self.request(address, "server", 200, browser)
         cli = dict(body, clientKind="cli")
-        setup, _ = self.request(address, "auth/login", 200, {}, dict(cli, username="admin"))
+        target = {"X-Yiwo-Server": info["serverId"]}
+        setup, _ = self.request(address, "auth/login", 200, target, dict(cli, enrollMfa=True))
+        self.assertEqual(setup["next"], "mfaEnroll")
         self.assertNotIn("accessToken", setup)
-        self.request(address, "server", 401, {"Authorization": "Bearer " + setup["setupToken"]})
+        restricted = {**target, "Authorization": "Bearer " + setup["setupToken"]}
+        self.request(address, "server", 401, restricted)
+        self.request(address, "auth/logout", 204, restricted, b"")
+        self.request(address, "auth/login", 400, target, dict(cli, enrollMfa=None))
+        self.request(address, "auth/login", 400, {}, dict(cli, enrollMfa=True))
+        member, _ = self.request(address, "auth/login", 200, {}, dict(cli, username="member"))
+        self.assertEqual(member["state"], "authenticated")
         result, _ = self.request(address, "auth/login", 200, {}, cli)
         bearer = {"Authorization": "Bearer " + result["accessToken"]}
         ticket, _ = self.request(address, "auth/ws-ticket", 200, bearer, b"")
@@ -411,7 +420,8 @@ class HttpTests(unittest.TestCase):
         _, cookies = self.request(address, "auth/csrf", 200, origin)
         self.assertIn("yiwo_pre", cookies)
         result, _ = self.request(address, "auth/login", 200, {}, dict(
-            username="member", password="fixture-password", clientKind="cli"))
+            username="admin", password="fixture-password", clientKind="cli"))
+        self.assertEqual(result["state"], "authenticated")
         bearer = {"Authorization": "Bearer " + result["accessToken"]}
         self.request(address, "server", 200, bearer)
         ticket, _ = self.request(address, "auth/ws-ticket", 200, bearer, b"")

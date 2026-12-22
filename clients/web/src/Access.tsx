@@ -46,6 +46,7 @@ export function Access({ session, t, run, busy }: AccessProps) {
           username: get("username"),
           password: get("password"),
           clientKind: "web",
+          ...(fields.has("enrollMfa") ? { enrollMfa: true } : {}),
         });
         if (
           !["authenticated", "restricted", "challenge"].includes(
@@ -184,7 +185,13 @@ export function Access({ session, t, run, busy }: AccessProps) {
               )}
             </>
           )}
-          {!guest && !codes.length && (
+          {session.state === "guest" && session.canEnrollMfa && (
+            <label className="opt-in">
+              <input type="checkbox" name="enrollMfa" />
+              {t("Set up two-factor authentication", "设置双因素验证")}
+            </label>
+          )}
+          {(challenge || password || enrollment) && !codes.length && (
             <label>
               {enrollment
                 ? t("Authenticator code", "动态验证码")

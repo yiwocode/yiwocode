@@ -29,7 +29,7 @@ pub(crate) mod step_up;
 pub(crate) mod workspace;
 pub(crate) mod writers;
 
-use crate::domain::login::{Action, Binding, Denial, Next, Policy, Purpose};
+use crate::domain::login::{Action, Binding, Denial, LoginIntent, Next, Policy, Purpose};
 use std::net::IpAddr;
 use std::sync::Arc;
 use zeroize::Zeroizing;
@@ -119,7 +119,7 @@ pub(crate) trait LoginStore {
     async fn finish(
         &mut self,
         attempt: &Attempt,
-        matches: bool,
+        verified: Option<LoginIntent>,
         binding: Binding,
         clock: &Clock,
     ) -> AuthResult<(Next, i64)>;
@@ -220,7 +220,7 @@ pub(crate) struct LoginFlow<S> {
 #[derive(Clone, Copy)]
 pub(crate) enum LoginSupport {
     PasswordOnly,
-    Complete,
+    Complete(LoginIntent),
 }
 
 impl<S: LoginStore> LoginFlow<S> {
@@ -258,8 +258,14 @@ impl<S: LoginStore> LoginFlow<S> {
         binding: Binding,
         verify: impl FnOnce(Option<Zeroizing<String>>) -> F,
     ) -> AuthResult<PasswordSession> {
-        self.login_supported(name, source, binding, LoginSupport::Complete, verify)
-            .await
+        self.login_supported(
+            name,
+            source,
+            binding,
+            LoginSupport::Complete(LoginIntent::SignIn),
+            verify,
+        )
+        .await
     }
 
     async fn login_supported<F: Future<Output = AuthResult<bool>>>(
@@ -278,13 +284,17 @@ impl<S: LoginStore> LoginFlow<S> {
         // transport that cannot yet complete that flow. Keep the dummy hash,
         // rate limits and denied audit identical to an unknown account.
         let candidate = attempt.account.as_ref().filter(|a| {
-            matches!(support, LoginSupport::Complete)
+            matches!(support, LoginSupport::Complete(_))
                 || (a.policy.temporary_until.is_none() && !a.policy.has_factor)
         });
         let verified = verify(candidate.map(|a| a.verifier.clone())).await? && candidate.is_some();
+        let intent = match support {
+            LoginSupport::PasswordOnly => LoginIntent::SignIn,
+            LoginSupport::Complete(intent) => intent,
+        };
         let (next, issued) = self
             .store
-            .finish(&attempt, verified, binding, &*self.clock)
+            .finish(&attempt, verified.then_some(intent), binding, &*self.clock)
             .await?;
         self.session(attempt, next, issued, binding)
     }

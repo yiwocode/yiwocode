@@ -365,7 +365,7 @@ async fn accounts_reissue_replaces_only_temporary_passwords_and_revokes_proofs()
 async fn accounts_require_current_authority_and_atomic_audit() -> sqlx::Result<()> {
     let _permit = PASSWORD_FIXTURES.acquire().await.unwrap();
     let root = Root::new("accounts-atomic");
-    let mut service = root.open().await;
+    let mut service = root.public().await;
     let hash = admin::hash(Password::validate(secret()).unwrap()).unwrap();
     seed(&mut service, FIRST, "first", "Admin", &hash.0).await?;
     seed(&mut service, SECOND, "second", "Admin", &hash.0).await?;

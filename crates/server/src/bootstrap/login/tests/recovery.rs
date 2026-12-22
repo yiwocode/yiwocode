@@ -43,22 +43,25 @@ async fn enroll(
     service: &mut PasswordService,
     password: Zeroizing<String>,
     now: u64,
+    expected: Next,
 ) -> (Totp, Vec<Zeroizing<String>>) {
     let login = service
         .login("admin", password.clone(), PEER, CLI)
         .await
         .unwrap();
-    assert_eq!(login.next(), Next::EnrollMfa);
-    for action in [Action::Refresh, Action::BusinessRead, Action::SocketTicket] {
-        assert_eq!(
-            service.check(&login, CLI, action).await,
+    assert_eq!(login.next(), expected);
+    if expected == Next::EnrollMfa {
+        for action in [Action::Refresh, Action::BusinessRead, Action::SocketTicket] {
+            assert_eq!(
+                service.check(&login, CLI, action).await,
+                Err(LoginError::Denied)
+            );
+        }
+        assert!(matches!(
+            service.issue_credentials(&login, CLI).await,
             Err(LoginError::Denied)
-        );
+        ));
     }
-    assert!(matches!(
-        service.issue_credentials(&login, CLI).await,
-        Err(LoginError::Denied)
-    ));
     let proof = service
         .reauthenticate(&login, CLI, PEER, Purpose::MfaEnroll, password)
         .await
@@ -121,7 +124,7 @@ async fn recovery_invalidates_devices_and_requires_fresh_enrollment_after_restar
     let root = Root::new("recover-public");
     let mut service = root.public().await;
     let id = initialize(&mut service, &root).await;
-    let (old, mut codes) = enroll(&mut service, secret(), 1000).await;
+    let (old, mut codes) = enroll(&mut service, secret(), 1000, Next::Authenticated).await;
     service.at(1030);
     let a = issue(&mut service, CLI, FactorCode::Totp(code(&old, 1030))).await;
     let b = issue(
@@ -199,7 +202,7 @@ async fn recovery_invalidates_devices_and_requires_fresh_enrollment_after_restar
     service.at(1060);
     revoked(&mut service, &a, CLI).await;
     revoked(&mut service, &b, WEB).await;
-    let (fresh, _) = enroll(&mut service, new_password(), 1060).await;
+    let (fresh, _) = enroll(&mut service, new_password(), 1060, Next::EnrollMfa).await;
     service.at(1090);
     let challenge = service
         .login("admin", new_password(), PEER, CLI)

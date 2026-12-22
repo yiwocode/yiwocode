@@ -204,7 +204,7 @@ async fn device_access_expires_before_refresh_and_rotation_cannot_extend_the_fam
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn device_rechecks_policy_version_and_public_admin_enrollment() -> sqlx::Result<()> {
+async fn device_rechecks_policy_and_version_across_listener_changes() -> sqlx::Result<()> {
     let root = Root::new("device-policy");
     let mut service = root.open().await;
     service.seed("$argon2id$fixture").await?;
@@ -219,14 +219,9 @@ async fn device_rechecks_policy_version_and_public_admin_enrollment() -> sqlx::R
             .await
             .unwrap();
     service.at(1001);
-    assert!(matches!(
-        service.check_access(&admin.access, CLI).await,
-        Err(LoginError::Denied)
-    ));
-    assert!(matches!(
-        service.refresh(&admin.refresh, CLI).await,
-        Err(LoginError::Denied)
-    ));
+    service.check_access(&admin.access, CLI).await.unwrap();
+    let renewed = service.refresh(&admin.refresh, CLI).await.unwrap();
+    service.check_access(&renewed.access, CLI).await.unwrap();
     service
         .db()
         .execute("UPDATE users SET role='Member'")
