@@ -7,6 +7,10 @@ on:
         description: Exercise local RC packages and temporary login registrations on disposable runners
         type: boolean
         default: false
+      retain_pair:
+        description: With candidate enabled, run offline checks only and retain unsigned acceptance packages
+        type: boolean
+        default: false
       target:
         description: Native runner or full matrix
         type: choice
@@ -24,7 +28,7 @@ permissions:
 
 jobs:
   build:
-    if: ${{ !inputs.candidate || (github.ref == 'refs/heads/main' && github.repository == 'yiwocode/yiwocode') }}
+    if: ${{ (!inputs.candidate && !inputs.retain_pair) || (inputs.candidate && github.ref == 'refs/heads/main' && github.repository == 'yiwocode/yiwocode') }}
     strategy:
       fail-fast: false
       matrix:
@@ -64,13 +68,24 @@ jobs:
         env:
           NATIVE_REHEARSAL: enabled
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B -m tools.native offline
+      - name: Retain unsigned acceptance pair after offline checks
+        if: inputs.candidate && inputs.retain_pair
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acceptance-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            Yiwo 构建/build/dist/*/*/*/packages.json
+            Yiwo 构建/build/dist/*/*/*/yiwo-*.zip
+            Yiwo 构建/build/dist/*/*/*/yiwocoded-*.zip
+          if-no-files-found: error
+          retention-days: 7
       - name: Exercise temporary user registration and cleanup
-        if: ${{ !cancelled() && inputs.candidate && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.candidate && !inputs.retain_pair && steps.package.outcome == 'success' }}
         env:
           NATIVE_REHEARSAL: enabled
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B -m tools.native managed
       - name: Exercise installed clients
-        if: ${{ !cancelled() && inputs.candidate && steps.package.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.candidate && !inputs.retain_pair && steps.package.outcome == 'success' }}
         env:
           NATIVE_REHEARSAL: enabled
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B -m tools.native clients
