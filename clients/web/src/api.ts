@@ -134,11 +134,22 @@ export async function request(
       }
     | { method: "PATCH"; editRevision: number; recentAuth: string },
   signal?: AbortSignal,
-) {
+  retried = false,
+): Promise<Record<string, unknown>> {
   signal?.throwIfAborted();
+  if (target === "auth/login" && session?.state === "guest" && !retried) {
+    // Each tab can replace the shared pre-login cookie. Read a fresh matching
+    // CSRF context and hold the lock through the single credential submission.
+    return navigator.locks.request("yiwo-browser", async () => {
+      const guest = await bootstrap();
+      if (guest.state !== "guest") throw new IdentityChanged(403);
+      return request(target, guest, body, key, mutation, signal, true);
+    });
+  }
   const headers = new Headers();
   if (session?.state === "authenticated")
     headers.set("X-Yiwo-Device", session.deviceId);
+  if (target === "auth/browser") headers.set("X-Yiwo-Renewal", "1");
   if (key) headers.set("Idempotency-Key", key);
   const write = body !== undefined;
   const path =
@@ -193,6 +204,20 @@ export async function request(
     body: body ? JSON.stringify(body) : null,
   });
   if (!reply.ok) {
+    if (
+      !write &&
+      !retried &&
+      reply.status === 401 &&
+      session?.state === "authenticated"
+    ) {
+      // Only replay a read after confirming the original identity and new context.
+      const next = await current(session).catch((error: unknown) => {
+        if (error instanceof IdentityChanged) throw new Failure(401);
+        throw error;
+      });
+      if (next.csrfToken !== session.csrfToken)
+        return request(target, next, undefined, key, mutation, signal, true);
+    }
     const command =
       path.endsWith("/commands") &&
       body &&
@@ -213,13 +238,52 @@ export async function request(
     throw new Failure(0);
   return reply.status === 204 ? {} : record(await reply.json());
 }
-export async function restore(): Promise<Login> {
+async function bootstrap(): Promise<Login> {
+  let data;
   try {
-    return login(await request("auth/browser"));
+    data = await request("auth/browser");
   } catch (error) {
-    if (error instanceof Failure && error.status === 401)
-      return login(await request("auth/browser"));
-    throw error;
+    if (!(error instanceof Failure && error.status === 401)) throw error;
+    data = await request("auth/browser");
+  }
+  if (data.state !== "renewal") return login(data);
+  const device = id(data.deviceId);
+  const csrfToken = text(data.csrfToken);
+  if (!/^[0-9a-f]{64}$/.test(csrfToken)) throw new Failure(0);
+  const reply = await fetch("/api/v1/auth/refresh", {
+    credentials: "same-origin",
+    mode: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(8000),
+    keepalive: true,
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+    method: "POST",
+    body: JSON.stringify({ clientKind: "web" }),
+  });
+  if (!reply.ok) throw new Failure(reply.status);
+  const active = login(await request("auth/browser"));
+  if (active.state !== "authenticated" || active.deviceId !== device)
+    throw new IdentityChanged(403);
+  return active;
+}
+
+export async function restore(): Promise<Login> {
+  // Serialize the initial cookie snapshot too. An old bootstrap response can
+  // otherwise clear the cookies just issued to another tab.
+  return navigator.locks.request("yiwo-browser", bootstrap);
+}
+
+export function signOutLocally(session: Identity) {
+  const marker = "yiwo_signed_out=" + id(session.deviceId);
+  try {
+    document.cookie =
+      marker +
+      "; Path=/; SameSite=Strict; Max-Age=34560000" +
+      (location.protocol === "https:" ? "; Secure" : "");
+    return document.cookie.split(";").some((part) => part.trim() === marker);
+  } catch {
+    return false;
   }
 }
 export class IdentityChanged extends Failure {}

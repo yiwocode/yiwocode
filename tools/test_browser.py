@@ -329,9 +329,11 @@ class BrowserTests(unittest.TestCase):
             self.membership(inbox, "peer", "execute", 2, "peer")
             inbox_url = f"http://127.0.0.1:{self.address[1]}"
             administration = self.administration(projects)
-            policy, _ = self.instance("--mock-turns", "2", "--mock-residents", "16")
+            policy, policy_db = self.instance("--mock-turns", "2", "--mock-residents", "16")
             with web.workspace(triple, base, True) as (work, env, run):
                 env["YIWO_ADMINISTRATION"] = administration
+                env["YIWO_PROFILE_DB"] = str(policy_db)
+                env["YIWO_PROFILE"] = str(Path(tmp) / "renewal-profile")
                 env["YIWO_INBOX"] = inbox_url
                 env.update(YIWO_SETTINGS=f"http://127.0.0.1:{policy[1]}", YIWO_SETTINGS_STAGE="edit")
                 env.update(registration, **review, **controls)
@@ -343,9 +345,12 @@ class BrowserTests(unittest.TestCase):
                            YIWO_HISTORY=f"http://127.0.0.1:{history[1]}",
                            YIWO_IMPORT=f"http://127.0.0.1:{import_port}")
                 web.browser_tests(triple, work, env, run, "integration")
+                with closing(sqlite3.connect(policy_db)) as db, db:
+                    db.execute("UPDATE device_tokens SET issued_at=1,access_until=901")
                 policy = self.restart()
                 env.update(YIWO_SETTINGS=f"http://127.0.0.1:{policy[1]}", YIWO_SETTINGS_STAGE="reset")
                 web.browser_tests(triple, work, env, run, "integration/settings.spec.ts")
+                web.browser_tests(triple, work, env, run, "integration/renewal.spec.ts")
             self.verify_registration()
             self.verify_reconciliation(*recovery[1:])
             if race:

@@ -51,7 +51,9 @@ pub(super) fn secure_cookies(reply: &mut Reply) -> Result<()> {
 }
 
 pub(super) fn cookie(reply: &mut Reply, name: &str, value: &str) -> Result<()> {
-    let path = if name == "yiwo_session" {
+    let path = if name == "yiwo_signed_out" {
+        "/"
+    } else if name == "yiwo_session" {
         "/api/v1"
     } else {
         "/api/v1/auth"
@@ -61,8 +63,10 @@ pub(super) fn cookie(reply: &mut Reply, name: &str, value: &str) -> Result<()> {
         "; Max-Age=0"
     } else if name == "yiwo_pre" || name == "yiwo_setup" {
         "; Max-Age=300"
+    } else if name == "yiwo_refresh" {
+        "; Max-Age=34560000"
     } else {
-        ""
+        "; Max-Age=900"
     };
     let mut header = HeaderValue::from_str(&format!(
         "{name}={value}; Path={path}; HttpOnly; SameSite=Strict{age}"
@@ -77,7 +81,13 @@ pub(super) fn logout(client: Client) -> Result<Reply> {
     let mut reply = Reply::default();
     *reply.status_mut() = StatusCode::NO_CONTENT;
     if client == Client::Web {
-        for name in ["yiwo_session", "yiwo_refresh", "yiwo_pre", "yiwo_setup"] {
+        for name in [
+            "yiwo_session",
+            "yiwo_refresh",
+            "yiwo_pre",
+            "yiwo_setup",
+            "yiwo_signed_out",
+        ] {
             cookie(&mut reply, name, "")?;
         }
     }

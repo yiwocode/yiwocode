@@ -326,3 +326,69 @@ test("bound temporary password requires a new second factor", async ({
   await expect(field).toBeVisible();
   await expect(field).toHaveAttribute("required", "");
 });
+
+test("offline sign out drops work and refuses the old local login on reconnect", async ({
+  page,
+  context,
+}) => {
+  await page.goto(a);
+  await signIn(page, "peer");
+  await page.getByLabel("Draft", { exact: true }).fill("private");
+  await context.setOffline(true);
+  await page.getByText("Sign out").click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Remote revocation is unconfirmed",
+  );
+  await expect(page.getByLabel("Draft", { exact: true })).toHaveCount(0);
+  await context.setOffline(false);
+  await page.reload();
+  await expect(page.getByLabel("Username")).toBeVisible();
+  expect(
+    (await context.cookies()).some(
+      (c) => c.name === "yiwo_refresh" || c.name === "yiwo_session",
+    ),
+  ).toBeFalsy();
+});
+
+test("blocked cookie writes during offline logout clear both workspaces", async ({
+  page,
+  context,
+}) => {
+  await page.goto(b);
+  await signIn(page, "member");
+  await page.getByLabel("Draft", { exact: true }).fill("private");
+  const peer = await context.newPage();
+  await peer.goto(b);
+  await peer.getByLabel("Draft", { exact: true }).fill("private");
+  await page.evaluate(
+    () =>
+      Object.defineProperty(document, "cookie", {
+        set() {
+          throw new Error("Blocked");
+        },
+      }) && undefined,
+  );
+  await context.setOffline(true);
+  await page.getByText("Sign out").click();
+  for (const tab of [page, peer]) {
+    await expect(tab.getByLabel("Draft", { exact: true })).toHaveCount(0);
+    await expect(tab.getByRole("alert")).toContainText("Clear site data");
+  }
+});
+test("after logout in a second tab the old guest form works on first submit", async ({
+  page,
+  context,
+}) => {
+  await page.goto(b);
+  await signIn(page, "peer");
+  await expect(page.getByText("Sign out")).toBeVisible();
+  const other = await context.newPage();
+  await other.goto(b);
+  await other.getByText("Sign out").click();
+  await expect(page.getByLabel("Username")).toBeVisible();
+  await other.reload();
+  await expect(other.getByLabel("Username")).toBeVisible();
+  await signIn(page, "peer");
+  for (const tab of [page, other])
+    await expect(tab.getByText("Sign out")).toBeVisible();
+});
