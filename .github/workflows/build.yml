@@ -68,7 +68,7 @@ jobs:
         if: ${{ !inputs.candidate }}
         env:
           PYTHONIOENCODING: cp1252
-        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B build.py ci --provision
+        run: ${{ runner.os == 'Windows' && 'python -B -m tools.windows_workspace' || 'python3 -B build.py ci --provision' }}
 
       - name: Build native RC pair
         id: package

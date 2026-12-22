@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -19,6 +20,55 @@ class BootstrapTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir=boot.BUILD / "tmp", prefix="test 构建 ")
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
+
+    def test_windows_workspace_is_scoped_to_manual_hosted_builds(self):
+        from tools import windows_workspace as workspace
+
+        job = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                   GITHUB_REPOSITORY="yiwocode/yiwocode", GITHUB_EVENT_NAME="workflow_dispatch",
+                   GITHUB_JOB="build")
+        with patch.object(workspace, "owner_for_build") as owner, patch.object(subprocess, "run") as run:
+            for key in job:
+                with patch.dict(os.environ, {**job, key: "unexpected"}), patch("sys.platform", "win32"), self.assertRaises(ValueError):
+                    workspace.main()
+            owner.assert_not_called()
+            with patch.dict(os.environ, job, clear=True), patch("sys.platform", "win32"):
+                workspace.main()
+                owner.return_value.__enter__.assert_called_once()
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0][1:], ["-B", "build.py", "ci", "--provision"])
+                owner.return_value.__exit__.assert_called_once()
+
+    def test_windows_fixture_owner_restored_on_failure(self):
+        import ctypes
+        from tools import windows_workspace as workspace
+
+        api = Mock()
+        current = {1: 11, 4: 22}
+
+        def read(handle, kind, buf, length, size):
+            ctypes.c_void_p.from_buffer(buf).value = current[kind]
+            return True
+
+        def write(handle, kind, ptr, size):
+            self.assertEqual(kind, 4)
+            current[kind] = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p))[0]
+            return True
+
+        api.GetTokenInformation.side_effect = read
+        api.SetTokenInformation.side_effect = write
+        api.EqualSid.side_effect = lambda a, b: a.value == b.value
+        with patch.object(ctypes, "WinDLL", return_value=api, create=True), patch("builtins.print"):
+            with self.assertRaisesRegex(RuntimeError, "fixture"):
+                with workspace.owner_for_build():
+                    self.assertEqual(current[4], current[1])
+                    raise RuntimeError("fixture")
+            self.assertEqual(current[4], 22)
+            api.CloseHandle.assert_called_once()
+            current[4] = current[1]
+            api.SetTokenInformation.reset_mock()
+            with workspace.owner_for_build():
+                api.SetTokenInformation.assert_not_called()
 
     def test_embedded_web_inventory(self):
         for name in ("app.js", "app.css", "index.html"):
