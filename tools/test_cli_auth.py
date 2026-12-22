@@ -313,7 +313,7 @@ class LoginTests(unittest.TestCase):
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         original = termios.tcgetattr(slave)
-        proc = terminal_fixture.spawn([CLI, "login", "--server", "home", "--json"], env=env,
+        proc = terminal_fixture.spawn([CLI, "login", "--server", "home", "--json"], env=dict(env, YIWO_EPHEMERAL="1"),
                                 stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(terminal_fixture.release, proc)
 

@@ -183,7 +183,7 @@ pub(super) fn load(mut args: impl Iterator<Item = OsString>) -> ConfigResult<Con
             continue;
         };
         let field = match name {
-            "CLIENT_DIR" | "LOCALE" | "THEME" => continue,
+            "CLIENT_DIR" | "LOCALE" | "THEME" | "EPHEMERAL" => continue,
             "CONFIG" => "config",
             "MODE" => "mode",
             "LISTEN" => "listen",

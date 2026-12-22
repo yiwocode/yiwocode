@@ -182,6 +182,12 @@ impl Error {
             Self::Cleanup(primary, _) => {
                 return format!("{}。注销失败，请检查设备权限", primary.localized());
             }
+            Self::Vault => {
+                "无法读取受保护的登录，请检查客户端目录权限，或执行 yiwo logout 后重新登录"
+            }
+            Self::LocalLogout(_) => {
+                "命令行和工作台已在本机退出，远端撤销尚未确认，请从其他登录检查设备"
+            }
             Self::Logout(_) => "注销失败，请检查设备权限和操作状态",
             Self::WorktreeConflict(_) => {
                 "工作树冲突。可能已部分生效，请保留并核对仓库、目录和登记记录"

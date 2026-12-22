@@ -125,7 +125,13 @@ impl Browser {
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
         let plan = self.plan(action, input)?;
-        let read = git.preview(Draft {
+        let (wire, access) = crate::vault::for_read(git.wire, git.token).await?;
+        let reader = Git {
+            wire: &wire,
+            token: &access,
+            target: git.target.clone(),
+        };
+        let read = reader.preview(Draft {
             request_id: unique()?,
             plan,
         });
@@ -159,7 +165,13 @@ impl Browser {
             return Err(Error::Protocol);
         };
         let request = pages.consent.draft.request_id.clone();
-        let (row, code) = match git.confirm(pages.consent).await {
+        let (wire, access) = crate::vault::for_read(git.wire, git.token).await?;
+        let writer = Git {
+            wire: &wire,
+            token: &access,
+            target: git.target.clone(),
+        };
+        let (row, code) = match writer.confirm(pages.consent).await {
             Err(Error::GitAccessLost(_)) => {
                 self.mode = Mode::Stopped {
                     outcome: "Git result unknown. Access lost. The write may have taken effect.",

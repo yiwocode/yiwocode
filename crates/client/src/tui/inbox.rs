@@ -156,7 +156,13 @@ impl Desk {
         let wire = Wire::new(self.target()?);
         let session = self.book.session(&wire.server, &wire.user)?;
         let token = session.token().ok_or(Error::Denied)?;
-        let page = wire.notifications(token, None).await?;
+        let (wire, token) = crate::vault::for_read(&wire, token).await?;
+        let page = tokio::time::timeout(
+            std::time::Duration::from_millis(600),
+            wire.notifications(&token, None),
+        )
+        .await
+        .map_err(Error::Timeout)??;
         let unread = page.items.iter().filter(|a| !a.read).count();
         Ok(ui_format!(
             "Notifications   {unread} unread on latest page",

@@ -16,7 +16,7 @@ pub(crate) struct Directory {
     _lock: File,
 }
 
-fn check(path: &Path, dir: bool) -> Result<(), Error> {
+pub(super) fn check(path: &Path, dir: bool) -> Result<(), Error> {
     let meta = fs::symlink_metadata(path)?;
     if !(if dir { meta.is_dir() } else { meta.is_file() }) {
         return Err(Error::Invalid);
@@ -52,7 +52,7 @@ fn check(path: &Path, dir: bool) -> Result<(), Error> {
     Ok(())
 }
 
-fn create(path: &Path) -> std::io::Result<File> {
+pub(super) fn create(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -61,7 +61,7 @@ fn create(path: &Path) -> std::io::Result<File> {
 }
 
 impl Directory {
-    pub fn open() -> Result<Self, Error> {
+    pub(super) fn private_root() -> Result<PathBuf, Error> {
         let root = std::env::var_os("YIWO_CLIENT_DIR")
             .map(PathBuf::from)
             .or_else(|| std::env::home_dir().map(|p| p.join(".yiwo-client")))
@@ -78,6 +78,11 @@ impl Directory {
             _ => (),
         }
         check(&root, true)?;
+        Ok(root)
+    }
+
+    pub fn open() -> Result<Self, Error> {
+        let root = Self::private_root()?;
         let path = root.join("connections.lock");
         let lock = match create(&path) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
@@ -86,6 +91,15 @@ impl Directory {
             }
             result => result?,
         };
+        for _ in 0..20 {
+            match lock.try_lock() {
+                Ok(()) => return Ok(Self { root, _lock: lock }),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(5))
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
         lock.try_lock().map_err(std::io::Error::from)?;
         Ok(Self { root, _lock: lock })
     }

@@ -71,6 +71,17 @@ pub(super) fn run(choice: Option<(&str, &str)>) -> Result<(), Error> {
         .build()?
         .block_on(async {
             let mut prompts = Prompts::open()?;
+            if choice.is_some() {
+                let mut wire = Wire::new(desk.target()?);
+                match wire.restore(&mut desk.book).await {
+                    Ok(true) => desk.panel = Panel::Home,
+                    Ok(false) => (),
+                    Err(error) => {
+                        desk.notice = error.localized();
+                        desk.panel = Panel::Services;
+                    }
+                }
+            }
             let mut screen = Screen::open()?;
             let outcome = desk.drive(&screen, &mut prompts).await;
             finish(outcome, screen.restore())
@@ -89,7 +100,7 @@ impl Desk {
 
     async fn connect(&mut self, prompts: &mut Prompts) -> Result<(), Error> {
         let target = self.target()?;
-        let wire = Wire::new(target);
+        let mut wire = Wire::new(target);
         let name = target.name().to_owned();
         self.book.select(&name, &target.identity())?;
         let mut session = self.book.session(&wire.server, &wire.user)?;
@@ -100,7 +111,16 @@ impl Desk {
                 other => return other.map(|_| ()),
             }
         }
-        wire.login(&mut self.book, prompts).await
+        wire.login(&mut self.book, prompts).await?;
+        if wire.managed {
+            let directory = Directory::open()?;
+            let mut latest = directory.read()?;
+            if latest.selected().is_none() {
+                latest.select(&name, &self.target()?.identity())?;
+                directory.write(&latest)?;
+            }
+        }
+        Ok(())
     }
 
     fn render(&mut self, summary: &str) -> Result<bool, Error> {
@@ -159,6 +179,7 @@ impl Desk {
             Panel::Home => {
                 let target = self.target()?;
                 frame.title = ui_format!("{}   /   Online", "{}   /   在线", target.name());
+                let managed = target.managed();
                 frame.rows.push(target.identity());
                 let view = self.view()?;
                 frame
@@ -172,10 +193,17 @@ impl Desk {
                 frame.rows.push(summary.into());
                 frame.rows.push(presentation::current().labels());
                 frame.rows.push(
-                    tr(
-                        "u accounts   b my devices   i audit   m MFA",
-                        "u 账号   b 我的设备   i 审计   m 双因素验证",
-                    )
+                    if managed {
+                        tr(
+                            "u accounts   b my devices   i audit   m MFA   X sign out CLI + TUI",
+                            "u 账号   b 我的设备   i 审计   m 双因素验证   X 退出共享登录",
+                        )
+                    } else {
+                        tr(
+                            "u accounts   b my devices   i audit   m MFA   X end temporary login",
+                            "u 账号   b 我的设备   i 审计   m 双因素验证   X 退出临时登录",
+                        )
+                    }
                     .into(),
                 );
                 frame.keys =
@@ -218,11 +246,9 @@ impl Desk {
             scope.apply(active);
             if matches!(self.panel, Panel::Home) {
                 if summary.is_empty() || std::time::Instant::now() >= next {
-                    summary = match tokio::time::timeout(Duration::from_millis(600), self.summary())
-                        .await
-                    {
-                        Ok(Ok(line)) => line,
-                        Ok(Err(Error::Denied)) => {
+                    summary = match self.summary().await {
+                        Ok(line) => line,
+                        Err(Error::Denied) => {
                             self.panel = Panel::Services;
                             self.notice = tr("Check your login.", "请检查登录状态。").into();
                             continue;
@@ -464,6 +490,24 @@ impl Desk {
                 }
                 (Panel::Draft(_) | Panel::Attachment(_), Key::Esc) => self.panel = Panel::Home,
                 (Panel::Draft(_) | Panel::Attachment(_), _) => (),
+                (Panel::Home, Key::Char('X')) => {
+                    let wire = Wire::new(self.target()?);
+                    let result = if wire.managed {
+                        let active = self.book.session(&wire.server, &wire.user)?;
+                        crate::vault::sign_out(&wire, active.token()).await
+                    } else {
+                        wire.logout(&mut self.book).await
+                    };
+                    self.book.session(&wire.server, &wire.user)?.clear();
+                    self.notice = match result {
+                        Ok(()) if !wire.managed => {
+                            tr("Temporary login ended", "临时登录已退出").into()
+                        }
+                        Ok(()) => tr("Signed out of CLI and TUI", "已退出命令行和工作台").into(),
+                        Err(error) => error.localized(),
+                    };
+                    self.panel = Panel::Services;
+                }
                 (_, Key::Char('q')) => return Ok(()),
                 (Panel::Services, Key::Char('j') | Key::Down)
                     if self.index + 1 < self.book.targets().len() =>
