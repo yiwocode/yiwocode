@@ -103,16 +103,16 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
     # One authorized refresh. Accept only the four audited prior assets or bytes
     # from this exact build. Never clear a release or clobber a name on conflict.
     old = {
-        "linux-arm64.tar.gz": (919501720, "3173902c9570ee45bce9c5e605f3e1ed0f3c4407dff1eaaaced1625c2892e24c"),
-        "linux-x64.tar.gz": (919501785, "103d64349730b0f5618ece5e043c66c5b2891c873a0a79a5cdf4c8154205f498"),
-        "macos-arm64.tar.gz": (919501792, "6fe89d11be4195127957b5a56dc827f7a5f777816960db8de3e6f28f028fa02b"),
-        "windows-x64.zip": (919501802, "800147b5f2f59a431a1d31893f16c5cb35656897af55d057735a6e303464c106"),
+        "linux-arm64.tar.gz": (920648800, "7d9ae113795ffd632a160c2f81725bc79e490771e5bee2ec7070dada3eab2def"),
+        "linux-x64.tar.gz": (920649107, "14454aca6e4c0696c6bc172bae58595d0b428bb2e8619151eb33aed042d8034f"),
+        "macos-arm64.tar.gz": (920649475, "878f5f3fe30658090c78f616f3b1d5369bcc661209e8e5685a146cad8b191d53"),
+        "windows-x64.zip": (920649765, "3e6c3e1a060189ff69d479e3b5b0d8e7c36ebc5e893fc115f2c65c180e88ced9"),
     }
     prior = {"yiwocode-0.1.0-rc.1-" + name: (identifier, "sha256:" + checksum)
              for name, (identifier, checksum) in old.items()}
     # The publisher repair follows the successfully built, frozen package commit.
-    require(tag == "v0.1.0-rc.1" and run_id == 51015792882
-            and sha == "1931350606a51fbe636eb0b0b4463405ba4db9aa"
+    require(tag == "v0.1.0-rc.1" and run_id == 51029946713
+            and sha == "4dd94a0bb9c2a3424d4d6fc9dec3d7c91e7d9798"
             and set(expected) == set(prior))
     header = f"RC1 refresh from {sha} via [Tagged packages {run_id}](https://github.com/{REPO}/actions/runs/{run_id})."
     pending = header + "\n\nInstallation paused while the four test archives are being replaced."
@@ -128,7 +128,7 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
         if body == notes:
             verify(current, tag, expected, draft=False)
         elif body != pending:
-            require(digest(body.encode()) == "9847dcd174d629cff610f6006e52c2e028cf4a25a476c9bda1e2be8db9c1b6c0"
+            require(digest(body.encode()) == "95b5e4b0eeaffbd3db5e01f1628e0fe61323acf5ce771602e42e5a372b54a1de"
                     and assets.keys() == prior.keys())
         for name, item in assets.items():
             require(item["state"] == "uploaded" and (
@@ -142,10 +142,10 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
                    *flags, "-f", "body=" + body)
 
     if release is None:
-        # GitHub detached this draft on the initial notes update after retagging.
+        # A retag can detach the same audited draft on a notes update.
         # Only restore its association before any attachment has been replaced.
         draft = api("releases/492245438")
-        require(draft["tag_name"] == "untagged-fa5989cdc9529481e4e8"
+        require(re.fullmatch(r"untagged-[a-f0-9]{20}", draft["tag_name"])
                 and draft["body"].replace("\r", "").strip() == pending)
         _, assets = inspect(draft | {"tag_name": tag})
         require({n: (a["id"], a["digest"]) for n, a in assets.items()} == prior)
@@ -157,7 +157,12 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
         return
     check_tag(tag, sha)
     if body != pending:
-        require(inspect(update(pending))[0] == pending)
+        updated = update(pending)
+        if updated["tag_name"] != tag:
+            # Reconcile a detached draft once. No asset writes until it is verified again.
+            require(lookup(tag) is None)
+            return refresh_rc1(None, tag, sha, run_id, expected, directory)
+        require(inspect(updated)[0] == pending)
     for name in sorted(expected):
         check_tag(tag, sha)
         body, assets = inspect(lookup(tag))
