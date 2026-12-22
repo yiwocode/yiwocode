@@ -33,6 +33,18 @@ impl std::fmt::Debug for DirectoryError {
     }
 }
 
+/// Create one directory without reusing an existing entry. On Windows the
+/// parent supplies the initial ACL. Callers storing keys further restrict it.
+pub(crate) fn create_directory(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(windows)]
+    fs::create_dir(path)
+}
+
 pub(crate) fn lock(path: &Path) -> DirectoryResult<File> {
     // A trailing slash or "/." makes Unix follow the final symlink even for lstat.
     // Trim these components without resolving links or collapsing "..".

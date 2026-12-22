@@ -193,7 +193,21 @@ def main():
         env.update(YIWO_LOCALE="en", YIWO_THEME="system")
         execute(env, sys.executable, "-B", "tools/test_server.py", server)
         execute(env, sys.executable, "-B", "tools/test_http.py", server)
-        execute(env, sys.executable, "-B", "-m", "tools.test_browser", server)
+        # Windows can create compatibility junctions in the earlier test profile.
+        browser_args = ["--fresh-workspace"] if os.name == "nt" else []
+        if os.name == "nt" or sys.platform == "darwin":
+            # Exercise login independently of Git and other integration fixtures.
+            execute(env, sys.executable, "-B", "-m", "tools.test_browser", *browser_args, server,
+                    "BrowserTests.sign_in")
+        execute(env, sys.executable, "-B", "tools/test_cli_auth.py", server)
+        execute(env, sys.executable, "-B", "tools/test_connections.py", server.with_name("yiwo" + bootstrap.EXE))
+        try:
+            execute(env, sys.executable, "-B", "-m", "tools.test_browser", *browser_args, server)
+        except subprocess.CalledProcessError:
+            if os.name == "nt":
+                execute(env, sys.executable, "-B", "tools/test_projects.py", server,
+                        "ProjectTests.test_git_index_selection", "ProjectTests.test_git_guarded_commit")
+            raise
         execute(env, sys.executable, "-B", "tools/test_projects.py", server)
         execute(env, sys.executable, "-B", "tools/test_socket.py", server)
         execute(env, sys.executable, "-B", "tools/test_subscriptions.py", server)
@@ -204,12 +218,10 @@ def main():
         execute(env, sys.executable, "-B", "tools/test_administration.py", server)
         execute(env, sys.executable, "-B", "tools/test_mock.py", server)
         execute(env, sys.executable, "-B", "tools/test_admin.py", server.with_name("yiwo" + bootstrap.EXE))
-        execute(env, sys.executable, "-B", "tools/test_cli_auth.py", server)
         execute(env, sys.executable, "-B", "tools/test_session_client.py", server)
         execute(env, sys.executable, "-B", "tools/test_scripts.py", server)
         execute(env, sys.executable, "-B", "tools/test_terminal.py", server)
         execute(env, sys.executable, "-B", "-m", "tools.test_continuity", server)
-        execute(env, sys.executable, "-B", "tools/test_connections.py", server.with_name("yiwo" + bootstrap.EXE))
         record("test")
         cargo("tree", "--locked", "-d")
         cargo("tree", "--locked", "-e", "features")

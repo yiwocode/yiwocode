@@ -114,6 +114,7 @@ async fn accounts_concurrent_self_disable_leaves_one_usable_admin() -> sqlx::Res
         .fetch_one(service.db())
         .await?;
     assert_eq!(enabled, 1);
+    service.close().await.unwrap();
     Ok(())
 }
 
@@ -282,6 +283,7 @@ async fn accounts_first_login_role_change_disable_and_audit() -> sqlx::Result<()
         reopened.login(name, secret(), PEER, CLI).await,
         Err(LoginError::Denied)
     ));
+    reopened.close().await.unwrap();
     Ok(())
 }
 
@@ -358,6 +360,7 @@ async fn accounts_reissue_replaces_only_temporary_passwords_and_revokes_proofs()
             .await,
         Err(LoginError::Denied)
     ));
+    service.close().await.unwrap();
     Ok(())
 }
 
@@ -443,6 +446,7 @@ async fn accounts_require_current_authority_and_atomic_audit() -> sqlx::Result<(
             .await,
         Err(LoginError::Denied)
     ));
+    service.close().await.unwrap();
     Ok(())
 }
 
@@ -471,5 +475,6 @@ async fn accounts_current_access_alone_does_not_make_another_admin_usable() -> s
             .await,
         Err(LoginError::Denied)
     ));
+    service.close().await.unwrap();
     Ok(())
 }

@@ -26,13 +26,7 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn directory(path: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(path)?;
+    crate::infrastructure::data::create_directory(path)?;
     #[cfg(windows)]
     {
         use windows_permissions::{
@@ -42,7 +36,7 @@ fn directory(path: &Path) -> io::Result<()> {
         let user = utilities::current_process_sid()?;
         let sd = wrappers::ConvertStringSecurityDescriptorToSecurityDescriptor(&format!(
             "D:P(A;OICI;FA;;;{})",
-            &*user
+            *user
         ))?;
         let acl = sd.dacl().ok_or(io::ErrorKind::PermissionDenied)?;
         wrappers::SetNamedSecurityInfo(

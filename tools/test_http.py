@@ -25,11 +25,12 @@ def tls_fixture(root, ip="127.0.0.1", host=None, *, purpose="serverAuth"):
     create = ("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes")
     openssl(*create, "-x509", "-keyout", "ca.key", "-out", "ca.pem", "-days", "1",
             "-subj", "/CN=Test CA", "-addext", "basicConstraints=critical,CA:true",
-            "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext", "subjectKeyIdentifier=hash")
     openssl(*create, "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=Test")
     (root / "extensions").write_text(
         f"subjectAltName=IP:{ip},DNS:service.test\nextendedKeyUsage={purpose}\n"
-        "basicConstraints=critical,CA:false\n")
+        "basicConstraints=critical,CA:false\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")
     openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
             "-set_serial", "2", "-days", "1", "-extfile", "extensions", "-out", "server.pem")
     (root / "factor").write_bytes(os.urandom(32))

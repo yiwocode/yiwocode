@@ -23,6 +23,24 @@ class PackageTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(self.archive)) as source:
             self.files = {name: source.read(name) for name in source.namelist()}
 
+    def test_impl_notice_is_versioned_and_complete(self):
+        with tempfile.TemporaryDirectory(dir=bootstrap.BUILD) as tmp, patch.object(bootstrap, "BUILD", Path(tmp)):
+            root = Path(tmp) / "cache/cargo/registry/src/fixture"
+            root.mkdir(parents=True)
+            dep = dict(id="helper", name="asn1-rs-impl", version="0.2.0", license="MIT/Apache-2.0",
+                       manifest_path=str(root / "Cargo.toml"))
+            metadata = dict(workspace_members=["server"],
+                            packages=[dict(id="server", name="yiwocode-server"), dep],
+                            resolve=dict(nodes=[dict(id="server", deps=[dict(pkg="helper",
+                                                                            dep_kinds=[dict(kind=None)])]),
+                                                dict(id="helper", deps=[])]))
+            notices = packages.rust_notices(metadata)
+            self.assertIn(b"Copyright (c) 2017 Pierre Chifflier", notices)
+            self.assertIn(b"Permission is hereby granted", notices)
+            dep["version"] = "0.2.1"
+            with self.assertRaisesRegex(ValueError, "Missing license"):
+                packages.rust_notices(metadata)
+
     def test_sealed_assets(self):
         with tempfile.TemporaryDirectory(dir=bootstrap.BUILD) as root:
             dist = Path(root)

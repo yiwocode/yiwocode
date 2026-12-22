@@ -70,10 +70,11 @@ impl Directory {
         if !root.is_absolute() {
             return Err(Error::Invalid);
         }
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        builder.mode(0o700);
-        match builder.create(&root) {
+        let created = fs::DirBuilder::new().mode(0o700).create(&root);
+        #[cfg(windows)]
+        let created = fs::create_dir(&root);
+        match created {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e.into()),
             _ => (),
         }

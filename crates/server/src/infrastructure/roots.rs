@@ -122,7 +122,7 @@ fn windows_identity(path: &Path) -> io::Result<String> {
 
 #[cfg(windows)]
 fn windows_info(path: &Path, single: bool) -> io::Result<String> {
-    use winsafe::{HFILE, co, prelude::*};
+    use winsafe::{HFILE, co};
     let error = |e: co::ERROR| io::Error::from_raw_os_error(e.raw() as i32);
     let (dir, _) = HFILE::CreateFile(
         path.to_str().ok_or(io::ErrorKind::InvalidInput)?,

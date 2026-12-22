@@ -34,13 +34,27 @@ test.describe("Chinese keyboard navigation", () => {
     const dark = "rgb(16, 25, 28)";
     const light = "rgb(241, 245, 244)";
     await expect(root).toHaveCSS("background-color", dark);
-    await page.keyboard.press("ArrowDown");
+    // On macOS ArrowDown opens a native menu. Use the focused select's
+    // type-ahead and reset its search between choices by tabbing away.
+    async function selectTheme(key: string, initial: string) {
+      if (process.platform === "darwin") {
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Tab");
+        await expect(theme).toBeFocused();
+        await page.keyboard.press(initial);
+      } else {
+        await page.keyboard.press(key);
+      }
+    }
+    await selectTheme("ArrowDown", "l");
+    await expect(theme).toHaveValue("light");
     await expect(root).toHaveCSS("background-color", light);
-    await page.keyboard.press("ArrowDown");
+    await selectTheme("ArrowDown", "d");
     await expect(theme).toHaveValue("dark");
     await page.emulateMedia({ colorScheme: "light" });
     await expect(root).toHaveCSS("background-color", dark);
-    await page.keyboard.press("Home");
+    await selectTheme("Home", "s");
+    await expect(theme).toHaveValue("system");
     await expect(root).toHaveCSS("background-color", light);
     await page.keyboard.press("Tab");
     const launch = page.getByRole("button", { name: "Switch service" });

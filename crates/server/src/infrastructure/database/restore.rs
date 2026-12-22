@@ -10,7 +10,7 @@ use crate::infrastructure::login::{Protection, mfa};
 use serde_json::{Value, json};
 use sqlx::{Connection, Executor, SqliteConnection};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io,
     path::Path,
     time::{Duration, Instant},
@@ -165,13 +165,7 @@ pub(crate) async fn create(
     if target.try_exists().map_err(Error::Inspect)? {
         return Err(Error::Snapshot);
     }
-    let mut dir = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        dir.mode(0o700);
-    }
-    dir.create(&stage).map_err(Error::Create)?;
+    crate::infrastructure::data::create_directory(&stage).map_err(Error::Create)?;
     let result = async {
         let path = stage.join(NAME);
         copy(source, &path, digest)?;
@@ -216,7 +210,7 @@ pub(crate) async fn create(
             .and_then(|f| f.sync_all())
             .map_err(Error::Copy)?;
         #[cfg(unix)]
-        File::open(&stage)
+        fs::File::open(&stage)
             .and_then(|f| f.sync_all())
             .map_err(Error::Copy)?;
         Ok(receipt)
@@ -228,7 +222,7 @@ pub(crate) async fn create(
     };
     fs::rename(stage, target).map_err(Error::Copy)?;
     #[cfg(unix)]
-    File::open(parent)
+    fs::File::open(parent)
         .and_then(|f| f.sync_all())
         .map_err(Error::Copy)?;
     Ok(receipt)
