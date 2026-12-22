@@ -2,13 +2,16 @@
 
 from contextlib import closing
 import base64
+import hashlib
 import hmac
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
+import shutil
 import signal
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -17,6 +20,18 @@ import unittest
 
 import test_http
 import test_server
+
+
+def enrollment_code(case, uri):
+    match = re.search(rb"secret=([A-Z2-7]+)&", uri)
+    case.assertTrue(bool(match))
+    seed = match.group(1)
+    if time.time() % 30 > 27:
+        time.sleep(3)
+    digest = hmac.digest(base64.b32decode(seed), (int(time.time()) // 30).to_bytes(8, "big"), "sha1")
+    offset = digest[-1] & 15
+    code = b"%06d" % ((int.from_bytes(digest[offset:offset+4], "big") & 0x7fffffff) % 1000000)
+    return seed, code
 
 
 class LoginTests(unittest.TestCase):
@@ -78,7 +93,89 @@ class LoginTests(unittest.TestCase):
     def test_signal_during_request(self):
         self.terminal_login("during-request")
 
-    def terminal_login(self, cancel):
+    @unittest.skipUnless(shutil.which("openssl"), "Requires OpenSSL")
+    def test_https_saved_metadata(self):
+        test_http.tls_fixture(self.root)
+        ca = self.root / "ca.pem"
+        env = dict(os.environ, YIWO_CLIENT_DIR=str(self.root / "client"))
+        store = self.root / "client" / "connections.json"
+
+        def register(address, *args, rc=2):
+            result = subprocess.run([CLI, "connection", "add", "remote", address, self.server,
+                                     "admin", *args, "--json"], env=env, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, rc)
+            self.assertNotIn(b"PRIVATE", result.stdout + result.stderr)
+            return result.stdout
+
+        url = "https://192.0.2.10:8443"
+        register("http://192.0.2.10:8443")
+        register(url)
+        register("http://127.0.0.1:8800", "--ca-file", ca)
+        for invalid in ("0.0.0.0:80", "[::]:443", "192.0.2.10:0", "224.0.0.1:1234"):
+            register("https://" + invalid, "--ca-file", ca)
+        register(url, "--ca-file", self.root / "server.pem", rc=5)
+        subprocess.run(["openssl", "req", "-new", "-x509", "-key", "ca.key", "-days", "1",
+                        "-subj", "/CN=Wrong Usage", "-addext", "basicConstraints=critical,CA:true",
+                        "-addext", "keyUsage=critical,digitalSignature", "-out", "wrong.pem"],
+                       cwd=self.root, capture_output=True, timeout=10, check=True)
+        register(url, "--ca-file", self.root / "wrong.pem", rc=5)
+        bad = self.root / "bad.pem"
+        for data in (ca.read_bytes() * 2, ca.read_bytes() + (self.root / "server.key").read_bytes(),
+                     b" " * 16384 + ca.read_bytes(), b""):
+            bad.write_bytes(data)
+            register(url, "--ca-file", bad, rc=5)
+        self.assertFalse(store.exists())
+        result = register(url, "--ca-file", ca, rc=0)
+        self.assertIn(url + "#sha256=", json.loads(result)["connections"][0]["identity"])
+        template = json.loads(store.read_bytes())["connections"][0]
+        leaf = ssl.PEM_cert_to_DER_cert((self.root / "server.pem").read_text())
+        modified = dict(template, tls=base64.b64encode(leaf).decode())
+        store.write_text(json.dumps(dict(selected=None, connections=[modified])))
+        result = subprocess.run([CLI, "connection", "list", "--json"], env=env,
+                                capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 5)
+        rows = []
+        for i in range(63):
+            trial = [*rows, dict(template, name=f"r{i:05d}".ljust(256, "x"), account=f"u{i:04d}".ljust(256, "x"))]
+            raw = json.dumps(dict(selected=None, connections=trial), separators=(",", ":")).encode()
+            if len(raw) > 65536:
+                break
+            rows = trial
+        # Grow a valid file to the reader limit using only distinct fixture labels.
+        self.assertGreater(len(raw), 65536)
+        excess = len(raw) - 65536
+        for row in trial:
+            trim = min(excess, 220)
+            row["name"] = row["name"][:256-trim]
+            excess -= trim
+        before = json.dumps(dict(selected=None, connections=trial), separators=(",", ":")).encode()
+        self.assertEqual(len(before), 65536)
+        store.write_bytes(before)
+        register(url, "--ca-file", ca, rc=5)
+        self.assertEqual(store.read_bytes(), before)
+        self.assertFalse(list(store.parent.glob("*.tmp")))
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("openssl"), "Requires PTY and OpenSSL")
+    def test_https_login_and_mfa(self):
+        self.address = self.restart(*test_http.tls_fixture(self.root))
+        self.terminal_login(False, ca=self.root / "ca.pem")
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("openssl"), "Requires PTY and OpenSSL")
+    def test_https_unrelated_ca(self):
+        self.address = self.restart(*test_http.tls_fixture(self.root))
+        other = self.root / "other"
+        other.mkdir()
+        test_http.tls_fixture(other)
+        self.terminal_login(False, ca=other / "ca.pem", rejected=True)
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("openssl"), "Requires PTY and OpenSSL")
+    def test_https_name_mismatch(self):
+        args = test_http.tls_fixture(self.root, ip="127.0.0.2")
+        args[2] = "127.0.0.1:0"
+        self.address = self.restart(*args)
+        self.terminal_login(False, ca=self.root / "ca.pem", rejected=True)
+
+    def terminal_login(self, cancel, *, ca=None, rejected=False):
         import fcntl
         import pty
         import select
@@ -89,10 +186,29 @@ class LoginTests(unittest.TestCase):
         env = dict(os.environ, YIWO_CLIENT_DIR=str(self.root / "client"))
         host = "{}:{}".format(*self.address)
         account = "admin" if cancel else "temporary"
-        identity = self.server + "/" + account + "@" + host
-        for args in (["add", "home", "http://" + host, self.server, account],
+        url = ("https://" if ca else "http://") + host
+        identity = self.server + "/" + account + "@"
+        add = ["add", "home", url, self.server, account]
+        if ca:
+            der = ssl.PEM_cert_to_DER_cert(ca.read_text())
+            identity += url + "#sha256=" + hashlib.sha256(der).hexdigest()
+            add.extend(["--ca-file", ca])
+        else:
+            identity += host
+        for args in (add,
                      ["use", "home", "--confirm", identity]):
             subprocess.run([CLI, "connection", *args], env=env, capture_output=True, timeout=3, check=True)
+
+        if ca:
+            ca.unlink()
+            saved = self.root / "client" / "connections.json"
+            before = saved.read_bytes()
+            self.assertNotIn(os.fsencode(ca), before)
+            wrong = identity.split("#")[0]
+            denied = subprocess.run([CLI, "connection", "use", "home", "--confirm", wrong],
+                                    env=env, capture_output=True, timeout=3)
+            self.assertEqual(denied.returncode, 4)
+            self.assertEqual(saved.read_bytes(), before)
 
         def control():
             os.setsid()
@@ -111,6 +227,17 @@ class LoginTests(unittest.TestCase):
             proc.communicate(timeout=3)
 
         self.addCleanup(finish)
+        if rejected:
+            out, err = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 5)
+            self.assertFalse(out)
+            self.assertNotIn(b"BEGIN CERTIFICATE", err)
+            self.assertFalse(select.select([master], [], [], 0)[0])
+            self.assertEqual(termios.tcgetattr(slave), original)
+            with closing(sqlite3.connect(self.db)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM password_audit").fetchone(), (0,))
+            return
+
         def read(prompt):
             deadline = time.monotonic() + 9
             result = b""
@@ -163,14 +290,7 @@ class LoginTests(unittest.TestCase):
         send(b"Password: ", new)
         send(b"Current password: ", new)
         uri = read(b"Enrollment code: ")
-        match = re.search(rb"secret=([A-Z2-7]+)&", uri)
-        self.assertTrue(bool(match))
-        seed = match.group(1)
-        if time.time() % 30 > 27:
-            time.sleep(3)
-        digest = hmac.digest(base64.b32decode(seed), (int(time.time()) // 30).to_bytes(8, "big"), "sha1")
-        offset = digest[-1] & 15
-        code = b"%06d" % ((int.from_bytes(digest[offset:offset+4], "big") & 0x7fffffff) % 1000000)
+        seed, code = enrollment_code(self, uri)
         os.write(master, code + b"\n")
         codes = re.findall(rb"\b[A-Z2-7]{32}\b", read(b"Password: "))
         self.assertEqual(len(codes), 8)

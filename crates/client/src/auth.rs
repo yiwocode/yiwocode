@@ -155,7 +155,7 @@ impl Wire {
     ) -> Result<(), Error> {
         self.request("auth/target", None, None, 204).await?;
         let target = book.selected().ok_or(Error::Conflict)?;
-        if target.address() != self.address
+        if target.endpoint() != self.address
             || target.account() != self.user
             || target.server_id() != self.server
         {

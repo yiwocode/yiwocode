@@ -9,10 +9,12 @@ use zeroize::Zeroizing;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-/// Immutable operator-supplied loopback endpoint and account pin.
+/// Immutable operator-supplied endpoint and account pin.
 pub struct Target {
     name: String,
     address: SocketAddr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) tls: Option<crate::tls::Trust>,
     server_id: String,
     account: String,
     #[serde(skip)]
@@ -54,12 +56,37 @@ pub struct View {
 impl Target {
     /// Check local syntax only. Obtain the expected server ID from a trusted operator.
     pub fn new(name: &str, url: &str, server: &str, user: &str) -> Result<Self, Error> {
+        Self::register(name, url.strip_prefix("http://"), server, user, None)
+    }
+
+    pub(crate) fn https(
+        name: &str,
+        url: &str,
+        server: &str,
+        user: &str,
+        ca: &std::path::Path,
+    ) -> Result<Self, Error> {
+        let endpoint = url.strip_prefix("https://").ok_or(Error::Usage)?;
+        Self::register(
+            name,
+            Some(endpoint),
+            server,
+            user,
+            Some(crate::tls::Trust::read(ca)?),
+        )
+    }
+
+    fn register(
+        name: &str,
+        endpoint: Option<&str>,
+        server: &str,
+        user: &str,
+        tls: Option<crate::tls::Trust>,
+    ) -> Result<Self, Error> {
         let target = Self {
             name: name.into(),
-            address: url
-                .strip_prefix("http://")
-                .and_then(|s| s.parse().ok())
-                .ok_or(Error::Usage)?,
+            address: endpoint.and_then(|s| s.parse().ok()).ok_or(Error::Usage)?,
+            tls,
             server_id: server.into(),
             account: user.to_ascii_lowercase(),
             state: SessionState::default(),
@@ -83,7 +110,9 @@ impl Target {
                 .server_id
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            && self.address.ip().is_loopback()
+            && (self.address.ip().is_loopback() || self.tls.is_some())
+            && !self.address.ip().to_canonical().is_unspecified()
+            && !self.address.ip().to_canonical().is_multicast()
             && self.address.port() != 0
             && !matches!(self.address, SocketAddr::V6(v) if v.scope_id() != 0)
     }
@@ -92,9 +121,15 @@ impl Target {
     pub fn name(&self) -> &str {
         &self.name
     }
-    /// Numeric loopback socket. Use only on a trusted host.
+    /// Numeric transport socket. Use the full identity for confirmation.
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+    pub(crate) fn endpoint(&self) -> String {
+        match &self.tls {
+            None => self.address.to_string(),
+            Some(trust) => format!("https://{}#sha256={}", self.address, trust.fingerprint()),
+        }
     }
     /// Normalized ASCII login.
     pub fn account(&self) -> &str {
@@ -106,7 +141,7 @@ impl Target {
     }
     /// Full local confirmation string and credential store key.
     pub fn identity(&self) -> String {
-        format!("{}/{}@{}", self.server_id, self.account, self.address)
+        format!("{}/{}@{}", self.server_id, self.account, self.endpoint())
     }
 }
 

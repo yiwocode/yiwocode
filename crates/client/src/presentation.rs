@@ -167,6 +167,7 @@ impl Error {
             Self::PolicyUnknown(_) => "保存结果未知。请先重新读取设置",
             Self::Timeout(_) => "请求超时，请先核对状态再重试",
             Self::Transport(_) => "连接中断，请先核对状态再重试",
+            Self::Tls(_) => "无法验证 TLS 连接或证书",
             Self::Io(_) => "客户端输入或输出失败",
             Self::Invalid | Self::Json(_) => "客户端目录或记录无效",
             Self::Restore(_) => "终端恢复失败",

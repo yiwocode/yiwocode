@@ -30,6 +30,7 @@ mod sessions;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod tls;
 mod tui;
 mod turns;
 mod wire;
@@ -155,7 +156,7 @@ pub enum Error {
     LoginUsage,
     /// Invalid connection management command.
     #[error(
-        "usage: yiwo connection <list|add NAME URL SERVER_ID ACCOUNT|use NAME --confirm IDENTITY|remove NAME --confirm IDENTITY> [--json]"
+        "usage: yiwo connection <list|add NAME URL SERVER_ID ACCOUNT [--ca-file PEM]|use NAME --confirm IDENTITY|remove NAME --confirm IDENTITY> [--json]"
     )]
     Usage,
     /// Receipt access failed after a write was sent.
@@ -177,6 +178,9 @@ pub enum Error {
     /// Failed to encode or decode metadata.
     #[error("invalid client record")]
     Json(#[from] serde_json::Error),
+    /// Certificate configuration or handshake failure, before HTTP data is sent.
+    #[error("cannot verify TLS connection or certificate")]
+    Tls(#[source] std::io::Error),
     /// Storage or stream failure.
     #[error("client I/O unavailable")]
     Io(#[from] std::io::Error),
@@ -194,7 +198,7 @@ pub fn connection(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(run(args))
 }
 
-/// Authenticate on the selected trusted loopback connection. Secrets are
+/// Authenticate on the selected registered connection. Secrets are
 /// supplied through the controlling terminal and live only in this process.
 pub fn login(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(auth::run(args))
@@ -290,6 +294,13 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     match args {
         ["list"] => (),
         ["add", name, url, server, user] => records.add(Target::new(name, url, server, user)?)?,
+        ["add", name, url, server, user, "--ca-file", ca] => records.add(Target::https(
+            name,
+            url,
+            server,
+            user,
+            std::path::Path::new(ca),
+        )?)?,
         ["use", name, "--confirm", identity] => records.select(name, identity)?,
         ["remove", name, "--confirm", identity] => records.remove(name, identity)?,
         _ => return Err(Error::Usage),

@@ -121,8 +121,9 @@ impl Editor {
             "服务设置   版本 {}",
             view.revision
         );
-        frame.rows = vec![
-            ui_format!("Server {}   {}", "服务 {}   {}", wire.server, wire.address),
+        frame.rows = vec![ui_format!("Server {}", "服务 {}", wire.server)];
+        super::screen::wrap(&mut frame.rows, &wire.address, frame.width.max(2));
+        frame.rows.extend([
             ui_format!("Account {}", "账号 {}", wire.user),
             ui_format!(
                 "{} of {}   {key}",
@@ -144,7 +145,7 @@ impl Editor {
                 item.range()
             ),
             ui_format!("Applies at {}", "生效时机 {}", item.activation),
-        ];
+        ]);
         if let Some(draft) = &self.draft {
             frame.rows.push(if draft.is_null() {
                 ui_format!(

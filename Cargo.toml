@@ -36,6 +36,7 @@ hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
+x509-cert = { version = "0.3.2", default-features = false }
 crc = "3.4.0"
 data-encoding = "2.11.1"
 hmac = { version = "0.13.0", default-features = false }
