@@ -110,8 +110,8 @@ class ReleaseTests(unittest.TestCase):
                   for n, (i, d) in zip(sorted(rc.names(tag)), hashes)]
         release = self.release | dict(id=492245438, tag_name=tag, body="old", immutable=False,
                                       draft=True, assets=assets)
-        sha = "4dd94a0bb9c2a3424d4d6fc9dec3d7c91e7d9798"
-        run = 51029946713
+        sha = "eb6cf595b949b37c0a5a9da480d03754f636dff7"
+        run = 51044993011
         expected = {n: (4, "sha256:" + rc.digest(b"data")) for n in rc.names(tag)}
         deleted = []
         uploads = []
@@ -154,7 +154,7 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(rc, "api", side_effect=api), patch.object(rc, "gh", side_effect=upload), \
                 patch.object(rc, "lookup", side_effect=lambda t: release if release["tag_name"] == t else None), patch.object(rc, "check_tag"), \
                 patch.object(rc, "digest", return_value=original):
-            for bad_sha in ["b" * 40, "1931350606a51fbe636eb0b0b4463405ba4db9aa"]:
+            for bad_sha in ["b" * 40, "165f74514cd24bbad7f7a8ebed22176cae98902b", "1931350606a51fbe636eb0b0b4463405ba4db9aa"]:
                 with self.assertRaises(ValueError):
                     rc.publish(tag, bad_sha, run, expected, Path("build"))
             for change in (dict(id=1), dict(draft=False), dict(immutable=True), dict(prerelease=False),

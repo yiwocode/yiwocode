@@ -113,8 +113,8 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
     prior = {"yiwocode-0.1.0-rc.1-" + name: (identifier, "sha256:" + checksum)
              for name, (identifier, checksum) in old.items()}
     # The publisher repair follows the successfully built, frozen package commit.
-    require(tag == "v0.1.0-rc.1" and run_id == 51029946713
-            and sha == "4dd94a0bb9c2a3424d4d6fc9dec3d7c91e7d9798"
+    require(tag == "v0.1.0-rc.1" and run_id == 51044993011
+            and sha == "eb6cf595b949b37c0a5a9da480d03754f636dff7"
             and set(expected) == set(prior))
     header = f"RC1 refresh from {sha} via [Tagged packages {run_id}](https://github.com/{REPO}/actions/runs/{run_id})."
     pending = header + "\n\nInstallation paused while the four test archives are being replaced."
