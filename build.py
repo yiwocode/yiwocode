@@ -87,15 +87,27 @@ def source_tree(env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=("web", "rpi-probe", "build", "check", "package", "ci", "perf"))
+    parser.add_argument("task", choices=("web", "rpi-probe", "build", "check", "package", "ci", "perf", "sign-test"))
     parser.add_argument("--provision", action="store_true",
                         help="Use only project-local build and check tools")
+    parser.add_argument("--release-version")
+    parser.add_argument("--product-commit")
+    parser.add_argument("--inventory-sha256")
     args = parser.parse_args()
+    if args.task != "sign-test" and any((args.release_version, args.product_commit, args.inventory_sha256)):
+        parser.error("Release selection is only supported by sign-test")
     triple = bootstrap.host()
     print(f"Building for {triple}", flush=True)
     start = time.monotonic()
     external = host_state()
     env = bootstrap.environment(BUILD)
+    if args.task == "sign-test":
+        from tools import signing
+        before = layout(env)
+        signing.rehearse(env, execute, args.release_version, args.product_commit, args.inventory_sha256)
+        if layout(env) != before or host_state() != external:
+            raise ValueError("Test signing changed the checkout or host settings")
+        return
     previous = disk()
     if args.task != "web" and os.name != "nt" and not shutil.which("cc"):
         raise ValueError(f"Missing host C linker (cc) for {triple}, no local SDK available")
@@ -166,7 +178,7 @@ def main():
         record("rebuild")
     if args.task in ("check", "ci"):
         execute(env, sys.executable, "-B", "-m", "unittest", "tools.test_builder",
-                "tools.test_performance", "tools.test_packages")
+                "tools.test_performance", "tools.test_packages", "tools.test_signing")
         cargo("fmt", "--all", "--", "--check")
         cargo("clippy", "--locked", "--workspace", "--all-targets",
               "--target", triple, "--", "-D", "warnings")
