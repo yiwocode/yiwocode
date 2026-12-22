@@ -217,6 +217,7 @@ class LoginTests(unittest.TestCase):
         original = termios.tcgetattr(slave)
         proc = terminal_fixture.spawn([CLI, "login", "--server", "home", "--json"], env=env,
                                 stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(terminal_fixture.release, proc)
 
         def finish():
             if proc.poll() is None:

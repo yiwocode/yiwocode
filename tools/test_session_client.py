@@ -102,9 +102,12 @@ class Device:
                 self.assertFalse(b"fixture-password" in transcript or b"\x1b" in transcript)
                 self.assertFalse(b"Password: " in out + err or b"Type yes: " in out + err)
             finally:
-                if proc.poll() is None:
-                    proc.kill()
-                proc.communicate(timeout=3)
+                try:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate(timeout=3)
+                finally:
+                    terminal_fixture.release(proc)
         finally:
             os.close(master)
             os.close(slave)

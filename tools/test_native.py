@@ -127,7 +127,7 @@ class NativeTests(unittest.TestCase):
             self.assertNotIn("preexec_fn", kwargs)
             return original(*args, **kwargs)
 
-        code = ("import os,sys; assert os.tcgetpgrp(0)==os.getpgrp()==os.getpid(); "
+        code = ("import os,sys; assert os.tcgetpgrp(0)==os.getpgrp(); "
                 "os.close(os.open('/dev/tty',os.O_RDWR)); print(os.getpid()); print('ok',file=sys.stderr)")
         with patch.object(subprocess, "Popen", checked):
             with terminal_fixture.spawn([sys.executable, "-I", "-B", "-c", code], env=os.environ.copy(),
@@ -154,3 +154,50 @@ class NativeTests(unittest.TestCase):
                     self.assertTrue(home.exists())
                 self.assertFalse(home.exists())
                 self.assertEqual(list(root.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix", "Unix controlling terminal")
+    def test_terminal_owner_lifetime(self):
+        import pty
+        import signal
+        import subprocess
+        import sys
+        import termios
+        from tools import terminal_fixture as fixture
+        for code, stop in (("import os; assert os.tcgetpgrp(0)==os.getpgrp(); print(os.getpid())", False),
+                           ("import time; time.sleep(30)", True)):
+            master, slave = pty.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            original = termios.tcgetattr(slave)
+            proc = fixture.Observed([sys.executable, "-I", "-B", "-c", code],
+                                    env=os.environ.copy(), stdin=slave,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                self.assertNotEqual(proc.pid, proc.owner.pid)
+                if stop:
+                    proc.terminate()
+                out, err = proc.communicate(timeout=5)
+                self.assertEqual(proc.returncode, -signal.SIGTERM if stop else 0)
+                self.assertEqual((out.strip(), err), (b"" if stop else str(proc.pid).encode(), b""))
+                self.assertEqual(proc.communicate(timeout=1), (out, err))
+                self.assertIsNone(proc.owner.poll())
+                self.assertEqual(termios.tcgetattr(slave), original)
+            finally:
+                proc.close()
+            self.assertEqual(proc.owner.returncode, 0)
+
+    @unittest.skipUnless(os.name == "posix", "Unix controlling terminal")
+    def test_terminal_owner_cleanup_after_timeout(self):
+        import pty
+        import subprocess
+        import sys
+        from tools import terminal_fixture as fixture
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        command = [sys.executable, "-I", "-B", "-c", "import time; time.sleep(30)"]
+        with fixture.Observed(command, env=os.environ.copy(), stdin=slave, stdout=slave, stderr=slave) as proc:
+            self.assertEqual(proc.args, command)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.01)
+        self.assertEqual(proc.owner.returncode, 0)

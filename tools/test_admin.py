@@ -46,6 +46,7 @@ class AdminTests(unittest.TestCase):
         self.addCleanup(os.close, slave)
         proc = terminal_fixture.spawn([ADMIN, "admin", command, *args], env=self.env,
                                 stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(terminal_fixture.release, proc)
 
         def cleanup():
             if proc.poll() is None:
