@@ -198,3 +198,33 @@ class BootstrapTests(unittest.TestCase):
                     boot.install_tool(self.base, self.base / "unused")
                 self.assertIs(failure.exception, error)
                 self.assertEqual(rename.call_count, expected)
+
+    def test_unicode_msvc_assembler(self):
+        target = "x86_64-pc-windows-msvc"
+        name = "AWS_LC_SYS_PREBUILT_NASM"
+        paths = [self.base / str(i) for i in range(3)]
+        for path in paths:
+            path.mkdir()
+        for index in (0, 2):
+            (paths[index] / "nasm.exe").touch()
+        original = os.pathsep.join([str(paths[0]), str(paths[1]), f'"{paths[2]}"'])
+        env = {"PATH": original, "OTHER": "keep"}
+        with patch.object(boot, "ROOT", self.base):
+            child = boot.cargo_environment(target, env)
+            self.assertEqual(child, {"PATH": str(paths[1]), "OTHER": "keep"})
+            self.assertEqual(env, {"PATH": original, "OTHER": "keep"})
+            self.assertEqual(boot.cargo_environment("x86_64-unknown-linux-gnu", env), env)
+            for key in (name, name + "_x86_64_pc_windows_msvc"):
+                restricted = {**env, key.lower(): "0"}
+                self.assertEqual(boot.cargo_environment(target, restricted), restricted)
+        with patch.object(boot, "ROOT", Path("ascii path")):
+            self.assertEqual(boot.cargo_environment(target, env), env)
+
+    def test_unicode_cargo_preserves_release_flags(self):
+        flags = "--remap-path-prefix=C:/Yiwo 构建=/yiwocode"
+        env = {"PATH": str(self.base), "CARGO_ENCODED_RUSTFLAGS": flags}
+        with patch.object(boot, "ROOT", self.base):
+            child = boot.cargo_environment("x86_64-pc-windows-msvc", env)
+            self.assertEqual(child["CARGO_ENCODED_RUSTFLAGS"], flags)
+            self.assertNotIn("AWS_LC_SYS_PREBUILT_NASM", child)
+            self.assertEqual(child["PATH"], env["PATH"])

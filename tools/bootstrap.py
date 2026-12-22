@@ -64,6 +64,19 @@ def environment(base):
     return env
 
 
+def cargo_environment(triple, env):
+    """Keep non-ASCII Windows paths out of the ANSI-only NASM command."""
+    name = "AWS_LC_SYS_PREBUILT_NASM"
+    if (triple != "x86_64-pc-windows-msvc" or str(ROOT).isascii()
+            or any(key.upper() in (name, name + "_X86_64_PC_WINDOWS_MSVC") for key in env)):
+        return env
+    # aws-lc-sys prefers an installed NASM even when bundled objects are
+    # allowed. Limit the lookup change to Cargo and its build scripts.
+    paths = [entry for entry in env["PATH"].split(os.pathsep)
+             if entry and not (Path(entry.strip('"')) / "nasm.exe").is_file()]
+    return {**env, "PATH": os.pathsep.join(paths)}
+
+
 def download(url, expected, directory):
     print("Fetching", url, flush=True)
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as out:
