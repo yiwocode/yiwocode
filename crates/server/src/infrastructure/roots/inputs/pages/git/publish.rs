@@ -264,8 +264,9 @@ impl Transaction {
         #[cfg(test)]
         if let Err(error) = &ready {
             eprintln!(
-                "Git fixture preparation failed with {:?} after {held} locks",
-                error.kind()
+                "Git fixture preparation failed with {:?} and OS code {:?} after {held} locks",
+                error.kind(),
+                error.raw_os_error()
             );
         }
         let result = if ready.is_ok() && allowed() && check(ws, budget, false).is_ok() {
@@ -376,6 +377,18 @@ fn unverified_lock_cleanup_preserves_foreign_lock_and_unknown_outcome() {
         locks: vec!["sub/HEAD.lock".to_owned()],
     };
     let lock = fixture.0.join("allowed/project/sub/HEAD.lock");
+    #[cfg(windows)]
+    {
+        // Confirm native hard links and free-space checks on this same test volume
+        // before exercising the transaction with its directory guards.
+        let scratch = &tx.ws.parent.scratch;
+        assert!(fs4::available_space(scratch).unwrap() >= 160 * 1024 * 1024);
+        let source = scratch.join("probe");
+        fs::write(&source, b"probe").unwrap();
+        fs::hard_link(&source, &lock).unwrap();
+        fs::remove_file(&lock).unwrap();
+        fs::remove_file(&source).unwrap();
+    }
     let changed = std::cell::Cell::new(false);
     let result = tx.publish(
         &[1; 16],

@@ -65,7 +65,15 @@ pub(super) fn transfer(
         let live = ws.parent.location.join(&ws.root).join(parent).join(name);
         let private = area.join(item);
         let install = |installed: &mut dyn FnMut()| -> io::Result<()> {
-            fs::hard_link(&private, &live)?;
+            let linked = fs::hard_link(&private, &live);
+            #[cfg(test)]
+            if let Err(error) = &linked {
+                eprintln!(
+                    "Git hard link failed with OS code {:?}",
+                    error.raw_os_error()
+                );
+            }
+            linked?;
             installed();
             fs::remove_file(&private)
         };
