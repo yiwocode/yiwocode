@@ -110,10 +110,9 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
     }
     prior = {"yiwocode-0.1.0-rc.1-" + name: (identifier, "sha256:" + checksum)
              for name, (identifier, checksum) in old.items()}
-    # Recreating the tag moved the original release back to draft. The publisher
-    # fix follows the frozen package commit, so pin the reviewed run and source.
-    require(tag == "v0.1.0-rc.1" and run_id == 51014543052
-            and sha == "4635a4453eee920101af39228a63d89eb7377855"
+    # The reviewed package source and publisher must share the current main commit.
+    require(tag == "v0.1.0-rc.1" and sha != "4635a4453eee920101af39228a63d89eb7377855"
+            and sha != "252d61c135e8e23450620e7c2a657c8d08cefdcb"
             and set(expected) == set(prior))
     header = f"RC1 refresh from {sha} via [Tagged packages {run_id}](https://github.com/{REPO}/actions/runs/{run_id})."
     pending = header + "\n\nInstallation paused while the four test archives are being replaced."
@@ -145,6 +144,7 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
     if body == notes:
         return
     check_tag(tag, sha)
+    require(api("git/ref/heads/main")["object"]["sha"] == sha)
     if body != pending:
         require(inspect(update(pending))[0] == pending)
     for name in sorted(expected):

@@ -78,13 +78,15 @@ class ReleaseTests(unittest.TestCase):
                   for n, (i, d) in zip(sorted(rc.names(tag)), hashes)]
         release = self.release | dict(id=492245438, tag_name=tag, body="old", immutable=False,
                                       draft=True, assets=assets)
-        sha = "4635a4453eee920101af39228a63d89eb7377855"
-        run = 51014543052
+        sha = self.sha
+        run = 19
         expected = {n: (4, "sha256:" + rc.digest(b"data")) for n in rc.names(tag)}
         deleted = []
         uploads = []
 
         def api(path, *args):
+            if path == "git/ref/heads/main":
+                return {"object": {"sha": sha}}
             self.assertEqual(path, "releases/492245438")
             self.assertTrue(release["draft"])
             if "draft=false" in args:
@@ -115,9 +117,9 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(rc, "api", side_effect=api), patch.object(rc, "gh", side_effect=upload), \
                 patch.object(rc, "lookup", return_value=release), patch.object(rc, "check_tag"), \
                 patch.object(rc, "digest", return_value=original):
-            for bad_sha, bad_run in [(self.sha, run), (sha, 19)]:
+            for bad_sha in ["b" * 40, "4635a4453eee920101af39228a63d89eb7377855"]:
                 with self.assertRaises(ValueError):
-                    rc.publish(tag, bad_sha, bad_run, expected, Path("build"))
+                    rc.publish(tag, bad_sha, run, expected, Path("build"))
             for change in (dict(id=1), dict(draft=False), dict(immutable=True), dict(prerelease=False),
                            dict(assets=assets[:-1]), dict(assets=assets[:-1] + [assets[-1] | dict(id=1)])):
                 with self.assertRaises(ValueError):
@@ -126,6 +128,8 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 refresh()
             self.assertTrue(release["draft"])
+            with self.assertRaises(ValueError):
+                rc.publish(tag, sha, run + 1, expected, Path("build"))
             refresh()
             refresh()
             self.assertEqual(deleted, [i for i, _ in hashes])
