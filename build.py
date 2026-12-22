@@ -193,7 +193,9 @@ def main():
         env.update(YIWO_LOCALE="en", YIWO_THEME="system")
         execute(env, sys.executable, "-B", "tools/test_server.py", server)
         execute(env, sys.executable, "-B", "tools/test_http.py", server)
-        execute(env, sys.executable, "-B", "-m", "tools.test_browser", server)
+        # Windows can create compatibility junctions in the earlier test profile.
+        browser_args = ["--fresh-workspace"] if os.name == "nt" else []
+        execute(env, sys.executable, "-B", "-m", "tools.test_browser", *browser_args, server)
         execute(env, sys.executable, "-B", "tools/test_projects.py", server)
         execute(env, sys.executable, "-B", "tools/test_socket.py", server)
         execute(env, sys.executable, "-B", "tools/test_subscriptions.py", server)
