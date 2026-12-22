@@ -79,7 +79,19 @@ for (const [label, url] of [
     await page.getByText("Continue").click();
     await signIn(page, "temporary", "new fixture password");
     await page.getByText("Sign out").click();
-    await signIn(page, "setup");
+    const optIn = page.getByRole("checkbox", {
+      name: "Set up two-factor authentication",
+    });
+    await expect(optIn).not.toBeChecked();
+    await optIn.check();
+    await signIn(page, "admin");
+    await expect(page.getByLabel("Current password")).toBeVisible();
+    await page.getByText("Cancel sign-in").click();
+    await expect(optIn).not.toBeChecked();
+    await signIn(page, "admin");
+    await page.getByText("Sign out").click();
+    await optIn.check();
+    await signIn(page, "admin");
     await page.getByLabel("Current password").fill("fixture-password");
     await page.getByText("Continue").click();
     const seed = await page.getByTestId("secret").innerText();
@@ -90,7 +102,7 @@ for (const [label, url] of [
     const codes = (await page.locator("pre").innerText()).split("\n");
     expect(codes.length).toBe(8);
     await page.getByText("I have saved the codes").click();
-    await signIn(page, "setup");
+    await signIn(page, "admin");
     await expect(
       page.getByLabel("Authenticator or recovery code"),
     ).toBeVisible();

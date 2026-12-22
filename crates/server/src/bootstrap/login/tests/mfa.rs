@@ -15,7 +15,7 @@ impl Root {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn mfa_public_admin_cannot_skip_enrollment() -> sqlx::Result<()> {
+async fn mfa_public_admin_enrollment_is_explicit_and_restricted() -> sqlx::Result<()> {
     let root = Root::new("mfa-public");
     let mut service = root.public().await;
     service.seed("$argon2id$fixture").await?;
@@ -23,12 +23,27 @@ async fn mfa_public_admin_cannot_skip_enrollment() -> sqlx::Result<()> {
         .db()
         .execute("UPDATE users SET role='Admin'")
         .await?;
+    let ordinary = candidate(&mut service, CLI).await;
+    assert_eq!(ordinary.next(), Next::Authenticated);
+    service.issue_credentials(&ordinary, CLI).await.unwrap();
     let login = service
         .flow
-        .login(NAME, PEER, CLI, |_| async { Ok(true) })
+        .password(
+            NAME,
+            secret(),
+            PEER,
+            CLI,
+            LoginSupport::Complete(LoginIntent::EnrollMfa),
+            async |_, _| Ok(true),
+        )
         .await
         .unwrap();
     assert_eq!(login.next(), Next::EnrollMfa);
+    assert_eq!(login.expires_at(), 1300);
+    assert!(matches!(
+        service.issue_credentials(&login, CLI).await,
+        Err(LoginError::Denied)
+    ));
     for action in [
         Action::BusinessRead,
         Action::Refresh,
@@ -328,7 +343,19 @@ async fn mfa_challenge_attempt_limit_expiry_and_temporary_login_order() -> sqlx:
     let root = Root::new("mfa-limit");
     let mut service = root.public().await;
     let (totp, codes) = enrolled(&mut service).await;
-    let challenge = candidate(&mut service, CLI).await;
+    let challenge = service
+        .flow
+        .password(
+            NAME,
+            secret(),
+            PEER,
+            CLI,
+            LoginSupport::Complete(LoginIntent::EnrollMfa),
+            async |_, _| Ok(true),
+        )
+        .await
+        .unwrap();
+    assert_eq!(challenge.next(), Next::VerifyMfa);
     for _ in 0..5 {
         assert!(matches!(
             service

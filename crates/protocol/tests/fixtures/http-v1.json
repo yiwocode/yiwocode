@@ -31,7 +31,7 @@
     },
     {
       "path": "/auth/login",
-      "request": {"username": "example", "password": "sample-input", "clientKind": "web"},
+      "request": {"username": "example", "password": "sample-input", "clientKind": "web", "enrollMfa": true},
       "response": {"state": "restricted", "clientKind": "web", "next": "mfaEnroll", "expiresAt": "2026-12-18T09:05:00Z"}
     },
     {

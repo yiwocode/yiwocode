@@ -33,7 +33,7 @@ use crate::application::login::{
 };
 use crate::domain::Password;
 use crate::domain::authorization::Role;
-use crate::domain::login::{Binding, Client, Denial, Exposure, Next, Policy, Purpose};
+use crate::domain::login::{Binding, Client, Denial, Exposure, LoginIntent, Next, Policy, Purpose};
 use argon2::{
     Argon2,
     password_hash::{self, PasswordVerifier, phc::PasswordHash},
@@ -347,15 +347,14 @@ impl LoginStore for Store {
     async fn finish(
         &mut self,
         attempt: &Attempt,
-        matches: bool,
+        verified: Option<LoginIntent>,
         binding: Binding,
         clock: &Clock,
     ) -> AuthResult<(Next, i64)> {
-        let exposure = self.exposure();
         let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let now = clock()?;
-        let decision = match &attempt.account {
-            Some(original) if matches => {
+        let decision = match (&attempt.account, verified) {
+            (Some(original), Some(intent)) => {
                 let current = account(&mut *tx, None, Some(&original.id)).await?;
                 if current.as_ref() != Some(original)
                     || now < attempt.at
@@ -363,7 +362,7 @@ impl LoginStore for Store {
                 {
                     Err(Denial::Changed)
                 } else {
-                    original.policy.after_password(now, exposure)
+                    original.policy.after_password(now, intent)
                 }
             }
             _ => Err(Denial::Invalid),

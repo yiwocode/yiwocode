@@ -436,13 +436,22 @@ class TerminalTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("openssl"), "Requires OpenSSL")
     def test_https_settings_identity(self):
+        self.https_settings_identity(legacy_enrollment=False)
+
+    @unittest.skipUnless(shutil.which("openssl"), "Requires OpenSSL")
+    def test_https_settings_identity_with_legacy_enrollment(self):
+        self.https_settings_identity(legacy_enrollment=True)
+
+    def https_settings_identity(self, *, legacy_enrollment):
         import ssl
 
         import test_cli_auth
 
         address, db = self.instance(*test_http.tls_fixture(self.root))
-        with closing(sqlite3.connect(db)) as conn:
+        with closing(sqlite3.connect(db)) as conn, conn:
             server = conn.execute("SELECT server_id FROM server_meta").fetchone()[0]
+            if legacy_enrollment:
+                conn.execute("UPDATE password_policy SET enroll_required=1 WHERE user_id='first'")
         ca = self.root / "ca.pem"
         digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca.read_text())).hexdigest()
         subprocess.run([CLI, "connection", "add", "dev", "https://%s:%s" % address, server,
@@ -450,13 +459,16 @@ class TerminalTests(unittest.TestCase):
         self.start()
         self.expect("y confirm", b"\r")
         self.expect("Password: ", b"y")
-        self.expect("Current password: ", b"fixture-password\r")
-        uri = self.expect("Enrollment code: ", b"fixture-password\r")
-        _, code = test_cli_auth.enrollment_code(self, uri)
-        codes = re.findall(rb"\b[A-Z2-7]{32}\b", self.expect("Password: ", code + b"\r"))
-        self.assertEqual(len(codes), 8)
-        self.expect("Factor or recovery code: ", b"fixture-password\r")
-        self.expect("s switch", codes[0] + b"\r")
+        if legacy_enrollment:
+            self.expect("Current password: ", b"fixture-password\r")
+            uri = self.expect("Enrollment code: ", b"fixture-password\r")
+            _, code = test_cli_auth.enrollment_code(self, uri)
+            codes = re.findall(rb"\b[A-Z2-7]{32}\b", self.expect("Password: ", code + b"\r"))
+            self.assertEqual(len(codes), 8)
+            self.expect("Factor or recovery code: ", b"fixture-password\r")
+            self.expect("s switch", codes[0] + b"\r")
+        else:
+            self.expect("s switch", b"fixture-password\r")
         first = self.expect("Enter review", b"o")
         self.assertIn(digest[-12:].encode(), first)
         self.expect("Proposed 4", b"4")

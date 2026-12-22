@@ -33,6 +33,7 @@ use crate::application::login::{
     AuthResult, Failure, LoginFlow, LoginSupport, SetupStore, authorization::AuthorizationStore,
     commands::CommandStore, device::DeviceStore, revocation::ManagementStore,
 };
+use crate::domain::login::LoginIntent;
 use crate::{Binding, Client, Next};
 use hyper::body::Incoming;
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
@@ -461,7 +462,13 @@ where
                 let support = if (expected.is_some() || matches!(transport, Transport::Web(_)))
                     && state.flow.store.factor_support()
                 {
-                    LoginSupport::Complete
+                    LoginSupport::Complete(if login.enroll_mfa == Some(true) {
+                        LoginIntent::EnrollMfa
+                    } else {
+                        LoginIntent::SignIn
+                    })
+                } else if login.enroll_mfa == Some(true) {
+                    return Err(InvalidArgument);
                 } else {
                     LoginSupport::PasswordOnly
                 };
@@ -675,7 +682,7 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
 
     async fn csrf(&mut self, jar: Cookies<'_>, browser: bool) -> Result<Reply> {
         let mut info = if browser {
-            serde_json::json!({"state":"guest"})
+            serde_json::json!({"state":"guest","canEnrollMfa":self.flow.store.factor_support()})
         } else {
             serde_json::json!({})
         };
@@ -745,7 +752,7 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
         };
         // The same listener lock covers the check and insertion. Avoid
         // consuming a temporary password when no restricted slot is available.
-        if matches!(support, LoginSupport::Complete) {
+        if matches!(support, LoginSupport::Complete(_)) {
             self.contexts
                 .check_capacity((self.flow.clock)().map_err(public)?)?;
         }

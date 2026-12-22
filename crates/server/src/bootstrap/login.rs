@@ -11,7 +11,7 @@ use crate::application::login::revocation::{
 use crate::application::login::step_up::RecentAuth;
 use crate::application::login::{Failure, LoginError, LoginFlow, LoginSupport, PasswordSession};
 use crate::domain::authorization::{Grants, Request};
-use crate::domain::login::{Action, Binding, Exposure, Purpose};
+use crate::domain::login::{Action, Binding, Exposure, LoginIntent, Purpose};
 use crate::infrastructure::{
     data, database,
     login::{Protection, Store, replacement, verify},
@@ -197,7 +197,7 @@ impl PasswordService {
                 password,
                 peer,
                 binding,
-                LoginSupport::Complete,
+                LoginSupport::Complete(LoginIntent::SignIn),
                 verify,
             )
             .await

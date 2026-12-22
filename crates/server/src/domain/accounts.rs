@@ -62,7 +62,7 @@ mod tests {
             assert!(change.allowed_for(&policy, true));
         }
         assert!(policy.usable_admin(1, Exposure::Local));
-        assert!(!policy.usable_admin(1, Exposure::Public));
+        assert!(policy.usable_admin(1, Exposure::Public));
         policy.has_factor = true;
         assert!(policy.usable_admin(1, Exposure::Public));
         policy.temporary_until = Some(100);

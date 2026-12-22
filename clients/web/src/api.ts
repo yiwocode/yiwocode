@@ -9,7 +9,7 @@ export type Identity = {
 export type Login =
   | Identity
   | ({ csrfToken: string } & (
-      | { state: "guest" }
+      | { state: "guest"; canEnrollMfa: boolean }
       | { state: "restricted"; next: "password" | "mfaEnroll" }
       | { state: "challenge"; challengeId: string }
     ));
@@ -41,7 +41,11 @@ export function login(value: unknown): Login {
   if (!/^[0-9a-f]{64}$/.test(csrfToken)) throw new Failure(0);
   switch (data.state) {
     case "guest":
-      return { state: data.state, csrfToken };
+      return {
+        state: data.state,
+        csrfToken,
+        canEnrollMfa: data.canEnrollMfa === true,
+      };
     case "restricted":
       if (data.next === "password" || data.next === "mfaEnroll")
         return { state: data.state, csrfToken, next: data.next };

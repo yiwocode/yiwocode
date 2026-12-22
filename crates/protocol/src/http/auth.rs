@@ -53,6 +53,13 @@ pub struct LoginRequest {
     )]
     /// Optional display name supplied by the client.
     pub device_name: Option<Text>,
+    /// Voluntarily request restricted setup after password verification.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub enroll_mfa: Option<bool>,
 }
 
 /// Next state after password verification. Check the client kind before using credentials.
