@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import plistlib
+import re
 import secrets
 import subprocess
 import sys
@@ -126,8 +127,28 @@ def powershell(code, **fields):
                "$ErrorActionPreference = 'Stop'\n" + code, env=dict(os.environ, **fields))
 
 
+def scratch_access(folder):
+    """Tag jobs may prepare private scratch ACLs only, never register a service."""
+    if os.environ.get("TAGGED_OFFLINE") != "enabled":
+        return hosted()
+    from tools import bootstrap
+
+    required = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                    GITHUB_REPOSITORY="yiwocode/yiwocode", GITHUB_EVENT_NAME="push")
+    if (any(os.environ.get(k) != value for k, value in required.items())
+            or not re.fullmatch(r"refs/tags/v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*",
+                                os.environ.get("GITHUB_REF", ""))
+            or folder.resolve(strict=True) != folder or not folder.is_relative_to(bootstrap.BUILD)
+            or folder == bootstrap.BUILD):
+        raise ValueError("Expected a temporary tagged build path")
+    for part in (folder, *folder.parents):
+        bootstrap.reject_links(part)
+        if part == bootstrap.BUILD:
+            break
+
+
 def private_windows(folder):
-    hosted()
+    scratch_access(folder)
     powershell("""
 $id = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl = [Security.AccessControl.DirectorySecurity]::new()
@@ -141,7 +162,7 @@ Set-Acl -LiteralPath $env:TEST_DIR -AclObject $acl
 
 
 def check_windows(folder):
-    hosted()
+    scratch_access(folder)
     powershell("""
 $id = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl = Get-Acl -LiteralPath $env:TEST_DIR

@@ -36,17 +36,17 @@ jobs:
         run: echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - name: Exercise the offline test pair
         if: steps.source.outputs.rc == 'true'
+        env:
+          TAGGED_OFFLINE: enabled
         run: ${{ env.PYTHON }} -B -m tools.native offline
-      - name: Verify exact package selection
+      - name: Verify and combine the tagged pair
+        id: bundle
         env:
           TAG_STAGE: retain
         run: ${{ env.PYTHON }} -B -m tools.tagged
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yiwocode-${{ github.ref_name }}-${{ steps.source.outputs.target }}-${{ github.run_attempt }}
-          path: |
-            ${{ steps.source.outputs.directory }}/packages.json
-            ${{ steps.source.outputs.directory }}/yiwo-*.zip
-            ${{ steps.source.outputs.directory }}/yiwocoded-*.zip
+          archive: false
+          path: ${{ steps.bundle.outputs.archive }}
           if-no-files-found: error
           retention-days: 30

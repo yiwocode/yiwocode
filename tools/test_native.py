@@ -11,6 +11,24 @@ from tools import bootstrap, native, native_managers as managers
 
 
 class NativeTests(unittest.TestCase):
+    def test_tag_scratch_has_no_registration(self):
+        env = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                   GITHUB_REPOSITORY="yiwocode/yiwocode", GITHUB_REF="refs/tags/v0.1.0-rc.2",
+                   GITHUB_EVENT_NAME="push", TAGGED_OFFLINE="enabled")
+        with tempfile.TemporaryDirectory(dir=bootstrap.BUILD) as tmp, \
+                patch.dict(os.environ, env, clear=True), patch.object(managers, "powershell") as run:
+            managers.private_windows(Path(tmp))
+            self.assertEqual(run.call_count, 2)
+            with self.assertRaises(ValueError):
+                managers.hosted()
+            for bad in (bootstrap.BUILD, Path(tmp) / "..", bootstrap.ROOT):
+                with self.assertRaises(ValueError):
+                    managers.private_windows(bad)
+            for key in env:
+                with patch.dict(os.environ, {key: "wrong"}), self.assertRaises(ValueError):
+                    managers.private_windows(Path(tmp))
+            self.assertEqual(run.call_count, 2)
+
     def test_no_local_registration(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(managers, "run") as run:
             with self.assertRaises(ValueError):

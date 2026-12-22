@@ -7,7 +7,7 @@ import re
 import subprocess
 import tomllib
 
-from tools import bootstrap, packages, verification
+from tools import bootstrap, bundle, packages, verification
 
 
 def validate(ref, rust, web):
@@ -22,11 +22,12 @@ def inspect(directory, version, target, tree):
     data = json.loads(verification.read(directory / "packages.json", 65536))
     if (data["version"], data["target"], data["tree"]) != (version, target, tree):
         raise ValueError("Wrong tagged package inventory")
-    names = [f"{program}-{version}-{target}.zip" for program in ("yiwo", "yiwocoded")]
+    names = {f"{name}-{version}-{target}.zip": name for name in ("yiwo", "yiwocoded")}
+    files = {k: verification.read(directory / k, verification.MAX_PACKAGE) for k in names}
     if (set(p.name for p in directory.iterdir()) != {*names, "packages.json"}
-            or data["packages"] != {name: packages.identity(verification.read(
-                directory / name, verification.MAX_PACKAGE)) for name in names}):
+            or data.pop("packages") != {k: packages.identity(v) for k, v in files.items()}):
         raise ValueError("Unexpected tag package set")
+    return data, {names[k]: v for k, v in files.items()}
 
 
 def main():
@@ -42,12 +43,18 @@ def main():
     target = bootstrap.host()
     directory = Path("build/dist") / target / version / tree
     if os.environ["TAG_STAGE"] == "retain":
-        inspect(directory, version, target, tree)
+        info, files = inspect(directory, version, target, tree)
+        filename, payload = bundle.combine(info, files, os.environ["GITHUB_SHA"])
+        output = Path("build") / "bundles" / tree / filename
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("xb") as dest:
+            dest.write(payload)
+        print("Distribution", filename, packages.identity(payload))
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+            print("archive=" + output.as_posix(), file=handle)
     else:
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
-            print("directory=" + directory.as_posix(), file=handle)
             print("rc=" + str("-rc." in version).lower(), file=handle)
-            print("target=" + target, file=handle)
     print("Tag source verified", version, target, tree)
 
 
