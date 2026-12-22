@@ -1,9 +1,13 @@
 //! Interactive owner setup. Recheck the running instance before saving anything.
+mod material;
+mod wizard;
 use super::{Command, StartupError, StartupResult, config, control};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::process::ExitCode;
+pub(crate) use wizard::guided;
+pub(super) use wizard::{Login, initialize};
 
 type Instance = (SocketAddr, String, String);
 
@@ -17,10 +21,10 @@ fn ask(prompt: &str) -> StartupResult<String> {
     let mut answer = String::new();
     io::stdin()
         .lock()
-        .take(256)
+        .take(4097)
         .read_line(&mut answer)
         .map_err(StartupError::SetupInput)?;
-    if !answer.ends_with('\n') {
+    if !answer.ends_with('\n') || answer.trim().chars().any(char::is_control) {
         return Err(StartupError::SetupInput(
             io::ErrorKind::UnexpectedEof.into(),
         ));
@@ -172,6 +176,20 @@ fn prepare() -> StartupResult<Option<Instance>> {
     let root = cfg.data_dir.clone();
     if !root.is_absolute() {
         return Err(StartupError::ServiceUsage);
+    }
+    if root
+        .join("wizard.json")
+        .try_exists()
+        .map_err(StartupError::Wizard)?
+    {
+        eprintln!(
+            "{}",
+            tr(
+                "Existing background setup. Use yiwo setup to preserve its project and key settings.",
+                "检测到后台配置，请用 yiwo setup 保留项目目录与密钥设置。"
+            )
+        );
+        return Err(StartupError::SetupState);
     }
     if root.exists() {
         match control::inspect(&root, false)? {

@@ -95,6 +95,15 @@ impl Target {
         target.valid().then_some(target).ok_or(Error::Usage)
     }
 
+    pub(crate) fn imported(mut self, account: String, name: String) -> Result<Self, Error> {
+        if self.tls.is_none() || !self.valid() {
+            return Err(Error::Invalid);
+        }
+        self.name = name;
+        self.account = account.to_ascii_lowercase();
+        self.valid().then_some(self).ok_or(Error::Invalid)
+    }
+
     fn valid(&self) -> bool {
         fn label(value: &str) -> bool {
             (1..=256).contains(&value.len())

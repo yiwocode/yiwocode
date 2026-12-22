@@ -44,6 +44,14 @@ struct Desk {
 }
 
 pub(super) fn run(choice: Option<(&str, &str)>) -> Result<(), Error> {
+    launch(choice, false, None)
+}
+
+pub(super) fn launch(
+    choice: Option<(&str, &str)>,
+    confirmed: bool,
+    password: Option<zeroize::Zeroizing<String>>,
+) -> Result<(), Error> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(Error::TerminalUsage);
     }
@@ -71,7 +79,12 @@ pub(super) fn run(choice: Option<(&str, &str)>) -> Result<(), Error> {
         .build()?
         .block_on(async {
             let mut prompts = Prompts::open()?;
-            if choice.is_some() {
+            if confirmed {
+                let mut wire = Wire::new(desk.target()?);
+                wire.login_with(&mut desk.book, &mut prompts, password)
+                    .await?;
+                desk.panel = Panel::Home;
+            } else if choice.is_some() {
                 let mut wire = Wire::new(desk.target()?);
                 match wire.restore(&mut desk.book).await {
                     Ok(true) => desk.panel = Panel::Home,

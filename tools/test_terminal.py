@@ -2453,6 +2453,154 @@ class TerminalTests(unittest.TestCase):
         self.assertFalse(b"Password" in refused or b"alpha-" in refused)
         self.stop()
 
+    def wizard_stop(self):
+        if not (self.root / "data/server.ready").exists():
+            return
+        subprocess.run([CLI, "server", "stop", "--data-dir", self.root / "data"],
+                       env=self.env, capture_output=True, timeout=5, check=True)
+        for _ in range(60):
+            if not (self.root / "data/server.ready").exists():
+                return
+            time.sleep(.1)
+        self.fail("wizard server did not stop")
+
+    def wizard_start(self, secure=False):
+        self.env.pop("YIWO_EPHEMERAL", None)
+        self.env.update(YIWO_DATA_DIR=str(self.root / "data"))
+        self.addCleanup(self.wizard_stop)
+        self.start("Connect to a service")
+        self.expect("Project directory", b"\r")
+        self.expect("Project directory", b"does-not-exist\r")
+        self.expect("Access", b"\r")
+        if secure:
+            self.expect("Private IPv4", b"2\r")
+            self.expect("Start and open", b"127.0.0.1\r")
+        else:
+            self.expect("Start and open", b"\r")
+        self.expect("New admin password: ", b"y\r")
+        self.assertIn(b"15", self.expect("New admin password: ", b"too-short\r"))
+        overflow = ("😀" * 129 + "\r").encode()
+        self.assertNotIn(overflow[:8], self.expect("New admin password: ", overflow))
+        self.expect("Confirm password: ", b"fixture-password\r")
+        result = self.expect("s switch", b"fixture-password\r")
+        self.assertNotIn(b"Password: ", result)
+        self.assertIn(b"https://127.0.0.1:" if secure else b"http://127.0.0.1:", result)
+        self.expect("register", b"p")
+        self.expect("s switch", b"\x1b")
+        self.stop()
+        return result
+
+    def test_first_wizard_cancel_and_protection(self):
+        self.env.pop("YIWO_EPHEMERAL", None)
+        self.env.update(YIWO_DATA_DIR=str(self.root / "data"))
+        self.start("Connect to a service")
+        self.expect("Project directory", b"1\r")
+        self.expect("Project directory", os.fsencode(self.root / "client") + b"\r")
+        self.expect("Access", b"\r")
+        self.expect("Private IPv4", b"2\r")
+        self.expect("Private IPv4", b"0.0.0.0\r")
+        self.expect("Start and open", b"127.0.0.1\r")
+        os.write(self.master, b"n\r")
+        self.assertEqual(self.client.wait(timeout=5), 0)
+        self.assertFalse(any(self.root.glob("data*")))
+        self.assertFalse((self.root / "client/connections.json").exists())
+
+    def test_first_wizard(self):
+        import socket
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            self.env.update(YIWO_LISTEN="127.0.0.1:%d" % busy.getsockname()[1])
+            self.wizard_start()
+        record = self.root / "client/connections.json"
+        saved = record.read_bytes()
+        self.assertTrue((self.root / "data-projects").is_dir())
+        self.start("s switch", args=("setup",))
+        self.stop()
+        self.wizard_stop()
+        self.start("Start and open", args=("setup",))
+        self.expect("s switch", b"y\r")
+        self.stop()
+        self.assertEqual(saved, record.read_bytes())
+        self.start("s switch")
+        self.stop()
+
+    def test_first_wizard_tls(self):
+        result = self.wizard_start(True)
+        self.assertIn(b"ca.pem", result)
+        keys = self.root / "data-keys"
+        self.assertEqual((keys / "server.key").stat().st_mode & 0o777, 0o600)
+        self.assertFalse((keys / "ca.key").exists())
+        self.assertNotIn(b"PRIVATE KEY", (keys / "connect.json").read_bytes())
+        self.env.update(YIWO_CLIENT_DIR=str(self.root / "other"),
+                        YIWO_DATA_DIR=str(self.root / "different"))
+        self.start("Connect to a service")
+        self.expect("URL or trusted", b"2\r")
+        self.expect("Account [admin]", os.fsencode(keys / "connect.json") + b"\r")
+        self.expect("Save and select", b"\r")
+        self.expect("Password: ", b"y\r")
+        self.expect("s switch", b"fixture-password\r")
+        self.stop()
+
+        before = (self.root / "other/connections.json").read_bytes()
+        self.start("Account [admin]", args=("connect", keys / "connect.json"))
+        self.expect("s switch", b"\r")
+        self.stop()
+        self.assertEqual(before, (self.root / "other/connections.json").read_bytes())
+        self.start("Account [admin]", args=("connect", keys / "connect.json"))
+        self.expect("Save connection?", b"second\r")
+        self.expect("Password: ", b"y\r")
+        self.client.terminate()
+        self.client.wait(timeout=5)
+        listing = subprocess.check_output([CLI, "list"], env=self.env, timeout=5)
+        self.assertIn(b"* remote ", listing)
+        self.assertIn(b" remote-2 ", listing)
+
+    def test_first_wizard_protect_existing(self):
+        self.wizard_start()
+        self.start("Existing background setup", args=("setup", "--service"))
+        self.assertNotEqual(self.client.wait(timeout=5), 0)
+        self.env.update(YIWO_CLIENT_DIR=str(self.root / "empty"))
+        self.start("Save and select", args=("setup",))
+        os.write(self.master, b"n\r")
+        self.client.wait(timeout=5)
+        self.assertFalse((self.root / "empty/connections.json").exists())
+        self.assertTrue((self.root / "data/server.ready").is_file())
+        self.wizard_stop()
+        db = self.root / "data/yiwocode.sqlite3"
+        profile = self.root / "data/wizard.json"
+        key = self.root / "data-keys/factor.key"
+        before = [hashlib.sha256(p.read_bytes()).digest() for p in (profile, key, db)]
+        db.rename(self.root / "backup")
+        self.start("original", args=("setup",))
+        self.assertNotEqual(self.client.wait(timeout=5), 0)
+        self.assertFalse(db.exists())
+        (self.root / "backup").rename(db)
+        profile.rename(self.root / "saved")
+        (self.root / "data-keys").rename(self.root / "old-keys")
+        self.start("original", args=("setup",))
+        self.assertNotEqual(self.client.wait(timeout=5), 0)
+        self.assertFalse((self.root / "data-keys").exists())
+        self.assertFalse(profile.exists())
+        (self.root / "saved").rename(profile)
+        (self.root / "old-keys").rename(self.root / "data-keys")
+        self.assertEqual(before, [hashlib.sha256(p.read_bytes()).digest() for p in (profile, key, db)])
+
+    def test_first_wizard_launch_failure(self):
+        self.env.pop("YIWO_EPHEMERAL", None)
+        self.env.update(YIWO_DATA_DIR=str(self.root / "data"))
+        self.addCleanup(self.wizard_stop)
+        self.register("local", *self.instance())
+        self.start("Project directory", args=("setup",))
+        self.expect("Access", b"\r")
+        self.expect("Start and open", b"\r")
+        self.expect("New admin password: ", b"y\r")
+        self.expect("Confirm password: ", b"fixture-password\r")
+        os.write(self.master, b"fixture-password\r")
+        self.assertNotEqual(self.client.wait(timeout=8), 0)
+        status = subprocess.check_output([CLI, "server", "status"], env=self.env, timeout=5)
+        self.assertEqual(json.loads(status), {"state": "stopped"})
+        self.assertIsNone(self.server_process.poll())
+
     def test_local_setup_reuses_instance_and_connection(self):
         address, db = self.instance()
         self.env["YIWO_DATA_DIR"] = str(db.parent)

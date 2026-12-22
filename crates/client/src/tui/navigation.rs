@@ -306,8 +306,8 @@ impl Wire {
             tr("Projects", "项目"),
             tr("project", "打开项目"),
             tr(
-                "No projects. Ask an administrator for access.",
-                "无可见项目。请联系管理员授权。",
+                "No projects. Ask an administrator or create a subfolder and register it in Web.",
+                "无可见项目。请联系管理员授权，或创建项目子目录并在网页登记。",
             ),
         );
         let mut path = "projects?limit=100".to_owned();

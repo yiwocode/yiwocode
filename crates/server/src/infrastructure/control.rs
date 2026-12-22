@@ -99,8 +99,7 @@ impl Ready {
         file.write_all(&[server.is_some().into(), tls.into()])?;
         file.write_all(MAGIC)?;
         if let Some(server) = server
-            && !tls
-            && address.ip().is_loopback()
+            && (tls || address.ip().is_loopback())
         {
             serde_json::to_writer(
                 &mut file,
@@ -156,6 +155,13 @@ fn current(root: &Path) -> Result<Option<Marker>, Error> {
 }
 
 pub(crate) fn discover(root: &Path) -> Result<(std::net::SocketAddr, String, String), Error> {
+    endpoint(root, false)
+}
+
+pub(crate) fn endpoint(
+    root: &Path,
+    tls: bool,
+) -> Result<(std::net::SocketAddr, String, String), Error> {
     data::verify_owner(root)?;
     if !regular(&root.join("server.lock"))? {
         return Err(Error::NotReady);
@@ -167,8 +173,8 @@ pub(crate) fn discover(root: &Path) -> Result<(std::net::SocketAddr, String, Str
     }
     let marker = current(root)?.ok_or(Error::NotReady)?;
     let info = marker.instance.ok_or(Error::NotReady)?;
-    if marker.state[16..] != [1, 0]
-        || !info.address.ip().is_loopback()
+    if marker.state[16..] != [1, u8::from(tls)]
+        || (!tls && !info.address.ip().is_loopback())
         || info.address.port() == 0
         || info.version.is_empty()
         || !info

@@ -24,6 +24,18 @@ pub(crate) enum StartupError {
         "setup: check yiwo server status. A running instance must be initialized and use local HTTP. Stop an uninitialized service before running setup."
     )]
     SetupState,
+    #[error(
+        "setup: check the original service configuration, data and keys. Start existing installations with their original settings before reconnecting."
+    )]
+    SetupExisting,
+    #[error("setup: check the private client directory and project permissions")]
+    SetupClient(#[source] Box<yiwocode_client::Error>),
+    #[error(
+        "setup: check the private data and key directories, port and installed yiwocoded sibling. Run yiwo server status before retrying."
+    )]
+    Wizard(#[source] io::Error),
+    #[error("setup: certificate generation failed")]
+    Certificate(#[from] rcgen::Error),
     #[error("{0}")]
     Config(#[from] config::ConfigError),
     #[error("{0}")]
@@ -225,7 +237,8 @@ pub(crate) fn run_admin() -> StartupResult<()> {
     run(config, command)
 }
 
-enum Command {
+enum Command<'a> {
+    Wizard(&'a mut setup::Login),
     Serve,
     Initialize,
     Setup,
@@ -245,7 +258,7 @@ pub(crate) fn run_server() -> StartupResult<()> {
     run(config::load(args)?, Command::Serve)
 }
 
-fn run(config: config::Config, command: Command) -> StartupResult<()> {
+fn run(config: config::Config, mut command: Command<'_>) -> StartupResult<()> {
     if matches!(command, Command::Recover) {
         data::verify_owner(&config.data_dir)?;
     }
@@ -289,13 +302,22 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
         .build()
         .map_err(StartupError::Runtime)?;
     let path = match command {
+        Command::Wizard(ref login) if !login.server.is_empty() => {
+            database::existing(&config.data_dir)?
+        }
+        Command::Wizard(_) if database::present(&config.data_dir)? => {
+            return Err(StartupError::SetupExisting);
+        }
         Command::Serve if tls.is_some() => database::existing(&config.data_dir)?,
         Command::Recover => database::existing(&config.data_dir)?,
         _ => database::prepare(&config.data_dir)?,
     };
     runtime.block_on(async {
         let mut database = database::open(path).await?;
-        let result = match command {
+        let result = match &mut command {
+            Command::Wizard(login) => setup::initialize(&mut database, &config.data_dir, login)
+                .await
+                .map_err(StartupError::from),
             Command::Serve => match admin::initialized_id(&mut database).await {
                 Ok(None) if tls.is_some() => Err(StartupError::Uninitialized),
                 Ok(server_id) => {
@@ -385,7 +407,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
         Command::Recover => {
             writeln!(io::stdout(), r#"{{"event":"admin_recovered"}}"#).map_err(StartupError::Output)
         }
-        Command::Setup => Ok(()),
+        Command::Setup | Command::Wizard(_) => Ok(()),
         Command::Initialize => writeln!(io::stdout(), r#"{{"event":"admin_initialized"}}"#)
             .map_err(StartupError::Output),
     }

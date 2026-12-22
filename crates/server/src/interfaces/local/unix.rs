@@ -53,12 +53,16 @@ impl Terminal {
         }
     }
 
-    async fn confirm(&self) -> io::Result<Confirmation> {
+    async fn confirm(&self, guided: bool) -> io::Result<Confirmation> {
         let mut tty = &self.tty;
         tty.write_all(b"New admin password: ")?;
-        let first = line(|| self.next()).await?;
+        let first = line(|| self.next(), guided).await?;
+        if guided && let Err(error) = Password::validate(first.clone()) {
+            writeln!(tty, "\r")?;
+            return Ok(Err(error));
+        }
         tty.write_all(b"\r\nConfirm password: ")?;
-        let second = line(|| self.next()).await?;
+        let second = line(|| self.next(), guided).await?;
         tty.write_all(b"\r\n")?;
         Ok(Password::confirmed(first, second))
     }
@@ -70,7 +74,7 @@ impl Drop for Terminal {
     }
 }
 
-pub(super) async fn prompt() -> io::Result<Confirmation> {
+pub(super) async fn prompt(guided: bool) -> io::Result<Confirmation> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut hangup = signal(SignalKind::hangup())?;
@@ -82,7 +86,7 @@ pub(super) async fn prompt() -> io::Result<Confirmation> {
         _ = terminate.recv() => Err(io::ErrorKind::Interrupted.into()),
         _ = hangup.recv() => Err(io::ErrorKind::Interrupted.into()),
         _ = quit.recv() => Err(io::ErrorKind::Interrupted.into()),
-        result = terminal.confirm() => result,
+        result = terminal.confirm(guided) => result,
     };
     result.and_then(|confirmation| {
         terminal.restore()?;

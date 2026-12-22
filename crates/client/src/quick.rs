@@ -86,6 +86,7 @@ impl<'a> Options<'a> {
 }
 
 fn endpoint(raw: &str) -> Result<(SocketAddr, bool), Error> {
+    let raw = raw.strip_suffix('/').unwrap_or(raw);
     let (ip, secure) = if let Some(v) = raw.strip_prefix("https://") {
         (v, Some(true))
     } else if let Some(v) = raw.strip_prefix("http://") {
@@ -281,12 +282,103 @@ fn local_registration(
 
 pub(super) fn setup(instance: (SocketAddr, String, String)) -> Result<(), Error> {
     let book = Directory::open()?.read()?;
-    let (name, _) = local_registration(&book, instance)?;
+    println!("Web  http://{}/", instance.0);
+    let (name, identity) = local_registration(&book, instance)?;
+    if !crate::vault::temporary() {
+        return tui::launch(Some((&name, &identity)), true, None);
+    }
     println!(
         "{} yiwo connect {name}",
         tr("Open with", "运行以下命令打开")
     );
     Ok(())
+}
+
+pub(super) fn open_owner(
+    target: Target,
+    password: Option<zeroize::Zeroizing<String>>,
+    confirmed: bool,
+    handoff: impl FnOnce(),
+) -> Result<(), Error> {
+    let book = Directory::open()?.read()?;
+    let identity = target.identity();
+    let name = if let Some(saved) = book
+        .targets()
+        .iter()
+        .find(|t| t.server_id() == target.server_id() && t.account() == target.account())
+    {
+        if saved.identity() != identity {
+            return Err(Error::IdentityChanged);
+        }
+        verify(saved)?;
+        saved.name().to_owned()
+    } else {
+        if !confirmed {
+            describe(&target);
+            confirm(
+                if book.selected().is_some() {
+                    tr("Save connection? [Y/n] ", "保存连接？[Y/n] ")
+                } else {
+                    tr(
+                        "Save and select as default? [Y/n] ",
+                        "保存并设为默认连接？[Y/n] ",
+                    )
+                },
+                true,
+            )?;
+        }
+        let name = target.name().to_owned();
+        save(
+            target,
+            &Options {
+                preserve_default: true,
+                no_default: book.selected().is_some(),
+                ..Options::default()
+            },
+        )?;
+        name
+    };
+    handoff();
+    tui::launch(Some((&name, &identity)), true, password)
+}
+
+fn import(path: &Path) -> Result<(), Error> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_file() || meta.len() > 24576 {
+        return Err(Error::Invalid);
+    }
+    let target: Target = serde_json::from_reader(std::fs::File::open(path)?.take(24577))?;
+    let book = Directory::open()?.read()?;
+    let alias = (1..=65)
+        .map(|i| {
+            if i == 1 {
+                "remote".to_owned()
+            } else {
+                format!("remote-{i}")
+            }
+        })
+        .find(|name| book.targets().iter().all(|t| t.name() != name))
+        .ok_or(Error::Conflict)?;
+    let target = target.imported(
+        ask(tr("Account [admin]: ", "账号 [admin]："), "admin")?,
+        alias,
+    )?;
+    open_owner(target, None, false, || {})
+}
+
+pub(super) fn guided(discover: Discover) -> Result<(), Error> {
+    let raw = ask(
+        tr(
+            "URL or trusted connect.json path: ",
+            "服务地址或可信的 connect.json 路径：",
+        ),
+        "",
+    )?;
+    if raw.ends_with(".json") {
+        return import(Path::new(&raw));
+    }
+    let book = Directory::open()?.read()?;
+    connect(&book, &raw, discover)
 }
 
 fn change(book: &Connections, name: &str, remove: bool) -> Result<(), Error> {
@@ -323,6 +415,9 @@ fn connect(book: &Connections, raw: &str, discover: Discover) -> Result<(), Erro
         let (name, id) = local_registration(book, discover(None).ok_or(Error::NotRunning)?)?;
         return tui::run(Some((&name, &id)));
     }
+    if raw.ends_with(".json") {
+        return import(Path::new(raw));
+    }
     let (addr, tls) = endpoint(raw)?;
     let mut matches = book
         .targets()
@@ -337,12 +432,14 @@ fn connect(book: &Connections, raw: &str, discover: Discover) -> Result<(), Erro
     let (name, id) = register(
         Options {
             endpoint: Some(raw),
+            preserve_default: true,
+            no_default: book.selected().is_some(),
             ..Options::default()
         },
         discover,
         false,
     )?;
-    tui::run(Some((&name, &id)))
+    tui::launch(Some((&name, &id)), true, None)
 }
 
 pub(super) fn run(args: &[&str], discover: Discover) -> Result<(), Error> {
@@ -356,7 +453,7 @@ pub(super) fn run(args: &[&str], discover: Discover) -> Result<(), Error> {
     match args {
         [] if book.targets().is_empty() => {
             let (name, id) = register(Options::default(), discover, true)?;
-            tui::run(Some((&name, &id)))
+            tui::launch(Some((&name, &id)), !crate::vault::temporary(), None)
         }
         [] | ["connect"] => tui::run(
             book.selected()

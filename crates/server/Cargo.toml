@@ -36,6 +36,7 @@ fs4.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 tokio-tungstenite.workspace = true
+rcgen.workspace = true
 tokio-rustls.workspace = true
 crc.workspace = true
 data-encoding.workspace = true
