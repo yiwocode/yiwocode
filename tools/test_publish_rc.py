@@ -68,18 +68,18 @@ class ReleaseTests(unittest.TestCase):
     def test_rc1_refresh_and_interrupted_retry(self):
         tag = "v0.1.0-rc.1"
         hashes = [
-            (919501720, "3173902c9570ee45bce9c5e605f3e1ed0f3c4407dff1eaaaced1625c2892e24c"),
-            (919501785, "103d64349730b0f5618ece5e043c66c5b2891c873a0a79a5cdf4c8154205f498"),
-            (919501792, "6fe89d11be4195127957b5a56dc827f7a5f777816960db8de3e6f28f028fa02b"),
-            (919501802, "800147b5f2f59a431a1d31893f16c5cb35656897af55d057735a6e303464c106"),
+            (920648800, "7d9ae113795ffd632a160c2f81725bc79e490771e5bee2ec7070dada3eab2def"),
+            (920649107, "14454aca6e4c0696c6bc172bae58595d0b428bb2e8619151eb33aed042d8034f"),
+            (920649475, "878f5f3fe30658090c78f616f3b1d5369bcc661209e8e5685a146cad8b191d53"),
+            (920649765, "3e6c3e1a060189ff69d479e3b5b0d8e7c36ebc5e893fc115f2c65c180e88ced9"),
         ]
-        original = "9847dcd174d629cff610f6006e52c2e028cf4a25a476c9bda1e2be8db9c1b6c0"
+        original = "95b5e4b0eeaffbd3db5e01f1628e0fe61323acf5ce771602e42e5a372b54a1de"
         assets = [dict(name=n, id=i, size=12, state="uploaded", digest="sha256:" + d)
                   for n, (i, d) in zip(sorted(rc.names(tag)), hashes)]
         release = self.release | dict(id=492245438, tag_name=tag, body="old", immutable=False,
                                       draft=True, assets=assets)
-        sha = "1931350606a51fbe636eb0b0b4463405ba4db9aa"
-        run = 51015792882
+        sha = "4dd94a0bb9c2a3424d4d6fc9dec3d7c91e7d9798"
+        run = 51029946713
         expected = {n: (4, "sha256:" + rc.digest(b"data")) for n in rc.names(tag)}
         deleted = []
         uploads = []
@@ -89,7 +89,10 @@ class ReleaseTests(unittest.TestCase):
             if not args:
                 return release
             self.assertIn("tag_name=" + tag, args)
-            release["tag_name"] = tag
+            if release["body"] == "old":
+                release["tag_name"] = "untagged-0123456789abcdefabcd"
+            else:
+                release["tag_name"] = tag
             self.assertTrue(release["draft"])
             if "draft=false" in args:
                 rc.verify(release, tag, expected, draft=True)
@@ -117,9 +120,9 @@ class ReleaseTests(unittest.TestCase):
             rc.publish(tag, sha, run, expected, Path("build"))
 
         with patch.object(rc, "api", side_effect=api), patch.object(rc, "gh", side_effect=upload), \
-                patch.object(rc, "lookup", return_value=release), patch.object(rc, "check_tag"), \
+                patch.object(rc, "lookup", side_effect=lambda t: release if release["tag_name"] == t else None), patch.object(rc, "check_tag"), \
                 patch.object(rc, "digest", return_value=original):
-            for bad_sha in ["b" * 40, "4635a4453eee920101af39228a63d89eb7377855"]:
+            for bad_sha in ["b" * 40, "1931350606a51fbe636eb0b0b4463405ba4db9aa"]:
                 with self.assertRaises(ValueError):
                     rc.publish(tag, bad_sha, run, expected, Path("build"))
             for change in (dict(id=1), dict(draft=False), dict(immutable=True), dict(prerelease=False),
@@ -137,9 +140,14 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rc.refresh_rc1(None, tag, sha, run, expected, Path("build"))
             release["body"] = pending
+            with self.assertRaises(ValueError):
+                assets[0]["id"] += 1
+                rc.refresh_rc1(None, tag, sha, run, expected, Path("build"))
+            assets[0]["id"] -= 1
+            release.update(tag_name=tag, body="old")
             self.assertFalse(deleted)
             with self.assertRaises(OSError):
-                rc.refresh_rc1(None, tag, sha, run, expected, Path("build"))
+                refresh()
             self.assertEqual(release["tag_name"], tag)
             self.assertTrue(release["draft"])
             with self.assertRaises(ValueError):
