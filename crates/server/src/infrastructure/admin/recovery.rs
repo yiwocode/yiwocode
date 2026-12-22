@@ -68,10 +68,9 @@ async fn reset(db: &mut SqliteConnection, target: &Account, next: Verifier) -> A
     .execute(&mut *db)
     .await?;
     let policy = sqlx::query(
-        "UPDATE password_policy SET temporary_until=NULL, consumed_at=NULL, enroll_required=?
+        "UPDATE password_policy SET temporary_until=NULL, consumed_at=NULL, enroll_required=0
          WHERE user_id=? AND disabled=0",
     )
-    .bind(target.policy.enroll_required || target.policy.has_factor)
     .bind(&target.id)
     .execute(&mut *db)
     .await?;

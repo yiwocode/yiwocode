@@ -515,11 +515,11 @@ class HttpTests(unittest.TestCase):
         second, _ = self.request(b, "server", 200, {"Authorization": "Bearer " + other["accessToken"]})
         self.assertTrue(info["serverId"] != second["serverId"])
         setup, _ = self.request(a, "auth/login", 200, {}, dict(cli, username="setup"))
-        self.assertEqual(set(setup), {"state", "clientKind", "next", "expiresAt", "setupToken"})
-        self.request(a, "server", 401, {"Authorization": "Bearer " + setup["setupToken"]})
+        self.assertEqual(setup["state"], "authenticated")
+        self.request(a, "server", 200, {"Authorization": "Bearer " + setup["accessToken"]})
         self.request(a, "auth/login", 401, {}, dict(cli, username="temporary"))
         with closing(sqlite3.connect(db)) as con:
-            self.assertEqual(con.execute("SELECT count(*) FROM device_families").fetchone()[0], 2)
+            self.assertEqual(con.execute("SELECT count(*) FROM device_families").fetchone()[0], 3)
             self.assertIsNone(con.execute("SELECT consumed_at FROM password_policy "
                                           "WHERE user_id='temporary'").fetchone()[0])
         self.request(a, "auth/logout", 204, bearer, b"")
@@ -534,14 +534,14 @@ class HttpTests(unittest.TestCase):
         fresh, cookies = self.request(a, "auth/csrf", 200, origin)
         login = {**origin, "Cookie": "yiwo_pre=" + cookies["yiwo_pre"],
                  "X-CSRF-Token": fresh["csrfToken"]}
-        limited, jar = self.request(a, "auth/login", 200, login, dict(web, username="setup"))
-        self.assertEqual(set(limited), {"state", "clientKind", "next", "expiresAt"})
-        self.assertEqual(set(jar), {"yiwo_setup"})
-        restricted = {**origin, "Cookie": "yiwo_setup=" + jar["yiwo_setup"]}
-        self.request(a, "server", 401, restricted)
-        token, _ = self.request(a, "auth/csrf", 200, restricted)
-        self.request(a, "auth/logout", 204, {**restricted, "X-CSRF-Token": token["csrfToken"]}, b"")
-        self.request(a, "auth/csrf", 401, restricted)
+        upgraded, jar = self.request(a, "auth/login", 200, login, dict(web, username="setup"))
+        self.assertEqual(upgraded["state"], "authenticated")
+        self.assertEqual(set(jar), {"yiwo_session", "yiwo_refresh"})
+        active = {**origin, "Cookie": "yiwo_session=" + jar["yiwo_session"]}
+        self.request(a, "server", 200, active)
+        token, _ = self.request(a, "auth/csrf", 200, active)
+        self.request(a, "auth/logout", 204, {**active, "X-CSRF-Token": token["csrfToken"]}, b"")
+        self.request(a, "auth/csrf", 401, active)
 
 
 if __name__ == "__main__":

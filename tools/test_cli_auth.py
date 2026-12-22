@@ -34,6 +34,23 @@ def enrollment_code(case, uri):
     return seed, code
 
 
+def enroll_admin(self, address, server):
+    headers = {"X-Yiwo-Server": server}
+
+    def post(path, **body):
+        return self.request(address, "auth/" + path, 200, headers, body)[0]
+
+    login = post("login", username="admin", clientKind="cli", password="fixture-password",
+                 enrollMfa=True)
+    headers["Authorization"] = "Bearer " + login["setupToken"]
+    proof = post("reauth", action="mfaEnroll", password="fixture-password")
+    setup = post("mfa/enroll", recentAuth=proof["recentAuth"])
+    _, code = enrollment_code(self, setup["provisioningUri"].encode())
+    result = post("mfa/verify", challengeId=setup["challengeId"], code=code.decode())
+    self.assertEqual(len(result["recoveryCodes"]), 8)
+    return result["recoveryCodes"]
+
+
 class LoginTests(unittest.TestCase):
     instance = test_http.HttpTests.instance
     request = test_http.HttpTests.request
@@ -65,7 +82,7 @@ class LoginTests(unittest.TestCase):
             self.assertFalse(result.stdout or b"secret-marker" in result.stderr)
 
     def test_reused_enrollment_proof(self):
-        login = dict(self.login, username="setup")
+        login = dict(self.login, enrollMfa=True, username="setup")
         def post(path, data, status=200, bearer=None):
             headers = dict(self.headers)
             if bearer:
@@ -156,7 +173,7 @@ class LoginTests(unittest.TestCase):
         self.assertFalse(list(store.parent.glob("*.tmp")))
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("openssl"), "Requires PTY and OpenSSL")
-    def test_https_login_and_mfa(self):
+    def test_https_login_ignores_legacy_marker(self):
         self.address = self.restart(*test_http.tls_fixture(self.root))
         self.terminal_login(False, ca=self.root / "ca.pem")
 
@@ -292,21 +309,13 @@ class LoginTests(unittest.TestCase):
         send(b"New password: ", new)
         send(b"Confirm password: ", new)
         send(b"Password: ", new)
-        send(b"Current password: ", new)
-        uri = read(b"Enrollment code: ")
-        seed, code = enrollment_code(self, uri)
-        os.write(master, code + b"\n")
-        codes = re.findall(rb"\b[A-Z2-7]{32}\b", read(b"Password: "))
-        self.assertEqual(len(codes), 8)
-        os.write(master, new + b"\n")
-        send(b"Factor or recovery code: ", codes[0])
         send(b"Type logout: ", b"logout")
         out, err = proc.communicate(timeout=6)
         self.assertEqual(proc.returncode, 0)
         self.assertFalse(err)
         self.assertEqual(termios.tcgetattr(slave), original)
         metadata = (self.root / "client" / "connections.json").read_bytes()
-        for secret in [old, new, seed, *codes, b"accessToken", b"recentAuth", b"setupToken", b"refreshToken"]:
+        for secret in [old, new, b"accessToken", b"recentAuth", b"setupToken", b"refreshToken"]:
             self.assertFalse(secret in out + err + metadata + repr(proc.args).encode())
         self.assertEqual([json.loads(line)["state"] for line in out.splitlines()],
                          ["authenticated", "loggedOut"])
@@ -322,7 +331,7 @@ class LoginTests(unittest.TestCase):
             pre = dict(origin, Cookie="yiwo_pre=" + jar["yiwo_pre"])
             pre["X-CSRF-Token"] = view["csrfToken"]
             data, jar = self.request(self.address, "auth/login", 200, pre,
-                                     dict(self.login, username="setup", clientKind="web"))
+                                     dict(self.login, enrollMfa=True, username="setup", clientKind="web"))
             self.assertEqual(set(jar), {"yiwo_setup"})
             self.assertNotIn("setupToken", data)
             limited = dict(origin, Cookie="yiwo_setup=" + jar["yiwo_setup"])

@@ -371,9 +371,10 @@ class KeyTests(Restore, unittest.TestCase):
     request = test_cli_auth.LoginTests.request
     setUp = test_cli_auth.LoginTests.setUp
 
-    @unittest.skipUnless(os.name == "posix", "requires a Unix controlling terminal")
     def test_restore_key(self):
-        test_cli_auth.LoginTests.terminal_login(self, False)
+        test_cli_auth.enroll_admin(self, self.address, self.server)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM mfa_factors").fetchone(), (1,))
         cmd = [CLI, "server", "backup", "--data-dir", self.db.parent]
         receipt = json.loads(subprocess.check_output(cmd, timeout=10))
         path = self.db.parent / "backups" / (receipt["id"] + ".sqlite3")

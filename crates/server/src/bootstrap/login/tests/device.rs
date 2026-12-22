@@ -86,10 +86,8 @@ async fn device_exchange_requires_full_authentication_and_matching_context() -> 
         )
         .await?;
     let setup = login(&mut service, CLI).await;
-    assert!(matches!(
-        service.issue_credentials(&setup, CLI).await,
-        Err(LoginError::Denied)
-    ));
+    assert_eq!(setup.next(), Next::Authenticated);
+    service.issue_credentials(&setup, CLI).await.unwrap();
     service
         .db()
         .execute("UPDATE password_policy SET enroll_required=0")
@@ -229,8 +227,8 @@ async fn device_rechecks_policy_and_version_across_listener_changes() -> sqlx::R
     let active = issue(&mut service, CLI).await;
     for change in [
         "UPDATE password_policy SET disabled=1",
-        "UPDATE password_policy SET disabled=0,enroll_required=1",
-        "UPDATE password_policy SET enroll_required=0; UPDATE users SET credential_version=2",
+        "UPDATE password_policy SET disabled=0,temporary_until=1900",
+        "UPDATE password_policy SET temporary_until=NULL; UPDATE users SET credential_version=2",
     ] {
         service.db().execute(change).await?;
         assert!(matches!(

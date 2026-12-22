@@ -43,25 +43,12 @@ async fn enroll(
     service: &mut PasswordService,
     password: Zeroizing<String>,
     now: u64,
-    expected: Next,
 ) -> (Totp, Vec<Zeroizing<String>>) {
     let login = service
         .login("admin", password.clone(), PEER, CLI)
         .await
         .unwrap();
-    assert_eq!(login.next(), expected);
-    if expected == Next::EnrollMfa {
-        for action in [Action::Refresh, Action::BusinessRead, Action::SocketTicket] {
-            assert_eq!(
-                service.check(&login, CLI, action).await,
-                Err(LoginError::Denied)
-            );
-        }
-        assert!(matches!(
-            service.issue_credentials(&login, CLI).await,
-            Err(LoginError::Denied)
-        ));
-    }
+    assert_eq!(login.next(), Next::Authenticated);
     let proof = service
         .reauthenticate(&login, CLI, PEER, Purpose::MfaEnroll, password)
         .await
@@ -118,13 +105,12 @@ async fn state(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn recovery_invalidates_devices_and_requires_fresh_enrollment_after_restart()
--> sqlx::Result<()> {
+async fn recovery_invalidates_devices_and_allows_sign_in_after_restart() -> sqlx::Result<()> {
     let _permit = PASSWORD_FIXTURES.acquire().await.unwrap();
     let root = Root::new("recover-public");
     let mut service = root.public().await;
     let id = initialize(&mut service, &root).await;
-    let (old, mut codes) = enroll(&mut service, secret(), 1000, Next::Authenticated).await;
+    let (old, mut codes) = enroll(&mut service, secret(), 1000).await;
     service.at(1030);
     let a = issue(&mut service, CLI, FactorCode::Totp(code(&old, 1030))).await;
     let b = issue(
@@ -163,7 +149,7 @@ async fn recovery_invalidates_devices_and_requires_fresh_enrollment_after_restar
     service.check_access(&a.access, CLI).await.unwrap();
     service.db().execute("DROP TRIGGER fail_recovery").await?;
     reset(&mut service, &root).await.unwrap();
-    assert_eq!(state(&mut service).await?, (3, 1, 0, 0, 0, 0, 2, 1));
+    assert_eq!(state(&mut service).await?, (3, 0, 0, 0, 0, 0, 2, 1));
     assert!(matches!(
         service.enroll(&cached, CLI, &proof).await,
         Err(LoginError::Denied)
@@ -195,14 +181,14 @@ async fn recovery_invalidates_devices_and_requires_fresh_enrollment_after_restar
             .await
             .unwrap()
             .next(),
-        Next::EnrollMfa
+        Next::Authenticated
     );
     local.close().await.unwrap();
     let mut service = root.public().await;
     service.at(1060);
     revoked(&mut service, &a, CLI).await;
     revoked(&mut service, &b, WEB).await;
-    let (fresh, _) = enroll(&mut service, new_password(), 1060, Next::EnrollMfa).await;
+    let (fresh, _) = enroll(&mut service, new_password(), 1060).await;
     service.at(1090);
     let challenge = service
         .login("admin", new_password(), PEER, CLI)
@@ -285,7 +271,7 @@ async fn recovery_rechecks_the_original_identity_and_snapshot_before_writing() -
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn recovery_keeps_enrollment_policy_and_other_accounts_intact() -> sqlx::Result<()> {
+async fn recovery_clears_legacy_marker_and_preserves_other_accounts() -> sqlx::Result<()> {
     let root = Root::new("recover-scope");
     let mut service = root.open().await;
     initialize(&mut service, &root).await;
@@ -311,7 +297,12 @@ async fn recovery_keeps_enrollment_policy_and_other_accounts_intact() -> sqlx::R
     store.finish_recovery(&admin, Some(next)).await.unwrap();
     let recovered = store.recovery_target().await.unwrap();
     assert!(recovered.policy.temporary_until.is_none() && recovered.policy.consumed_at.is_none());
-    assert!(recovered.policy.enroll_required);
+    let legacy: i64 =
+        sqlx::query_scalar("SELECT enroll_required FROM password_policy WHERE user_id=?")
+            .bind(&admin.id)
+            .fetch_one(&mut *store.db)
+            .await?;
+    assert_eq!(legacy, 0);
     assert_eq!(recovered.version, admin.version + 1);
     for sql in [
         "UPDATE recovery_audit SET user_id='fixture-id'",
