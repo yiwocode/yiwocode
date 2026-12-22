@@ -285,6 +285,7 @@ where
                             | "auth/browser"
                             | "auth/csrf"
                             | "auth/login"
+                            | "auth/refresh"
                             | "auth/target"
                             | "auth/reauth"
                             | "auth/password"
@@ -339,7 +340,7 @@ where
             _ if upload => true,
             (
                 &Method::POST,
-                "auth/login" | "auth/reauth" | "auth/password" | "auth/mfa/enroll"
+                "auth/login" | "auth/refresh" | "auth/reauth" | "auth/password" | "auth/mfa/enroll"
                 | "auth/mfa/verify" | "auth/mfa" | "auth/factor" | "projects" | "sessions",
             ) => true,
             (&Method::PATCH, "settings") => true,
@@ -450,7 +451,9 @@ where
                     return Err(Forbidden);
                 };
                 let browser = path == "auth/browser";
-                match state.csrf(jar, browser).await {
+                let renewal =
+                    !browser || request::single(request.headers(), "x-yiwo-renewal")? == Some("1");
+                match state.csrf(jar, browser, renewal).await {
                     Err(AuthRequired) if browser => {
                         // Expired or revoked credentials cannot be used for logout.
                         // Only this same-origin bootstrap clears stale cookies.
@@ -460,6 +463,25 @@ where
                     }
                     result => result,
                 }
+            }
+            "auth/refresh" => {
+                let input: http::RefreshRequest =
+                    http::decode(http::VERSION, &data).map_err(|_| InvalidArgument)?;
+                let (client, raw) = match (transport, input.client_kind) {
+                    (Transport::Cli(Some(raw)), ClientKind::Cli) if expected.is_some() => {
+                        (Client::Cli, raw)
+                    }
+                    (Transport::Web(jar), ClientKind::Web) => {
+                        let raw = jar.refresh.ok_or(AuthRequired)?;
+                        state.contexts.check(&jar, raw)?;
+                        state.contexts.forget(jar.host, raw);
+                        (Client::Web, raw)
+                    }
+                    _ => return Err(Forbidden),
+                };
+                let (binding, token) = context::refresh(raw, client)?;
+                let pair = state.flow.refresh(&token, binding).await.map_err(public)?;
+                response::authenticated(binding, pair)
             }
             "auth/login" => {
                 let login: LoginRequest =
@@ -696,20 +718,29 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
             .map_err(public)
     }
 
-    async fn csrf(&mut self, jar: Cookies<'_>, browser: bool) -> Result<Reply> {
+    async fn csrf(&mut self, jar: Cookies<'_>, browser: bool, renewal: bool) -> Result<Reply> {
         let mut info = if browser {
             serde_json::json!({"state":"guest","canEnrollMfa":self.flow.store.factor_support()})
         } else {
             serde_json::json!({})
         };
         let pre;
-        let context = if let Some(raw) = jar.access {
+        let active = if let Some(raw) = jar.access {
             let (binding, token) = access(raw, Client::Web)?;
-            let actor = self
+            match self
                 .flow
                 .check_access(&token, binding)
                 .await
-                .map_err(public)?;
+                .map_err(public)
+            {
+                Ok(actor) => Some((raw, binding, actor)),
+                Err(AuthRequired) if jar.refresh.is_some() => None,
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        let context = if let Some((raw, binding, actor)) = active {
             if browser {
                 let server = self.flow.server_id(&actor).await.map_err(public)?;
                 info = serde_json::json!({"state":"authenticated","serverId":server,"username":actor.account_name(),"deviceId":hex(&binding.device)});
@@ -732,8 +763,20 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
                 };
             }
             raw
-        } else if jar.refresh.is_some() {
-            return Err(AuthRequired);
+        } else if let Some(raw) = jar.refresh {
+            if !renewal {
+                return Err(AuthRequired);
+            }
+            let (binding, token) = context::refresh(raw, Client::Web)?;
+            self.flow
+                .store
+                .renewable(&token, binding, &*self.flow.clock)
+                .await
+                .map_err(public)?;
+            if browser {
+                info = serde_json::json!({"state":"renewal","deviceId":hex(&binding.device)});
+            }
+            raw
         } else {
             // Never adopt a caller-selected pre-login cookie.
             pre = format!("pre-{}", hex(&random::<32>()?));
@@ -742,7 +785,7 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
         let token = self.contexts.issue(jar.host, context)?;
         info["csrfToken"] = serde_json::json!(token);
         let mut reply = Response::new(info.to_string());
-        if jar.access.is_none() && jar.setup.is_none() {
+        if jar.access.is_none() && jar.setup.is_none() && jar.refresh.is_none() {
             cookie(&mut reply, "yiwo_pre", context)?;
         }
         Ok(reply)

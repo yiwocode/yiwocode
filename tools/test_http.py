@@ -468,6 +468,53 @@ class HttpTests(unittest.TestCase):
             error, _ = self.request(address, "auth/login", 429, {}, login)
             self.assertEqual((error["code"], error["retryAfterMs"]), ("RATE_LIMITED", 60000))
 
+    def test_renew_after_restart_and_replay(self):
+        a, db = self.instance()
+        web = {"username": "member", "password": "fixture-password", "clientKind": "web"}
+        origin = {"Origin": f"http://{a[0]}:{a[1]}"}
+        obj, jar = self.request(a, "auth/csrf", 200, origin)
+        pre = {**origin, "Cookie": "yiwo_pre=" + jar["yiwo_pre"], "X-CSRF-Token": obj["csrfToken"]}
+        login, cookies = self.request(a, "auth/login", 200, pre, web)
+        cli, _ = self.request(a, "auth/login", 200, {}, dict(web, clientKind="cli"))
+        old = {"Authorization": "Bearer " + cli["accessToken"]}
+        server = self.request(a, "server", 200, old)[0]["serverId"]
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("UPDATE device_tokens SET issued_at=1,access_until=901")
+        a = self.restart()
+        self.request(a, "server", 401, old)
+        headers = {"Authorization": "Bearer " + cli["refreshToken"]}
+        path = "auth/refresh"
+        body = dict(clientKind="cli")
+        self.request(a, path, 403, headers, body)
+        self.request(a, path, 403, {**headers, "X-Yiwo-Server": "0" * 32}, body)
+        headers["X-Yiwo-Server"] = server
+        self.request(a, path, 403, headers, dict(clientKind="web"))
+        rotated, _ = self.request(a, path, 200, headers, body)
+        self.assertTrue(rotated["deviceId"] == cli["deviceId"])
+        active = {"Authorization": "Bearer " + rotated["accessToken"]}
+        self.request(a, "server", 200, active)
+        self.request(a, path, 401, headers, body)
+        self.request(a, "server", 401, active)
+        browser = {"Origin": f"http://{a[0]}:{a[1]}", "Cookie": "yiwo_refresh=" + cookies["yiwo_refresh"]}
+        both = {**browser, "Cookie": browser["Cookie"] + "; yiwo_session=" + cookies["yiwo_session"]}
+        with closing(HTTPConnection(*a, timeout=8)) as conn:
+            conn.request("GET", "/api/v1/auth/browser", headers=both)
+            legacy = conn.getresponse()
+            self.assertEqual(legacy.status, 401)
+            self.assertIn("Max-Age=0", legacy.getheader("Set-Cookie", ""))
+            legacy.read()
+        both["X-Yiwo-Renewal"] = "1"
+        state, _ = self.request(a, "auth/browser", 200, both)
+        self.assertEqual((state["state"], state["deviceId"]), ("renewal", login["deviceId"]))
+        self.request(a, path, 403, browser, dict(clientKind="web"))
+        browser["X-CSRF-Token"] = state["csrfToken"]
+        self.request(a, path, 403, browser, body)
+        new, jar = self.request(a, path, 200, browser, dict(clientKind="web"))
+        self.assertFalse({"accessToken", "refreshToken"}.intersection(new))
+        self.assertTrue(new["deviceId"] == login["deviceId"])
+        self.request(a, "server", 200, {"Cookie": "yiwo_session=" + jar["yiwo_session"], "Origin": browser["Origin"]})
+        self.request(a, path, 403, browser, dict(clientKind="web"))
+
     def test_transport_isolation(self):
         a, db = self.instance()
         b, _ = self.instance()

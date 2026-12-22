@@ -828,3 +828,58 @@ async fn retention_migration_and_interrupted_collection() -> sqlx::Result<()> {
     close(db).await.unwrap();
     Ok(())
 }
+
+#[tokio::test]
+async fn renewal_keeps_legacy_deadlines_revocations_and_rollback_copy() -> sqlx::Result<()> {
+    let fixture = Fixture::new("renewal");
+    let previous = &super::PLAN[..37];
+    fixture.run(previous).await.unwrap();
+    let data = fixture.0.join("data");
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = options(&fixture.file()).connect().await?;
+        db.execute("INSERT INTO users VALUES ('owner','owner','Admin','$argon2id$fixture',1);
+            INSERT INTO device_families SELECT zeroblob(16),server_id,'owner',1,zeroblob(16),'web',0,1,100,1000,200 FROM server_meta;
+            INSERT INTO device_tokens VALUES (zeroblob(32),zeroblob(32),zeroblob(16),100,500,NULL)").await?;
+        close(db).await.unwrap();
+    }
+    let before = fs::read(fixture.file()).unwrap();
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = super::open(prepare(&data).unwrap()).await.unwrap();
+        let row:(i64,i64,i64)=sqlx::query_as("SELECT expires_at,revoked_at,access_until FROM device_families JOIN device_tokens USING(login_id)").fetch_one(&mut db).await?;
+        assert_eq!(row, (1000, 200, 500));
+        close(db).await.unwrap();
+    }
+    assert!(fixture.run(previous).await.is_err());
+    let saved = data.join("yiwocode.v37.recovery");
+    assert!(before == fs::read(&saved).unwrap());
+    let rollback = Fixture::new("renewal-rollback");
+    rollback.run(previous).await.unwrap();
+    fs::copy(saved, rollback.file()).unwrap();
+    rollback.run(previous).await.unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+async fn renewal_rejects_legacy_schema_drift() -> sqlx::Result<()> {
+    let fixture = Fixture::new("renewal-drift");
+    fixture.run(&super::PLAN[..37]).await.unwrap();
+    {
+        let _lock = data::lock(&fixture.0.join("data")).unwrap();
+        let mut db = options(&fixture.file()).connect().await?;
+        db.execute("ALTER TABLE device_families RENAME COLUMN admin TO other_role")
+            .await?;
+        close(db).await.unwrap();
+    }
+    assert!(fixture.run(super::PLAN).await.is_err());
+    let mut db = fixture.inspect().await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+            .fetch_one(&mut db)
+            .await?,
+        37
+    );
+    close(db).await.unwrap();
+    Ok(())
+}

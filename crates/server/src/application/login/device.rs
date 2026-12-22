@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 /// Opaque access credential. Do not log or persist it in plaintext.
 pub struct AccessToken(pub(crate) Zeroizing<[u8; 32]>);
 
-/// Single-use refresh credential. A repeated submission revokes its family.
+/// Single-use refresh credential. Detected reuse within 128 rotations revokes its family.
 pub struct RefreshToken(pub(crate) Zeroizing<[u8; 32]>);
 
 /// Credentials for one login. Both deadlines are exclusive Unix seconds.
@@ -42,6 +42,14 @@ pub(crate) trait DeviceStore: LoginStore {
         binding: Binding,
         clock: &Clock,
     ) -> AuthResult<DeviceLogin>;
+
+    /// Check a browser renewal without consuming it or granting access.
+    async fn renewable(
+        &mut self,
+        token: &RefreshToken,
+        binding: Binding,
+        clock: &Clock,
+    ) -> AuthResult<()>;
 
     /// Consume the current pair or commit family revocation on replay before returning a denial.
     async fn rotate(

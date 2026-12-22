@@ -1,4 +1,4 @@
-//! Persist only digests. Keep consumed refresh rows until the entire login expires.
+//! Persist only digests. Retain a bounded replay window per device.
 
 use super::step_up::{client, one};
 use super::{Store, account, current_account};
@@ -6,7 +6,7 @@ use crate::application::login::device::{
     AccessToken, DeviceCredentials, DeviceLogin, DeviceStore, RefreshToken,
 };
 use crate::application::login::{Account, AuthResult, Clock, Failure, PasswordSession};
-use crate::domain::login::{Binding, Denial, Exposure, FAMILY_LIFETIME, Next};
+use crate::domain::login::{Binding, DEVICE_HORIZON, Denial, Exposure, Next};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, Row, SqliteConnection};
 use zeroize::Zeroizing;
@@ -239,11 +239,21 @@ impl DeviceStore for Store {
                     && a.policy.permits_device(now, exposure)
             })
             .ok_or(Failure::Denied(Denial::Changed))?;
-        let until = now
-            .checked_add(FAMILY_LIFETIME)
-            .ok_or(Failure::InvalidState)?;
-        sqlx::query("DELETE FROM device_families WHERE expires_at<=?")
+        let until = DEVICE_HORIZON;
+        // Password and factor changes invalidate immediately by version. Timestamp
+        // those families before cleanup so the expiry trigger never emits the horizon.
+        sqlx::query(
+            "UPDATE device_families SET revoked_at=?
+                     WHERE revoked_at IS NULL AND EXISTS (
+                        SELECT 1 FROM users u WHERE u.user_id=device_families.user_id
+                        AND u.credential_version<>device_families.credential_version)",
+        )
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM device_families WHERE expires_at<=? OR revoked_at<=?")
             .bind(now)
+            .bind(now.saturating_sub(30 * 86400))
             .execute(&mut *tx)
             .await?;
         let inserted = sqlx::query(
@@ -309,6 +319,24 @@ impl DeviceStore for Store {
         })
     }
 
+    async fn renewable(
+        &mut self,
+        token: &RefreshToken,
+        binding: Binding,
+        clock: &Clock,
+    ) -> AuthResult<()> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin().await?;
+        let family = Family::find(&mut tx, Presented::Refresh(token), binding)
+            .await?
+            .ok_or(Failure::Denied(Denial::Invalid))?;
+        family
+            .identity(&mut tx, clock()?, exposure)
+            .await?
+            .ok_or(Failure::Denied(Denial::Changed))?;
+        tx.commit().await.map_err(|e| Failure::Commit(Box::new(e)))
+    }
+
     async fn rotate(
         &mut self,
         token: &RefreshToken,
@@ -348,6 +376,15 @@ impl DeviceStore for Store {
                 .await?;
                 one(consumed.rows_affected())?;
                 result = Some(pair.save(&mut tx, &f.id, now, f.refresh_until).await?);
+                // Older digests cease to identify a family and always fail closed.
+                sqlx::query(
+                    "DELETE FROM device_tokens WHERE rowid IN (
+                    SELECT rowid FROM device_tokens WHERE login_id=? AND consumed_at IS NOT NULL
+                    ORDER BY consumed_at DESC, rowid DESC LIMIT -1 OFFSET 128)",
+                )
+                .bind(&f.id)
+                .execute(&mut *tx)
+                .await?;
                 event = Event::Rotated;
             }
         }

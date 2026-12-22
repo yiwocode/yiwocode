@@ -56,6 +56,11 @@ pub(super) fn access(value: &str, client: Client) -> Result<(Binding, AccessToke
     ))
 }
 
+pub(super) fn refresh(value: &str, client: Client) -> Result<(Binding, crate::RefreshToken)> {
+    let (binding, bytes) = access(value, client)?;
+    Ok((binding, crate::RefreshToken(bytes.0)))
+}
+
 struct Csrf {
     created: Instant,
     token: Zeroizing<String>,

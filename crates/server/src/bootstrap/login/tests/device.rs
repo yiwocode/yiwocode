@@ -161,14 +161,14 @@ async fn device_exchange_requires_full_authentication_and_matching_context() -> 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn device_access_expires_before_refresh_and_rotation_cannot_extend_the_family()
+async fn device_access_expires_but_dormant_and_active_logins_renew_after_restart()
 -> sqlx::Result<()> {
     let root = Root::new("device-expiry");
     let mut service = root.open().await;
     service.seed("$argon2id$fixture").await?;
-    let pair = issue(&mut service, CLI).await;
+    let mut pair = issue(&mut service, CLI).await;
+    let dormant = issue(&mut service, WEB).await;
     assert_eq!(pair.access_until, 1900);
-    assert_eq!(pair.refresh_until, 1000 + 30 * 86400);
     for now in [999, pair.access_until] {
         service.at(now);
         assert!(matches!(
@@ -176,27 +176,28 @@ async fn device_access_expires_before_refresh_and_rotation_cannot_extend_the_fam
             Err(LoginError::Denied)
         ));
     }
-    let next = service.refresh(&pair.refresh, CLI).await.unwrap();
-    service.at(pair.refresh_until - 1);
-    let last = service.refresh(&next.refresh, CLI).await.unwrap();
-    assert_eq!(last.access_until, pair.refresh_until);
-    assert_eq!(last.refresh_until, pair.refresh_until);
-    service.check_access(&last.access, CLI).await.unwrap();
-    service.at(pair.refresh_until);
-    assert!(matches!(
-        service.check_access(&last.access, CLI).await,
-        Err(LoginError::Denied)
-    ));
-    assert!(matches!(
-        service.refresh(&last.refresh, CLI).await,
-        Err(LoginError::Denied)
-    ));
-    issue(&mut service, WEB).await;
-    let rows: (i64, i64) =
-        sqlx::query_as("SELECT count(*),(SELECT count(*) FROM device_tokens) FROM device_families")
-            .fetch_one(service.db())
-            .await?;
-    assert_eq!(rows, (1, 1));
+    for now in [1900, 1000 + 31 * 86400, 1000 + 90 * 86400] {
+        service.close().await.unwrap();
+        service = root.open().await;
+        service.at(now);
+        pair = service.refresh(&pair.refresh, CLI).await.unwrap();
+        assert_eq!(pair.access_until, now + 900);
+        service.check_access(&pair.access, CLI).await.unwrap();
+    }
+    issue(&mut service, CLI).await;
+    let mut next = service.refresh(&dormant.refresh, WEB).await.unwrap();
+    service.check_access(&next.access, WEB).await.unwrap();
+    for _ in 0..130 {
+        next = service.refresh(&next.refresh, WEB).await.unwrap();
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT max(n) FROM (SELECT count(*) n FROM device_tokens GROUP BY login_id)",
+    )
+    .fetch_one(service.db())
+    .await?;
+    assert_eq!(count, 129);
+    assert!(service.refresh(&dormant.refresh, WEB).await.is_err());
+    service.check_access(&next.access, WEB).await.unwrap();
     service.close().await.unwrap();
     Ok(())
 }
@@ -513,6 +514,34 @@ async fn device_rotation_invalidates_ephemeral_proofs_and_challenges() -> sqlx::
         service.refresh(&next.refresh, CLI).await,
         Err(LoginError::Denied)
     ));
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn renewal_reclaims_obsolete_versions_without_removing_other_devices() -> sqlx::Result<()> {
+    let root = Root::new("obsolete-devices");
+    let mut service = root.open().await;
+    service.seed("$argon2id$fixture").await?;
+    let old = issue(&mut service, CLI).await;
+    service
+        .db()
+        .execute("UPDATE users SET credential_version=2")
+        .await?;
+    let fresh = issue(&mut service, WEB).await;
+    let revoked: i64 =
+        sqlx::query_scalar("SELECT revoked_at FROM device_families WHERE credential_version=1")
+            .fetch_one(service.db())
+            .await?;
+    assert_eq!(revoked, 1000);
+    service.at(1000 + 31 * 86400);
+    issue(&mut service, CLI).await;
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM device_tokens")
+        .fetch_one(service.db())
+        .await?;
+    assert_eq!(n, 2);
+    assert!(service.refresh(&old.refresh, CLI).await.is_err());
+    service.refresh(&fresh.refresh, WEB).await.unwrap();
     service.close().await.unwrap();
     Ok(())
 }
