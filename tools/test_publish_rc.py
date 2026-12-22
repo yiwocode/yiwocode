@@ -32,6 +32,29 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rc.source(self.run | invalid, 17)
 
+    def test_macos_runner_and_archive(self):
+        platforms = ["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025", "macos-latest"]
+        jobs = [dict(name=f"build ({os_name})", conclusion="success") for os_name in platforms]
+        responses = [self.run, {"status": "identical"}, dict(total_count=4, jobs=jobs),
+                     dict(total_count=4, artifacts=self.records)]
+
+        def collect(directory):
+            with patch.object(rc, "check_tag"), patch.object(rc, "api", side_effect=responses), \
+                    patch.object(rc, "gh", return_value=b"data"):
+                return rc.collect(17, Path(directory))
+
+        Path("build").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir="build") as directory:
+            self.assertEqual(set(collect(directory)[2]), rc.names(self.tag))
+            jobs[-1]["name"] = "build (macos-15)"
+            with self.assertRaises(ValueError):
+                collect(directory)
+            jobs[-1]["name"] = "build (macos-latest)"
+            mac = next(a for a in self.records if "macos-arm64" in a["name"])
+            mac["name"] = mac["name"].replace("arm64", "x64")
+            with self.assertRaises(ValueError):
+                collect(directory)
+
     def test_exact_artifacts(self):
         for records in (self.records[:-1], self.records * 2, self.records[1:] + [self.records[1]],
                         [self.records[0] | dict(expired=True), *self.records[1:]]):
