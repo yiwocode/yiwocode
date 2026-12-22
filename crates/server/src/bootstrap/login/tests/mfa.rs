@@ -187,7 +187,7 @@ async fn mfa_enrollment_is_bound_expires_and_rolls_back_failed_audit() -> sqlx::
         Err(LoginError::Denied)
     ));
     let fresh = candidate(&mut service, CLI).await;
-    assert_eq!(fresh.next(), Next::EnrollMfa);
+    assert_eq!(fresh.next(), Next::Authenticated);
     let (pending_setup, totp) = pending(&mut service, &fresh).await;
     service
         .db()

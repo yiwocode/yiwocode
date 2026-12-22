@@ -394,7 +394,7 @@ async fn accounts_require_current_authority_and_atomic_audit() -> sqlx::Result<(
             Err(LoginError::Denied)
         ));
     }
-    service.db().execute("UPDATE password_policy SET enroll_required=1 WHERE user_id=(SELECT user_id FROM users WHERE normalized_name='second')").await?;
+    service.db().execute("UPDATE password_policy SET temporary_until=1200 WHERE user_id=(SELECT user_id FROM users WHERE normalized_name='second')").await?;
     assert!(matches!(
         service
             .manage_account(&actor, CLI, &rights, Disable(FIRST))
@@ -403,7 +403,7 @@ async fn accounts_require_current_authority_and_atomic_audit() -> sqlx::Result<(
     ));
     service
         .db()
-        .execute("UPDATE password_policy SET enroll_required=0")
+        .execute("UPDATE password_policy SET temporary_until=NULL, enroll_required=1")
         .await?;
     service.db().execute("CREATE TRIGGER fail_account BEFORE INSERT ON account_audit BEGIN SELECT RAISE(ABORT,'no audit'); END").await?;
     for change in [

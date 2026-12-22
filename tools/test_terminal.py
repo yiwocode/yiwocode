@@ -442,7 +442,11 @@ class TerminalTests(unittest.TestCase):
     def test_https_settings_identity_with_legacy_enrollment(self):
         self.https_settings_identity(legacy_enrollment=True)
 
-    def https_settings_identity(self, *, legacy_enrollment):
+    @unittest.skipUnless(shutil.which("openssl"), "Requires OpenSSL")
+    def test_https_settings_identity_with_bound_factor(self):
+        self.https_settings_identity(legacy_enrollment=True, bound=True)
+
+    def https_settings_identity(self, *, legacy_enrollment, bound=False):
         import ssl
 
         import test_cli_auth
@@ -453,20 +457,20 @@ class TerminalTests(unittest.TestCase):
             if legacy_enrollment:
                 conn.execute("UPDATE password_policy SET enroll_required=1 WHERE user_id='first'")
         ca = self.root / "ca.pem"
+        if bound:
+            self.test_tls = ssl.create_default_context(cafile=str(ca))
+            codes = test_cli_auth.enroll_admin(self, address, server)
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("UPDATE password_policy SET enroll_required=1 WHERE user_id='first'")
         digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca.read_text())).hexdigest()
         subprocess.run([CLI, "connection", "add", "dev", "https://%s:%s" % address, server,
                         "admin", "--ca-file", ca], env=self.env, timeout=5, capture_output=True, check=True)
         self.start()
         self.expect("y confirm", b"\r")
         self.expect("Password: ", b"y")
-        if legacy_enrollment:
-            self.expect("Current password: ", b"fixture-password\r")
-            uri = self.expect("Enrollment code: ", b"fixture-password\r")
-            _, code = test_cli_auth.enrollment_code(self, uri)
-            codes = re.findall(rb"\b[A-Z2-7]{32}\b", self.expect("Password: ", code + b"\r"))
-            self.assertEqual(len(codes), 8)
+        if bound:
             self.expect("Factor or recovery code: ", b"fixture-password\r")
-            self.expect("s switch", codes[0] + b"\r")
+            self.expect("s switch", codes[0].encode() + b"\r")
         else:
             self.expect("s switch", b"fixture-password\r")
         first = self.expect("Enter review", b"o")

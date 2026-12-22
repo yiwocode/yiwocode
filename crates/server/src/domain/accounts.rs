@@ -52,7 +52,6 @@ mod tests {
             consumed_at: None,
             disabled: false,
             has_factor: false,
-            enroll_required: false,
         };
         for change in [
             AccountChange::Disable("id"),

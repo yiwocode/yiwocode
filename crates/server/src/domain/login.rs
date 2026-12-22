@@ -85,7 +85,6 @@ pub(crate) struct Policy {
     pub(crate) disabled: bool,
     pub(crate) role: Role,
     pub(crate) has_factor: bool,
-    pub(crate) enroll_required: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,9 +121,6 @@ impl Policy {
                 return Err(Denial::Expired);
             }
             return Ok(Next::ChangePassword);
-        }
-        if self.enroll_required {
-            return Ok(Next::EnrollMfa);
         }
         Ok(Next::Authenticated)
     }

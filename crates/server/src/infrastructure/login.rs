@@ -173,8 +173,9 @@ pub(super) async fn account(
     let name: String = row.try_get("normalized_name")?;
     let version: i64 = row.try_get("credential_version")?;
     let disabled: Option<i64> = row.try_get("disabled")?;
+    // Validate the legacy marker for storage integrity only. Enrollment is opt-in.
     let enroll: Option<i64> = row.try_get("enroll_required")?;
-    let (Some(disabled @ 0..=1), Some(enroll @ 0..=1)) = (disabled, enroll) else {
+    let (Some(disabled @ 0..=1), Some(0..=1)) = (disabled, enroll) else {
         return Err(Failure::InvalidState);
     };
     if version <= 0 || id.is_empty() || name.is_empty() {
@@ -196,7 +197,6 @@ pub(super) async fn account(
                 _ => return Err(Failure::InvalidState),
             },
             has_factor: row.try_get("has_factor")?,
-            enroll_required: enroll == 1,
         },
     }))
 }

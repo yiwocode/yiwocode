@@ -102,7 +102,6 @@ async fn another_admin(
     let id: Option<String> = sqlx::query_scalar(
         "SELECT u.user_id FROM users u JOIN password_policy p USING(user_id)
          WHERE u.user_id<>? AND u.role='Admin' AND p.disabled=0 AND p.temporary_until IS NULL
-         AND p.enroll_required=0
          AND (? OR NOT EXISTS (SELECT 1 FROM mfa_factors f WHERE f.user_id=u.user_id))
          LIMIT 1",
     )

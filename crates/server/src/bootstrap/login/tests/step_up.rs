@@ -9,8 +9,8 @@ fn new_password() -> Zeroizing<String> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn step_up_changes_a_consumed_temporary_password_and_preserves_enrollment() -> sqlx::Result<()>
-{
+async fn step_up_changes_a_consumed_temporary_password_and_ignores_legacy_enrollment()
+-> sqlx::Result<()> {
     let _permit = PASSWORD_FIXTURES.acquire().await.unwrap();
     let root = Root::new("temporary");
     let mut service = root.open().await;
@@ -70,13 +70,11 @@ async fn step_up_changes_a_consumed_temporary_password_and_preserves_enrollment(
         .login(NAME, new_password(), PEER, CLI)
         .await
         .unwrap();
-    assert_eq!(fresh.next(), Next::EnrollMfa);
-    assert!(matches!(
-        service
-            .reauthenticate(&fresh, CLI, PEER, Purpose::Password, new_password())
-            .await,
-        Err(LoginError::Denied)
-    ));
+    assert_eq!(fresh.next(), Next::Authenticated);
+    service
+        .reauthenticate(&fresh, CLI, PEER, Purpose::Password, new_password())
+        .await
+        .unwrap();
     service.close().await.unwrap();
     let bytes = fs::read(root.0.join("yiwocode.sqlite3")).unwrap();
     assert!(

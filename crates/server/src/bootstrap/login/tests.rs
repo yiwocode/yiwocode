@@ -167,7 +167,18 @@ async fn login_handler_checks_password_expiry_binding_and_only_the_required_step
                           UPDATE users SET credential_version=2",
         )
         .await?;
-    let enrollment = service.login(NAME, secret(), PEER, CLI).await.unwrap();
+    let enrollment = service
+        .flow
+        .password(
+            NAME,
+            secret(),
+            PEER,
+            CLI,
+            LoginSupport::Complete(LoginIntent::EnrollMfa),
+            async |_, _| Ok(true),
+        )
+        .await
+        .unwrap();
     assert_eq!(enrollment.next(), Next::EnrollMfa);
     for action in [
         Action::ReauthenticateEnrollment,
