@@ -26,8 +26,10 @@ try {
     if ($LASTEXITCODE) { throw 'Fixture registration failed' }
     $Registered = $true
     New-Item -ItemType Directory -Path $Data | Out-Null
-    & $Exe service enable
-    if (!$LASTEXITCODE -or (Get-Service $Name).StartType -ne 'Manual') { throw 'Accepted a foreign owner' }
+    $Denied = & $Exe service enable 2>&1
+    if (!$LASTEXITCODE -or ($Denied -join ' ') -notmatch 'Service account must own the data directory' -or
+        (Get-Service $Name).StartType -ne 'Manual') { throw 'Expected a data owner rejection' }
+    Write-Output 'Foreign owner rejected without enabling startup'
     Remove-Item -LiteralPath $Data
     # Bootstrap the fixture under its own identity before exercising management.
     Start-Service $Name
