@@ -64,7 +64,7 @@ class Device:
                 if confirm is not None:
                     steps = [(b"Type yes: ", confirm.encode())]
                     if reauth:
-                        steps += [(b"Current password: ", b"fixture-password"), (b"empty if none: ", b"")]
+                        steps += [(b"Current password: ", b"fixture-password")]
                     for label, answer in steps:
                         prompt = b""
                         while label not in prompt:

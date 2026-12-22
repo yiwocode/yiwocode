@@ -1,9 +1,10 @@
-setup|Set up the local administrator, service and connection interactively|交互配置本机管理员、服务和连接
+setup [--service]|Set up the local administrator, service and connection interactively|交互配置本机管理员、服务和连接
 add [IP:PORT or URL] [OPTIONS]|Register a service and select it by default|添加服务并默认选中
 list [--json]|List connections (* marks the default)|列出连接（* 表示默认）
 use NAME|Change the default after confirmation|确认后切换默认连接
-connect [NAME or IP:PORT or URL]|Open the workbench or add a new address|打开工作台或引导添加新地址
+connect [NAME or URL or connect.json]|Open the workbench or add a new address|打开工作台或引导添加新地址
 remove NAME|Confirm removal of a local record|确认删除本地连接记录
+status [--json]|Check service, login, Web and project setup|检查服务、登录、网页与项目目录
 login [--server NAME] [--json]|Sign in for CLI and TUI|登录并供命令行和工作台使用
 logout [--server NAME] [--json]|Sign out of CLI and TUI|退出命令行和工作台的共享登录
 mfa [status/enable/disable]|Manage your two-factor authentication|管理自己的双因素验证
@@ -29,11 +30,14 @@ admin init [--config FILE] [--data-dir PATH]|Initialize the first administrator 
 admin recover [--config FILE] [--data-dir PATH]|Recover local administrator access while stopped|停服后恢复管理员访问
 server start --data-dir PATH [--listen IP:PORT] [--config FILE]|Run in the foreground|前台启动
 server status [--data-dir PATH]|Inspect the local process and HTTP health on a terminal|查看本机进程状态及终端下的 HTTP 健康检查
-server stop --data-dir PATH|Request graceful shutdown|请求平稳停止
+server stop [--data-dir PATH]|Request graceful shutdown|请求平稳停止
 server backup --data-dir PATH|Create a backup|创建备份
 server retention --data-dir PATH --days N [--confirm SHA256]|Preview or confirm retention (1–36500 days)|预览或确认清理（1–36500 天）
 server restore --backup FILE --sha256 HEX --into PRIVATE_PARENT --mode recover/clone [--mfa-key-file FILE] [--fenced-backup FILE --fenced-sha256 HEX]|Restore into a private directory|恢复至私有目录
 project list|List visible projects|列出可见项目
+project use NAME|Remember this project on the selected service|记住当前服务上的项目
+project open NAME|Open a project in the workbench|在工作台打开项目
+project register NAME [--key KEY]|Register a project interactively|交互式登记项目
 project register --name NAME --key KEY|Register a directory interactively|交互式登记目录
 file tree ID [--folder] [--cursor ID]|Browse files|浏览目录
 file read ID [--offset N]|Read a file|读取文件
@@ -55,6 +59,8 @@ profile probe PROJECT|Check availability|检查可用性
 profile preview SESSION [--model MODEL] [--reasoning LEVEL]|Preview a change|预览变更
 profile save PROJECT ALIAS --name NAME --model MODEL --environment ENV --key KEY [--revision EDIT]|Save a profile|保存配置
 session list|List sessions|列出会话
+session open TITLE|Open a session in the workbench|在工作台打开会话
+session create [PROJECT] --profile ID [--title TITLE] [--key KEY]|Create a private session interactively|交互式创建私有会话
 session create --workspace ID --profile ID --key KEY|Create a session|创建会话
 session attach ID|Enter a session|进入会话
 session histories PROJECT|Discover history|查看历史

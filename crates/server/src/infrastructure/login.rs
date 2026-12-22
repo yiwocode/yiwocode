@@ -406,6 +406,10 @@ async fn current_account(
 }
 
 impl crate::application::login::SetupStore for Store {
+    fn project_root_configured(&self) -> bool {
+        self.2.is_some()
+    }
+
     fn factor_support(&self) -> bool {
         self.1.is_some()
     }

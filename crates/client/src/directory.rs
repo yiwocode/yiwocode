@@ -127,19 +127,55 @@ impl Directory {
         if data.len() > MAX_DIRECTORY {
             return Err(Error::Invalid);
         }
-        let tmp = self
-            .root
-            .join(format!("connections.{}.tmp", std::process::id()));
+        self.replace("connections.json", &data)
+    }
+
+    fn replace(&self, name: &str, data: &[u8]) -> Result<(), Error> {
+        let tmp = self.root.join(format!("{name}.{}.tmp", std::process::id()));
         let mut file = create(&tmp)?;
         let result = (|| {
-            file.write_all(&data)?;
+            file.write_all(data)?;
             file.sync_all()?;
             drop(file);
-            fs::rename(&tmp, self.root.join("connections.json"))
+            fs::rename(&tmp, self.root.join(name))
         })();
         if result.is_err() {
             let _ = fs::remove_file(tmp);
         }
         result.map_err(Into::into)
+    }
+
+    /// Remember only a public project identifier, scoped to the exact target.
+    pub fn project(
+        &self,
+        wire: &crate::wire::Wire,
+        select: Option<&str>,
+    ) -> Result<Option<String>, Error> {
+        use sha2::{Digest, Sha256};
+        let identity = format!("{}/{}@{}", wire.server, wire.user, wire.address);
+        let key = data_encoding::HEXLOWER.encode(&Sha256::digest(identity.as_bytes()));
+        let name = format!("project-{key}");
+        let path = self.root.join(&name);
+        match check(&path, false) {
+            Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => {
+                if select.is_none() {
+                    return Ok(None);
+                }
+            }
+            other => other?,
+        }
+        if let Some(id) = select {
+            if !crate::sessions::id(id) {
+                return Err(Error::Invalid);
+            }
+            self.replace(&name, id.as_bytes())?;
+            return Ok(Some(id.into()));
+        }
+        let mut id = String::new();
+        File::open(path)?.take(33).read_to_string(&mut id)?;
+        if !crate::sessions::id(&id) {
+            return Err(Error::Invalid);
+        }
+        Ok(Some(id))
     }
 }

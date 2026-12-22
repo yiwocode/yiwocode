@@ -82,8 +82,28 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         [rest @ .., "--server", name] => (rest, Some(*name)),
         _ => (args, None),
     };
-    let request = parse(args)?;
+    let mut words = args.to_vec();
+    let generated = if !machine
+        && crate::prompt::interactive()
+        && args.first() == Some(&"save")
+        && !args.contains(&"--key")
+    {
+        Some(crate::git::unique()?)
+    } else {
+        None
+    };
+    if let Some(key) = &generated {
+        let i = args
+            .iter()
+            .position(|s| *s == "--revision")
+            .unwrap_or(args.len());
+        words.splice(i..i, ["--key", key.as_str()]);
+    }
+    let request = parse(&words)?;
     let data = auth::once(name, async |wire, token, _| {
+        if let Some(id) = &generated {
+            crate::prompt::show_request(id)?;
+        }
         Ok(match request {
             Request::List(project) => {
                 json!({"items":wire.profiles(token,project).await?,"nextCursor":null})

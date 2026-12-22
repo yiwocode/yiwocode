@@ -52,6 +52,34 @@ pub(super) fn launch(
     confirmed: bool,
     password: Option<zeroize::Zeroizing<String>>,
 ) -> Result<(), Error> {
+    at(choice, confirmed, password, None)
+}
+
+pub(super) enum Resource<'a> {
+    Project(&'a str),
+    Session(&'a str),
+}
+
+pub(super) fn open(server: Option<&str>, resource: Resource<'_>) -> Result<(), Error> {
+    let book = Directory::open()?.read()?;
+    let target = book.selected().ok_or(Error::NoSelection)?;
+    if server.is_some_and(|name| name != target.name()) {
+        return Err(Error::Conflict);
+    }
+    at(
+        Some((target.name(), &target.identity())),
+        true,
+        None,
+        Some(resource),
+    )
+}
+
+fn at(
+    choice: Option<(&str, &str)>,
+    confirmed: bool,
+    password: Option<zeroize::Zeroizing<String>>,
+    resource: Option<Resource<'_>>,
+) -> Result<(), Error> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(Error::TerminalUsage);
     }
@@ -83,7 +111,17 @@ pub(super) fn launch(
                 let mut wire = Wire::new(desk.target()?);
                 wire.login_with(&mut desk.book, &mut prompts, password)
                     .await?;
-                desk.panel = Panel::Home;
+                desk.panel = if let Some(resource) = resource {
+                    let session = desk.book.session(&wire.server, &wire.user)?;
+                    wire.open_named(
+                        resource,
+                        session.token().ok_or(Error::Denied)?,
+                        &mut prompts,
+                    )
+                    .await?
+                } else {
+                    Panel::Home
+                };
             } else if choice.is_some() {
                 let mut wire = Wire::new(desk.target()?);
                 match wire.restore(&mut desk.book).await {

@@ -88,14 +88,17 @@ pub(crate) async fn proof(
     token: &str,
     prompts: &mut Prompts,
 ) -> Result<Text, Error> {
+    let raw = wire.request("auth/factor", None, Some(token), 200).await?;
+    let state: FactorState = http::decode(http::VERSION, &raw)?;
     let mut password = prompts.ask(tr("Current password: ", "当前密码：")).await?;
     let password = Text::try_from(std::mem::take(&mut *password))?;
-    let mut factor = prompts
-        .ask(tr(
-            "Factor or recovery code, empty if none: ",
-            "验证码或恢复码（没有则留空）：",
-        ))
-        .await?;
+    let mut factor = if state.enabled {
+        prompts
+            .ask(tr("Factor or recovery code: ", "验证码或恢复码："))
+            .await?
+    } else {
+        Zeroizing::new(String::new())
+    };
     let expected = std::mem::discriminant(&action);
     let input = if factor.is_empty() {
         ReauthRequest::Password { action, password }
@@ -167,13 +170,23 @@ impl Wire {
     }
 
     pub(crate) async fn restore(&mut self, book: &mut Connections) -> Result<bool, Error> {
+        self.restore_login(book, true).await
+    }
+
+    pub(crate) async fn restore_login(
+        &mut self,
+        book: &mut Connections,
+        allow_temporary: bool,
+    ) -> Result<bool, Error> {
         if vault::temporary() {
             return Ok(false);
         }
         let store = match Vault::open(self).await {
             Ok(store) => store,
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(e.into()),
-            Err(_) => return Ok(false),
+            Err(_) if allow_temporary => return Ok(false),
+            Err(Error::Invalid) => return Err(Error::Vault),
+            Err(error) => return Err(error),
         };
         match store.current(self, None).await {
             Ok(Some(token)) => {

@@ -287,6 +287,7 @@ where
                             | "auth/login"
                             | "auth/refresh"
                             | "auth/target"
+                            | "auth/status"
                             | "auth/reauth"
                             | "auth/password"
                             | "auth/mfa/enroll"
@@ -346,7 +347,8 @@ where
             (&Method::PATCH, "settings") => true,
             (
                 &Method::GET,
-                "auth/factor" | "settings" | "projects" | "sessions" | "notifications",
+                "auth/status" | "auth/factor" | "settings" | "projects" | "sessions"
+                | "notifications",
             ) => false,
             (&Method::POST, path) if notifications::target(path).is_some() => false,
             (&Method::POST, path) if git::route(path).is_some() => true,
@@ -406,6 +408,19 @@ where
             return Err(Forbidden);
         }
         match path {
+            "auth/status" => {
+                if expected.is_none() || !matches!(transport, Transport::Cli(Some(_))) {
+                    return Err(Forbidden);
+                }
+                state.authenticate(transport, false).await?;
+                Ok(Response::new(
+                    serde_json::json!({
+                        "web":cfg!(embedded_web),
+                        "projectRootConfigured":state.flow.store.project_root_configured()
+                    })
+                    .to_string(),
+                ))
+            }
             "auth/target" => {
                 if expected.is_none() {
                     return Err(Forbidden);

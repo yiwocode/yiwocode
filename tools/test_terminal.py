@@ -130,6 +130,126 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(b"mock", screen)
         return session["id"]
 
+    def test_brief_requires_session(self):
+        self.start("usage: yiwo file", args=("file", "changes"))
+        self.assertEqual(self.client.wait(timeout=5), 2)
+
+    def test_brief_commands(self):
+        self.env.pop("YIWO_EPHEMERAL", None)
+        project = self.project()
+        self.start()
+        self.choose()
+        self.stop()
+
+        def call(*args, status=0):
+            result = subprocess.run([CLI, *args], env=self.env, capture_output=True,
+                                    stdin=subprocess.DEVNULL, start_new_session=True, timeout=10)
+            self.assertEqual(result.returncode, status, result.stderr)
+            self.assertNotIn(b"fixture-password", result.stdout + result.stderr)
+            return result
+
+        lock, = (self.root / "client").glob("login-*.lock")
+        lock.chmod(0o644)
+        self.assertIn(b"Cannot read protected login", call("status", "--json", status=5).stderr)
+        lock.chmod(0o600)
+        state = json.loads(call("status", "--json").stdout)
+        self.assertEqual(state["address"], "http://%s:%s" % self.address)
+        self.assertTrue(state["authenticated"] and state["projectRootConfigured"] and state["web"])
+        self.assertNotIn(str(self.root), str(state))
+        self.start("Enter workspace", args=("project", "open", "Example"))
+        self.stop(b"\x03")
+        self.start("Selected", args=("project", "use", "Example"))
+        self.assertEqual(self.client.wait(timeout=5), 0)
+        (self.root / "projects/second").mkdir()
+        self.start("Relative directory: ", args=("project", "register", "Other"))
+        self.assertIn(b"secon", self.expect("Request ID", b"seconX\x7fd\r"))
+        self.assertEqual(self.client.wait(timeout=5), 0)
+        self.assertEqual(len(json.loads(call("project", "list", "--json").stdout)["items"]), 2)
+        self.start("Request ID", args=("session", "create", "--profile", "mock", "--title", "Daily"))
+        self.assertEqual(self.client.wait(timeout=6), 0)
+        item, = self.sessions()
+        self.assertEqual((item["workspaceId"], item["title"]), (project["workspaceId"], "Daily"))
+        self.start("owned", args=("session", "list"))
+        self.assertEqual(self.client.wait(timeout=5), 0)
+        self.start("Esc home", args=("session", "open", "Daily"))
+        self.stop(b"\x03")
+        report = self.root / "projects/demo/report"
+        report.write_text("sample")
+        self.start("Review input: ", args=("file", "read"))
+        self.assertIn(b"report", self.expect("sample", b"report\r"))
+        self.assertEqual(self.client.wait(timeout=6), 0)
+        self.start("Request ID", args=("session", "create", "Other", "--profile", "mock", "--title", "Daily"))
+        self.assertEqual(self.client.wait(timeout=6), 0)
+        self.start("Multiple matches", args=("session", "open", "Daily"))
+        self.assertNotEqual(self.client.wait(timeout=5), 0)
+        self.assertEqual(len(self.sessions()), 2)
+        call("session", "create", "Other", "--profile", "mock", status=2)
+        call("project", "register", "Other", "--json", status=2)
+        call("logout")
+        self.assertFalse(json.loads(call("status", "--json").stdout)["authenticated"])
+
+    def test_brief_lost_receipt(self):
+        from http.client import HTTPConnection
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        self.env.pop("YIWO_EPHEMERAL", None)
+        self.project()
+        upstream = self.address
+        writes = []
+
+        class DropReceipt(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                size = int(self.headers.get("Content-Length", 0))
+                headers = {k: v for k, v in self.headers.items() if k.lower() != "host"}
+                with closing(HTTPConnection(*upstream, timeout=5)) as client:
+                    client.request(self.command, self.path, self.rfile.read(size) if size else None, headers)
+                    response = client.getresponse()
+                    data = response.read()
+                    if self.command == "POST" and self.path.endswith("/sessions"):
+                        writes.append((self.headers["idempotency-key"], response.status))
+                        self.close_connection = True
+                        return
+                    self.send_response(response.status)
+                    self.end_headers()
+                    self.wfile.write(data)
+
+            do_POST = do_GET
+
+        with HTTPServer(("127.0.0.1", 0), DropReceipt) as fixture:
+            loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
+            loop.start()
+            try:
+                self.env["YIWO_CLIENT_DIR"] = str(self.root / "receipt")
+                self.register("test", fixture.server_address, self.db)
+                self.start()
+                self.choose()
+                self.stop()
+                self.start("Request ID ", args=("session", "create", "Example", "--profile", "mock"))
+                request = self.expect("Check before retrying").strip().decode()
+                self.assertRegex(request, r"^[0-9a-f]{32}$")
+                self.assertNotEqual(self.client.wait(timeout=6), 0)
+                self.assertEqual(writes, [(request, 201)])
+                self.assertEqual(len(self.sessions()), 1)
+            finally:
+                fixture.shutdown()
+                loop.join(timeout=3)
+
+    def test_brief_missing_root(self):
+        self.env.pop("YIWO_EPHEMERAL", None)
+        self.register("test", *self.instance())
+        self.start()
+        self.choose()
+        self.stop()
+        self.start("--project-root", args=("project", "register", "Example"))
+        self.assertNotEqual(self.client.wait(timeout=5), 0)
+        state = json.loads(subprocess.check_output([CLI, "status", "--json"], env=self.env, timeout=5))
+        self.assertIs(state["projectRootConfigured"], False)
+        self.assertNotIn(str(self.root), str(state))
+
     def test_shared_terminal_login(self):
         self.env.pop("YIWO_EPHEMERAL", None)
         self.env.update(SSH_TTY="/dev/pts/fixture", DISPLAY="", DBUS_SESSION_BUS_ADDRESS="")
@@ -520,8 +640,7 @@ class TerminalTests(unittest.TestCase):
         self.expect(login, b"d")
         self.assertIn(login.encode(), self.expect("y confirm change", b"x"))
         self.expect("Current password: ", b"y")
-        self.expect("empty if none: ", b"fixture-password\r")
-        self.expect("Change saved", b"\r")
+        self.expect("Change saved", b"fixture-password\r")
         self.get("devices", member, 401)
         self.expect("s switch", b"\x1b")
         for _ in range(65):
@@ -574,8 +693,7 @@ class TerminalTests(unittest.TestCase):
         self.expect("x revoke", b"b")
         self.assertIn(b"Current login", self.expect("y confirm change", b"x"))
         self.expect("Current password: ", b"y")
-        self.expect("empty if none: ", b"fixture-password\r")
-        self.assertIn(b"Login revoked", self.expect("Enter choose", b"\r"))
+        self.assertIn(b"Login revoked", self.expect("Enter choose", b"fixture-password\r"))
         self.stop()
 
     def test_administration_viewer(self):
@@ -662,7 +780,12 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(digest[-12:].encode(), first)
         self.expect("Proposed 4", b"4")
         self.expect("y save policy", b"\r")
-        self.expect("Enter review", b"\x1b")
+        if bound:
+            self.expect("Current password: ", b"y")
+            self.expect("Factor or recovery code: ", b"fixture-password\r")
+            self.expect("Policy saved", codes[1].encode() + b"\r")
+        else:
+            self.expect("Enter review", b"\x1b")
         self.expect("s switch", b"\x1b")
         self.stop()
 
@@ -741,8 +864,7 @@ class TerminalTests(unittest.TestCase):
         self.expect("Proposed 4", b"4")
         self.expect("y save policy", b"\r")
         self.expect("Current password: ", b"y")
-        self.expect("empty if none: ", b"fixture-password\r")
-        self.expect("Policy saved", b"\r")
+        self.expect("Policy saved", b"fixture-password\r")
 
         def settings():
             return self.request(self.address, "settings", 200, self.admin)[0]
@@ -751,8 +873,7 @@ class TerminalTests(unittest.TestCase):
         self.expect("Proposed reset", b"r")
         self.assertIn(b"Projected limit 8", self.expect("y save policy", b"\r"))
         self.expect("Current password: ", b"y")
-        self.expect("empty if none: ", b"fixture-password\r")
-        self.expect("Policy saved", b"\r")
+        self.expect("Policy saved", b"fixture-password\r")
         self.assertEqual(settings()["revision"], 3)
         self.assertEqual(settings()["items"]["activeTurns"]["effective"], 8)
         self.expect("Proposed 2", b"2")
@@ -770,8 +891,7 @@ class TerminalTests(unittest.TestCase):
         self.request(self.address, "settings", 200,
                      {**web, "If-Match": '"3"', "Idempotency-Key": "race", "X-Recent-Auth": proof["recentAuth"]},
                      dict(changes=dict(activeTurns=5)), method="PATCH")
-        self.expect("empty if none: ", b"fixture-password\r")
-        self.expect("Conflict", b"\r")
+        self.expect("Conflict", b"fixture-password\r")
         self.assertEqual(settings()["revision"], 4)
         self.assertEqual(settings()["items"]["activeTurns"]["effective"], 5)
         self.expect("s switch", b"\x1b")
@@ -787,8 +907,7 @@ class TerminalTests(unittest.TestCase):
         self.expect("Current password: ", b"y")
         self.address = self.restart("--project-root", self.root / "projects", "--listen",
                                     "127.0.0.1:" + str(self.address[1]), "--mock-turns", "8")
-        self.expect("empty if none: ", b"fixture-password\r")
-        self.assertIn(b"Effective 8", self.expect("Conflict", b"\r"))
+        self.assertIn(b"Effective 8", self.expect("Conflict", b"fixture-password\r"))
         self.stop()
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM settings_revisions").fetchone(), (0,))
@@ -1598,8 +1717,7 @@ class TerminalTests(unittest.TestCase):
         self.expect("Proposed 2", b"2")
         self.expect("y save policy", b"\r")
         self.expect("Current password: ", b"y")
-        self.expect("empty if none: ", b"fixture-password\r")
-        self.expect("Policy saved", b"\r")
+        self.expect("Policy saved", b"fixture-password\r")
         self.expect("s switch", b"\x1b")
         self.assertIn(b"Effective 2", self.expect("Enter review", b"o"))
         self.assertEqual(read("settings")["revision"], 2)

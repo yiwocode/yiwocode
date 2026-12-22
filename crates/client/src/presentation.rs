@@ -151,6 +151,10 @@ impl Error {
             return self.to_string();
         }
         match self {
+            Self::Ambiguous => "有多个同名结果，请用列表中的准确 ID",
+            Self::Missing => "找不到可访问的目标，请核对列表与当前选择",
+            Self::NoRoot => "尚未配置项目目录，请联系服务所有者用 --project-root 指定目录后启动",
+            Self::NoSelection => "未选择连接，请运行 yiwo 或 yiwo use 名称",
             Self::Cancelled => "操作已取消",
             Self::NotRunning => {
                 "未发现已初始化的本机 HTTP 服务，请运行 yiwo setup 或检查 --data-dir"

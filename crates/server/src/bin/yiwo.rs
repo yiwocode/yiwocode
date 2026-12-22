@@ -37,6 +37,7 @@ fn main() -> std::process::ExitCode {
         Some("session") => yiwocode_client::session(args),
         Some("mfa") => yiwocode_client::mfa(args),
         Some("logout") => yiwocode_client::logout(args),
+        Some("status") => yiwocode_client::status(args),
         Some("login") => yiwocode_client::login(args),
         Some("server" | "admin") => yiwocode_server::maintain(),
         _ => {

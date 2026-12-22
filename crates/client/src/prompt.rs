@@ -31,7 +31,11 @@ impl Prompts {
     }
 
     pub async fn ask(&mut self, message: &str) -> io::Result<Zeroizing<String>> {
-        self.guard(read(message)).await
+        self.guard(read(message, false)).await
+    }
+
+    pub async fn path(&mut self, message: &str, machine: bool) -> io::Result<Zeroizing<String>> {
+        self.guard(read(message, !machine && interactive())).await
     }
 
     async fn guard<T>(&mut self, op: impl Future<Output = io::Result<T>>) -> io::Result<T> {
@@ -52,7 +56,7 @@ impl Prompts {
     }
 }
 
-async fn line<F, Fut>(mut next: F) -> io::Result<Zeroizing<String>>
+async fn line<F, Fut>(crlf: bool, mut next: F) -> io::Result<Zeroizing<String>>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = io::Result<u8>>,
@@ -60,6 +64,12 @@ where
     let mut input = Zeroizing::new(Vec::with_capacity(512));
     loop {
         match next().await? {
+            b'\r' if crlf => {
+                if next().await? != b'\n' {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                break;
+            }
             b'\n' | b'\r' => break,
             3 | 4 => return Err(io::ErrorKind::Interrupted.into()),
             8 | 127 => {
@@ -78,7 +88,7 @@ where
 }
 
 #[cfg(unix)]
-async fn read(message: &str) -> io::Result<Zeroizing<String>> {
+async fn read(message: &str, visible: bool) -> io::Result<Zeroizing<String>> {
     use rustix::termios::{OptionalActions, Termios, tcgetattr, tcsetattr};
     use std::{
         fs::{File, OpenOptions},
@@ -98,7 +108,9 @@ async fn read(message: &str) -> io::Result<Zeroizing<String>> {
         .open("/dev/tty")?;
     let original = tcgetattr(&tty)?;
     let mut raw = original.clone();
-    raw.make_raw();
+    if !visible {
+        raw.make_raw();
+    }
     let mut guard = Restore(tty, original);
     tcsetattr(&guard.0, OptionalActions::Flush, &raw)?;
     guard.0.write_all(message.as_bytes())?;
@@ -114,14 +126,16 @@ async fn read(message: &str) -> io::Result<Zeroizing<String>> {
             }
         }
     };
-    let result = line(next).await;
-    guard.0.write_all(b"\r\n")?;
+    let result = line(false, next).await;
+    if !visible {
+        guard.0.write_all(b"\r\n")?;
+    }
     tcsetattr(&guard.0, OptionalActions::Flush, &guard.1)?;
     result
 }
 
 #[cfg(windows)]
-async fn read(message: &str) -> io::Result<Zeroizing<String>> {
+async fn read(message: &str, visible: bool) -> io::Result<Zeroizing<String>> {
     use winsafe::{HSTD, co};
     struct Restore(HSTD, co::CONSOLE);
     impl Drop for Restore {
@@ -137,15 +151,17 @@ async fn read(message: &str) -> io::Result<Zeroizing<String>> {
     let guard = Restore(input, original);
     guard
         .0
-        .SetConsoleMode(
+        .SetConsoleMode(if visible {
+            original | co::CONSOLE::ENABLE_ECHO_INPUT | co::CONSOLE::ENABLE_LINE_INPUT
+        } else {
             original
                 & !(co::CONSOLE::ENABLE_ECHO_INPUT
                     | co::CONSOLE::ENABLE_LINE_INPUT
-                    | co::CONSOLE::ENABLE_PROCESSED_INPUT),
-        )
+                    | co::CONSOLE::ENABLE_PROCESSED_INPUT)
+        })
         .map_err(io::Error::other)?;
     output.write_all(message.as_bytes())?;
-    let result = line(|| async {
+    let result = line(visible, || async {
         let mut byte = [0];
         io::stdin().read_exact(&mut byte)?;
         Ok(byte[0])
@@ -156,10 +172,46 @@ async fn read(message: &str) -> io::Result<Zeroizing<String>> {
     result
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn visible_console_line_leaves_hidden_prompt_intact() -> io::Result<()> {
+    let mut bytes = b"folder\r\nquery\r".iter().copied();
+    let mut next = || {
+        std::future::ready(
+            bytes
+                .next()
+                .ok_or_else(|| io::ErrorKind::UnexpectedEof.into()),
+        )
+    };
+    assert_eq!(line(true, &mut next).await?.as_str(), "folder");
+    assert_eq!(line(false, next).await?.as_str(), "query");
+    Ok(())
+}
+
 pub(crate) fn display(text: &str) -> io::Result<()> {
     let path = if cfg!(windows) { "CONOUT$" } else { "/dev/tty" };
     std::fs::OpenOptions::new()
         .write(true)
         .open(path)?
         .write_all(text.as_bytes())
+}
+
+pub(crate) fn interactive() -> bool {
+    use std::io::IsTerminal;
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+/// Print the key before dispatch. An uncertain write must never be replayed automatically.
+pub(crate) fn request_id() -> Result<String, crate::Error> {
+    let id = crate::git::unique()?;
+    show_request(&id)?;
+    Ok(id)
+}
+
+pub(crate) fn show_request(id: &str) -> io::Result<()> {
+    display(&ui_format!(
+        "Request ID {}  Check before retrying.\r\n",
+        "请求号 {}  重试前请先核对结果。\r\n",
+        id
+    ))
 }
