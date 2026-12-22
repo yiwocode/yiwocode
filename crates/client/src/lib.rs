@@ -34,6 +34,7 @@ mod tests;
 mod tls;
 mod tui;
 mod turns;
+mod vault;
 mod wire;
 
 pub use connections::{Connections, Session, Target, View};
@@ -75,6 +76,16 @@ pub enum Error {
     /// A failed logout after a failed operation. Retain both causes privately.
     #[error("{0}. Device logout failed, check device access")]
     Cleanup(#[source] Box<Error>, Box<Error>),
+    /// The local protected device record is not readable.
+    #[error(
+        "Cannot read protected login. Check client directory permissions or run yiwo logout before signing in again"
+    )]
+    Vault,
+    /// Removed locally, but remote revocation could not be confirmed.
+    #[error(
+        "Signed out of CLI and TUI locally. Remote revocation unconfirmed. Check devices from another login"
+    )]
+    LocalLogout(#[source] Box<Error>),
     /// Logout failed after the requested operation may have succeeded.
     #[error("device logout failed, check device access and operation status")]
     Logout(#[source] Box<Error>),
@@ -163,7 +174,7 @@ pub enum Error {
     #[error("login temporarily rate limited")]
     RateLimited,
     /// Authentication requires a confirmed connection.
-    #[error("usage: yiwo login [--server SELECTED] [--json]")]
+    #[error("usage: yiwo login|logout [--server SELECTED] [--json]")]
     LoginUsage,
     /// Invalid personal authentication setting.
     #[error("usage: yiwo mfa [status|enable|disable]")]
@@ -241,9 +252,14 @@ pub fn connection(args: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 /// Authenticate on the selected registered connection. Secrets are
-/// supplied through the controlling terminal and live only in this process.
+/// supplied through the controlling terminal. Only device credentials are saved.
 pub fn login(args: impl Iterator<Item = OsString>) -> ExitCode {
-    report(auth::run(args))
+    report(auth::run(args, false))
+}
+
+/// Remove the current shared terminal login.
+pub fn logout(args: impl Iterator<Item = OsString>) -> ExitCode {
+    report(auth::run(args, true))
 }
 
 /// Manage two-factor authentication using only the controlling terminal.
@@ -271,19 +287,18 @@ pub fn notifications(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(notifications::run(args))
 }
 
-/// Read server policy with a single-use platform login.
+/// Read server policy with the selected terminal login.
 pub fn settings(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(settings::run(args))
 }
 
-/// Query or save a project profile with a single-use platform login.
+/// Query or save a project profile with the selected terminal login.
 /// Never request or retain native credentials.
 pub fn profile(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(profiles::run(args))
 }
 
-/// Execute one command using fresh authentication and a disposable device
-/// login. Emit only verified results and attempt logout on every exit.
+/// Execute one command with a verified terminal login.
 pub fn session(args: impl Iterator<Item = OsString>) -> ExitCode {
     report(sessions::run(args))
 }

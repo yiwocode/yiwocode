@@ -1,5 +1,5 @@
 //! A connection is immutable. Renaming or retargeting requires removal.
-//! Only the directory is serializable. No session state survives process exit.
+//! The serializable directory never contains credentials or workspace state.
 
 use crate::Error;
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,7 @@ pub struct Target {
 
 #[derive(Default)]
 struct SessionState {
+    managed: bool,
     token: Option<Zeroizing<String>>,
     views: BTreeMap<(String, String), View>,
     positions: BTreeMap<String, Position>,
@@ -139,6 +140,10 @@ impl Target {
     pub fn server_id(&self) -> &str {
         &self.server_id
     }
+    pub(crate) fn managed(&self) -> bool {
+        self.state.managed
+    }
+
     /// Full local confirmation string and credential store key.
     pub fn identity(&self) -> String {
         format!("{}/{}@{}", self.server_id, self.account, self.endpoint())
@@ -173,7 +178,12 @@ impl Session<'_> {
             .or_default()
     }
 
+    pub(crate) fn keep_managed(&mut self, token: Zeroizing<String>) {
+        self.0.state.managed = true;
+        self.0.state.token = Some(token);
+    }
     pub(crate) fn keep_in_memory(&mut self, token: Zeroizing<String>) {
+        self.0.state.managed = false;
         self.0.state.token = Some(token);
     }
 

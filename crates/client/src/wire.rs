@@ -13,9 +13,11 @@ use std::{pin::Pin, time::Duration};
 use tokio::{net::TcpStream, time::timeout};
 use zeroize::Zeroizing;
 
+#[derive(Clone)]
 pub(crate) struct Wire {
     pub address: String,
     socket: std::net::SocketAddr,
+    pub(crate) managed: bool,
     trust: Option<crate::tls::Trust>,
     pub server: String,
     pub user: String,
@@ -26,6 +28,7 @@ impl Wire {
         Self {
             address: target.endpoint(),
             socket: target.address(),
+            managed: target.managed(),
             trust: target.tls.clone(),
             server: target.server_id().into(),
             user: target.account().into(),
@@ -33,13 +36,19 @@ impl Wire {
     }
 
     pub(crate) async fn verify_target(&self) -> Result<(), Error> {
-        self.request("auth/target", None, None, 204)
-            .await
-            .map(|_| ())
-            .map_err(|error| match error {
-                Error::Denied => Error::IdentityChanged,
-                other => other,
-            })
+        self.send_once(
+            Request::builder().method("GET"),
+            "auth/target",
+            None,
+            None,
+            204,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| match error {
+            Error::Denied => Error::IdentityChanged,
+            other => other,
+        })
     }
 
     pub async fn request(
@@ -179,6 +188,37 @@ impl Wire {
     }
 
     async fn transmit(
+        &self,
+        builder: hyper::http::request::Builder,
+        path: &str,
+        post: Option<String>,
+        token: Option<&str>,
+        status: u16,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        if self.managed
+            && let Some(token) = token
+        {
+            let access = crate::vault::active(self, token).await?;
+            return self
+                .send_once(builder, path, post, Some(&access), status)
+                .await;
+        }
+        self.send_once(builder, path, post, token, status).await
+    }
+
+    pub(crate) async fn direct(
+        &self,
+        path: &str,
+        post: Option<String>,
+        token: &str,
+        status: u16,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let builder = Request::builder().method(if post.is_some() { "POST" } else { "GET" });
+        self.send_once(builder, path, post, Some(token), status)
+            .await
+    }
+
+    async fn send_once(
         &self,
         builder: hyper::http::request::Builder,
         path: &str,

@@ -47,7 +47,7 @@ class Device:
             return block
 
         try:
-            proc = terminal_fixture.spawn([CLI, group, *args, *(["--json"] if machine else [])], env=self.env,
+            proc = terminal_fixture.spawn([CLI, group, *args, *(["--json"] if machine else [])], env=dict(self.env, YIWO_EPHEMERAL="1"),
                                     stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             terminal_fixture.drain(proc, master, record)
             try:

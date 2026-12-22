@@ -4,7 +4,8 @@ list [--json]|List connections (* marks the default)|列出连接（* 表示默�
 use NAME|Change the default after confirmation|确认后切换默认连接
 connect [NAME or IP:PORT or URL]|Open the workbench or add a new address|打开工作台或引导添加新地址
 remove NAME|Confirm removal of a local record|确认删除本地连接记录
-login [--server NAME] [--json]|Log in until logout in this terminal|在当前终端登录，输入 logout 退出
+login [--server NAME] [--json]|Sign in for CLI and TUI|登录并供命令行和工作台使用
+logout [--server NAME] [--json]|Sign out of CLI and TUI|退出命令行和工作台的共享登录
 mfa [status/enable/disable]|Manage your two-factor authentication|管理自己的双因素验证
 connection|Advanced connection management|高级连接管理
 admin|Local administrator maintenance|本机管理员维护

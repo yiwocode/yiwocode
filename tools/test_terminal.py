@@ -27,7 +27,7 @@ class TerminalTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=os.environ["TMP"])
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.env = dict(os.environ, YIWO_CLIENT_DIR=str(self.root / "client"))
+        self.env = dict(os.environ, YIWO_EPHEMERAL="1", YIWO_CLIENT_DIR=str(self.root / "client"))
 
     def register(self, name, address, db, account="admin"):
         with closing(sqlite3.connect(db)) as conn:
@@ -129,6 +129,191 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(session["id"].encode(), screen)
         self.assertIn(b"mock", screen)
         return session["id"]
+
+    def test_shared_terminal_login(self):
+        self.env.pop("YIWO_EPHEMERAL", None)
+        self.env.update(SSH_TTY="/dev/pts/fixture", DISPLAY="", DBUS_SESSION_BUS_ADDRESS="")
+        self.project()
+        self.start()
+        self.choose()
+        self.stop()
+        self.start("s switch")
+        self.stop()
+
+        def command(*args, status=0):
+            result = subprocess.run([CLI, *args, "--json"], env=self.env, capture_output=True,
+                                    stdin=subprocess.DEVNULL, start_new_session=True, timeout=12)
+            self.assertFalse(any(secret in result.stdout + result.stderr
+                                 for secret in (b"fixture-password", b"accessToken", b"refreshToken")))
+            self.assertEqual(result.returncode, status, result.stderr)
+            return json.loads(result.stdout) if not status else None
+
+        command("project", "list")
+        command("session", "list")
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE device_tokens SET issued_at=1,access_until=901 WHERE login_id IN "
+                       "(SELECT login_id FROM device_families WHERE client='cli')")
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            list(pool.map(lambda _: command("project", "list"), range(3)))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM device_audit WHERE action='device.refresh' "
+                                        "AND outcome='success'").fetchone(), (1,))
+        self.restart()
+        self.start("s switch")
+        command("logout")
+        self.stop()
+        self.start("y confirm")
+        self.stop()
+        self.assertFalse(any(b"fixture-password" in f.read_bytes() for f in (self.root / "client").iterdir()
+                             if f.is_file()))
+
+    def test_shared_terminal_factor_and_local_logout(self):
+        import test_cli_auth
+
+        self.env.pop("YIWO_EPHEMERAL", None)
+        key = self.root / "key"
+        key.write_bytes(os.urandom(32))
+        key.chmod(0o600)
+        address, db = self.instance("--mfa-key-file", key)
+        server = self.register("one", address, db)
+        codes = test_cli_auth.enroll_admin(self, address, server)
+        self.start()
+        self.expect("y confirm", b"\r")
+        self.expect("Password: ", b"y")
+        self.expect("Factor or recovery code: ", b"fixture-password\r")
+        self.expect("s switch", codes[0].encode() + b"\r")
+        self.stop()
+        command = [CLI, "login", "--json"]
+        response = subprocess.run(command, env=self.env, capture_output=True, timeout=8, check=True)
+        self.assertEqual(json.loads(response.stdout), {"state": "authenticated", "storage": "protected"})
+        self.start("s switch")
+        self.expect("Signed out of CLI and TUI", b"X")
+        self.stop()
+        self.assertFalse(list((self.root / "client").glob("login-*.bin")))
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM device_families WHERE revoked_at IS NULL").fetchone(), (0,))
+
+    def test_shared_terminal_offline_and_storage_failure(self):
+        self.env.pop("YIWO_EPHEMERAL", None)
+        self.project()
+        self.start()
+        self.choose()
+        self.stop()
+        directory = self.root / "client"
+        record, = directory.glob("login-*.bin")
+        self.assertEqual(record.stat().st_mode & 0o077, 0)
+        key, = directory.glob("login-*.key")
+        before = record.read_bytes()
+        key.chmod(0o644)
+        failure = subprocess.run([CLI, "login", "--json"], env=self.env, start_new_session=True,
+                                 capture_output=True, timeout=8)
+        self.assertFalse(failure.stdout)
+        self.assertIn(b"protected login", failure.stderr)
+        key.chmod(0o600)
+        self.server_process.terminate()
+        self.server_process.wait(timeout=5)
+        outcome = subprocess.run([CLI, "project", "list", "--json"], env=self.env,
+                                 capture_output=True, timeout=8)
+        self.assertNotEqual(outcome.returncode, 0)
+        self.assertTrue(before == record.read_bytes())
+        outcome = subprocess.run([CLI, "logout", "--json"], env=self.env,
+                                 capture_output=True, timeout=8)
+        self.assertNotEqual(outcome.returncode, 0)
+        self.assertIn(b"Remote revocation unconfirmed", outcome.stderr)
+        self.assertFalse(record.exists())
+
+    def test_shared_terminal_storage_unavailable(self):
+        self.env.pop("YIWO_EPHEMERAL", None)
+        self.project()
+        self.start()
+        self.expect("y confirm", b"\r")
+        self.expect("Password: ", b"y")
+        directory = self.root / "client"
+        lock, = directory.glob("login-*.lock")
+        lock.with_suffix(".key").mkdir()
+        self.expect("Temporary login only", b"fixture-password\r")
+        self.expect("s switch")
+        self.stop()
+        self.assertFalse(list(directory.glob("login-*.bin")))
+
+    def test_shared_terminal_switch_and_revocation(self):
+        self.env.pop("YIWO_EPHEMERAL", None)
+        project = self.project()
+        (self.root / "projects/demo/example.txt").write_text("fixture-document")
+        self.start()
+        self.choose()
+        self.stop()
+        self.start("Review input: ", args=("file", "read", project["workspaceId"], "--json"))
+        self.expect("fixture-document", b"example.txt\r")
+        self.assertEqual(self.client.wait(timeout=6), 0)
+        server = self.register("other", self.address, self.db, "member")
+        self.start("y confirm", args=("connect", "other"))
+        self.expect("Password: ", b"y")
+        self.expect("s switch", b"fixture-password\r")
+        self.stop()
+        second, db = self.instance()
+        self.register("lab", second, db)
+        self.start("y confirm", args=("connect", "lab"))
+        self.expect("Password: ", b"y")
+        self.expect("s switch", b"fixture-password\r")
+        self.stop()
+        for name in ("dev", "other", "lab"):
+            self.start("s switch", args=("connect", name))
+            self.stop()
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE password_policy SET disabled=1 WHERE user_id='member'")
+        self.start("y confirm", args=("connect", "other"))
+        self.stop()
+        self.start("s switch")
+        self.stop()
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE device_families SET revoked_at=unixepoch() WHERE user_id='first'")
+        self.start("y confirm")
+        self.stop()
+        self.start("s switch", args=("connect", "lab"))
+        self.stop()
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("UPDATE server_meta SET server_id=?", (server,))
+        self.start("Enter choose", args=("connect", "lab"))
+        self.stop()
+
+    def test_shared_terminal_slow_renewal_and_interrupted_logout(self):
+        self.env.pop("YIWO_EPHEMERAL", None)
+        self.project()
+        self.start()
+        self.choose()
+        record, = (self.root / "client").glob("login-*.bin")
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE device_tokens SET issued_at=1,access_until=901")
+            db.commit()
+            db.execute("BEGIN IMMEDIATE")
+            os.write(self.master, b"d\x1b")
+            deadline = time.monotonic() + 9
+            while record.exists() and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertFalse(record.exists())
+            time.sleep(.72)
+            db.rollback()
+        self.expect("s switch")
+        self.stop()
+        result = subprocess.run([CLI, "login", "--json"], env=self.env, capture_output=True,
+                                start_new_session=True, timeout=8)
+        self.assertEqual(result.returncode, 0)
+        import signal
+        os.kill(self.server_process.pid, signal.SIGSTOP)
+        try:
+            with subprocess.Popen([CLI, "logout"], env=self.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as proc:
+                try:
+                    deadline = time.monotonic() + 3
+                    while record.exists() and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    self.assertFalse(record.exists())
+                finally:
+                    proc.kill()
+        finally:
+            os.kill(self.server_process.pid, signal.SIGCONT)
 
     def test_locale_system_and_denial(self):
         self.project()
@@ -735,6 +920,33 @@ class TerminalTests(unittest.TestCase):
                 release.set()
                 fixture.shutdown()
                 loop.join(timeout=3)
+
+    def test_shared_terminal_git(self):
+        import test_scripts
+
+        self.env.pop("YIWO_EPHEMERAL", None)
+        self.project()
+        repo = self.root / "projects/demo"
+        git = test_scripts.git_fixture(repo)
+        (repo / "file").write_bytes(b"reviewed change\n")
+        self.start()
+        self.choose()
+        self.expect("Enter project", b"p")
+        self.expect("Git controls", b"g")
+
+        def expire():
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute("UPDATE device_tokens SET issued_at=1,access_until=901")
+
+        expire()
+        self.expect("y confirm Git", b" s")
+        self.expect("Git completed", b"y")
+        self.assertEqual(git("diff", "--cached", "--name-only"), "file")
+        self.expect("y confirm Git", b" u")
+        expire()
+        self.expect("Git refused", b"y")
+        self.assertEqual(git("diff", "--cached", "--name-only"), "file")
+        self.stop(b"\x03")
 
     def test_git_revocation(self):
         import test_projects

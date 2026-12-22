@@ -1,7 +1,8 @@
-//! Authenticate through the public API. Bind volatile device credentials
+//! Authenticate through the public API. Bind device credentials
 //! only after validating the issuing service. Never retry a submitted proof.
 
 use crate::presentation::text as tr;
+use crate::vault::{self, Pair, Vault};
 use crate::{Connections, Error, directory::Directory, prompt::Prompts, wire::Wire};
 use serde_json::json;
 use std::{ffi::OsString, io::Write};
@@ -14,7 +15,7 @@ use yiwocode_protocol::{
 };
 use zeroize::Zeroizing;
 
-pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
+pub(crate) fn run(args: impl Iterator<Item = OsString>, logout: bool) -> Result<(), Error> {
     let args = args
         .map(|s| s.into_string().map_err(|_| Error::LoginUsage))
         .collect::<Result<Vec<_>, _>>()?;
@@ -30,16 +31,23 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
     if name.is_some_and(|n| n != target.name()) {
         return Err(Error::Conflict);
     }
-    let wire = Wire::new(target);
+    let mut wire = Wire::new(target);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(async {
+            if logout {
+                vault::sign_out(&wire, None).await?;
+                return report("loggedOut", json, true);
+            }
             let mut prompts = Prompts::open()?;
             wire.login(&mut book, &mut prompts).await?;
+            if wire.managed {
+                return report("authenticated", json, true);
+            }
             let action = async {
                 prompts.check().await?;
-                report("authenticated", json)?;
+                report("authenticated", json, false)?;
                 let command = prompts.ask(tr("Type logout: ", "请输入 logout：")).await?;
                 if command.as_str() != "logout" {
                     return Err(Error::LoginUsage);
@@ -49,16 +57,26 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
             .await;
             wire.logout(&mut book).await?;
             action?;
-            report("loggedOut", json)
+            report("loggedOut", json, false)
         })
 }
 
-fn report(state: &str, machine: bool) -> Result<(), Error> {
+fn report(state: &str, machine: bool, stored: bool) -> Result<(), Error> {
     let mut out = std::io::stdout().lock();
     if machine {
-        writeln!(out, "{}", json!({"state":state,"storage":"memory"}))?;
+        writeln!(
+            out,
+            "{}",
+            json!({"state":state,"storage":if stored{"protected"}else{"memory"}})
+        )?;
     } else {
-        writeln!(out, "{state}")?;
+        let message = match state {
+            "authenticated" if stored => tr("Signed in for CLI and TUI", "已登录命令行和工作台"),
+            "loggedOut" if !stored => tr("Temporary login ended", "临时登录已退出"),
+            "loggedOut" => tr("Signed out of CLI and TUI", "已退出命令行和工作台"),
+            _ => state,
+        };
+        writeln!(out, "{message}")?;
     }
     out.flush()?;
     Ok(())
@@ -148,12 +166,33 @@ impl Wire {
         Ok(http::decode(http::VERSION, &bytes)?)
     }
 
+    pub(crate) async fn restore(&mut self, book: &mut Connections) -> Result<bool, Error> {
+        if vault::temporary() {
+            return Ok(false);
+        }
+        let store = match Vault::open(self).await {
+            Ok(store) => store,
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(e.into()),
+            Err(_) => return Ok(false),
+        };
+        match store.current(self, None).await {
+            Ok(Some(token)) => {
+                book.session(&self.server, &self.user)?.keep_managed(token);
+                self.managed = true;
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(Error::Invalid) => Err(Error::Vault),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) async fn login(
-        &self,
+        &mut self,
         book: &mut Connections,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
-        self.verify_target().await?;
+        self.managed = false;
         let target = book.selected().ok_or(Error::Conflict)?;
         if target.endpoint() != self.address
             || target.account() != self.user
@@ -161,11 +200,12 @@ impl Wire {
         {
             return Err(Error::Conflict);
         }
-        let message = ui_format!(
-            "{} (memory only)\r\nPassword: ",
-            "{}（仅存于内存）\r\n密码：",
-            target.identity()
-        );
+        let identity = target.identity();
+        if self.restore(book).await? {
+            return Ok(());
+        }
+        self.verify_target().await?;
+        let message = ui_format!("{}\r\nPassword: ", "{}\r\n密码：", identity);
         for _ in 0..3 {
             let password = prompts.ask(&message).await?;
             let mut result: LoginResponse = self
@@ -203,8 +243,16 @@ impl Wire {
                 }
             }
             match result {
-                LoginResponse::Authenticated(Authenticated::Cli { access_token, .. }) => {
-                    let raw = access_token.into_inner();
+                LoginResponse::Authenticated(data @ Authenticated::Cli { .. }) => {
+                    let (raw, pair) = match data {
+                        Authenticated::Cli { access_token, .. } if vault::temporary() => {
+                            (access_token.into_inner(), None)
+                        }
+                        data => {
+                            let pair = Pair::parse(data)?;
+                            (pair.access.clone(), Some(pair))
+                        }
+                    };
                     let identity = async {
                         prompts.check().await?;
                         self.verify_identity(&raw).await?;
@@ -224,8 +272,21 @@ impl Wire {
                         return Err(e);
                     }
                     let mut session = book.session(&self.server, &self.user)?;
-                    // This front end has no persistent vault. Keep this device
-                    // in the confirmed connection until logout or process exit.
+                    if let Some(pair) = pair {
+                        let saved = Vault::open(self).await.and_then(|v| v.save(&pair));
+                        if saved.is_ok() {
+                            session.keep_managed(raw);
+                            self.managed = true;
+                            return Ok(());
+                        }
+                        eprintln!(
+                            "{}",
+                            tr(
+                                "Temporary login only. Check private client directory ownership and permissions, then sign in again.",
+                                "本次仅临时登录。请检查客户端目录的归属和私有权限后重新登录。"
+                            )
+                        );
+                    }
                     session.keep_in_memory(raw);
                     return Ok(());
                 }
@@ -335,7 +396,7 @@ pub(crate) fn once<T>(
     if name.is_some_and(|n| n != target.name()) {
         return Err(Error::Conflict);
     }
-    let wire = Wire::new(target);
+    let mut wire = Wire::new(target);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -348,6 +409,10 @@ pub(crate) fn once<T>(
                 operation(&wire, session.token().ok_or(Error::Denied)?, &mut prompts).await
             }
             .await;
+            if wire.managed {
+                prompts.check().await?;
+                return result;
+            }
             let cleanup = wire.logout(&mut book).await;
             let value = match (result, cleanup) {
                 (Ok(value), Ok(())) => value,
@@ -510,7 +575,7 @@ pub(crate) fn mfa(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         _ => return Err(Error::FactorUsage),
     };
     let mut book = Directory::open()?.read()?;
-    let wire = Wire::new(book.selected().ok_or(Error::Conflict)?);
+    let mut wire = Wire::new(book.selected().ok_or(Error::Conflict)?);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -527,6 +592,15 @@ pub(crate) fn mfa(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
                 )
                 .await
             };
+            if wire.managed {
+                if matches!(result, Ok(true)) {
+                    let session = book.session(&wire.server, &wire.user)?;
+                    Vault::open(&wire)
+                        .await?
+                        .forget_device(session.token().ok_or(Error::Denied)?)?;
+                }
+                return result.map(|_| ());
+            }
             match result {
                 Ok(true) => Ok(()),
                 Ok(false) => wire.logout(&mut book).await,
