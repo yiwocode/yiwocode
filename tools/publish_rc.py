@@ -110,7 +110,10 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
     }
     prior = {"yiwocode-0.1.0-rc.1-" + name: (identifier, "sha256:" + checksum)
              for name, (identifier, checksum) in old.items()}
-    require(tag == "v0.1.0-rc.1" and sha != "252d61c135e8e23450620e7c2a657c8d08cefdcb"
+    # Recreating the tag moved the original release back to draft. The publisher
+    # fix follows the frozen package commit, so pin the reviewed run and source.
+    require(tag == "v0.1.0-rc.1" and run_id == 51014543052
+            and sha == "4635a4453eee920101af39228a63d89eb7377855"
             and set(expected) == set(prior))
     header = f"RC1 refresh from {sha} via [Tagged packages {run_id}](https://github.com/{REPO}/actions/runs/{run_id})."
     pending = header + "\n\nInstallation paused while the four test archives are being replaced."
@@ -118,10 +121,11 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
 
     def inspect(current):
         require(current and current["id"] == 492245438 and current["tag_name"] == tag
-                and not current["immutable"] and current["prerelease"] and not current["draft"])
+                and not current["immutable"] and current["prerelease"])
         body = current["body"].replace("\r", "").strip()
         assets = {item["name"]: item for item in current["assets"]}
         require(len(assets) == len(current["assets"]) and assets.keys() <= prior.keys())
+        require(current["draft"] is (body != notes))
         if body == notes:
             verify(current, tag, expected, draft=False)
         elif body != pending:
@@ -134,12 +138,13 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
         return body, assets
 
     def update(body):
-        return api("releases/492245438", "-X", "PATCH", "-f", "body=" + body)
+        flags = ["-F", "draft=false", "-F", "prerelease=true", "-f", "make_latest=false"] if body == notes else []
+        return api("releases/492245438", "-X", "PATCH", *flags, "-f", "body=" + body)
 
     body, _ = inspect(release)
     if body == notes:
         return
-    require(api("git/ref/heads/main")["object"]["sha"] == sha)
+    check_tag(tag, sha)
     if body != pending:
         require(inspect(update(pending))[0] == pending)
     for name in sorted(expected):
@@ -156,7 +161,8 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
     check_tag(tag, sha)
     current = lookup(tag)
     require(inspect(current)[0] == pending)
-    verify(current, tag, expected, draft=False)
+    verify(current, tag, expected, draft=True)
+    check_tag(tag, sha)
     require(inspect(update(notes))[0] == notes)
     require(inspect(lookup(tag))[0] == notes)
 
