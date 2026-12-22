@@ -52,6 +52,13 @@ For the [server baseline](https://github.com/yiwocode/yiwocode-docs/blob/main/de
 
 Validate locally first and reuse relevant results across related tasks. Pushes, PRs and merges do not start GitHub Actions. When a milestone, release, platform risk or explicit request calls for hosted evidence, batch the changes and dispatch **Workspace checks** or **Server idle baseline** on the intended revision. Select the missing platform. The default is Linux x64. Select `all` only for a required four-platform matrix. Record the revision, coverage and outstanding gaps in the task ledger. See the [workflow](https://github.com/yiwocode/yiwocode-docs/blob/main/development/workflow.md).
 
+For an authorized RC exercise on the public product repository, select **Workspace checks**, branch `main`, **candidate** and the requested targets. This option builds a clean locked release pair with `build.py package --provision` and runs the rehearsal in place. The default dispatch still runs the regular workspace checks. The candidate job requires OpenSSL 3 and publishes no files. Its temporary test key and locally computed inventory digest only check the install pipeline. Release approval and trust must be established independently.
+
+On a trusted Linux or macOS checkout with a matching local build, use `python3 -B -m tools.native offline` to test repeated opt-out installation, rejection, loopback health and data-preserving removal. Run `python3 -B -m unittest tools.test_native` for the manager fixtures. The hosted job also runs `managed` and `clients`. It temporarily registers a random per-user systemd unit with linger, a LaunchAgent or a limited scheduled login task. On Windows it restricts the test directory to the current account. Use only disposable hosted jobs. Normal cleanup stops the test service, removes its registration and reverses any temporary linger setting. If interrupted, discard the runner and its test state. Revert the workflow and tools to withdraw the exercise.
+
+Record the exact job, commit, inventory and suite counts including skips. Treat failed steps, missing managers and skipped checks as gaps. A programmatic start cannot establish login behavior. Check real relogin, unattended operation, cross-package upgrades, recovery, native provider availability and platform-specific terminal coverage separately before release.
+
+
 To run the local service in an isolated test directory on Linux x86_64, use the following command after building. The ready event reports the loopback port assigned by the OS. Query `GET /api/v1/health` on that address, then press Ctrl+C to release the directory lock. Only use a private directory on a trusted local filesystem.
 
 ```sh

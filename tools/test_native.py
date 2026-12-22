@@ -1,0 +1,111 @@
+"""Read-only tests of the manual matrix boundaries."""
+
+import os
+from pathlib import Path
+import plistlib
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools import bootstrap, native, native_managers as managers
+
+
+class NativeTests(unittest.TestCase):
+    def test_no_local_registration(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(managers, "run") as run:
+            with self.assertRaises(ValueError):
+                with managers.register(Path("test"), Path("data"), None):
+                    self.fail()
+            run.assert_not_called()
+
+    def test_platform_paths(self):
+        args = ["/test 路径/bin", "--data-dir", "/test 路径/data", "--listen", "127.0.0.1:0"]
+        self.assertIn('ExecStart="/test 路径/bin" "--data-dir" "/test 路径/data"', managers.unit(args))
+        self.assertEqual(plistlib.loads(managers.agent("label", args))["ProgramArguments"], args)
+        for value in ('line\nbreak', 'a"b', '%h', '$FOO', 'a\\b'):
+            with self.assertRaises(ValueError):
+                managers.unit([value])
+
+    def test_cleanup_on_error(self):
+        with tempfile.TemporaryDirectory(dir=bootstrap.BUILD) as directory:
+            path = Path(directory) / "unit"
+            with self.assertRaises(RuntimeError):
+                with managers.temporary_file(path, b"fixture"):
+                    self.assertEqual(path.read_bytes(), b"fixture")
+                    raise RuntimeError()
+            self.assertFalse(path.exists())
+            path.write_bytes(b"existing")
+            with self.assertRaises(FileExistsError):
+                with managers.temporary_file(path, b"fixture"):
+                    self.fail()
+            self.assertEqual(path.read_bytes(), b"existing")
+
+    def test_negative_control(self):
+        with self.assertRaises(RuntimeError):
+            native.reject(lambda: None)
+        native.reject(lambda: int("invalid"))
+
+    @unittest.skipUnless(os.name == "posix", "Unix account")
+    def test_manager_cleanup(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory(dir=bootstrap.BUILD) as directory, \
+                patch.object(Path, "home", return_value=Path(directory)), \
+                patch.object(managers, "run") as run:
+            run.side_effect = lambda *args, **kwargs: b"yes" if "show-user" in args else b""
+            for handler, action in ((managers.linux, "disable"), (managers.mac, "bootout")):
+                with self.assertRaisesRegex(RuntimeError, "fixture"):
+                    with handler("test", ["/test"], Mock()):
+                        raise RuntimeError("fixture")
+                self.assertTrue(any(action in call.args for call in run.call_args_list))
+                self.assertFalse(any(p.is_file() for p in Path(directory).rglob("*")))
+                if handler == managers.linux:
+                    self.assertIn("disable-linger", run.call_args.args)
+                run.reset_mock()
+
+    def test_task_cleanup(self):
+        from unittest.mock import Mock
+        with patch.object(managers, "powershell") as run:
+            with self.assertRaisesRegex(RuntimeError, "fixture"):
+                with managers.windows("test", ["server.exe", "--data-dir", "A 用户"], Mock()):
+                    raise RuntimeError("fixture")
+            self.assertEqual(run.call_args.kwargs["TEST_ARGS"], '--data-dir "A 用户"')
+            self.assertIn("Unregister-ScheduledTask", run.call_args.args[0])
+
+    @unittest.skipUnless(os.name == "posix", "Unix account")
+    def test_partial_registration(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory(dir=bootstrap.BUILD) as directory, \
+                patch.object(Path, "home", return_value=Path(directory)), \
+                patch.object(managers, "run") as run:
+            def uncertain(*args, **kwargs):
+                if "enable-linger" in args or "bootstrap" in args:
+                    raise TimeoutError()
+                if "print" in args:
+                    return b"program = /test\n"
+                return b""
+
+            run.side_effect = uncertain
+            for handler, action in ((managers.linux, "disable-linger"), (managers.mac, "bootout")):
+                with self.assertRaises(TimeoutError):
+                    with handler("test", ["/test"], Mock()):
+                        self.fail()
+                self.assertTrue(any(action in call.args for call in run.call_args_list))
+
+    def test_partial_task_registration(self):
+        from unittest.mock import Mock
+        with patch.object(managers, "powershell", side_effect=[TimeoutError(), None]) as run:
+            with self.assertRaises(TimeoutError):
+                with managers.windows("test", ["server.exe", "arg"], Mock()):
+                    self.fail()
+            self.assertIn("Unregister-ScheduledTask", run.call_args.args[0])
+
+    def test_browser_counts(self):
+        self.assertEqual(native.browser_counts(b"  1 skipped\n  92 passed (2m)\n  1 passed (1s)"), (93, 1))
+        self.assertEqual(native.browser_counts(b"  1 passed (1s)"), None)
+
+    def test_private_windows_root(self):
+        with patch.object(managers, "hosted"), patch.object(managers, "powershell") as run:
+            managers.private_windows(Path("sample 用户"))
+            self.assertIn("DirectorySecurity]::new()", run.call_args_list[0].args[0])
+            self.assertIn("GetAccessRules", run.call_args.args[0])
+            self.assertEqual(run.call_args.kwargs["TEST_DIR"], "sample 用户")
