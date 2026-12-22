@@ -1,0 +1,38 @@
+name: Publish RC archives
+
+on:
+  workflow_run:
+    workflows: ["Tagged packages"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Tagged packages run to reconcile after website verification
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'yiwocode/yiwocode' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        contains(github.event.workflow_run.head_branch, '-rc.')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency: rc-${{ github.event.workflow_run.id || inputs.run_id }}
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the successful run and synchronize prerelease archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ github.event.workflow_run.id || inputs.run_id }}
+        run: python3 -I -B tools/publish_rc.py
