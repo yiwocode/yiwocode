@@ -363,5 +363,15 @@ class BrowserTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    fresh = sys.argv[1:2] == ["--fresh-workspace"]
+    if fresh:
+        sys.argv.pop(1)
     test_server.SERVER = Path(sys.argv.pop(1)).resolve()
-    unittest.main()
+    if fresh:
+        boot.reject_links(boot.BUILD)
+        with tempfile.TemporaryDirectory(dir=boot.BUILD) as tmp:
+            # The test, Web tooling and its caches all use the same private root.
+            boot.BUILD = Path(tmp)
+            unittest.main()
+    else:
+        unittest.main()
