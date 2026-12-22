@@ -107,6 +107,8 @@ class NativeTests(unittest.TestCase):
         with patch.object(managers, "hosted"), patch.object(managers, "powershell") as run:
             managers.private_windows(Path("sample 用户"))
             self.assertIn("DirectorySecurity]::new()", run.call_args_list[0].args[0])
+            self.assertIn("SetOwner($id)", run.call_args_list[0].args[0])
+            self.assertIn("GetOwner(", run.call_args.args[0])
             self.assertIn("GetAccessRules", run.call_args.args[0])
             self.assertEqual(run.call_args.kwargs["TEST_DIR"], "sample 用户")
 
@@ -140,3 +142,15 @@ class NativeTests(unittest.TestCase):
                       '  File "/private/test_browser.py", line 77, in run\n'
                       'ValueError: private details')
         self.assertEqual(native.locations(transcript), ["test_terminal.py:99", "test_browser.py:77"])
+
+    def test_isolated_clients(self):
+        with tempfile.TemporaryDirectory(dir=bootstrap.BUILD) as tmp:
+            root = Path(tmp)
+            with patch.object(bootstrap, "BUILD", root):
+                with native.client_workspace(True) as env:
+                    home = Path(env["HOME"])
+                    self.assertTrue(home.is_relative_to(root))
+                    self.assertNotEqual(home, root / "home")
+                    self.assertTrue(home.exists())
+                self.assertFalse(home.exists())
+                self.assertEqual(list(root.iterdir()), [])

@@ -131,6 +131,7 @@ def private_windows(folder):
     powershell("""
 $id = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($id)
 $acl.SetAccessRuleProtection($true, $false)
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
     $id, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
@@ -143,7 +144,11 @@ def check_windows(folder):
     hosted()
     powershell("""
 $id = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$rules = (Get-Acl -LiteralPath $env:TEST_DIR).GetAccessRules($true,$true,$id.GetType())
+$acl = Get-Acl -LiteralPath $env:TEST_DIR
+if ($acl -is [Security.AccessControl.DirectorySecurity] -and $acl.GetOwner($id.GetType()) -ne $id) {
+    throw 'Unexpected directory owner'
+}
+$rules = $acl.GetAccessRules($true,$true,$id.GetType())
 if ($rules.Count -ne 1 -or $rules[0].IdentityReference -ne $id -or
     $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl') {
     throw 'Unexpected ACL'

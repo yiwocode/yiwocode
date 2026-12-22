@@ -1,6 +1,7 @@
 """Exercise locally built candidate pairs. No publication or production trust."""
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import replace
 import hashlib
 import json
@@ -120,12 +121,25 @@ def locations(output):
     return list(dict.fromkeys(f"{name}:{line}" for name, line in matches))[:12]
 
 
-def clients(server, key):
-    env = bootstrap.environment(bootstrap.BUILD)
+@contextmanager
+def client_workspace(isolate):
+    if not isolate:
+        yield bootstrap.environment(bootstrap.BUILD)
+        return
+    # Windows can create compatibility junctions under a previous build's
+    # profile. Start in an empty tree and keep all link checks enabled.
+    bootstrap.reject_links(bootstrap.BUILD)
+    with tempfile.TemporaryDirectory(dir=bootstrap.BUILD) as tmp:
+        yield bootstrap.environment(Path(tmp))
+
+
+def clients(server, key, env):
     env.update(YIWO_LOCALE="en", YIWO_THEME="system")
     failures = []
     for suite in ("test_cli_auth", "test_scripts", "test_terminal", "test_browser"):
         args = ["-m", "tools.test_browser"] if suite == "test_browser" else [f"tools/{suite}.py"]
+        if suite == "test_browser" and os.name == "nt":
+            args.append("--fresh-workspace")
         key.validate()
         result = subprocess.run([sys.executable, "-B", *args, server, "-v"], capture_output=True,
                                 env=env, timeout=420)
@@ -161,8 +175,8 @@ def exercise(root, selected, mode):
     data = home / ".yiwocode"
     data.mkdir(mode=permissions)
     if os.name == "nt":
-        managers.check_windows(home)
-        managers.check_windows(data)
+        managers.private_windows(home)
+        managers.private_windows(data)
     sentinel = data / "sentinel"
     sentinel.write_bytes(b"retained")
     key = sign(channel, selected)
@@ -178,7 +192,8 @@ def exercise(root, selected, mode):
     if mode == "managed":
         managed(path, data, key, repeat)
     elif mode == "clients":
-        clients(server, key)
+        with client_workspace(os.name == "nt") as env:
+            clients(server, key, env)
     else:
         require(mode == "offline")
         repeat()
