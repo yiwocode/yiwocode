@@ -45,6 +45,7 @@ struct Options<'a> {
     ca: Option<&'a str>,
     data: Option<&'a str>,
     no_default: bool,
+    preserve_default: bool,
 }
 
 impl<'a> Options<'a> {
@@ -115,7 +116,7 @@ fn describe(target: &Target) {
 
 fn register(
     options: Options<'_>,
-    discover: Discover,
+    discover: impl FnOnce(Option<&Path>) -> Option<(SocketAddr, String, String)>,
     first: bool,
 ) -> Result<(String, String), Error> {
     let local = discover(options.data.map(Path::new));
@@ -187,21 +188,105 @@ fn register(
             true,
         )?;
     }
+    save(target, &options)?;
+    println!("{}", tr("Connection saved", "连接已保存"));
+    Ok((name, identity))
+}
+
+fn verify(target: &Target) -> Result<(), Error> {
     // This probe is credential-free and only checks the confirmed identity.
-    let wire = Wire::new(&target);
+    let wire = Wire::new(target);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(wire.verify_target())?;
-    let directory = Directory::open()?;
-    let mut latest = directory.read()?;
-    latest.add(target)?;
-    if !options.no_default {
-        latest.select(&name, &identity)?;
+        .block_on(wire.verify_target())
+}
+
+fn save(target: Target, options: &Options<'_>) -> Result<(), Error> {
+    verify(&target).inspect_err(|_| {
+        eprintln!("{}", tr("Service verification failed. Connection not saved. For a local service run yiwo server status.", "服务核验失败，连接未保存。本机服务可运行 yiwo server status 检查。"));
+    })?;
+    let (directory, latest) = (|| {
+        let directory = Directory::open()?;
+        let mut latest = directory.read()?;
+        let name = target.name().to_owned();
+        let identity = target.identity();
+        latest.add(target)?;
+        if !options.no_default {
+            if options.preserve_default && latest.selected().is_some() {
+                return Err(Error::Conflict);
+            }
+            latest.select(&name, &identity)?;
+        }
+        Ok::<_, Error>((directory, latest))
+    })()
+    .inspect_err(|_| {
+        eprintln!(
+            "{}",
+            tr(
+                "Connection not saved. Check yiwo list for conflicts.",
+                "连接未保存，请使用 yiwo list 检查冲突。"
+            )
+        );
+    })?;
+    directory.write(&latest).inspect_err(|_| {
+        eprintln!(
+            "{}",
+            tr(
+                "Save failed. Check yiwo list before retrying.",
+                "写入失败，请先用 yiwo list 确认保存结果。"
+            )
+        );
+    })
+}
+
+fn local_registration(
+    book: &Connections,
+    instance: (SocketAddr, String, String),
+) -> Result<(String, String), Error> {
+    if let Some(t) = book
+        .targets()
+        .iter()
+        .find(|t| t.server_id() == instance.1 && t.account() == "admin")
+    {
+        if t.address() != instance.0 || t.tls.is_some() {
+            return Err(Error::IdentityChanged);
+        }
+        verify(t)?;
+        println!("{}", tr("Already saved.", "连接已保存。"));
+        return Ok((t.name().into(), t.identity()));
     }
-    directory.write(&latest)?;
-    println!("{}", tr("Connection saved", "连接已保存"));
-    Ok((name, identity))
+    if book.targets().iter().any(|t| t.name() == "local") {
+        eprintln!(
+            "{}",
+            tr(
+                "The name local is in use. Choose another with yiwo add -n NAME.",
+                "local 名称已使用，请通过 yiwo add -n NAME 选择其他名称。"
+            )
+        );
+        return Err(Error::Conflict);
+    }
+    register(
+        Options {
+            name: Some("local"),
+            user: Some("admin"),
+            no_default: book.selected().is_some(),
+            preserve_default: true,
+            ..Options::default()
+        },
+        |_| Some(instance),
+        false,
+    )
+}
+
+pub(super) fn setup(instance: (SocketAddr, String, String)) -> Result<(), Error> {
+    let book = Directory::open()?.read()?;
+    let (name, _) = local_registration(&book, instance)?;
+    println!(
+        "{} yiwo connect {name}",
+        tr("Open with", "运行以下命令打开")
+    );
+    Ok(())
 }
 
 fn change(book: &Connections, name: &str, remove: bool) -> Result<(), Error> {
@@ -233,6 +318,10 @@ fn change(book: &Connections, name: &str, remove: bool) -> Result<(), Error> {
 fn connect(book: &Connections, raw: &str, discover: Discover) -> Result<(), Error> {
     if let Some(target) = book.targets().iter().find(|t| t.name() == raw) {
         return tui::run(Some((raw, &target.identity())));
+    }
+    if raw == "local" {
+        let (name, id) = local_registration(book, discover(None).ok_or(Error::NotRunning)?)?;
+        return tui::run(Some((&name, &id)));
     }
     let (addr, tls) = endpoint(raw)?;
     let mut matches = book

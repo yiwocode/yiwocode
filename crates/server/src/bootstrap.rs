@@ -5,6 +5,7 @@ mod config;
 mod restore;
 mod retention;
 mod service;
+pub(crate) mod setup;
 mod tls;
 
 use crate::application::{self, AdminError};
@@ -17,6 +18,12 @@ type StartupResult<T> = Result<T, StartupError>;
 
 #[derive(thiserror::Error)]
 pub(crate) enum StartupError {
+    #[error("setup: input cancelled or invalid")]
+    SetupInput(#[source] io::Error),
+    #[error(
+        "setup: check yiwo server status. A running instance must be initialized and use local HTTP. Stop an uninitialized service before running setup."
+    )]
+    SetupState,
     #[error("{0}")]
     Config(#[from] config::ConfigError),
     #[error("{0}")]
@@ -118,6 +125,10 @@ pub(crate) fn exit(result: StartupResult<()>) -> std::process::ExitCode {
     }
 }
 
+pub(crate) fn configured_data_dir() -> Option<std::path::PathBuf> {
+    Some(config::load(std::iter::empty()).ok()?.data_dir)
+}
+
 pub(crate) fn run_admin() -> StartupResult<()> {
     let mut args = std::env::args_os().skip(1);
     let group = args.next();
@@ -126,10 +137,13 @@ pub(crate) fn run_admin() -> StartupResult<()> {
         if let Some(op @ ("start" | "status" | "stop")) =
             operation.as_ref().and_then(|s| s.to_str())
         {
-            if args.next().is_none_or(|s| s != "--data-dir") {
-                return Err(StartupError::ServiceUsage);
-            }
-            let root = std::path::PathBuf::from(args.next().ok_or(StartupError::ServiceUsage)?);
+            let root = match args.next() {
+                None if op == "status" => config::load(std::iter::empty())?.data_dir,
+                Some(flag) if flag == "--data-dir" => {
+                    std::path::PathBuf::from(args.next().ok_or(StartupError::ServiceUsage)?)
+                }
+                _ => return Err(StartupError::ServiceUsage),
+            };
             if !root.is_absolute() {
                 return Err(StartupError::ServiceUsage);
             }
@@ -153,7 +167,11 @@ pub(crate) fn run_admin() -> StartupResult<()> {
             }
             use control::State;
             use serde_json::json;
-            let state = match control::inspect(&root, op == "stop")? {
+            let process = control::inspect(&root, op == "stop")?;
+            if op == "status" && std::io::IsTerminal::is_terminal(&io::stdout()) {
+                setup::show_health(&root, &process);
+            }
+            let state = match process {
                 State::Ready { initialized, tls } => {
                     json!({"state":"ready","initialized":initialized,"transport":if tls {"https"} else {"http"}})
                 }
@@ -210,6 +228,7 @@ pub(crate) fn run_admin() -> StartupResult<()> {
 enum Command {
     Serve,
     Initialize,
+    Setup,
     Recover,
 }
 
@@ -327,7 +346,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                 }
                 Err(error) => Err(StartupError::Admin(error)),
             },
-            Command::Initialize | Command::Recover => {
+            Command::Initialize | Command::Setup | Command::Recover => {
                 let mut store = admin::LocalStore {
                     db: &mut database,
                     root: &config.data_dir,
@@ -335,6 +354,12 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
                 let read = interfaces::local::read_password;
                 if matches!(command, Command::Recover) {
                     application::recovery::recover(&mut store, read, replacement).await
+                } else if matches!(command, Command::Setup) {
+                    match admin::initialized_id(store.db).await {
+                        Ok(Some(_)) => Ok(()),
+                        Ok(None) => application::initialize(&mut store, read, admin::hash).await,
+                        Err(error) => Err(error),
+                    }
                 } else {
                     application::initialize(&mut store, read, admin::hash).await
                 }
@@ -360,6 +385,7 @@ fn run(config: config::Config, command: Command) -> StartupResult<()> {
         Command::Recover => {
             writeln!(io::stdout(), r#"{{"event":"admin_recovered"}}"#).map_err(StartupError::Output)
         }
+        Command::Setup => Ok(()),
         Command::Initialize => writeln!(io::stdout(), r#"{{"event":"admin_initialized"}}"#)
             .map_err(StartupError::Output),
     }

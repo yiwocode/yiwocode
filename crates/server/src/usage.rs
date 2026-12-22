@@ -144,8 +144,9 @@ fn render(daemon: bool, topic: &[&str], zh: bool) -> Option<String> {
         (true, _) => {
             "yiwocoded service install --listen 127.0.0.1:8000 --now\n  yiwocoded service status"
         }
+        (false, "setup") => "yiwo setup  (127.0.0.1:8000)\n  yiwo",
         (false, "" | "add" | "connect") => {
-            "yiwo add\n  yiwo add 127.0.0.1:8000 --name local --user admin\n  yiwo connect local\n  yiwo help session create"
+            "yiwo setup\n  yiwo add 127.0.0.1:8000 --name local --user admin\n  yiwo connect local\n  yiwo help session create"
         }
         _ => "",
     };

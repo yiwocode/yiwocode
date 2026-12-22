@@ -1,3 +1,4 @@
+setup|Set up the local administrator, service and connection interactively|交互配置本机管理员、服务和连接
 add [IP:PORT or URL] [OPTIONS]|Register a service and select it by default|添加服务并默认选中
 list [--json]|List connections (* marks the default)|列出连接（* 表示默认）
 use NAME|Change the default after confirmation|确认后切换默认连接
@@ -25,7 +26,7 @@ connection remove NAME --confirm IDENTITY|Remove an exact local record|移除指
 admin init [--config FILE] [--data-dir PATH]|Initialize the first administrator while stopped|停服后初始化管理员
 admin recover [--config FILE] [--data-dir PATH]|Recover local administrator access while stopped|停服后恢复管理员访问
 server start --data-dir PATH [--listen IP:PORT] [--config FILE]|Run in the foreground|前台启动
-server status --data-dir PATH|Inspect the local instance|查询本机实例
+server status [--data-dir PATH]|Inspect the local process and HTTP health on a terminal|查看本机进程状态及终端下的 HTTP 健康检查
 server stop --data-dir PATH|Request graceful shutdown|请求平稳停止
 server backup --data-dir PATH|Create a backup|创建备份
 server retention --data-dir PATH --days N [--confirm SHA256]|Preview or confirm retention (1–36500 days)|预览或确认清理（1–36500 天）

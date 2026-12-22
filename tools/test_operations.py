@@ -100,7 +100,8 @@ class OperationsTests(unittest.TestCase):
     def test_help_is_offline(self):
         absent = self.root / "absent"
         env = dict(self.env, YIWO_CONFIG=str(absent), YIWO_CLIENT_DIR=str(absent))
-        for cmd, expected in (([test_restore.CLI], b"connect"), (self.cli, b"retention"),
+        for cmd, expected in (([test_restore.CLI], b"connect"),
+                              ([test_restore.CLI, "setup"], b"127.0.0.1:8000"), (self.cli, b"retention"),
                               ([test_restore.CLI, "session", "create"], b"--workspace"),
                               ([test_server.SERVER, "service"], b"uninstall"),
                               ([test_server.SERVER], b"--tls-cert-file")):

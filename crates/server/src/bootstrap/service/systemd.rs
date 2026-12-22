@@ -77,7 +77,7 @@ fn value<'a>(info: &'a str, key: &str) -> Result<&'a str, Error> {
         .ok_or(Error::Manager)
 }
 
-fn check(unit: &Path, system: bool, info: &str) -> Result<Install, Error> {
+fn check(unit: &Path, system: bool, info: &str, exe: &Path) -> Result<Install, Error> {
     if value(info, "LoadState")? != "loaded"
         || value(info, "NeedDaemonReload")? != "no"
         || !value(info, "DropInPaths")?.is_empty()
@@ -104,7 +104,7 @@ fn check(unit: &Path, system: bool, info: &str) -> Result<Install, Error> {
             .and_then(|l| l.strip_prefix(HEADER))
             .ok_or(Error::Conflict)?,
     )?;
-    if Path::new(&spec.exe) != std::env::current_exe()? || render(&spec, system)? != text {
+    if Path::new(&spec.exe) != exe || render(&spec, system)? != text {
         return Err(Error::Conflict);
     }
     Ok(spec)
@@ -141,7 +141,7 @@ fn create(unit: &Path, spec: &Install, system: bool) -> Result<(), Error> {
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         ctl(system, &["daemon-reload"])?;
-        check(unit, system, &show(system)?)?;
+        check(unit, system, &show(system)?, Path::new(&spec.exe))?;
         Ok(())
     })();
     if result.is_err() {
@@ -151,7 +151,7 @@ fn create(unit: &Path, spec: &Install, system: bool) -> Result<(), Error> {
     result
 }
 
-pub(super) fn manage(op: &str, install: Option<Install>, now: bool) -> Result<(), Error> {
+pub(super) fn manage(op: &str, install: Option<Install>, now: bool) -> Result<bool, Error> {
     let system = rustix::process::geteuid().is_root();
     let dir = if system {
         PathBuf::from("/etc/systemd/system")
@@ -168,12 +168,25 @@ pub(super) fn manage(op: &str, install: Option<Install>, now: bool) -> Result<()
     let missing = value(&info, "LoadState")? == "not-found";
     if missing && op == "status" && !unit.try_exists()? {
         println!("not installed");
-        return Ok(());
+        return Ok(false);
     }
     if let Some(spec) = install {
+        if matches!(op, "probe" | "resume") {
+            if missing && op == "probe" && !unit.try_exists()? {
+                return Ok(false);
+            }
+            let existing = check(&unit, system, &info, Path::new(&spec.exe))?;
+            if existing.args.get(0..2) != spec.args.get(0..2) {
+                return Err(Error::Conflict);
+            }
+            if op == "resume" {
+                ctl(system, &["start", UNIT])?;
+            }
+            return Ok(true);
+        }
         if missing {
             create(&unit, &spec, system)?;
-        } else if check(&unit, system, &info)? != spec {
+        } else if op == "register" || check(&unit, system, &info, Path::new(&spec.exe))? != spec {
             return Err(Error::Conflict);
         }
         ctl(system, &["enable", UNIT])?;
@@ -181,18 +194,18 @@ pub(super) fn manage(op: &str, install: Option<Install>, now: bool) -> Result<()
             ctl(system, &["start", UNIT])?;
         }
     } else {
-        check(&unit, system, &info)?;
+        check(&unit, system, &info, &std::env::current_exe()?)?;
         match op {
             "uninstall" => {
                 if !matches!(value(&info, "ActiveState")?, "inactive" | "failed") {
                     return Err(Error::Conflict);
                 }
                 ctl(system, &["disable", UNIT])?;
-                check(&unit, system, &show(system)?)?;
+                check(&unit, system, &show(system)?, &std::env::current_exe()?)?;
                 fs::remove_file(unit)?;
                 ctl(system, &["daemon-reload"])?;
                 println!("Service registration removed");
-                return Ok(());
+                return Ok(false);
             }
             "status" => (),
             _ => {
@@ -207,7 +220,7 @@ pub(super) fn manage(op: &str, install: Option<Install>, now: bool) -> Result<()
         value(&state, "ActiveState")?,
         value(&state, "UnitFileState")?
     );
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

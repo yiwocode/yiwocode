@@ -153,7 +153,7 @@ impl Error {
         match self {
             Self::Cancelled => "操作已取消",
             Self::NotRunning => {
-                "未发现已初始化的本机 HTTP 服务，请检查 --data-dir 或启动 yiwocoded"
+                "未发现已初始化的本机 HTTP 服务，请运行 yiwo setup 或检查 --data-dir"
             }
             Self::IdentityChanged => "服务身份不匹配，请核对后移除旧连接并重新添加",
             Self::Denied => "认证或目标核验失败",

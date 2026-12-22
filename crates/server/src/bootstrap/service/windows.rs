@@ -92,10 +92,13 @@ fn entry(_: Vec<OsString>) {
     );
 }
 
-pub(super) fn manage(op: &str, install: Option<Install>, now: bool) -> Result<(), Error> {
+pub(super) fn manage(op: &str, install: Option<Install>, now: bool) -> Result<bool, Error> {
     // All variable data travels separately from the fixed script. Windows
     // collects the service account credential directly in the foreground.
-    let exe = super::path(std::env::current_exe()?)?;
+    let exe = match &install {
+        Some(spec) => spec.exe.clone(),
+        None => super::path(std::env::current_exe()?)?,
+    };
     if exe.contains('%') {
         return Err(Error::Path);
     }
@@ -119,8 +122,15 @@ pub(super) fn manage(op: &str, install: Option<Install>, now: bool) -> Result<()
         }
         cmd.env("YC_LINE", line).env("YC_DATA", &spec.args[1]);
     }
+    if op == "probe" {
+        return match cmd.status()?.code() {
+            Some(0) => Ok(true),
+            Some(3) => Ok(false),
+            _ => Err(Error::Manager),
+        };
+    }
     if !cmd.status()?.success() {
         return Err(Error::Manager);
     }
-    Ok(())
+    Ok(true)
 }

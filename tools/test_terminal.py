@@ -2161,6 +2161,80 @@ class TerminalTests(unittest.TestCase):
         self.assertFalse(b"Password" in refused or b"alpha-" in refused)
         self.stop()
 
+    def test_local_setup_reuses_instance_and_connection(self):
+        address, db = self.instance()
+        self.env["YIWO_DATA_DIR"] = str(db.parent)
+        self.start("HTTP %s:%s OK" % address, args=("setup",))
+        self.expect("Save and select")
+        self.expect("Connection saved", b"y\r")
+        self.assertEqual(self.client.wait(timeout=5), 0)
+        record = self.root / "client" / "connections.json"
+        saved = record.read_bytes()
+        self.start("yiwo connect local", args=("setup",))
+        self.assertEqual(self.client.wait(timeout=5), 0)
+        self.assertEqual(saved, record.read_bytes())
+        self.start("HTTP %s:%s OK" % address,
+                   args=("server", "status", "--data-dir", str(db.parent)))
+        self.assertEqual(self.client.wait(timeout=5), 0)
+
+    def test_local_shortcut_before_first_save(self):
+        _, db = self.instance()
+        self.env["YIWO_DATA_DIR"] = str(db.parent)
+        self.start("Save and select", args=("connect", "local"))
+        self.expect("Connection saved", b"y\r")
+        self.expect("y confirm")
+        self.expect("Enter choose", b"\x1b")
+        self.stop()
+
+    def test_local_alias_with_config_only(self):
+        address, db = self.instance()
+        cfg = self.root / "instance.toml"
+        self.env.pop("YIWO_DATA_DIR", None)
+        self.env.update(HOME=str(db.parent.parent), YIWO_CONFIG=str(cfg))
+        cfg.write_text('[server]\ndata_dir = "~/'+db.parent.name+'"\n')
+        self.register("home", address, db)
+        record = self.root / "client" / "connections.json"
+        saved = record.read_bytes()
+        self.start("y confirm", args=("connect", "local"))
+        self.expect("Enter choose", b"\x1b")
+        self.stop()
+        self.assertEqual(saved, record.read_bytes())
+
+    def test_local_alias_address_changed(self):
+        (host, port), db = self.instance()
+        self.env["YIWO_DATA_DIR"] = str(db.parent)
+        self.register("home", (host, 1 if port != 1 else 2), db)
+        self.start("Service identity mismatch", args=("connect", "local"))
+        self.assertEqual(self.client.wait(timeout=5), 3)
+
+    def test_local_setup_intervening_selection(self):
+        work, database = self.instance()
+        server = self.register("work", work, database)
+        _, db = self.instance()
+        self.env["YIWO_DATA_DIR"] = str(db.parent)
+        self.start("Save and select", args=("setup",))
+        identity = f"{server}/admin@{work[0]}:{work[1]}"
+        subprocess.run([CLI, "connection", "use", "work", "--confirm", identity],
+                       env=self.env, capture_output=True, check=True, timeout=5)
+        self.expect("Connection not saved", b"y\r")
+        self.assertEqual(self.client.wait(timeout=5), 4)
+        listing = subprocess.check_output([CLI, "list"], env=self.env, timeout=4)
+        self.assertIn(b"* work ", listing)
+        self.assertNotIn(b" local ", listing)
+
+    def test_local_setup_keeps_other_default(self):
+        work, database = self.instance()
+        server = self.register("work", work, database)
+        identity = f"{server}/admin@{work[0]}:{work[1]}"
+        subprocess.run([CLI, "connection", "use", "work", "--confirm", identity],
+                       env=self.env, capture_output=True, check=True, timeout=5)
+        _, db = self.instance()
+        self.env["YIWO_DATA_DIR"] = str(db.parent)
+        self.start("Save connection?", args=("setup",))
+        self.expect("Connection saved", b"y\r")
+        self.assertEqual(self.client.wait(timeout=5), 0)
+        self.assertIn(b"* work ", subprocess.check_output([CLI, "list"], env=self.env, timeout=4))
+
     def test_no_redirect_and_cancel(self):
         self.register("home", *self.instance())
         result = subprocess.run([CLI], env=self.env, capture_output=True, input=b"", timeout=4)

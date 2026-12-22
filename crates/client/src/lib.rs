@@ -60,7 +60,7 @@ pub enum Error {
     QuickUsage,
     #[error("Cancelled")]
     Cancelled,
-    #[error("No initialized local HTTP service found. Check --data-dir or start yiwocoded")]
+    #[error("No initialized local HTTP service found. Run yiwo setup or check --data-dir")]
     NotRunning,
     #[error(
         "Service identity mismatch. Check the service before removing and adding the connection again"
@@ -201,6 +201,24 @@ impl std::fmt::Debug for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Display::fmt(self, f)
     }
+}
+
+/// Check a local HTTP endpoint without credentials, redirects or proxy discovery.
+pub fn local_health(address: std::net::SocketAddr, server: &str) -> Result<(), Error> {
+    let target = Target::new("local", &format!("http://{address}"), server, "admin")?;
+    let body = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(wire::Wire::new(&target).request("health", None, None, 200))?;
+    if body.as_slice() != br#"{"ready":true}"# {
+        return Err(Error::Protocol);
+    }
+    Ok(())
+}
+
+/// Reuse the matching local connection or offer to register a new one.
+pub fn setup_connection(instance: (std::net::SocketAddr, String, String)) -> ExitCode {
+    report(quick::setup(instance))
 }
 
 /// Short interactive commands use the host's trusted local discovery callback.

@@ -6,6 +6,9 @@ fn main() -> std::process::ExitCode {
     if let Some(status) = yiwocode_server::usage(false, &words) {
         return status;
     }
+    if words == ["setup"] {
+        return yiwocode_server::setup();
+    }
     if matches!(
         words.first(),
         None | Some(&("add" | "list" | "use" | "remove" | "connect"))
