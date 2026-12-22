@@ -257,3 +257,55 @@ class NativeTests(unittest.TestCase):
             windows_clients.run(case.home, case.selection, case.trust)
         self.assertNotIn("private transcript", summary.getvalue())
         self.assertIn("test_scripts exit 0", summary.getvalue())
+
+    @unittest.skipUnless(os.name == "posix", "Unix controlling terminal")
+    def test_terminal_drain(self):
+        import pty
+        import subprocess
+        import sys
+        import termios
+        from tools import terminal_fixture as fixture
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        saved = termios.tcgetattr(slave)
+        code = ("import os,sys; print('data'); print('other',file=sys.stderr); "
+                "open('/dev/tty','wb').write(b'x'*131072)")
+        with fixture.Observed([sys.executable, "-I", "-B", "-c", code],
+                              env=os.environ.copy(), stdin=slave,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            received = bytearray()
+            fixture.drain(proc, master, received.extend)
+            out, err = proc.communicate(timeout=5)
+            self.assertEqual((out.strip(), err.strip()), (b"data", b"other"))
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(len(received), 131072)
+            self.assertEqual(termios.tcgetattr(slave), saved)
+
+    @unittest.skipUnless(os.name == "posix", "Unix controlling terminal")
+    def test_drain_after_pipe_eof(self):
+        import pty
+        import subprocess
+        import sys
+        from tools import terminal_fixture as fixture
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        code = ("import os,time; os.close(1); os.close(2); time.sleep(0.05); "
+                "open('/dev/tty','wb').write(b'x'*131072)")
+        with fixture.Observed([sys.executable, "-I", "-B", "-c", code],
+                              env=os.environ.copy(), stdin=slave,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            received = bytearray()
+            fixture.drain(proc, master, received.extend)
+            self.assertEqual(proc.communicate(timeout=3), (b"", b""))
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(received, b"x" * 131072)
+
+    def test_split_marker(self):
+        from tools import terminal_fixture as fixture
+        check = fixture.reject_marker(b"secret")
+        check(b"normal output s")
+        check(b"ec")
+        with self.assertRaisesRegex(AssertionError, "Protected output"):
+            check(b"ret")

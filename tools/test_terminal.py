@@ -628,7 +628,15 @@ class TerminalTests(unittest.TestCase):
                         (repo / "second").write_bytes(b"second\n")
                         self.expect("Refreshed", b"f")
                         os.write(self.master, b"j j s")
-                        self.assertTrue(blocked.wait(6))
+                        import select
+                        end = time.monotonic() + 6
+                        while not blocked.is_set():
+                            self.assertLess(time.monotonic(), end)
+                            if select.select([self.master], [], [], 0.02)[0]:
+                                self.pending += os.read(self.master, 65536)
+                                self.assertLess(len(self.pending), 8 * 1024 * 1024)
+                                self.assertFalse(b"fixture-password" in self.pending or
+                                                 b"\x1b]2;unsafe-title" in self.pending)
                         self.stop(b"\x03")
                         self.assertFalse(writes)
                         self.assertEqual(git("show", ":file"), "refresh")

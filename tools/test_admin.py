@@ -47,6 +47,8 @@ class AdminTests(unittest.TestCase):
         proc = terminal_fixture.spawn([ADMIN, "admin", command, *args], env=self.env,
                                 stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(terminal_fixture.release, proc)
+        proc.check_terminal = terminal_fixture.reject_marker(b"secret")
+        terminal_fixture.drain(proc, master, proc.check_terminal)
 
         def cleanup():
             if proc.poll() is None:
@@ -66,7 +68,9 @@ class AdminTests(unittest.TestCase):
             if time.monotonic() >= deadline:
                 self.fail("Missing prompt or echo still enabled")
             if select.select([master], [], [], 0.01)[0]:
-                output += os.read(master, 4096)
+                block = os.read(master, 4096)
+                proc.check_terminal(block)
+                output += block
         self.assertFalse(b"secret" in output)
         self.assertFalse(termios.tcgetattr(slave)[3] & termios.ECHO)
         if secret is not None:
@@ -78,7 +82,7 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0 if success else 1)
         self.assertTrue(termios.tcgetattr(slave)[3] & termios.ECHO)
         while select.select([master], [], [], 0)[0]:
-            self.assertFalse(b"secret" in os.read(master, 4096))
+            proc.check_terminal(os.read(master, 4096))
         self.assertFalse(b"secret" in out + err)
         if success:
             self.assertFalse(bool(err))

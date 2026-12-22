@@ -37,15 +37,19 @@ class Device:
         original = termios.tcgetattr(slave)
         transcript = bytearray()
 
-        def receive():
-            block = os.read(master, 4096)
+        def record(block):
             transcript.extend(block)
             self.assertLess(len(transcript), 32768)
+
+        def receive():
+            block = os.read(master, 4096)
+            record(block)
             return block
 
         try:
             proc = terminal_fixture.spawn([CLI, group, *args, *(["--json"] if machine else [])], env=self.env,
                                     stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            terminal_fixture.drain(proc, master, record)
             try:
                 deadline = time.monotonic() + 6
                 prompt = b""
