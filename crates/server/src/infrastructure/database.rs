@@ -302,6 +302,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const RENEWAL_SCHEMA: &str = include_str!("database/038_renewal.sql");
 const RETENTION_SCHEMA: &str = include_str!("database/037_retention.sql");
 const ADMINISTRATION_SCHEMA: &str = include_str!("database/036_administration.sql");
 const NOTIFICATIONS_SCHEMA: &str = include_str!("database/035_notifications.sql");
@@ -342,6 +343,13 @@ const LOGIN_SCHEMA: &str = include_str!("database/002_login.sql");
 // The migration history authenticates neither live DDL nor extra triggers.
 // Check all identity objects before either direct handler can accept input.
 async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usize> {
+    verify_identity_objects(db, RENEWAL_SCHEMA).await
+}
+
+async fn verify_identity_objects(
+    db: &mut SqliteConnection,
+    devices: &str,
+) -> DatabaseResult<usize> {
     let mut expected: Vec<&str> = [
         super::admin::SCHEMA,
         LOGIN_SCHEMA,
@@ -352,7 +360,15 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usiz
     .into_iter()
     .flat_map(|script| script.split(';'))
     .map(str::trim)
-    .filter(|statement| statement.starts_with("CREATE "))
+    .filter(|statement| {
+        statement.starts_with("CREATE ") && !statement.starts_with("CREATE TABLE device_families ")
+    })
+    .chain(
+        devices
+            .split(';')
+            .map(str::trim)
+            .filter(|s| s.starts_with("CREATE TABLE device_families ")),
+    )
     .collect();
     // Migrations from 007 onward separate DDL with blank lines. Trigger bodies contain
     // interior semicolons. SQLite stores the text without its final terminator.
@@ -595,6 +611,10 @@ const PLAN: &[migrations::Migration] = &[
         version: 37,
         sql: RETENTION_SCHEMA,
     },
+    migrations::Migration {
+        version: 38,
+        sql: RENEWAL_SCHEMA,
+    },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;
@@ -648,6 +668,10 @@ async fn open_with(
             tx.rollback().await?;
         }
         for (index, step) in steps.iter().enumerate().skip(applied) {
+            // A table rebuild must not erase evidence of legacy DDL drift.
+            if step.sql == RENEWAL_SCHEMA {
+                verify_identity_objects(&mut db, DEVICE_SCHEMA).await?;
+            }
             migrations::apply(&mut db, &steps, index)
                 .await
                 .map_err(|error| error.at_version(i64::from(step.version)))?;

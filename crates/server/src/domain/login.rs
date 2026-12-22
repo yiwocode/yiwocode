@@ -152,8 +152,8 @@ impl Purpose {
     }
 }
 
-/// Refresh never extends the original login's absolute lifetime.
-pub(crate) const FAMILY_LIFETIME: i64 = 30 * 24 * 60 * 60;
+/// Last RFC 3339 second. New logins end by revocation, not a periodic deadline.
+pub(crate) const DEVICE_HORIZON: i64 = 253_402_300_799;
 
 impl Policy {
     pub(crate) fn can_recover_admin(&self) -> bool {

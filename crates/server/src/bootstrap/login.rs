@@ -260,7 +260,7 @@ impl PasswordService {
     }
 
     /// Replace both credentials. Serialize calls and log in again on a lost response.
-    /// Reusing a consumed token invalidates the entire associated login.
+    /// Reusing one of the last 128 consumed tokens invalidates the entire associated login.
     pub async fn refresh(
         &mut self,
         token: &RefreshToken,
