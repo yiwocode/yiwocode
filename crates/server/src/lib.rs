@@ -54,6 +54,11 @@ pub fn serve() -> ExitCode {
 
 /// Guide the owner through local initialization, startup and verified registration.
 pub fn setup() -> ExitCode {
+    bootstrap::setup::guided()
+}
+
+/// Explicit service-manager registration and recovery.
+pub fn service_setup() -> ExitCode {
     bootstrap::setup::run()
 }
 

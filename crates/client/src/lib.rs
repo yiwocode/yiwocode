@@ -230,6 +230,44 @@ pub fn local_health(address: std::net::SocketAddr, server: &str) -> Result<(), E
     Ok(())
 }
 
+/// Keep project access disjoint from the terminal credential store.
+pub fn separate_projects(projects: &std::path::Path) -> Result<bool, Error> {
+    let client = directory::Directory::private_root()?.canonicalize()?;
+    let path = projects.canonicalize()?;
+    Ok(!path.starts_with(&client) && !client.starts_with(path))
+}
+
+/// Only interactive clients without saved connections should start onboarding.
+pub fn first_use() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && directory::Directory::open()
+            .and_then(|d| d.read())
+            .is_ok_and(|b| b.targets().is_empty())
+}
+
+/// Connect by verified address or an independently supplied public connection file.
+pub fn guided_connection(discover: quick::Discover) -> ExitCode {
+    report(quick::guided(discover))
+}
+
+/// Open the owner-approved target after checking its live identity.
+pub fn open_owner(
+    address: std::net::SocketAddr,
+    server: &str,
+    ca: Option<&std::path::Path>,
+    initial: Option<zeroize::Zeroizing<String>>,
+    confirmed: bool,
+    handoff: impl FnOnce(),
+) -> ExitCode {
+    let target = match ca {
+        Some(ca) => Target::https("local", &format!("https://{address}"), server, "admin", ca),
+        None => Target::new("local", &format!("http://{address}"), server, "admin"),
+    };
+    report(target.and_then(|t| quick::open_owner(t, initial, confirmed, handoff)))
+}
+
 /// Reuse the matching local connection or offer to register a new one.
 pub fn setup_connection(instance: (std::net::SocketAddr, String, String)) -> ExitCode {
     report(quick::setup(instance))

@@ -179,6 +179,10 @@ pub(crate) struct DatabasePath {
     fresh: bool,
 }
 
+pub(crate) fn present(root: &Path) -> DatabaseResult<bool> {
+    Ok(inspect(&root.join(NAME))?.is_some())
+}
+
 pub(crate) fn prepare(root: &Path) -> DatabaseResult<DatabasePath> {
     prepare_file(root, true)
 }

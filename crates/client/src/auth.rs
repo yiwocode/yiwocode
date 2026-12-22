@@ -192,6 +192,15 @@ impl Wire {
         book: &mut Connections,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
+        self.login_with(book, prompts, None).await
+    }
+
+    pub(crate) async fn login_with(
+        &mut self,
+        book: &mut Connections,
+        prompts: &mut Prompts,
+        mut initial: Option<Zeroizing<String>>,
+    ) -> Result<(), Error> {
         self.managed = false;
         let target = book.selected().ok_or(Error::Conflict)?;
         if target.endpoint() != self.address
@@ -207,7 +216,10 @@ impl Wire {
         self.verify_target().await?;
         let message = ui_format!("{}\r\nPassword: ", "{}\r\n密码：", identity);
         for _ in 0..3 {
-            let password = prompts.ask(&message).await?;
+            let password = match initial.take() {
+                Some(value) => value,
+                None => prompts.ask(&message).await?,
+            };
             let mut result: LoginResponse = self
                 .submit(
                     "auth/login",

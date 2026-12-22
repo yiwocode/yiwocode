@@ -38,7 +38,7 @@ impl Drop for Console {
     }
 }
 
-pub(super) async fn prompt() -> io::Result<Confirmation> {
+pub(super) async fn prompt(guided: bool) -> io::Result<Confirmation> {
     let mut output = OpenOptions::new().write(true).open("CONOUT$")?;
     let console = Console::open()?;
     let next = || async {
@@ -47,9 +47,13 @@ pub(super) async fn prompt() -> io::Result<Confirmation> {
         Ok(byte[0])
     };
     output.write_all(b"New admin password: ")?;
-    let first = line(next).await?;
+    let first = line(next, guided).await?;
+    if guided && let Err(error) = Password::validate(first.clone()) {
+        writeln!(output, "\r")?;
+        return Ok(Err(error));
+    }
     output.write_all(b"\r\nConfirm password: ")?;
-    let second = line(next).await?;
+    let second = line(next, guided).await?;
     output.write_all(b"\r\n")?;
     console.restore()?;
     Ok(Password::confirmed(first, second))
