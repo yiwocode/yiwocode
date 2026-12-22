@@ -11,6 +11,7 @@ import {
   destination,
   request,
   restore,
+  signOutLocally,
   type Login,
 } from "./api";
 
@@ -119,6 +120,16 @@ export function App() {
     });
   }
   const t: Copy = (en, cn) => (zh ? cn : en);
+  const [blocked, setBlocked] = useState(false);
+  function requireCleanup() {
+    factorChange.current = null;
+    listener.current = null;
+    setBlocked(true);
+    setBusy(false);
+    setSession(undefined);
+    setRecovery([]);
+    setFailed("CLEAR_SITE_DATA");
+  }
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
@@ -135,6 +146,7 @@ export function App() {
       main.current?.focus();
   }, [busy]);
   useEffect(() => {
+    if (blocked) return;
     let active = true;
     function reset() {
       if (active) {
@@ -149,7 +161,12 @@ export function App() {
     }
     const channel = new BroadcastChannel("yiwo-auth");
     listener.current = channel;
-    channel.onmessage = reset;
+    channel.onmessage = (event) => {
+      if (event.data === "clear-site-data") {
+        active = false;
+        requireCleanup();
+      } else reset();
+    };
     const show = (e: PageTransitionEvent) => {
       if (e.persisted) reset();
     };
@@ -159,7 +176,7 @@ export function App() {
         if (active) setSession(data);
       })
       .catch(() => {
-        if (active) setFailed("");
+        if (active) setFailed((prior) => prior ?? "");
       })
       .finally(() => {
         if (active) setBusy(false);
@@ -169,7 +186,7 @@ export function App() {
       channel.close();
       window.removeEventListener("pageshow", show);
     };
-  }, [version]);
+  }, [version, blocked]);
   async function run(op: () => Promise<boolean>) {
     if (busy) return;
     setBusy(true);
@@ -270,7 +287,18 @@ export function App() {
               disabled={busy}
               onClick={() =>
                 run(async () => {
-                  await request("auth/logout", session, null);
+                  try {
+                    await request("auth/logout", session, null);
+                  } catch (error) {
+                    if (error instanceof Failure) throw error;
+                    if (!signOutLocally(session)) {
+                      remember(session);
+                      listener.current?.postMessage("clear-site-data");
+                      requireCleanup();
+                      return false;
+                    }
+                    setFailed("OFFLINE_LOGOUT");
+                  }
                   remember(session);
                   return true;
                 })
@@ -284,14 +312,26 @@ export function App() {
       <main ref={main} tabIndex={-1}>
         {failed !== null && (
           <div role="alert">
-            {errorHint(failed, t) ||
-              t(
-                "Request failed. Check your sign-in and service before retrying.",
-                "请求失败，请核对登录状态及服务后再试。",
-              )}{" "}
-            <button disabled={busy} onClick={() => location.reload()}>
-              {t("Reload", "刷新")}
-            </button>
+            {failed === "CLEAR_SITE_DATA"
+              ? t(
+                  "Unable to save local sign-out. Clear site data on this device. Remote revocation is unconfirmed.",
+                  "无法保存本机退出状态，请清除此设备的站点数据。尚未确认远端撤销。",
+                )
+              : failed === "OFFLINE_LOGOUT"
+                ? t(
+                    "Signed out locally. Remote revocation is unconfirmed. Reconnect and revoke the device from another sign-in.",
+                    "已在本机退出，尚未确认远端撤销。请联网后从其他登录撤销该设备。",
+                  )
+                : errorHint(failed, t) ||
+                  t(
+                    "Request failed. Check your sign-in and service before retrying.",
+                    "请求失败，请核对登录状态及服务后再试。",
+                  )}{" "}
+            {!blocked && (
+              <button disabled={busy} onClick={() => location.reload()}>
+                {t("Reload", "刷新")}
+              </button>
+            )}
           </div>
         )}
         {recovery.length && session?.state !== "authenticated" ? (

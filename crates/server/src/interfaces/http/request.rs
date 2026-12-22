@@ -182,6 +182,7 @@ pub(super) struct Cookies<'a> {
     pub setup: Option<&'a str>,
     pub access: Option<&'a str>,
     pub refresh: Option<&'a str>,
+    signed_out: Option<&'a str>,
 }
 
 impl<'a> Cookies<'a> {
@@ -193,6 +194,7 @@ impl<'a> Cookies<'a> {
             setup: None,
             access: None,
             refresh: None,
+            signed_out: None,
         };
         if let Some(header) = header {
             for pair in header.split(';') {
@@ -202,6 +204,7 @@ impl<'a> Cookies<'a> {
                     "yiwo_setup" => &mut jar.setup,
                     "yiwo_session" => &mut jar.access,
                     "yiwo_refresh" => &mut jar.refresh,
+                    "yiwo_signed_out" => &mut jar.signed_out,
                     _ => continue,
                 };
                 if value.is_empty() || slot.replace(value).is_some() {
@@ -214,6 +217,17 @@ impl<'a> Cookies<'a> {
             || jar.pre.is_some() && jar.setup.is_some()
         {
             return Err(Forbidden);
+        }
+        // An offline client can only opt out of its own local cookies.
+        // This marker never authorizes a request or revokes a remote device.
+        if let Some(device) = jar.signed_out
+            && [jar.access, jar.refresh]
+                .into_iter()
+                .flatten()
+                .any(|v| v.split_once('.').is_some_and(|(id, _)| id == device))
+        {
+            jar.access = Some("signed-out");
+            jar.refresh = None;
         }
         Ok(jar)
     }
