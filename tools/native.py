@@ -113,6 +113,13 @@ def browser_counts(transcript):
     return None
 
 
+def locations(output):
+    """Only report known test module names and bounded source line numbers."""
+    matches = re.findall(r'^  File "[^"\r\n]*[/\\](test_(?:cli_auth|scripts|browser|terminal|session_client)'
+                         r'\.py)", line ([0-9]{1,5}), in ', output, re.M)
+    return list(dict.fromkeys(f"{name}:{line}" for name, line in matches))[:12]
+
+
 def clients(server, key):
     env = bootstrap.environment(bootstrap.BUILD)
     env.update(YIWO_LOCALE="en", YIWO_THEME="system")
@@ -139,6 +146,7 @@ def clients(server, key):
                 print("Windows lacks the Unix PTY contention case", flush=True)
         if result.returncode or not count or not int(count[1]):
             failures.append(suite)
+            print("Test locations", *locations(output), flush=True)
             for name in re.findall(r"^(?:FAIL|ERROR): (test_[a-z0-9_]+) ", output, re.M):
                 print("Failed case", name, flush=True)
     require(not failures)

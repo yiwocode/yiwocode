@@ -42,16 +42,14 @@ class TerminalTests(unittest.TestCase):
         import struct
         import termios
 
-        def control():
-            os.setsid()
-            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        import terminal_fixture
 
         self.master, self.slave = pty.openpty()
         for fd in (self.master, self.slave):
             self.addCleanup(os.close, fd)
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 114, 0, 0))
         self.original = termios.tcgetattr(self.slave)
-        self.client = subprocess.Popen([*wrapper, CLI], env=self.env, preexec_fn=control,
+        self.client = terminal_fixture.spawn([*wrapper, CLI], env=self.env,
                                        stdin=self.slave, stdout=self.slave, stderr=self.slave)
 
         def cleanup():
@@ -2112,6 +2110,6 @@ class TerminalTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    test_server.SERVER = Path(sys.argv.pop(1))
+    test_server.SERVER = Path(sys.argv.pop(1)).resolve()
     CLI = test_server.SERVER.with_name("yiwo" + test_server.SERVER.suffix)
     unittest.main()

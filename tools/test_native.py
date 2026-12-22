@@ -109,3 +109,34 @@ class NativeTests(unittest.TestCase):
             self.assertIn("DirectorySecurity]::new()", run.call_args_list[0].args[0])
             self.assertIn("GetAccessRules", run.call_args.args[0])
             self.assertEqual(run.call_args.kwargs["TEST_DIR"], "sample 用户")
+
+    @unittest.skipUnless(os.name == "posix", "Unix pseudo-terminal")
+    def test_terminal_without_fork_callback(self):
+        import pty
+        import subprocess
+        import sys
+        from tools import terminal_fixture
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        original = subprocess.Popen
+
+        def checked(*args, **kwargs):
+            self.assertNotIn("preexec_fn", kwargs)
+            return original(*args, **kwargs)
+
+        code = ("import os,sys; assert os.tcgetpgrp(0)==os.getpgrp()==os.getpid(); "
+                "os.close(os.open('/dev/tty',os.O_RDWR)); print(os.getpid()); print('ok',file=sys.stderr)")
+        with patch.object(subprocess, "Popen", checked):
+            with terminal_fixture.spawn([sys.executable, "-I", "-B", "-c", code], env=os.environ.copy(),
+                                        stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                out, err = proc.communicate(timeout=5)
+                self.assertEqual((proc.returncode, out.strip(), err.strip()),
+                                 (0, str(proc.pid).encode(), b"ok"))
+
+    def test_locations_omit_transcripts(self):
+        transcript = ('  File "/private/secret/test_terminal.py", line 99, in private\n'
+                      '  File "/private/secret/extra.py", line 42, in other\n'
+                      '  File "/private/test_browser.py", line 77, in run\n'
+                      'ValueError: private details')
+        self.assertEqual(native.locations(transcript), ["test_terminal.py:99", "test_browser.py:77"])

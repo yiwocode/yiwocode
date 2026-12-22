@@ -13,7 +13,6 @@ import time
 import unittest
 
 if os.name == "posix":
-    import fcntl
     import pty
     import select
     import termios
@@ -40,16 +39,13 @@ class AdminTests(unittest.TestCase):
             self.assertFalse(self.db.exists())
 
     def terminal(self, *args, command="init"):
-        def control():
-            os.setsid()
-            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        import terminal_fixture
 
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        proc = subprocess.Popen([ADMIN, "admin", command, *args], env=self.env,
-                                stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                preexec_fn=control)
+        proc = terminal_fixture.spawn([ADMIN, "admin", command, *args], env=self.env,
+                                stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
         def cleanup():
             if proc.poll() is None:
@@ -232,5 +228,5 @@ class AdminTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    ADMIN = Path(sys.argv.pop(1))
+    ADMIN = Path(sys.argv.pop(1)).resolve()
     unittest.main()

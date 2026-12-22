@@ -176,7 +176,6 @@ class LoginTests(unittest.TestCase):
         self.terminal_login(False, ca=self.root / "ca.pem", rejected=True)
 
     def terminal_login(self, cancel, *, ca=None, rejected=False):
-        import fcntl
         import pty
         import select
         import termios
@@ -210,16 +209,14 @@ class LoginTests(unittest.TestCase):
             self.assertEqual(denied.returncode, 4)
             self.assertEqual(saved.read_bytes(), before)
 
-        def control():
-            os.setsid()
-            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        import terminal_fixture
 
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         original = termios.tcgetattr(slave)
-        proc = subprocess.Popen([CLI, "login", "--server", "home", "--json"], env=env,
-                                stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=control)
+        proc = terminal_fixture.spawn([CLI, "login", "--server", "home", "--json"], env=env,
+                                stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
         def finish():
             if proc.poll() is None:
@@ -366,6 +363,6 @@ class LoginTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    test_server.SERVER = Path(sys.argv.pop(1))
+    test_server.SERVER = Path(sys.argv.pop(1)).resolve()
     CLI = test_server.SERVER.with_name("yiwo" + test_server.SERVER.suffix)
     unittest.main()
