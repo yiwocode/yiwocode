@@ -7,31 +7,45 @@ on:
         description: Native runner or full matrix
         type: choice
         required: true
-        default: ubuntu-24.04
+        default: ubuntu-latest
         options:
-          - ubuntu-24.04
-          - ubuntu-24.04-arm
+          - ubuntu-latest
+          - ubuntu-arm64
           - macos-latest
-          - windows-2025
+          - windows-latest
           - all
 
 permissions:
   contents: read
 
 jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      arm: ${{ steps.image.outputs.arm }}
+    steps:
+      - id: image
+        # GitHub only provides versioned Ubuntu ARM64 labels.
+        run: |
+          source /etc/os-release
+          [[ "$ID" == ubuntu && "$VERSION_ID" =~ ^[0-9]{2}\.[0-9]{2}$ ]] || exit 1
+          echo "arm=ubuntu-$VERSION_ID-arm" >> "$GITHUB_OUTPUT"
+
   measure:
+    needs: ubuntu
     strategy:
       fail-fast: false
       matrix:
         os: >-
           ${{ fromJSON('{
-            "ubuntu-24.04": ["ubuntu-24.04"],
-            "ubuntu-24.04-arm": ["ubuntu-24.04-arm"],
+            "ubuntu-latest": ["ubuntu-latest"],
+            "ubuntu-arm64": ["ubuntu-arm64"],
             "macos-latest": ["macos-latest"],
-            "windows-2025": ["windows-2025"],
-            "all": ["ubuntu-24.04", "ubuntu-24.04-arm", "macos-latest", "windows-2025"]
+            "windows-latest": ["windows-latest"],
+            "all": ["ubuntu-latest", "ubuntu-arm64", "macos-latest", "windows-latest"]
           }')[inputs.target] }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-arm64' && needs.ubuntu.outputs.arm || matrix.os }}
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

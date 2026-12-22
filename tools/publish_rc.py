@@ -69,9 +69,11 @@ def collect(run_id, directory):
     check_tag(tag, sha)
     require(api(f"compare/{sha}...main?per_page=1")["status"] in ("ahead", "identical"))
     jobs = api(path + "/jobs")
-    require(jobs["total_count"] == 4 and all(j["conclusion"] == "success" for j in jobs["jobs"])
-            and {j["name"] for j in jobs["jobs"]} == {
-                f"build ({os_name})" for os_name in ("ubuntu-24.04", "ubuntu-24.04-arm", "macos-latest", "windows-2025")})
+    platforms = ("ubuntu-latest", "ubuntu-arm64", "macos-latest", "windows-latest")
+    required = {"ubuntu"} | {f"build ({name})" for name in platforms}
+    require(jobs["total_count"] == len(jobs["jobs"]) == len(required)
+            and all(j["conclusion"] == "success" for j in jobs["jobs"])
+            and {j["name"] for j in jobs["jobs"]} == required)
     assets = api(path + "/artifacts")
     require(assets["total_count"] == 4)
     expected = inventory(tag, sha, run_id, assets["artifacts"])

@@ -32,10 +32,11 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rc.source(self.run | invalid, 17)
 
-    def test_macos_runner_and_archive(self):
-        platforms = ["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025", "macos-latest"]
+    def test_native_runners_and_archive(self):
+        platforms = ["ubuntu-latest", "ubuntu-arm64", "windows-latest", "macos-latest"]
         jobs = [dict(name=f"build ({os_name})", conclusion="success") for os_name in platforms]
-        responses = [self.run, {"status": "identical"}, dict(total_count=4, jobs=jobs),
+        jobs.insert(0, dict(name="ubuntu", conclusion="success"))
+        responses = [self.run, {"status": "identical"}, dict(total_count=5, jobs=jobs),
                      dict(total_count=4, artifacts=self.records)]
 
         def collect(directory):
@@ -46,6 +47,14 @@ class ReleaseTests(unittest.TestCase):
         Path("build").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir="build") as directory:
             self.assertEqual(set(collect(directory)[2]), rc.names(self.tag))
+            jobs[0]["conclusion"] = "failure"
+            with self.assertRaises(ValueError):
+                collect(directory)
+            jobs[0]["conclusion"] = "success"
+            jobs[2]["name"] = "build (ubuntu-latest)"
+            with self.assertRaises(ValueError):
+                collect(directory)
+            jobs[2]["name"] = "build (ubuntu-arm64)"
             jobs[-1]["name"] = "build (macos-15)"
             with self.assertRaises(ValueError):
                 collect(directory)
