@@ -105,16 +105,16 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
     # One authorized refresh. Accept only the four audited prior assets or bytes
     # from this exact build. Never clear a release or clobber a name on conflict.
     old = {
-        "linux-arm64.tar.gz": (920648800, "7d9ae113795ffd632a160c2f81725bc79e490771e5bee2ec7070dada3eab2def"),
-        "linux-x64.tar.gz": (920649107, "14454aca6e4c0696c6bc172bae58595d0b428bb2e8619151eb33aed042d8034f"),
-        "macos-arm64.tar.gz": (920649475, "878f5f3fe30658090c78f616f3b1d5369bcc661209e8e5685a146cad8b191d53"),
-        "windows-x64.zip": (920649765, "3e6c3e1a060189ff69d479e3b5b0d8e7c36ebc5e893fc115f2c65c180e88ced9"),
+        "linux-arm64.tar.gz": (921331237, "2c5226162b111e96c1314a84be4ef8275b54f597a941885915d8e59430fcaa3c"),
+        "linux-x64.tar.gz": (921331502, "99039ece9ccfaf38ec3fbc4d2e16656d15a7d6cef2215952b0bf8319b0d0dd6c"),
+        "macos-arm64.tar.gz": (921331793, "86d25ac735e106bebbb984997b552c6969551c1da29335f67b54859925b682ac"),
+        "windows-x64.zip": (921332070, "ec49b3bfee59b9010745b3346047bc720b862036580111619c303af8a78fd97d"),
     }
     prior = {"yiwocode-0.1.0-rc.1-" + name: (identifier, "sha256:" + checksum)
              for name, (identifier, checksum) in old.items()}
     # The publisher repair follows the successfully built, frozen package commit.
-    require(tag == "v0.1.0-rc.1" and run_id == 51044993011
-            and sha == "eb6cf595b949b37c0a5a9da480d03754f636dff7"
+    require(tag == "v0.1.0-rc.1" and run_id == 51151002175
+            and sha == "3bbc0f29bf074077452f5e7fbd2b7a50546dccb2"
             and set(expected) == set(prior))
     header = f"RC1 refresh from {sha} via [Tagged packages {run_id}](https://github.com/{REPO}/actions/runs/{run_id})."
     pending = header + "\n\nInstallation paused while the four test archives are being replaced."
@@ -130,7 +130,7 @@ def refresh_rc1(release, tag, sha, run_id, expected, directory):
         if body == notes:
             verify(current, tag, expected, draft=False)
         elif body != pending:
-            require(digest(body.encode()) == "95b5e4b0eeaffbd3db5e01f1628e0fe61323acf5ce771602e42e5a372b54a1de"
+            require(digest(body.encode()) == "f90d3fcd1575913f65f4fd54c561c382c105f53c64cd9b9419d52151060260ec"
                     and assets.keys() == prior.keys())
         for name, item in assets.items():
             require(item["state"] == "uploaded" and (

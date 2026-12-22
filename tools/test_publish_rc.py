@@ -100,18 +100,18 @@ class ReleaseTests(unittest.TestCase):
     def test_rc1_refresh_and_interrupted_retry(self):
         tag = "v0.1.0-rc.1"
         hashes = [
-            (920648800, "7d9ae113795ffd632a160c2f81725bc79e490771e5bee2ec7070dada3eab2def"),
-            (920649107, "14454aca6e4c0696c6bc172bae58595d0b428bb2e8619151eb33aed042d8034f"),
-            (920649475, "878f5f3fe30658090c78f616f3b1d5369bcc661209e8e5685a146cad8b191d53"),
-            (920649765, "3e6c3e1a060189ff69d479e3b5b0d8e7c36ebc5e893fc115f2c65c180e88ced9"),
+            (921331237, "2c5226162b111e96c1314a84be4ef8275b54f597a941885915d8e59430fcaa3c"),
+            (921331502, "99039ece9ccfaf38ec3fbc4d2e16656d15a7d6cef2215952b0bf8319b0d0dd6c"),
+            (921331793, "86d25ac735e106bebbb984997b552c6969551c1da29335f67b54859925b682ac"),
+            (921332070, "ec49b3bfee59b9010745b3346047bc720b862036580111619c303af8a78fd97d"),
         ]
-        original = "95b5e4b0eeaffbd3db5e01f1628e0fe61323acf5ce771602e42e5a372b54a1de"
+        original = "f90d3fcd1575913f65f4fd54c561c382c105f53c64cd9b9419d52151060260ec"
         assets = [dict(name=n, id=i, size=12, state="uploaded", digest="sha256:" + d)
                   for n, (i, d) in zip(sorted(rc.names(tag)), hashes)]
         release = self.release | dict(id=492245438, tag_name=tag, body="old", immutable=False,
                                       draft=True, assets=assets)
-        sha = "eb6cf595b949b37c0a5a9da480d03754f636dff7"
-        run = 51044993011
+        sha = "3bbc0f29bf074077452f5e7fbd2b7a50546dccb2"
+        run = 51151002175
         expected = {n: (4, "sha256:" + rc.digest(b"data")) for n in rc.names(tag)}
         deleted = []
         uploads = []
@@ -154,7 +154,7 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(rc, "api", side_effect=api), patch.object(rc, "gh", side_effect=upload), \
                 patch.object(rc, "lookup", side_effect=lambda t: release if release["tag_name"] == t else None), patch.object(rc, "check_tag"), \
                 patch.object(rc, "digest", return_value=original):
-            for bad_sha in ["b" * 40, "165f74514cd24bbad7f7a8ebed22176cae98902b", "1931350606a51fbe636eb0b0b4463405ba4db9aa"]:
+            for bad_sha in ["b" * 40, "165f74514cd24bbad7f7a8ebed22176cae98902b", "eb6cf595b949b37c0a5a9da480d03754f636dff7"]:
                 with self.assertRaises(ValueError):
                     rc.publish(tag, bad_sha, run, expected, Path("build"))
             for change in (dict(id=1), dict(draft=False), dict(immutable=True), dict(prerelease=False),
