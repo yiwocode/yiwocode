@@ -51,6 +51,7 @@ class TerminalTests(unittest.TestCase):
         self.original = termios.tcgetattr(self.slave)
         self.client = terminal_fixture.spawn([*wrapper, CLI], env=self.env,
                                        stdin=self.slave, stdout=self.slave, stderr=self.slave)
+        self.addCleanup(terminal_fixture.release, self.client)
 
         def cleanup():
             if self.client.poll() is None:
