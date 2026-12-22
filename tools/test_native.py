@@ -201,3 +201,59 @@ class NativeTests(unittest.TestCase):
             with self.assertRaises(subprocess.TimeoutExpired):
                 proc.wait(timeout=0.01)
         self.assertEqual(proc.owner.returncode, 0)
+
+    def test_windows_client_job_recovery(self):
+        from tools import windows_clients
+        with patch.object(managers, "hosted"), patch.object(managers, "powershell") as run:
+            run.side_effect = [TimeoutError(), None]
+            with self.assertRaises(TimeoutError):
+                with windows_clients.job(Path("C:/test 目录"), "a" * 64):
+                    self.fail()
+            setup, cleanup = run.call_args_list
+            self.assertIn("-RunLevel Limited", setup.args[0])
+            self.assertNotIn("-Trigger", setup.args[0])
+            self.assertIn("Unregister-ScheduledTask", cleanup.args[0])
+            self.assertIn("TEST_ARGS", cleanup.args[0])
+            self.assertEqual(setup.kwargs, cleanup.kwargs)
+            self.assertIn('"C:/test 目录"'.replace("/", os.sep), setup.kwargs["TEST_ARGS"])
+
+    def test_windows_client_job_local_refusal(self):
+        from tools import windows_clients
+        with patch.dict(os.environ, {}, clear=True), patch.object(managers, "powershell") as run:
+            with self.assertRaises(ValueError):
+                with windows_clients.job(Path("test"), "a" * 64):
+                    self.fail()
+            run.assert_not_called()
+
+    def test_windows_client_report(self):
+        from contextlib import contextmanager, redirect_stdout
+        import io
+        from types import SimpleNamespace
+        from tools import install, test_install, windows_clients
+
+        case = test_install.InstallTests("test_repeat_and_remove")
+        case.setUpClass()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        installed = case.apply()
+
+        @contextmanager
+        def job(folder, digest):
+            with patch.object(windows_clients, "os", SimpleNamespace(name="nt")):
+                windows_clients.worker(folder, digest)
+            yield "fixture"
+
+        def suites(server, trust, env):
+            self.assertEqual(server, installed / install.PROGRAMS[1])
+            self.assertEqual(trust, case.trust)
+            self.assertTrue(Path(env["TMP"]).is_dir())
+            print("private transcript")
+            print("test_scripts exit 0 unittest cases 31 unittest skipped 2")
+
+        summary = io.StringIO()
+        with patch.object(managers, "hosted"), patch.object(managers, "powershell"), \
+                patch.object(windows_clients, "job", job), patch.object(native, "clients", suites), \
+                redirect_stdout(summary):
+            windows_clients.run(case.home, case.selection, case.trust)
+        self.assertNotIn("private transcript", summary.getvalue())
+        self.assertIn("test_scripts exit 0", summary.getvalue())

@@ -191,8 +191,11 @@ def exercise(root, selected, mode):
 
     if mode == "managed":
         managed(path, data, key, repeat)
+    elif mode == "clients" and os.name == "nt":
+        from tools import windows_clients
+        windows_clients.run(home, selected, key)
     elif mode == "clients":
-        with client_workspace(os.name == "nt") as env:
+        with client_workspace(False) as env:
             clients(server, key, env)
     else:
         require(mode == "offline")
