@@ -46,6 +46,16 @@ impl RecoveryCodes {
 }
 
 pub(crate) trait FactorStore: LoginStore {
+    /// Verify the active factor and remove it in the same transaction as revocation.
+    async fn disable_factor(
+        &mut self,
+        login: &PasswordSession,
+        attempt: &Attempt,
+        verified: bool,
+        factor: &FactorCode,
+        clock: &Clock,
+    ) -> AuthResult<()>;
+
     /// Consume a valid enrollment proof and save the encrypted candidate.
     async fn enroll(
         &mut self,
@@ -73,6 +83,32 @@ pub(crate) trait FactorStore: LoginStore {
 }
 
 impl<S: FactorStore> LoginFlow<S> {
+    pub(crate) async fn disable_factor<F: Future<Output = AuthResult<bool>>>(
+        &mut self,
+        actor: &PasswordSession,
+        source: IpAddr,
+        factor: FactorCode,
+        verify: impl FnOnce(Option<Zeroizing<String>>) -> F,
+    ) -> AuthResult<()> {
+        self.require_access(actor, actor.binding)?;
+        self.check(actor, actor.binding, Action::ReauthenticateEnrollment)
+            .await?;
+        let attempt = self
+            .store
+            .reserve(
+                &actor.name,
+                source,
+                actor.binding,
+                Some(crate::Purpose::MfaEnroll),
+                &*self.clock,
+            )
+            .await?;
+        let verified = verify(attempt.account.as_ref().map(|a| a.verifier.clone())).await?;
+        self.store
+            .disable_factor(actor, &attempt, verified, &factor, &*self.clock)
+            .await
+    }
+
     pub(crate) async fn enroll(
         &mut self,
         login: &PasswordSession,

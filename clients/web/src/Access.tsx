@@ -191,24 +191,27 @@ export function Access({ session, t, run, busy }: AccessProps) {
               {t("Set up two-factor authentication", "设置双因素验证")}
             </label>
           )}
-          {(challenge || password || enrollment) && !codes.length && (
-            <label>
-              {enrollment
-                ? t("Authenticator code", "动态验证码")
-                : challenge
-                  ? t("Authenticator or recovery code", "动态验证码或恢复码")
-                  : t(
-                      "Second factor, if enabled",
-                      "如已启用，请输入二次验证凭据",
-                    )}
-              <input
-                name="code"
-                type="password"
-                required={challenge || !!enrollment}
-                autoComplete="one-time-code"
-              />
-            </label>
-          )}
+          {(challenge || (password && session.hasFactor) || enrollment) &&
+            !codes.length && (
+              <label>
+                {enrollment
+                  ? t("Authenticator code", "动态验证码")
+                  : challenge
+                    ? t("Authenticator or recovery code", "动态验证码或恢复码")
+                    : t(
+                        "Second factor, if enabled",
+                        "如已启用，请输入二次验证凭据",
+                      )}
+                <input
+                  name="code"
+                  type="password"
+                  required={
+                    challenge || !!enrollment || (password && session.hasFactor)
+                  }
+                  autoComplete="one-time-code"
+                />
+              </label>
+            )}
           <button className="primary">
             {guest
               ? t("Sign in", "登录")

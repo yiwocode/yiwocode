@@ -71,6 +71,7 @@ for (const [label, url] of [
     await page.goto(url);
     await signIn(page, "temporary");
     await expect(page.getByText("Change password")).toBeVisible();
+    await expect(page.getByLabel("Second factor, if enabled")).toHaveCount(0);
     expect(
       await page.evaluate(async () => (await fetch("/api/v1/projects")).status),
     ).toBe(401);
@@ -246,4 +247,82 @@ test("Chinese dark mode and focus after Escape", async ({ page }) => {
     "background-color",
     "rgb(16, 25, 28)",
   );
+});
+
+test("manage my own factor and revoke prior logins", async ({ page }) => {
+  await page.goto(a);
+  await signIn(page, "setup");
+  const open = page.getByRole("button", { name: "Account security" });
+  const dialog = page.getByRole("dialog");
+  await open.click();
+  const password = dialog.getByLabel("Current password");
+  await password.fill("fixture-password");
+  await password.dispatchEvent("compositionstart");
+  await page.keyboard.press("Enter");
+  await expect(password).toHaveValue("fixture-password");
+  await password.dispatchEvent("compositionend");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("dialog input[name=password]")).toHaveCount(0);
+  for (const cancel of [true, false]) {
+    await open.click();
+    await dialog.getByLabel("Current password").fill("fixture-password");
+    await dialog.getByText("Set up two-factor authentication").click();
+    await expect(dialog.getByTestId("factor-secret")).toBeVisible();
+    if (cancel) await dialog.getByText("Cancel").click();
+  }
+  const seed = await dialog.getByTestId("factor-secret").innerText();
+  if (Date.now() % 30000 > 27000)
+    await new Promise((resolve) => setTimeout(resolve, 3100));
+  await dialog.getByLabel("Authenticator code").fill(totp(seed));
+  // Let the inbox observe revoked access before delivering the one-time response.
+  await page.route(
+    "**/api/v1/auth/factor",
+    async (route) => {
+      const response = await route.fetch();
+      await page.waitForResponse(
+        (r) => r.url().includes("/api/v1/notifications") && r.status() === 401,
+        { timeout: 7100 },
+      );
+      await expect(page.getByLabel("Draft", { exact: true })).toHaveCount(0);
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await dialog.getByText("Verify and enable").click();
+  const codes = (await page.locator("pre").innerText()).split("\n");
+  expect(codes.length).toBe(8);
+  await page.getByText("I have saved the codes").click();
+  await signIn(page, "setup");
+  await page.getByLabel("Authenticator or recovery code").fill(codes[0]!);
+  await page.getByText("Continue").click();
+  await open.click();
+  await dialog.getByLabel("Current password").fill("fixture-password");
+  await dialog.getByLabel("New authenticator or recovery code").fill(codes[1]!);
+  await dialog.getByText("Disable two-factor authentication").click();
+  await expect(dialog.getByLabel("Current password")).toHaveValue(
+    "fixture-password",
+  );
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByText("Disable two-factor authentication").click();
+  await signIn(page, "setup");
+  await expect(page.getByText("Sign out")).toBeVisible();
+});
+
+test("bound temporary password requires a new second factor", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/auth/browser", (route) =>
+    route.fulfill({
+      json: {
+        state: "restricted",
+        next: "password",
+        hasFactor: true,
+        csrfToken: "a".repeat(64),
+      },
+    }),
+  );
+  await page.goto(b);
+  const field = page.getByLabel("Second factor, if enabled");
+  await expect(field).toBeVisible();
+  await expect(field).toHaveAttribute("required", "");
 });

@@ -7,6 +7,7 @@ mod attachments;
 mod commands;
 mod context;
 mod display;
+mod factor;
 mod git;
 mod handoff;
 #[cfg(test)]
@@ -289,6 +290,7 @@ where
                             | "auth/password"
                             | "auth/mfa/enroll"
                             | "auth/mfa/verify"
+                            | "auth/factor"
                             | "auth/mfa"
                             | "auth/logout"
                             | "auth/ws-ticket"
@@ -338,10 +340,13 @@ where
             (
                 &Method::POST,
                 "auth/login" | "auth/reauth" | "auth/password" | "auth/mfa/enroll"
-                | "auth/mfa/verify" | "auth/mfa" | "projects" | "sessions",
+                | "auth/mfa/verify" | "auth/mfa" | "auth/factor" | "projects" | "sessions",
             ) => true,
             (&Method::PATCH, "settings") => true,
-            (&Method::GET, "settings" | "projects" | "sessions" | "notifications") => false,
+            (
+                &Method::GET,
+                "auth/factor" | "settings" | "projects" | "sessions" | "notifications",
+            ) => false,
             (&Method::POST, path) if notifications::target(path).is_some() => false,
             (&Method::POST, path) if git::route(path).is_some() => true,
             (&Method::GET, path) if git::route(path).is_some() => false,
@@ -493,6 +498,17 @@ where
                         || device != hex(&session.binding.device))
                 {
                     return Err(Forbidden);
+                }
+                if path == "auth/factor" {
+                    if session.binding.client == Client::Cli && expected.is_none() {
+                        return Err(Forbidden);
+                    }
+                    if method == Method::GET {
+                        return Ok(Response::new(serde_json::json!({"enabled":session.has_factor(),"available":state.flow.store.factor_support()}).to_string()));
+                    }
+                    let reply = state.factor(&session, &data, peer, &self.verify).await?;
+                    self.changes.send_replace(());
+                    return Ok(reply);
                 }
                 if let Some(route) = admin {
                     return state.administration(&session, &request, route, &data).await;
@@ -709,7 +725,7 @@ impl<S: DeviceStore + ManagementStore + CommandStore + SetupStore> State<'_, S> 
                         serde_json::json!({"state":"challenge","challengeId":setup::challenge_id(raw)})
                     }
                     Next::ChangePassword => {
-                        serde_json::json!({"state":"restricted","next":"password"})
+                        serde_json::json!({"state":"restricted","next":"password","hasFactor":restricted.has_factor()})
                     }
                     Next::EnrollMfa => serde_json::json!({"state":"restricted","next":"mfaEnroll"}),
                     Next::Authenticated => return Err(AuthRequired),

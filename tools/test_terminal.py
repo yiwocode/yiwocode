@@ -481,6 +481,70 @@ class TerminalTests(unittest.TestCase):
         self.expect("s switch", b"\x1b")
         self.stop()
 
+    def test_personal_factor_command(self):
+        import test_cli_auth
+
+        key = self.root / "key"
+        key.write_bytes(os.urandom(32))
+        key.chmod(0o600)
+        address, db = self.instance("--mfa-key-file", key)
+        server = self.register("one", address, db)
+        identity = server + "/admin@%s:%s" % address
+        subprocess.run([CLI, "connection", "use", "one", "--confirm", identity],
+                       env=self.env, timeout=5, capture_output=True, check=True)
+        for cancel in (True, False):
+            self.start("Password: ", args=("mfa", "enable"))
+            self.expect("Current password: ", b"fixture-password\r")
+            uri = self.expect("empty to cancel): ", b"fixture-password\r")
+            if cancel:
+                os.write(self.master, b"\r")
+                self.assertEqual(self.client.wait(timeout=5), 0)
+                continue
+            _, code = test_cli_auth.enrollment_code(self, uri)
+            result = self.expect("MFA enabled.", code + b"\r")
+            self.assertEqual(self.client.wait(timeout=5), 0)
+        codes = re.findall(rb"\b[A-Z2-7]{32}\b", result)
+        self.assertEqual(len(codes), 8)
+        self.start("Password: ", args=("mfa", "disable"))
+        self.expect("Factor or recovery code: ", b"fixture-password\r")
+        self.expect("Current password: ", codes[0] + b"\r")
+        self.expect("code to disable MFA: ", b"fixture-password\r")
+        self.expect("MFA disabled.", codes[1] + b"\r")
+        self.assertEqual(self.client.wait(timeout=5), 0)
+        with closing(sqlite3.connect(db)) as conn:
+            self.assertFalse(conn.execute("SELECT 1 FROM mfa_factors").fetchone())
+
+    def test_personal_factor_workbench(self):
+        import test_cli_auth
+
+        key = self.root / "key"
+        key.write_bytes(os.urandom(32))
+        key.chmod(0o600)
+        address, db = self.instance("--mfa-key-file", key)
+        self.register("one", address, db)
+        self.start()
+        self.choose()
+        self.expect("MFA is off. Enable", b"m")
+        self.expect("s switch", b"\r")
+        self.expect("MFA is off. Enable", b"m")
+        self.expect("Current password: ", b"y\r")
+        uri = self.expect("empty to cancel): ", b"fixture-password\r")
+        _, code = test_cli_auth.enrollment_code(self, uri)
+        output = self.expect("Press Enter", code + b"\r")
+        codes = re.findall(rb"\b[A-Z2-7]{32}\b", output)
+        self.assertEqual(len(codes), 8)
+        self.expect("Enter choose", b"\r")
+        self.expect("y confirm", b"\r")
+        self.expect("Password: ", b"y")
+        self.expect("Factor or recovery code: ", b"fixture-password\r")
+        self.expect("s switch", codes[0] + b"\r")
+        self.expect("MFA is on. Disable", b"m")
+        self.expect("Current password: ", b"y\r")
+        self.expect("code to disable MFA: ", b"fixture-password\r")
+        self.expect("Press Enter", codes[1] + b"\r")
+        self.expect("Enter choose", b"\r")
+        self.stop()
+
     def test_settings_keyboard(self):
         self.project("--mock-turns", "8")
         self.start()
