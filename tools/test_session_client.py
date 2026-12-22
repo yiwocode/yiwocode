@@ -27,14 +27,11 @@ class Device:
 
     def call(self, *args, status=0, group="session", machine=True, project_root=None, review=None,
              confirm=None, reauth=False):
-        import fcntl
         import pty
         import select
         import termios
 
-        def control():
-            os.setsid()
-            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        import terminal_fixture
 
         master, slave = pty.openpty()
         original = termios.tcgetattr(slave)
@@ -47,7 +44,7 @@ class Device:
             return block
 
         try:
-            proc = subprocess.Popen([CLI, group, *args, *(["--json"] if machine else [])], env=self.env, preexec_fn=control,
+            proc = terminal_fixture.spawn([CLI, group, *args, *(["--json"] if machine else [])], env=self.env,
                                     stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
                 deadline = time.monotonic() + 6
