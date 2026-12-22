@@ -97,6 +97,10 @@ def rust_notices(metadata):
             files[path] = root / path
         if (p["name"], p["version"], p["license"]) == ("windows-permissions", "0.2.4", "MIT"):
             files["MIT"] = Path(__file__).with_name("windows-permissions-0.2.4.txt")
+        # The impl subcrate omits the workspace license from its published archive.
+        # Upstream rusticata/asn1-rs at a20e5f7319c896737ad0f2557037817b91ad854f, LICENSE-MIT.
+        if (p["name"], p["version"], p["license"]) == ("asn1-rs-impl", "0.2.0", "MIT/Apache-2.0"):
+            files["MIT"] = Path(__file__).with_name("asn1-rs-impl-0.2.0.txt")
         label = f"Rust {p['name']} {p['version']}"
         records[label] = notice(label, p["license"], files)
     if not records:

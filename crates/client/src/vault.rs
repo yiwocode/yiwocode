@@ -419,8 +419,12 @@ mod tests {
     use crate::Target;
     #[tokio::test(flavor = "current_thread")]
     async fn protected_device_roundtrip_and_scope() -> Result<(), Error> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../build/tmp")
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .ok_or(Error::Invalid)?
+            .join("build")
+            .join("tmp")
             .join(format!("terminal-vault-{}", std::process::id()));
         fs::create_dir_all(&root)?;
         #[cfg(unix)]
@@ -435,8 +439,30 @@ mod tests {
             refresh: Zeroizing::new(format!("{}.{}", "a".repeat(32), "c".repeat(64))),
             expires: 1900,
         };
-        let store = Vault::open_at(&wire, root.clone()).await?;
-        store.save(&pair)?;
+        check(&root, true)
+            .inspect_err(|_| eprintln!("Fixture directory ownership check failed"))?;
+        #[cfg(windows)]
+        {
+            let folder = protected_folder(&root).inspect_err(|_| {
+                let path = root.join("credentials");
+                if check(&path, true).is_err() {
+                    eprintln!("Protected directory ownership check failed");
+                } else if private(&path).is_err() {
+                    eprintln!("Protected directory ACL check failed");
+                }
+            })?;
+            let probe = folder.join("probe");
+            drop(create(&probe)?);
+            check(&probe, false).inspect_err(|_| eprintln!("New file ownership check failed"))?;
+            private(&probe).inspect_err(|_| eprintln!("Inherited ACL check failed"))?;
+            fs::remove_file(probe)?;
+        }
+        let store = Vault::open_at(&wire, root.clone())
+            .await
+            .inspect_err(|_| eprintln!("Protected folder creation failed"))?;
+        store
+            .save(&pair)
+            .inspect_err(|_| eprintln!("Protected save failed"))?;
         let ciphertext = fs::read(&store.path)?;
         assert!(
             !ciphertext
@@ -444,8 +470,13 @@ mod tests {
                 .any(|v| v == &pair.access.as_bytes()[..32])
         );
         drop(store);
-        let mut store = Vault::open_at(&wire, root.clone()).await?;
-        let read = store.read()?.ok_or(Error::Invalid)?;
+        let mut store = Vault::open_at(&wire, root.clone())
+            .await
+            .inspect_err(|_| eprintln!("Reopening the protected folder failed"))?;
+        let read = store
+            .read()
+            .inspect_err(|_| eprintln!("Reading the protected record failed"))?
+            .ok_or(Error::Invalid)?;
         assert!(read.refresh == pair.refresh && read.access == pair.access);
         store.scope[0] ^= 1;
         assert!(store.read().is_err());
