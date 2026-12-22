@@ -9,13 +9,12 @@ import shutil
 import subprocess
 import sys
 import time
-import zipfile
 
 if sys.version_info < (3, 9):
     sys.exit("Python 3.9 or newer is required to run build.py")
 
 sys.dont_write_bytecode = True
-from tools import bootstrap, web
+from tools import bootstrap, packages, web
 from tools.bootstrap import BUILD, ROOT
 
 
@@ -76,18 +75,14 @@ def disk():
     return totals
 
 
-def package(triple):
-    # This is a library smoke package. Product installers belong to DIST-01.
-    library = "libyiwocode_server.rlib"
-    folder = BUILD / "dist" / triple
-    folder.mkdir(parents=True, exist_ok=True)
-    output = folder / "server-library.zip"
-    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.write(BUILD / "target" / triple / "release" / library, library)
-        archive.write(ROOT / "LICENSE", "LICENSE")
-    with zipfile.ZipFile(output) as archive:
-        if archive.namelist() != [library, "LICENSE"] or archive.testzip():
-            raise ValueError("Unexpected archive contents")
+def source_tree(env):
+    # Include reviewed index changes for pre-commit verification. Never label
+    # untracked or unstaged source as belonging to the index.
+    execute(env, "git", "diff", "--quiet", "--")
+    if execute(env, "git", "ls-files", "--others", "--exclude=/build/", "--exclude=/docs/",
+               "--exclude=/pages/", capture=True):
+        raise ValueError("Untracked files in package source")
+    return execute(env, "git", "write-tree", capture=True).decode("ascii").strip()
 
 
 def main():
@@ -121,7 +116,11 @@ def main():
             print(line, file=stream)
         previous, start = sizes, time.monotonic()
 
-    web.build(triple, env, args.provision, checks=args.task in ("web", "check", "ci"))
+    packaging = args.task in ("package", "ci")
+    if packaging:
+        tree = source_tree(env)
+    notices = web.build(triple, env, args.provision, checks=args.task in ("web", "check", "ci"),
+                        collect=packages.web_notices if packaging else None)
     record("web")
     if host_state() != external or layout(env) != before:
         raise ValueError("Web build changed the checkout or host settings")
@@ -167,7 +166,7 @@ def main():
         record("rebuild")
     if args.task in ("check", "ci"):
         execute(env, sys.executable, "-B", "-m", "unittest", "tools.test_builder",
-                "tools.test_performance")
+                "tools.test_performance", "tools.test_packages")
         cargo("fmt", "--all", "--", "--check")
         cargo("clippy", "--locked", "--workspace", "--all-targets",
               "--target", triple, "--", "-D", "warnings")
@@ -206,9 +205,15 @@ def main():
         execute(env, audit, "audit", "--db", BUILD / "cache/advisory-db")
         record("dependencies")
     if args.task in ("package", "ci", "perf"):
+        if packaging:
+            env["CARGO_ENCODED_RUSTFLAGS"] = f"--remap-path-prefix={ROOT}=/yiwocode"
         cargo("build", "--release", "--locked", "--workspace", "--target", triple)
-        if args.task != "perf":
-            package(triple)
+        if packaging:
+            resolved = json.loads(cargo("metadata", "--locked", "--format-version", "1",
+                                        "--filter-platform", triple, capture=True))
+            if source_tree(env) != tree:
+                raise ValueError("Package source changed during the build")
+            packages.package(triple, tree, resolved, notices)
         record("release" if args.task == "perf" else "package")
     if args.task in ("ci", "perf"):
         mode = "smoke" if args.task == "ci" else "baseline"

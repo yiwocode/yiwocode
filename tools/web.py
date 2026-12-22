@@ -120,13 +120,17 @@ def browser_tests(triple, work, env, run, suite):
     run("@playwright/test/cli.js", "test", suite, "--workers=1", "--reporter=line")
 
 
-def inventory(dist, version):
+def inventory(dist, version, *, sealed=False):
     """Describe the exact public assets that the Rust build is allowed to embed."""
     names = ("index.html", "app.js", "app.css")
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version):
         raise ValueError("Invalid Web version")
     boot.reject_links(dist)
-    if {path.name for path in dist.iterdir()} != set(names):
+    expected = set(names)
+    if sealed:
+        boot.reject_links(dist / "inventory.txt")
+        expected.add("inventory.txt")
+    if {path.name for path in dist.iterdir()} != expected:
         raise ValueError("Unexpected Web distribution")
     lines = [f"yiwocode-web {version}"]
     for name in names:
@@ -141,7 +145,7 @@ def inventory(dist, version):
     return "\n".join(lines) + "\n"
 
 
-def build(triple, base, force, checks=True):
+def build(triple, base, force, checks=True, collect=None):
     with workspace(triple, base, force) as (work, env, run):
         if checks:
             run("prettier/bin/prettier.cjs", "--check", "src", "e2e", "integration",
@@ -161,3 +165,4 @@ def build(triple, base, force, checks=True):
         if dist.exists():
             shutil.rmtree(dist)
         (work / "dist").rename(dist)
+        return collect(work) if collect else None
