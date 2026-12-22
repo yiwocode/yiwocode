@@ -178,7 +178,8 @@ def main():
         record("rebuild")
     if args.task in ("check", "ci"):
         execute(env, sys.executable, "-B", "-m", "unittest", "tools.test_builder",
-                "tools.test_performance", "tools.test_packages", "tools.test_signing")
+                "tools.test_performance", "tools.test_packages", "tools.test_signing",
+                "tools.test_install")
         cargo("fmt", "--all", "--", "--check")
         cargo("clippy", "--locked", "--workspace", "--all-targets",
               "--target", triple, "--", "-D", "warnings")
