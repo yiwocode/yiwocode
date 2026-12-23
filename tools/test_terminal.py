@@ -2739,6 +2739,9 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(posted[-1]["payload"], dict(content=[dict(type="text", text="Preserved")]))
         self.stop(b"\x03")
 
+    def test_coding_line_review(self):
+        self.coding_session_replay(False, composer=True, quote=True)
+
     def test_coding_selected_context(self):
         self.coding_session_replay(False, composer=True)
 
@@ -2802,7 +2805,7 @@ class TerminalTests(unittest.TestCase):
         self.stop(b"\x03")
 
     def coding_session_replay(self, deny, rpi=False, refusal=False, oversized=False, composer=False, controls=False,
-                              late=None, occupancy=False, limited=False):
+                              late=None, occupancy=False, limited=False, quote=False):
         # Controlled HTTP projections exercise the full-screen client only.
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from urllib.parse import parse_qs, urlsplit
@@ -2886,7 +2889,7 @@ class TerminalTests(unittest.TestCase):
                     return self.reply(201, session)
                 if not self.path.endswith("/commands"):
                     return self.reply(400)
-                if composer and len(posted) == 2:
+                if composer and (quote or len(posted) == 2):
                     return self.reply(422)
                 if composer and len(posted) == 5:
                     return  # Never repeat a command after a lost response.
@@ -2973,6 +2976,20 @@ class TerminalTests(unittest.TestCase):
                 self.do_GET()
 
             def do_GET(self):
+                if quote and self.path.endswith("/git/status"):
+                    return self.reply(200, dict(revision=1, branch="main", head="a"*40,
+                                                staged=[], changes=[]))
+                if quote and self.path.endswith("/changes?view=turns"):
+                    patch = ("diff --git a/example.txt b/example.txt\nindex aaaaaaa..ddddddd 100644\n"
+                             "--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-previous\n+REMOTE")
+                    item = dict(turnId=turn, bindingId="c"*32, source="toolReported", seq=3,
+                                files=[dict(path="example.txt", patch=patch)])
+                    return self.reply(200, dict(items=[item], partial=False))
+                if composer and self.path.endswith("/inputs/review?path=example.txt"):
+                    item = dict(path="example.txt", name="example.txt", mediaType="text/plain", size=6,
+                                sha256=hashlib.sha256(b"REMOTE").hexdigest(), version=version[0] * 64,
+                                text="REMOTE", gitBlob="d"*40)
+                    return self.reply(200, dict(sessionId=sid, items=[item]))
                 if self.path.endswith("/auth/target"):
                     return self.reply(204)
                 if self.path.endswith("/server"):
@@ -3067,6 +3084,36 @@ class TerminalTests(unittest.TestCase):
                 fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
                 self.expect("\x1b[24;2H")
                 self.expect("Enter project", b"p")
+                if quote:
+                    self.expect("s switch", b"\x1b")
+                    self.expect("Enter reopen", b"l")
+                    self.expect("Enter send", b"\r")
+                    self.expect("> Explain", b"Explain")
+                    self.expect("n next file", b"\t/diff\r")
+                    self.expect("Esc 7/7", b"\r")
+                    self.expect("Esc 1/7", b"kkkkkk")
+                    self.expect("> Explain", b"\x1b")
+                    self.expect("Esc 1/7", b"\t/diff\r")
+                    self.expect("> Explain", b"\x1b")
+                    self.expect("example.txt", b"\t/files\r")
+                    self.expect("Version aaaaaaaa", b"\r")
+                    self.expect("r quote")
+                    version[0] = "c"
+                    self.expect("Version changed", b"r")
+                    self.assertFalse(posted)
+                    self.expect("r quote", b"f")
+                    self.expect("example.txt:1", b"r")
+                    self.expect("> Explain")
+                    self.expect("r replace", b"\t/files\r")
+                    self.expect("example.txt:1", b"r")
+                    self.expect("> Explain")
+                    fresh_enter("Request refused")
+                    self.assertEqual(len(posted), 1)
+                    self.assertEqual(posted[-1]["payload"]["content"][1],
+                                     dict(type="line_reference", path="example.txt",
+                                          version="c"*64, startLine=1, endLine=1))
+                    self.stop(b"\x03")
+                    return
                 if limited:
                     self.expect("Enter select", b"\r")
                     self.expect("Git unavailable", b"t")

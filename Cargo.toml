@@ -43,6 +43,7 @@ crc = "3.4.0"
 data-encoding = "2.11.1"
 hmac = { version = "0.13.0", default-features = false }
 rustix = { version = "1.1.6", features = ["fs", "process", "termios"] }
+sha1 = { version = "0.11.0", default-features = false }
 sha2 = { version = "0.11.3", default-features = false }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled"] }
 thiserror = "2.0.21"

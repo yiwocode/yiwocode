@@ -628,9 +628,18 @@ where
                         .map(workspace::reply)
                         .map_err(projects::error);
                 }
-                if method == Method::POST && path.ends_with("/inputs/context") {
+                if (method == Method::POST && path.ends_with("/inputs/context"))
+                    || (method == Method::GET && path.ends_with("/inputs/review"))
+                {
                     drop(state);
-                    return preflight::context(service, &session, path, &data).await;
+                    return preflight::context(
+                        service,
+                        &session,
+                        path,
+                        &data,
+                        request.uri().query(),
+                    )
+                    .await;
                 }
                 if method == Method::POST && path.ends_with("/inputs/preflight") {
                     let query = preflight::decode(path, &data)?;

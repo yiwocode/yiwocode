@@ -98,10 +98,44 @@ impl Plan {
     }
 }
 
+/// Byte-preserving selection. A trailing newline belongs to the preceding line.
+#[derive(Clone, Copy)]
+pub(crate) struct Lines {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Lines {
+    pub fn select(self, bytes: &[u8]) -> ProjectResult<&[u8]> {
+        if self.start == 0 || self.end < self.start || self.end > 262144 {
+            return Err(Error::Invalid);
+        }
+        let mut start = 0;
+        let mut end = 0;
+        for (i, line) in bytes.split_inclusive(|byte| *byte == b'\n').enumerate() {
+            if i + 1 == self.start {
+                start = end;
+            }
+            end += line.len();
+            if i + 1 == self.end {
+                return Ok(&bytes[start..end]);
+            }
+        }
+        Err(Error::Invalid)
+    }
+}
+
 /// Only the metadata needed to locate already-authorized input objects.
 pub(crate) enum Selection {
-    Project { path: String, version: [u8; 32] },
-    Upload { id: AttachmentId, image: bool },
+    Project {
+        path: String,
+        version: [u8; 32],
+        lines: Option<Lines>,
+    },
+    Upload {
+        id: AttachmentId,
+        image: bool,
+    },
 }
 
 pub(crate) enum Action {
@@ -131,12 +165,19 @@ impl Action {
         let mut actual = files.iter();
         if let Self::Message { parts, .. } = self {
             for p in parts {
-                if let Selection::Project { path, version } = p
-                    && !actual
-                        .next()
-                        .is_some_and(|f| f.path == *path && f.version == *version)
+                if let Selection::Project {
+                    path,
+                    version,
+                    lines,
+                } = p
                 {
-                    return Err(Error::Expired);
+                    let file = actual
+                        .next()
+                        .filter(|f| f.path == *path && f.version == *version)
+                        .ok_or(Error::Expired)?;
+                    if let Some(range) = lines {
+                        range.select(file.file.object.content())?;
+                    }
                 }
             }
         }

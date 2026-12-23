@@ -174,6 +174,7 @@ fn managed_files_and_search_keep_git_metadata_private() {
         matches!(ws.page(tree, &|| false), Ok(Page::Tree{entries, ..}) if entries == [("sub".to_owned(),true)])
     );
     let search = Query::Search {
+        mode: crate::application::login::workspace::SearchMode::Content,
         path: String::new(),
         needle: "gitdir".into(),
         after: None,

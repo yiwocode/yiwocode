@@ -1,7 +1,7 @@
 //! Shared, read-only workspace requests for keyboard, one-shot and pipe clients.
 mod page;
 use crate::{Error, auth, sessions::id, wire::Wire};
-pub(crate) use page::{Change, File, Page, Status};
+pub(crate) use page::{Change, File, Page, Reported, Status};
 use serde::Deserialize;
 use std::ffi::OsString;
 
@@ -41,7 +41,18 @@ pub(crate) enum Query {
         #[serde(default)]
         offset: u64,
     },
+    #[serde(skip)]
+    Reports,
+    #[serde(skip)]
+    Report {
+        latest: u64,
+        seq: u64,
+        path: String,
+        turn: String,
+    },
     Search {
+        #[serde(skip)]
+        mode: Option<&'static str>,
         #[serde(default)]
         path: String,
         q: String,
@@ -56,6 +67,33 @@ pub(crate) enum Query {
     Changes {
         cursor: Option<String>,
     },
+}
+
+pub(crate) fn totals(patch: &str) -> (usize, usize) {
+    let (mut add, mut remove, mut body) = (0, 0, false);
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") {
+            body = false;
+        }
+        if line.starts_with("@@ ") {
+            body = true;
+        }
+        if body {
+            add += usize::from(line.starts_with('+'));
+            remove += usize::from(line.starts_with('-'));
+        }
+    }
+    (add, remove)
+}
+
+#[test]
+fn diff_counts_only_hunk_bodies() {
+    assert_eq!(
+        totals(
+            "--- a/a\n+++ b/a\n@@ -1 +1 @@\n--- old\n+++ new\ndiff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+other"
+        ),
+        (2, 1)
+    );
 }
 
 pub(crate) fn valid(path: &str) -> bool {
@@ -77,7 +115,7 @@ fn cursor_ok(cursor: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
-fn encode(value: &str) -> String {
+pub(crate) fn encode(value: &str) -> String {
     const HEX: &[u8] = b"0123456789ABCDEF";
     let mut out = String::new();
     for b in value.bytes() {
@@ -106,7 +144,10 @@ impl Query {
         match self {
             Self::Tree { path, cursor } | Self::Search { path, cursor, .. } => {
                 let mut args = Vec::new();
-                let resource = if let Self::Search { q, .. } = self {
+                let resource = if let Self::Search { q, mode, .. } = self {
+                    if let Some(m) = mode {
+                        args.push(format!("mode={m}"));
+                    }
                     if q.is_empty() || q.len() > 256 || q.contains('\0') {
                         return Err(Error::FileUsage);
                     }
@@ -134,6 +175,9 @@ impl Query {
                 "{base}/file?path={}&offset={offset}&limit=16384",
                 encode(path)
             )),
+            Self::Reports | Self::Report { .. } => {
+                Ok(format!("sessions/{target}/changes?view=turns"))
+            }
             Self::Status {} => Ok(format!("{base}/git/status")),
             Self::Diff { path, scope, .. }
                 if valid(path) && matches!(scope.as_str(), "staged" | "worktree") =>
@@ -216,6 +260,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
             cursor,
         },
         ("search", [] | ["--folder"]) => Query::Search {
+            mode: None,
             path: String::new(),
             q: String::new(),
             cursor,

@@ -1,6 +1,7 @@
 import { highlight } from "./highlight";
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -20,6 +21,12 @@ import {
   type Review,
 } from "./workspace";
 import { reviewHref, reviewRoute, type useReviewTabs } from "./reviewRoute";
+import {
+  LineReview,
+  TurnReports,
+  type Anchor,
+  type ReviewActions,
+} from "./LineReview";
 import "./review.css";
 
 type Props = { user: Identity; target: Target; t: Copy };
@@ -229,15 +236,30 @@ function Search({
   edit: (text: string) => void;
   directory: string;
 }) {
-  const label = t("Search text in folder", "在目录中搜索文本");
+  const [mode, setMode] = useState<"content" | "path" | "name">("content");
+  const label =
+    mode === "content"
+      ? t("Search text in folder", "在目录中搜索文本")
+      : mode === "path"
+        ? t("Search paths", "搜索路径")
+        : t("Search filenames", "搜索文件名");
   return (
     <form
       className="review-bar"
       onSubmit={(e) => {
         e.preventDefault();
-        go({ kind: "search", path: directory, q: search });
+        go({ kind: "search", path: directory, q: search, mode });
       }}
     >
+      <select
+        aria-label={t("Search by", "搜索方式")}
+        value={mode}
+        onChange={(e) => setMode(e.target.value as typeof mode)}
+      >
+        <option value="content">{t("Contents", "内容")}</option>
+        <option value="path">{t("Path", "路径")}</option>
+        <option value="name">{t("Filename", "文件名")}</option>
+      </select>
       <input
         type="search"
         maxLength={256}
@@ -259,7 +281,9 @@ function Contents({
   sid,
   selected,
   fileMatch,
+  actions,
 }: {
+  actions?: ReviewActions | undefined;
   page: Review;
   t: Copy;
   go: Navigate;
@@ -304,18 +328,29 @@ function Contents({
             if (
               fileMatch &&
               query.kind === "file" &&
-              query.match &&
+              page.kind === "search" &&
               e.button === 0 &&
               !e.defaultPrevented &&
               !e.ctrlKey &&
               !e.metaKey &&
               !e.shiftKey &&
               !e.altKey
-            )
-              fileMatch.current = {
-                hash: e.currentTarget.hash,
-                text: query.match,
-              };
+            ) {
+              fileMatch.current = query.match
+                ? {
+                    hash: e.currentTarget.hash,
+                    text: query.match,
+                  }
+                : undefined;
+              if (actions) {
+                delete actions.anchor.start;
+                delete actions.anchor.end;
+              }
+              if (location.hash === e.currentTarget.hash) {
+                e.preventDefault();
+                go(query);
+              }
+            }
           }}
           aria-current={current ? "page" : undefined}
         >
@@ -366,6 +401,7 @@ function Contents({
                   {item.directory ? "/" : ""}
                 </>,
                 item.name,
+                selected?.kind === "file" && selected.query.path === item.path,
               ),
             )}
           </div>
@@ -377,10 +413,12 @@ function Contents({
       return (
         <>
           <p>
-            {t(
-              "First match per text file up to 256 KiB",
-              "每个不超过 256 KiB 的文本文件仅显示首个匹配",
-            )}
+            {page.query.mode === "path" || page.query.mode === "name"
+              ? t("Matching files", "匹配的文件")
+              : t(
+                  "First match per text file up to 256 KiB",
+                  "每个不超过 256 KiB 的文本文件仅显示首个匹配",
+                )}
           </p>
           {!page.items.length && empty}
           <div className="review-list">
@@ -390,7 +428,9 @@ function Contents({
                   kind: "file",
                   path: item.path,
                   offset: item.offset,
-                  match: page.query.q,
+                  ...(page.query.mode === "path" || page.query.mode === "name"
+                    ? {}
+                    : { match: page.query.q }),
                 },
                 item.path,
                 item.path,
@@ -407,9 +447,21 @@ function Contents({
         </p>
       );
     case "file":
+      if (actions && page.size > 0 && page.size <= 262144)
+        return (
+          <LineReview
+            {...actions}
+            path={page.query.path}
+            offset={page.query.offset}
+            {...(page.query.match ? { match: page.query.match } : {})}
+            fallback={<Contents t={t} go={go} page={page} />}
+          />
+        );
       return (
         <>
           <p>
+            {page.size > 262144 &&
+              t("Too large to quote · ", "文件过大，无法引用 · ")}
             {page.query.path} · {page.query.offset} / {page.size}{" "}
             {t("bytes", "字节")}
           </p>
@@ -507,6 +559,8 @@ function Contents({
         </>
       );
     case "diff":
+      if (actions && page.patch)
+        return <LineReview {...actions} path={page.path} patch={page.patch} />;
       return (
         <>
           <p>
@@ -557,6 +611,7 @@ const PatchLines = memo(function PatchLines({ patch }: { patch: string }) {
 });
 
 type PaneProps = {
+  revision: number;
   user: Identity;
   t: Copy;
   sid: string;
@@ -564,6 +619,8 @@ type PaneProps = {
   connected: boolean;
   composer: RefObject<HTMLTextAreaElement | null>;
   tabs: ReturnType<typeof useReviewTabs>;
+  hasReference: ReviewActions["hasReference"];
+  quote?: ReviewActions["quote"] | undefined;
 };
 
 export function ReviewPane({
@@ -574,8 +631,18 @@ export function ReviewPane({
   connected,
   composer,
   tabs,
+  revision,
+  hasReference,
+  quote,
 }: PaneProps) {
   const route = reviewRoute(hash);
+  const anchors = useRef<{ files: Anchor; review: Anchor }>({
+    files: {},
+    review: {},
+  });
+  useLayoutEffect(() => {
+    anchors.current = { files: {}, review: {} };
+  }, [connected, tabs.owner]);
   const pane = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   // Carry a search hit across the pane remount without sharing it in a link.
@@ -628,7 +695,7 @@ export function ReviewPane({
       </div>
       {connected ? (
         <PaneContent
-          key={tabs.owner + hash}
+          key={tabs.owner + hash + (files ? "" : ":" + revision)}
           user={user}
           t={t}
           sid={sid}
@@ -637,6 +704,9 @@ export function ReviewPane({
           remember={tabs.remember}
           fileMatch={fileMatch}
           position={scroll.current[route.mode]}
+          hasReference={hasReference}
+          quote={quote}
+          anchors={anchors}
         />
       ) : (
         <p role="status">
@@ -659,7 +729,11 @@ function PaneContent({
   remember,
   fileMatch,
   position,
-}: Pick<PaneProps, "user" | "t" | "sid" | "hash"> & {
+  hasReference,
+  quote,
+  anchors,
+}: Pick<PaneProps, "user" | "t" | "sid" | "hash" | "quote" | "hasReference"> & {
+  anchors: RefObject<{ files: Anchor; review: Anchor }>;
   initial: ReviewRequest;
   remember: (allowed: boolean) => void;
   fileMatch: RefObject<FileMatch | undefined>;
@@ -667,9 +741,24 @@ function PaneContent({
 }) {
   const [query, setQuery] = useState(initial);
   const [result, show] = useState<Awaited<ReturnType<typeof sessionReview>>>();
+  const [folder, showFolder] = useState<Review>();
   const [error, fail] = useState<number>();
   const [search, edit] = useState("");
   const scroll = useRef<HTMLDivElement>(null);
+  const clear = useCallback(
+    (status: number) => {
+      show(undefined);
+      showFolder(undefined);
+      anchors.current = { files: {}, review: {} };
+      fileMatch.current = undefined;
+      remember(false);
+      edit("");
+      position.hash = "";
+      position.top = 0;
+      fail(status);
+    },
+    [anchors, fileMatch, remember, position],
+  );
   const go = (next: ReviewRequest) => {
     show(undefined);
     fail(undefined);
@@ -682,8 +771,31 @@ function PaneContent({
       query.kind === "file" && fileMatch.current?.hash === hash
         ? { ...query, match: fileMatch.current.text }
         : query;
+    showFolder(undefined);
     void sessionReview(user, sid, request, signal)
-      .then((result) => {
+      .then(async (result) => {
+        if (
+          request.kind === "file" &&
+          result.page.kind === "file" &&
+          result.page.size <= 262144
+        ) {
+          const path = request.path.split("/").slice(0, -1).join("/");
+          try {
+            const listing = await sessionReview(
+              user,
+              sid,
+              { kind: "tree", path },
+              signal,
+            );
+            if (!signal.aborted) showFolder(listing.page);
+          } catch (error) {
+            if (
+              error instanceof Failure &&
+              [401, 403, 404].includes(error.status)
+            )
+              throw error;
+          }
+        }
         if (signal.aborted) return;
         show(result);
         remember(true);
@@ -692,15 +804,13 @@ function PaneContent({
         if (signal.aborted) return;
         const status = error instanceof Failure ? error.status : 0;
         if (![400, 409, 422].includes(status)) {
-          fileMatch.current = undefined;
-          remember(false);
-          edit("");
-          position.hash = "";
+          clear(status);
+          return;
         }
         fail(status);
       });
     return () => controller.abort();
-  }, [user, sid, query, remember, position, hash, fileMatch]);
+  }, [user, sid, query, remember, clear, hash, fileMatch]);
   useLayoutEffect(() => {
     if (result && scroll.current)
       scroll.current.scrollTop = position.hash === hash ? position.top : 0;
@@ -713,6 +823,32 @@ function PaneContent({
   const inFolder =
     query.kind === "search" || (query.kind === "tree" && query.cursor);
   const denied = error !== undefined && ![400, 409, 422].includes(error);
+  const actions = quote
+    ? {
+        user,
+        t,
+        sid,
+        hasReference,
+        quote,
+        clear,
+        anchor: anchors.current[files ? "files" : "review"],
+      }
+    : undefined;
+  const wrap = (body: ReactNode) =>
+    actions && query.kind === "git" ? (
+      <TurnReports
+        requested={reviewRoute(hash)?.turn}
+        actions={actions}
+        worktree={(
+          result?.status?.items ??
+          (result?.page.kind === "git" ? result.page.items : [])
+        ).map((item) => item.path)}
+      >
+        {body}
+      </TurnReports>
+    ) : (
+      body
+    );
   return (
     <>
       <div
@@ -747,65 +883,96 @@ function PaneContent({
         ) : !result ? (
           <p role="status">{t("Loading…", "正在加载…")}</p>
         ) : (
-          <>
-            {files ? (
-              <>
-                <div className="pane-title">
-                  <strong>{t("Project files", "项目文件")}</strong>
-                  <small>{t("Read only", "只读")}</small>
-                </div>
-                {query.kind !== "file" && (
-                  <Search
-                    t={t}
-                    go={go}
-                    search={search}
-                    edit={edit}
-                    directory={directory}
-                  />
+          wrap(
+            <>
+              {files ? (
+                <>
+                  <div className="pane-title">
+                    <strong>{t("Project files", "项目文件")}</strong>
+                    <small>{t("Read only", "只读")}</small>
+                  </div>
+                  {query.kind === "file" && folder && (
+                    <div className="file-neighbors">
+                      <Search
+                        t={t}
+                        go={go}
+                        search={search}
+                        edit={edit}
+                        directory={directory}
+                      />
+                      <p>
+                        <bdi>/{directory}</bdi>
+                      </p>
+                      <Contents
+                        page={folder}
+                        go={go}
+                        t={t}
+                        sid={sid}
+                        selected={result.page}
+                      />
+                    </div>
+                  )}
+                  {query.kind !== "file" && (
+                    <Search
+                      t={t}
+                      go={go}
+                      search={search}
+                      edit={edit}
+                      directory={directory}
+                    />
+                  )}
+                  {directory && query.kind !== "file" && (
+                    <p>
+                      <bdi>{directory}/</bdi>
+                    </p>
+                  )}
+                </>
+              ) : (
+                query.kind !== "history" && (
+                  <div className="pane-title">
+                    {t("All worktree changes", "工作树全部变更")} ·{" "}
+                    {result.status?.items.length ??
+                      (result.page.kind === "git"
+                        ? result.page.items.length
+                        : 0)}
+                    <small>{t("Read only", "只读")}</small>
+                  </div>
+                )
+              )}
+              {result.unavailable && (
+                <p role="alert">
+                  {t(
+                    "Cannot display this patch. Choose another file or refresh.",
+                    "此差异无法显示，请选择其他文件或刷新。",
+                  )}
+                </p>
+              )}
+              {result.status && (
+                <Contents
+                  t={t}
+                  sid={sid}
+                  page={result.status}
+                  selected={result.page}
+                  go={go}
+                />
+              )}
+              <div className={"pane-" + result.page.kind}>
+                <Contents
+                  t={t}
+                  sid={sid}
+                  page={result.page}
+                  go={go}
+                  actions={actions}
+                  fileMatch={fileMatch}
+                />
+                {result.page.kind === "file" && (
+                  <a className="preview-back" href={"#session/" + sid}>
+                    {t("Return to conversation", "返回对话")}
+                  </a>
                 )}
-                {directory && query.kind !== "file" && (
-                  <p>
-                    <bdi>{directory}/</bdi>
-                  </p>
-                )}
-              </>
-            ) : (
-              query.kind !== "history" && (
-                <div className="pane-title">
-                  {t("All worktree changes", "工作树全部变更")} ·{" "}
-                  {result.status?.items.length ??
-                    (result.page.kind === "git" ? result.page.items.length : 0)}
-                  <small>{t("Read only", "只读")}</small>
-                </div>
-              )
-            )}
-            {result.unavailable && (
-              <p role="alert">
-                {t(
-                  "Cannot display this patch. Choose another file or refresh.",
-                  "此差异无法显示，请选择其他文件或刷新。",
-                )}
-              </p>
-            )}
-            {result.status && (
-              <Contents
-                t={t}
-                sid={sid}
-                page={result.status}
-                selected={result.page}
-                go={go}
-              />
-            )}
-            <div className={"pane-" + result.page.kind}>
-              <Contents
-                t={t}
-                sid={sid}
-                page={result.page}
-                go={go}
-                fileMatch={fileMatch}
-              />
-            </div>
-          </>
+              </div>
+            </>,
+          )
         )}
       </div>
       <footer>

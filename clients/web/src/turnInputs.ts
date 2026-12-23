@@ -8,6 +8,7 @@ import {
   draftScope,
   rows,
   safeText,
+  sequence,
   snapshot,
   type Snapshot,
 } from "./sessions";
@@ -23,7 +24,15 @@ export type Device = Meta & {
   [deviceBytes]?: string;
   upload: null | "unknown" | string;
 };
-export type Reference = Meta & { path: string; version: string };
+export type Reference = Meta & { path: string; version: string } & (
+    | { startLine?: never; endLine?: never }
+    | { startLine: number; endLine: number }
+  );
+export const referenceLabel = (r: Reference) =>
+  r.path +
+  (r.startLine
+    ? ":" + r.startLine + (r.endLine !== r.startLine ? "–" + r.endLine : "")
+    : "");
 export type Pick = Device | Reference;
 export type TurnInputs = { items: Pick[]; effort: string; invalid: boolean };
 export const emptyInputs: TurnInputs = {
@@ -48,6 +57,18 @@ export function restoreInputs(value: unknown) {
       check(
         meta.mediaType === "text/plain" && path.split("/").at(-1) === meta.name,
       );
+      if ("startLine" in item || "endLine" in item) {
+        const startLine = sequence(item.startLine),
+          endLine = sequence(item.endLine);
+        check(startLine > 0 && startLine <= endLine && endLine <= meta.size);
+        return {
+          ...meta,
+          path,
+          version: hash(item.version),
+          startLine,
+          endLine,
+        };
+      }
       return { ...meta, path, version: hash(item.version) };
     }
     const key = safeText(item.key);
@@ -312,11 +333,21 @@ function turnAction(
   const content: TurnPart[] = [{ type: "text", text: draft }];
   for (const file of inputs.items) {
     if ("path" in file)
-      content.push({
-        type: "file_reference",
-        path: file.path,
-        version: file.version,
-      });
+      content.push(
+        file.startLine !== undefined
+          ? {
+              type: "line_reference",
+              path: file.path,
+              version: file.version,
+              startLine: file.startLine,
+              endLine: file.endLine,
+            }
+          : {
+              type: "file_reference",
+              path: file.path,
+              version: file.version,
+            },
+      );
     else
       content.push({
         type: file.mediaType === "image/png" ? "image" : "file",

@@ -398,6 +398,7 @@ mod tests {
         let project = Item {
             path: "same.txt".into(),
             source: Source::Project {
+                lines: None,
                 version: "1".repeat(64),
             },
             info: Info {

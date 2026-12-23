@@ -66,12 +66,13 @@ impl Reader for Workspace {
                 })
             }
             Query::Search {
+                mode,
                 path,
                 needle,
                 after,
                 limit,
             } if (1..=100).contains(&limit) && self.visible(&path) => {
-                search::run(self, &path, &needle, after.as_deref(), limit, budget)
+                search::run(self, &path, mode, &needle, after.as_deref(), limit, budget)
             }
             _ => Err(invalid()),
         }?;

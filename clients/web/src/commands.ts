@@ -13,6 +13,13 @@ export type TurnPart =
   | { type: "text"; text: string }
   | { type: "file" | "image"; attachmentId: string }
   | { type: "file_reference"; path: string; version: string }
+  | {
+      type: "line_reference";
+      path: string;
+      version: string;
+      startLine: number;
+      endLine: number;
+    }
   | { type: "native_command"; name: "compact" };
 export type Action =
   | {

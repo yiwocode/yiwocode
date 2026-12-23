@@ -29,6 +29,7 @@ import {
   addDevice,
   cleanup,
   emptyInputs,
+  referenceLabel,
   deviceBytes,
   lookup,
   fitsTurn,
@@ -105,6 +106,13 @@ export function NativeComposer({
   const [audience, show] = useState<Audience>();
   const [retry, refresh] = useState(0);
   const [notice, warn] = useState<string | typeof compactHint>("");
+  const stale = t(
+    "Project file changed. Remove it and select it again.",
+    "项目文件已更改，请移除后重新选择。",
+  );
+  useEffect(() => {
+    warn((message) => (message === stale ? "" : message));
+  }, [items, stale]);
   useEffect(() => {
     if (submitted?.compact || draft.trim() !== "/compact")
       warn((current) => (current === compactHint ? "" : current));
@@ -211,10 +219,7 @@ export function NativeComposer({
                 "查看者已变化，请核对后再发送。",
               )
             : failure?.code === "STALE"
-              ? t(
-                  "Project file changed. Remove it and select it again.",
-                  "项目文件已更改，请移除后重新选择。",
-                )
+              ? stale
               : failure?.status === 422
                 ? t(
                     "This target or file type is unsupported. Check the model and selection.",
@@ -548,7 +553,7 @@ export function NativeComposer({
                       : p[deviceBytes]
                         ? t("Pending upload", "待上传")
                         : t("Reselect file", "需重新选择"))
-                : t("Project", "远程项目") + " · " + p.path;
+                : t("Project", "远程项目") + " · " + referenceLabel(p);
               return (
                 <span className="turn-file" key={device ? p.key : p.path}>
                   <bdi>

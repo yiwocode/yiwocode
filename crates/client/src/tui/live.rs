@@ -231,6 +231,22 @@ impl Room {
         self.draft.is_empty()
     }
 
+    pub(super) fn file_position(&mut self) -> &mut Option<(crate::review::Query, usize, usize)> {
+        &mut self.position.file_review
+    }
+
+    pub(super) fn has_reference(&self, path: &str) -> bool {
+        self.position
+            .context
+            .items
+            .iter()
+            .any(|item| !item.device() && item.path == path)
+    }
+
+    pub(super) fn quote_context(&mut self) -> &mut crate::inputs::composer::Context {
+        &mut self.position.context
+    }
+
     pub(super) fn review_position(&mut self) -> &mut Option<(crate::review::Query, usize, usize)> {
         &mut self.position.review
     }

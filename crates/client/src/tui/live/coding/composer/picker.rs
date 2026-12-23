@@ -175,6 +175,7 @@ impl Picker {
             .sort_by_key(|s| (s != &self.query, s.ends_with('/'), s.to_lowercase()));
         if (3..=256).contains(&lower.len()) && self.paths.len() < 10 {
             let query = Query::Search {
+                mode: None,
                 path: prefix.into(),
                 q: filter.into(),
                 cursor: None,

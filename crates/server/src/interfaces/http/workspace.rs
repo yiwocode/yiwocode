@@ -1,7 +1,7 @@
 //! Strict form decoding. Cursors only describe order, never access.
 use super::{Result, response::Reply};
 use crate::{
-    application::login::workspace::{GitChange, GitSelection, Page, Query},
+    application::login::workspace::{GitChange, GitSelection, Page, Query, SearchMode},
     domain::{authorization::WorkspaceId, workspace::valid_path},
 };
 use data_encoding::BASE64URL_NOPAD;
@@ -17,7 +17,7 @@ pub(super) fn route(path: &str) -> Option<(WorkspaceId, &str)> {
     .then_some((WorkspaceId::decode(id)?, resource))
 }
 
-fn form(value: &str) -> Result<String> {
+pub(super) fn form(value: &str) -> Result<String> {
     let mut bytes = value.bytes();
     let mut decoded = Vec::new();
     while let Some(b) = bytes.next() {
@@ -72,7 +72,7 @@ pub(super) fn decode(resource: &str, query: Option<&str>) -> Result<Query> {
             path: path.ok_or(InvalidArgument)?,
         })));
     }
-    let mut needle = None;
+    let (mut needle, mut mode) = (None, None);
     let (mut path, mut after, mut offset, mut limit) = (None, None, None, None);
     for pair in query.into_iter().flat_map(|q| q.split('&')) {
         let (key, value) = pair.split_once('=').ok_or(InvalidArgument)?;
@@ -90,6 +90,14 @@ pub(super) fn decode(resource: &str, query: Option<&str>) -> Result<Query> {
                         .then_some(relative)
                         .ok_or(InvalidArgument)?,
                 );
+            }
+            "mode" if resource == "search" && mode.is_none() => {
+                mode = Some(match value {
+                    "content" => SearchMode::Content,
+                    "path" => SearchMode::Path,
+                    "name" => SearchMode::Name,
+                    _ => return Err(InvalidArgument),
+                })
             }
             "q" if resource == "search" && needle.is_none() => needle = Some(form(value)?),
             "limit" if limit.is_none() => {
@@ -111,6 +119,7 @@ pub(super) fn decode(resource: &str, query: Option<&str>) -> Result<Query> {
     }
     Ok(match resource {
         "search" => Query::Search {
+            mode: mode.unwrap_or(SearchMode::Content),
             path: path.unwrap_or_default(),
             needle: needle.ok_or(InvalidArgument)?,
             after,

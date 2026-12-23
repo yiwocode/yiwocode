@@ -1934,6 +1934,11 @@ class ProjectTests(unittest.TestCase):
         expected = [dict(path=name, offset=3) for name in files]
         self.assertEqual(find(), dict(items=expected, nextCursor=None))
         self.assertEqual(find(path="子目录"), dict(items=expected[-2:], nextCursor=None))
+        self.assertEqual(find(q="目录/测", mode="path")["items"], [dict(path="子目录/测试", offset=0)])
+        self.assertEqual(find(q="目录", mode="name")["items"], [])
+        self.assertEqual(find(q="测试", mode="name")["items"], [dict(path="子目录/测试", offset=0)])
+        self.assertEqual(find(q="binary", mode="name")["items"], [dict(path="binary", offset=0)])
+        find(400, mode="unknown")
         self.assertEqual(find(path="子目录", limit=1)["items"], expected[-2:-1])
         first = find(limit=2)
         self.assertEqual(first["items"], expected[:2])

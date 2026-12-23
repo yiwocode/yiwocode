@@ -16,6 +16,8 @@ import { fitsCommand, validAnswer, type Action } from "./commands";
 import { NativeComposer } from "./NativeComposer";
 import { createPortal } from "react-dom";
 import { Navigator, sessionTitle } from "./Navigator";
+import { emptyInputs, limits } from "./turnInputs";
+import { ReplyChanges } from "./LineReview";
 import { ReviewPane } from "./FileReview";
 import { reviewRoute, useReviewTabs } from "./reviewRoute";
 import { useReading } from "./useReading";
@@ -693,6 +695,18 @@ export function NativeSession(props: Props) {
                 t={t}
               />
             )}
+            {!active &&
+              !shared &&
+              connected &&
+              !readOnly &&
+              target.provider === "codex" && (
+                <ReplyChanges
+                  t={t}
+                  activity={state.activity}
+                  latest={state.messages.at(-1)?.turnId}
+                  href={chat + "/review/turn/"}
+                />
+              )}
             {active && (
               <span role="status">{phase(active.state, t, agent)}</span>
             )}
@@ -823,6 +837,7 @@ export function NativeSession(props: Props) {
         </div>
         {!shared && (
           <ReviewPane
+            revision={state.revision}
             user={user}
             t={t}
             sid={sid}
@@ -830,6 +845,37 @@ export function NativeSession(props: Props) {
             connected={connected}
             composer={composer}
             tabs={tabs}
+            hasReference={(path) =>
+              props.saved.data.composition.inputs?.items.some(
+                (item) => "path" in item && item.path === path,
+              ) ?? false
+            }
+            quote={
+              !readOnly &&
+              target.provider === "codex" &&
+              props.ready &&
+              !props.blocked &&
+              !busy
+                ? (reference) => {
+                    const composition = props.saved.data.composition;
+                    const inputs = composition.inputs ?? emptyInputs;
+                    const items = [
+                      ...inputs.items.filter(
+                        (p) => !("path" in p && p.path === reference.path),
+                      ),
+                      reference,
+                    ];
+                    limits(items);
+                    props.saved.save({
+                      composition: {
+                        ...composition,
+                        inputs: { ...inputs, items },
+                      },
+                    });
+                    location.hash = "#session/" + sid;
+                  }
+                : undefined
+            }
           />
         )}
       </div>

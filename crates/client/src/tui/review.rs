@@ -1,4 +1,6 @@
 //! Modal, read-only file review. The underlying menu or session keeps its focus.
+mod overview;
+mod quote;
 mod view;
 use super::{Desk, Error, Key, Panel, Prompts, Wire};
 use crate::{
@@ -81,7 +83,10 @@ impl Access<'_> {
         Ok(())
     }
     async fn load(&self, query: &Query) -> Result<Page, Error> {
-        let target = if matches!(query, Query::Changes { .. }) {
+        let target = if matches!(
+            query,
+            Query::Changes { .. } | Query::Reports | Query::Report { .. }
+        ) {
             let Scope::Session(s) = &self.scope else {
                 return Err(Error::Denied);
             };
@@ -154,17 +159,47 @@ impl Desk {
             Page::Status(status) => status.branch.clone(),
             _ => None,
         };
-        if diff
-            && let Panel::Room(room) = &mut self.panel
-            && let Some((query, index, column)) = room.review_position().take()
-            && let (Page::Status(status), Query::Diff { revision, .. }) = (&page, &query)
-            && status.revision == *revision
+        let saved = match &mut self.panel {
+            Panel::Room(room) if diff => room.review_position().take(),
+            _ => None,
+        };
+        if diff && quote::enabled(&self.panel) && !matches!(saved, Some((Query::Diff { .. }, _, _)))
+        {
+            match access.load(&Query::Reports).await {
+                Ok(reports @ Page::Reports(..)) if count(&reports) > 0 => {
+                    history.push(position);
+                    position = Position::new(Query::Reports);
+                    page = reports;
+                }
+                Ok(_) | Err(Error::Status(400 | 404 | 422) | Error::RateLimited) => {
+                    access.verify().await?
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let mut restored_row = None;
+        if let Some((query, index, column)) = saved
+            && match (&page, &query) {
+                (Page::Status(status), Query::Diff { revision, .. }) => {
+                    status.revision == *revision
+                }
+                (
+                    Page::Reports(reports, _),
+                    Query::Report {
+                        latest, seq, path, ..
+                    },
+                ) => {
+                    reports.first().is_some_and(|r| r.seq == *latest)
+                        && reports.iter().any(|r| r.seq == *seq && r.path == *path)
+                }
+                _ => false,
+            }
         {
             match access.load(&query).await {
                 Ok(restored) => {
                     history.push(position);
                     position = Position::new(query);
-                    position.index = index.min(count(&restored).saturating_sub(1));
+                    restored_row = Some(index.min(count(&restored).saturating_sub(1)));
                     position.column = column;
                     page = restored;
                 }
@@ -172,6 +207,33 @@ impl Desk {
                 Err(e) => return Err(e),
             }
         }
+        if !diff
+            && let Panel::Room(room) = &mut self.panel
+            && let Some((query, index, column)) = room.file_position().take()
+        {
+            match access.load(&query).await {
+                Ok(mut restored) => {
+                    history.push(position);
+                    position = Position::new(query);
+                    access
+                        .bind(&self.panel, &mut position, &mut restored)
+                        .await?;
+                    position.index = index.min(count(&restored).saturating_sub(1));
+                    position.column = column;
+                    page = restored;
+                }
+                Err(Error::Conflict | Error::Status(400 | 404 | 422)) => access.verify().await?,
+                Err(e) => return Err(e),
+            }
+        } else if diff {
+            access.bind(&self.panel, &mut position, &mut page).await?;
+            // The first row is a valid saved location even when a newly
+            // opened report would start at its first addition.
+            if let Some(index) = restored_row {
+                position.index = index;
+            }
+        }
+        position.can_quote = quote::enabled(&self.panel);
         let mut search = None;
         let mut next = Instant::now() + Duration::from_secs(1);
         let mut notice = None;
@@ -233,7 +295,16 @@ impl Desk {
                         append(text, c.encode_utf8(&mut [0; 4]));
                         continue;
                     }
+                    Key::Tab => {
+                        position.mode = match position.mode {
+                            None => Some("path"),
+                            Some("path") => Some("name"),
+                            _ => None,
+                        };
+                        continue;
+                    }
                     Key::Enter if !text.is_empty() => Query::Search {
+                        mode: position.mode,
                         path: position.folder(),
                         q: search.take().ok_or(Error::Protocol)?,
                         cursor: None,
@@ -243,13 +314,43 @@ impl Desk {
             } else {
                 match key {
                     Key::Esc => {
-                        if let Panel::Room(room) = &mut self.panel
-                            && matches!(position.query, Query::Diff { .. })
-                        {
-                            *room.review_position() =
-                                Some((position.query, position.index, position.column));
-                        }
+                        position.remember(&mut self.panel);
                         return Ok(false);
+                    }
+                    Key::Char('r')
+                        if quote::enabled(&self.panel) && view::content(&page).is_some() =>
+                    {
+                        notice = Some(match access.quote(&mut self.panel, &position).await {
+                            Ok(()) => {
+                                position.remember(&mut self.panel);
+                                return Ok(false);
+                            }
+                            Err(Error::FileUsage) => super::tr(
+                                "Choose consecutive current lines. g Git  f refresh",
+                                "请选择连续的当前行。g Git  f 刷新",
+                            ),
+                            Err(Error::Conflict | Error::Status(400 | 404 | 422)) => {
+                                access.verify().await?;
+                                super::tr(
+                                    "Version changed. f refresh or g Git, then reselect.",
+                                    "版本已变化。按 f 刷新或 g 查看 Git，重新选择。",
+                                )
+                            }
+                            Err(Error::TransferSize(_)) => super::tr(
+                                "Selection too large. Remove another file.",
+                                "选择过大，请移除其他文件。",
+                            ),
+                            Err(Error::RateLimited) => {
+                                super::tr("Busy. f refresh", "繁忙，按 f 刷新")
+                            }
+                            Err(e) => return Err(e),
+                        });
+                        continue;
+                    }
+                    Key::Char('t') if quote::enabled(&self.panel) => Query::Reports,
+                    Key::Char('f') => {
+                        back = true;
+                        position.query.clone()
                     }
                     Key::Char('q') => return Ok(true),
                     Key::Char('/') => {
@@ -260,6 +361,7 @@ impl Desk {
                         history.clear();
                         Query::root()
                     }
+                    Key::Char('w') if position.can_quote => Query::Status {},
                     Key::Char('g') => Query::Status {},
                     Key::Char('c') if matches!(access.scope, Scope::Session(_)) => {
                         Query::Changes { cursor: None }
@@ -281,8 +383,11 @@ impl Desk {
                 }
             };
             match access.load(&request).await {
-                Ok(loaded) => {
+                Ok(mut loaded) => {
+                    let prior = position.index;
                     if !back {
+                        position.overview = Vec::new();
+                        position.quote = None;
                         if history.len() == 64 {
                             history.remove(0);
                         }
@@ -292,12 +397,18 @@ impl Desk {
                     if let Page::Status(status) = &loaded {
                         branch.clone_from(&status.branch);
                     }
+                    access.bind(&self.panel, &mut position, &mut loaded).await?;
+                    if back {
+                        position.index = prior;
+                    }
                     page = loaded;
                     position.index = position.index.min(count(&page).saturating_sub(1));
                     position.anchor = None;
                     next = Instant::now() + Duration::from_secs(1);
                 }
-                Err(Error::Status(400 | 422) | Error::Conflict) if !back => {
+                Err(Error::Status(400 | 404 | 422) | Error::Conflict | Error::RateLimited)
+                    if !back || key == Key::Char('f') =>
+                {
                     access.verify().await?;
                     notice = Some("Unavailable or changed. Reload.");
                 }
@@ -312,6 +423,10 @@ fn append(text: &mut String, part: &str) {
     }
 }
 struct Position {
+    overview: Vec<String>,
+    mode: Option<&'static str>,
+    quote: Option<quote::Pin>,
+    can_quote: bool,
     query: Query,
     index: usize,
     column: usize,
@@ -319,6 +434,7 @@ struct Position {
 }
 fn count(page: &Page) -> usize {
     match page {
+        Page::Reports(rows, _) => rows.len(),
         Page::Tree(list) => list.items.len(),
         Page::Search(list) => list.items.len(),
         Page::Changes(list) => list.items.len(),
@@ -327,8 +443,22 @@ fn count(page: &Page) -> usize {
     }
 }
 impl Position {
+    fn remember(&self, panel: &mut Panel) {
+        if let Panel::Room(room) = panel {
+            let pos = Some((self.query.clone(), self.index, self.column));
+            match self.query {
+                Query::Read { .. } => *room.file_position() = pos,
+                Query::Diff { .. } | Query::Report { .. } => *room.review_position() = pos,
+                _ => (),
+            }
+        }
+    }
     fn new(query: Query) -> Self {
         Self {
+            overview: vec![],
+            mode: None,
+            quote: None,
+            can_quote: false,
             query,
             index: 0,
             column: 0,
@@ -338,10 +468,11 @@ impl Position {
     fn folder(&self) -> String {
         match &self.query {
             Query::Tree { path, .. } | Query::Search { path, .. } => path.clone(),
-            Query::Read { path, .. } | Query::Diff { path, .. } => path
-                .rsplit_once('/')
-                .map(|(folder, _)| folder.to_owned())
-                .unwrap_or_default(),
+            Query::Read { path, .. } | Query::Diff { path, .. } | Query::Report { path, .. } => {
+                path.rsplit_once('/')
+                    .map(|(folder, _)| folder.to_owned())
+                    .unwrap_or_default()
+            }
             _ => String::new(),
         }
     }
@@ -363,6 +494,28 @@ impl Position {
                     Some(self.index)
                 }
             }
+            Key::Char(c @ ('[' | ']')) if matches!(page, Page::Diff(_)) => {
+                if let Some(text) = view::content(page) {
+                    let chunks = text
+                        .lines()
+                        .enumerate()
+                        .filter_map(|(i, s)| s.starts_with("@@ ").then_some(i));
+                    if let Some(i) = if c == ']' {
+                        chunks.into_iter().find(|i| *i > self.index)
+                    } else {
+                        chunks.take_while(|i| *i < self.index).last()
+                    } {
+                        self.index = i;
+                    }
+                }
+            }
+            Key::Char('n') if matches!(page, Page::Reports(..)) => {
+                self.index = if self.index >= last {
+                    0
+                } else {
+                    self.index + 1
+                };
+            }
             Key::Char('n') => return self.next(page),
             Key::Enter => return self.open(page),
             _ => (),
@@ -372,11 +525,30 @@ impl Position {
     fn next(&self, page: &Page) -> Option<Query> {
         use crate::review::File;
         Some(match (&self.query, page) {
+            (
+                Query::Report {
+                    latest,
+                    seq,
+                    path,
+                    turn,
+                },
+                Page::Diff(diff),
+            ) if diff.report.len() > 1 => {
+                let index = diff.report.iter().position(|f| &f.path == path)?;
+                let next = &diff.report[(index + 1) % diff.report.len()];
+                Query::Report {
+                    latest: *latest,
+                    seq: *seq,
+                    path: next.path.clone(),
+                    turn: turn.clone(),
+                }
+            }
             (Query::Tree { path, .. }, Page::Tree(list)) => Query::Tree {
                 path: path.clone(),
                 cursor: Some(list.next_cursor.clone()?),
             },
-            (Query::Search { path, q, .. }, Page::Search(list)) => Query::Search {
+            (Query::Search { path, q, mode, .. }, Page::Search(list)) => Query::Search {
+                mode: *mode,
                 path: path.clone(),
                 q: q.clone(),
                 cursor: Some(list.next_cursor.clone()?),
@@ -417,6 +589,15 @@ impl Position {
                 Query::Read {
                     path: item.path.clone(),
                     offset: item.offset,
+                }
+            }
+            Page::Reports(rows, _) => {
+                let item = rows.get(self.index)?;
+                Query::Report {
+                    latest: rows.first()?.seq,
+                    seq: item.seq,
+                    path: item.path.clone(),
+                    turn: item.turn.clone(),
                 }
             }
             Page::Changes(list) => Query::Read {

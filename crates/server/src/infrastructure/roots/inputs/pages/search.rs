@@ -1,6 +1,7 @@
-//! Literal, case-sensitive content search. Return the first byte position per
+//! Literal path, name and content search. Return the first content offset per
 //! matching file. No snippet, filesystem metadata or query is persisted.
 use super::{Budget, Listing, Page, Workspace, content, invalid, io, valid_path};
+use crate::application::login::workspace::SearchMode;
 use std::collections::BTreeMap;
 
 const DEPTH: usize = 8;
@@ -9,6 +10,7 @@ const TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 const ENTRIES: usize = 4096;
 
 struct Search<'a> {
+    mode: SearchMode,
     needle: &'a str,
     after: Option<&'a str>,
     budget: Budget<'a>,
@@ -21,6 +23,7 @@ struct Search<'a> {
 pub(super) fn run(
     workspace: &Workspace,
     path: &str,
+    mode: SearchMode,
     needle: &str,
     after: Option<&str>,
     limit: usize,
@@ -40,6 +43,7 @@ pub(super) fn run(
         return Err(invalid());
     }
     let mut search = Search {
+        mode,
         needle,
         after: boundary.as_deref(),
         budget,
@@ -105,6 +109,17 @@ impl Search<'_> {
 
     fn file(&mut self, workspace: &Workspace, path: String) -> io::Result<()> {
         let hit = workspace.checked(&path, false, self.budget, |node, size| {
+            match self.mode {
+                SearchMode::Name => {
+                    return Ok(path
+                        .rsplit('/')
+                        .next()
+                        .filter(|s| s.contains(self.needle))
+                        .map(|_| 0));
+                }
+                SearchMode::Path => return Ok(path.contains(self.needle).then_some(0)),
+                SearchMode::Content => {}
+            }
             if size > FILE_BYTES {
                 return Ok(None);
             }
