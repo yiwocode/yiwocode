@@ -106,7 +106,12 @@ async function failureCode(reply: Response, expected: string | null) {
       400: ["INVALID_ARGUMENT"],
       401: ["AUTH_REQUIRED", "DEVICE_REVOKED"],
       403: ["FORBIDDEN"],
-      409: ["SESSION_BUSY", "BINDING_CHANGED", "IDEMPOTENCY_CONFLICT"],
+      409: [
+        "CONFLICT",
+        "SESSION_BUSY",
+        "BINDING_CHANGED",
+        "IDEMPOTENCY_CONFLICT",
+      ],
       413: ["PAYLOAD_TOO_LARGE"],
       422: ["UNSUPPORTED_CAPABILITY"],
       426: ["VERSION_UNSUPPORTED"],

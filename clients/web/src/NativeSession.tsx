@@ -1,7 +1,7 @@
 import {
   memo,
   useEffect,
-  useLayoutEffect,
+  useCallback,
   useRef,
   useState,
   type ReactNode,
@@ -10,7 +10,12 @@ import {
 import type { Copy } from "./Access";
 import type { Identity } from "./api";
 import { content, type Action } from "./commands";
-import { FileReview } from "./FileReview";
+import { createPortal } from "react-dom";
+import { Navigator, sessionTitle } from "./Navigator";
+import { ReviewPane } from "./FileReview";
+import { reviewRoute, useReviewTabs } from "./reviewRoute";
+import { useReading } from "./useReading";
+import type { Drafts, SessionDraft } from "./drafts";
 import { errorHint } from "./locale";
 import { agentNames } from "./native";
 import type { Activity, Timeline } from "./replay";
@@ -25,14 +30,27 @@ type Props = {
   submit: (action: Action) => void;
   ready: boolean;
   connected: boolean;
+  hash: string;
+  seen: Map<string, number>;
+  retain: (sessions: Library["sessions"]) => void;
+  drafts: Drafts;
+  saved: SessionDraft;
   draft: string;
-  unsent: string | undefined;
+  unconfirmed: { value: string; command: string } | undefined;
+  blocked: boolean;
+  discard: (index?: number) => void;
+  unsent: string[];
   edit: (value: string) => void;
   composer: RefObject<HTMLTextAreaElement | null>;
   home: () => void;
   add: () => void;
   refresh: () => void;
-  notice: { code: string; command: string; conflict: boolean } | null;
+  notice: {
+    code: string;
+    command: string;
+    conflict: boolean;
+    refused?: boolean;
+  } | null;
   children: ReactNode;
 };
 
@@ -68,19 +86,13 @@ function answer(value: string) {
   );
 }
 
-function sessionTitle(
-  { title, profileId, id }: Library["sessions"][number],
-  project: string,
-) {
-  const agent =
-    profileId === "rpi"
-      ? "RPi"
-      : profileId?.startsWith("codex")
-        ? "Codex"
-        : printable(profileId ?? "");
-  if (title === project) return agent + " · " + id.slice(0, 8);
-  const stamp = title.match(/ · (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC)$/);
-  return stamp ? agent + " · " + stamp[1] : printable(title);
+const preference = "yiwo.sidebar";
+function isCollapsed() {
+  try {
+    return sessionStorage.getItem(preference) === "collapsed";
+  } catch {
+    return false;
+  }
 }
 
 function result(event: Activity, t: Copy, agent: string) {
@@ -176,6 +188,7 @@ const Messages = memo(function Messages({
           <section
             key={"m-" + m.itemId + "-" + entry.seq}
             data-item={m.itemId}
+            data-seq={entry.seq}
             className={own ? "user-message" : "answer"}
           >
             {!own && <strong>‹/› {agent}</strong>}
@@ -371,6 +384,10 @@ export function NativeSession(props: Props) {
     notice,
     children,
     draft,
+    hash,
+    seen,
+    retain,
+    unconfirmed,
     unsent,
     edit,
     submit,
@@ -379,46 +396,48 @@ export function NativeSession(props: Props) {
   const agent = agentNames[target.provider];
   const readOnly = shared || archived;
   const [catalog, setCatalog] = useState<Library>();
-  const [collapsed, collapse] = useState(false);
+  const [collapsed, collapse] = useState(isCollapsed);
+  const [menu, showMenu] = useState(false);
+  const [branch, setBranch] = useState<string>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menuHost = document.getElementById("session-menu");
+  const closeMenu = useCallback(() => {
+    showMenu(false);
+    trigger.current?.focus({ preventScroll: true });
+  }, []);
   const details = useRef<HTMLDialogElement>(null);
-  const log = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
-  const logSize = useRef({ width: 0, height: 0 });
-  const [unread, setUnread] = useState(false);
+  const { log, unread, latest } = useReading(state, props.saved, composer);
+  const tabs = useReviewTabs(sid, hash, user, state.bindingId);
+  const mode = !shared && reviewRoute(hash)?.mode;
+  const chat = "#session/" + sid;
+  useEffect(() => {
+    const layout = matchMedia("(max-width:900px)");
+    function resized() {
+      if (!layout.matches) showMenu(false);
+    }
+    layout.addEventListener("change", resized);
+    return () => layout.removeEventListener("change", resized);
+  }, []);
   useEffect(() => {
     let live = true;
     let timer: number;
     async function poll() {
+      if (!navigator.onLine) {
+        timer = window.setTimeout(poll, 2200);
+        return;
+      }
       const next = await library(user).catch(() => undefined);
       if (!live) return;
-      setCatalog(next);
-      timer = window.setTimeout(poll, 6000);
+      if (next) retain(next.sessions);
+      if (next || navigator.onLine) setCatalog(next);
+      timer = window.setTimeout(poll, document.hidden ? 6000 : 2200);
     }
     void poll();
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [user]);
-  useLayoutEffect(() => {
-    const element = log.current;
-    if (!element) return;
-    const observer = new ResizeObserver(() => {
-      logSize.current = {
-        width: element.clientWidth,
-        height: element.clientHeight,
-      };
-      if (follow.current) element.scrollTop = element.scrollHeight;
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-  useLayoutEffect(() => {
-    const element = log.current;
-    if (!element) return;
-    if (follow.current) element.scrollTop = element.scrollHeight;
-    else setUnread(true);
-  }, [state.through, state.activity, state.controls.approval]);
+  }, [user, retain]);
   const session = catalog?.sessions.find((item) => item.id === sid);
   const project = catalog?.projects.find(
     (item) => item.workspaceId === session?.workspaceId,
@@ -428,73 +447,109 @@ export function NativeSession(props: Props) {
     !active && !state.through && !state.messages.length && !readOnly;
   return (
     <>
+      {menuHost &&
+        createPortal(
+          <button
+            aria-expanded={menu}
+            ref={trigger}
+            onClick={() => showMenu(true)}
+          >
+            {t("Menu", "菜单")}
+          </button>,
+          menuHost,
+        )}
       <div className="crumb">
         <button
           className="collapse"
           aria-expanded={!collapsed}
-          onClick={() => collapse(!collapsed)}
+          onClick={() => {
+            collapse(!collapsed);
+            try {
+              sessionStorage.setItem(
+                preference,
+                collapsed ? "open" : "collapsed",
+              );
+            } catch {
+              /* In-memory choice only. */
+            }
+          }}
         >
           {collapsed
             ? t("Expand sidebar", "展开侧栏")
             : t("Collapse sidebar", "收起侧栏")}
         </button>
         <button onClick={home}>{t("Projects", "项目")}</button> ›
-        <bdi>{projectName}</bdi> ›
+        {project ? (
+          <a href={"#project/" + project.id} rel="noopener">
+            {projectName}
+          </a>
+        ) : (
+          <bdi>{projectName}</bdi>
+        )}{" "}
+        ›
         <strong>
-          {empty
-            ? t("New session", "新会话")
-            : session
-              ? sessionTitle(session, projectName)
+          {session
+            ? sessionTitle(session, projectName)
+            : empty
+              ? t("New session", "新会话")
               : agent}
         </strong>
-        <span role="status">
-          {connected
-            ? t("● Connected", "● 已连接")
-            : t("Syncing or offline", "同步中或离线")}
+        <div id="session-switch" />
+        {branch && session && <bdi className="branch">{printable(branch)}</bdi>}
+        <span role="status" data-connected={connected}>
+          <i aria-hidden="true">{connected ? "●" : "◌"}</i>
+          <span>
+            {connected
+              ? t("Connected", "已连接")
+              : t("Syncing or offline", "同步中或离线")}
+          </span>
         </span>
       </div>
-      <div className="session-layout">
-        <aside hidden={collapsed}>
-          <div className="session-list">
-            <strong>
-              {projectName} · {t("Sessions", "会话")}
-            </strong>
-            {project && (
-              <a href={"#project/" + project.id}>
-                ＋ {t("New session", "新建会话")}
-              </a>
-            )}
-            {catalog?.sessions
-              .filter((s) => s.workspaceId === session?.workspaceId)
-              .map((s) => (
-                <a
-                  key={s.id}
-                  href={"#session/" + s.id}
-                  title={s.id}
-                  aria-current={s.id === sid ? "page" : undefined}
-                >
-                  {sessionTitle(s, projectName)}
-                  {s.id === sid && active && (
-                    <small>{phase(active.state, t, agent)}</small>
-                  )}
-                </a>
-              ))}
-          </div>
-          <button onClick={add}>＋ {t("Add project", "添加项目")}</button>
-          <button
-            onClick={() => document.getElementById("server-settings")?.click()}
-          >
-            {t("Settings", "设置")}
-          </button>
-        </aside>
+      <div className="session-layout" data-review={mode || undefined}>
+        <Navigator
+          user={user}
+          t={t}
+          catalog={catalog}
+          state={state}
+          add={add}
+          collapsed={collapsed}
+          menu={menu}
+          closeMenu={closeMenu}
+          composer={composer}
+          seen={seen}
+          readThrough={props.saved.data.reading?.through ?? state.through}
+          drafts={props.drafts}
+          branch={setBranch}
+        />
         <div className="thread">
           <div className="thread-actions">
             <bdi>
               {target.host} / {target.root}
             </bdi>
-            <strong>{t("Chat", "对话")}</strong>
-            {connected && !shared && (
-              <FileReview tabs user={user} target={{ sid }} t={t} />
+            <a
+              href={chat}
+              rel="noopener"
+              aria-current={!mode ? "page" : undefined}
+            >
+              {t("Chat", "对话")}
+            </a>
+            {!shared && (
+              <>
+                <a
+                  href={tabs.files}
+                  rel="noopener"
+                  aria-current={mode === "files" ? "page" : undefined}
+                >
+                  {t("Files", "文件")}
+                </a>
+                <a
+                  href={tabs.review}
+                  rel="noopener"
+                  aria-current={mode === "review" ? "page" : undefined}
+                >
+                  {t("Changes", "变更")}
+                </a>
+              </>
             )}
             <button
               aria-label={t("Session details", "会话详情")}
@@ -531,19 +586,6 @@ export function NativeSession(props: Props) {
             role="region"
             tabIndex={0}
             aria-label={t("Activity", "活动")}
-            onScroll={(event) => {
-              const el = event.currentTarget;
-              // A scroll from the previous layout can arrive before the
-              // resize observer. Preserve the reader's choice across reflow.
-              if (
-                el.clientWidth !== logSize.current.width ||
-                el.clientHeight !== logSize.current.height
-              )
-                return;
-              follow.current =
-                el.scrollHeight - el.scrollTop - el.clientHeight < 16;
-              if (follow.current) setUnread(false);
-            }}
           >
             {empty ? (
               <div>
@@ -573,39 +615,66 @@ export function NativeSession(props: Props) {
             )}
           </div>
           {unread && (
-            <button
-              onClick={() => {
-                if (log.current)
-                  log.current.scrollTop = log.current.scrollHeight;
-              }}
-            >
+            <button onClick={latest}>
               {t("Latest activity ↓", "最新活动 ↓")}
             </button>
           )}
           {notice && (
             <div role="alert">
               {errorHint(notice.code, t)}{" "}
-              {notice.conflict
+              {notice.refused && !notice.conflict
                 ? t(
-                    "Request expired. Check the current turn.",
-                    "请求已过期，请核对当前轮次。",
+                    "Request refused. Check access.",
+                    "请求被拒绝，请核对权限。",
                   )
-                : t(
-                    "Result unconfirmed. Check activity before retrying.",
-                    "结果未确认。重试前请核对活动。",
-                  )}
+                : notice.conflict
+                  ? t(
+                      "Request expired. Check the current turn.",
+                      "请求已过期，请核对当前轮次。",
+                    )
+                  : t(
+                      "Result unconfirmed. Check activity before retrying.",
+                      "结果未确认。重试前请核对活动。",
+                    )}
               <code>{notice.command}</code>
               <button onClick={refresh}>{t("Check status", "核对状态")}</button>
             </div>
           )}
-          {!readOnly && unsent && (
+          {!readOnly && unconfirmed && (
             <div role="alert">
               <details>
-                <summary>{t("Unsent message", "未发送的消息")}</summary>
-                <pre>{printable(unsent)}</pre>
+                <summary>
+                  {t("Message awaiting confirmation", "消息待核对")}
+                </summary>
+                <pre>{printable(unconfirmed.value)}</pre>
+                <code>{unconfirmed.command}</code>
+                <p>
+                  {t(
+                    "Check activity first. Removing this copy cannot cancel a send.",
+                    "先核对活动。删除本地副本不会取消发送。",
+                  )}
+                </p>
+                <button onClick={() => props.discard()}>
+                  {t("Discard local copy", "删除本地副本")}
+                </button>
               </details>
+              <button onClick={refresh}>
+                {t("Check receipt", "核对回执")}
+              </button>
             </div>
           )}
+          {!readOnly &&
+            unsent.map((copy, index) => (
+              <div role="alert" key={index}>
+                <details>
+                  <summary>{t("Unsent message", "未发送的消息")}</summary>
+                  <pre>{printable(copy)}</pre>
+                  <button onClick={() => props.discard(index)}>
+                    {t("Discard unsent copy", "删除未发送的副本")}
+                  </button>
+                </details>
+              </div>
+            ))}
           <div className="composer">
             <textarea
               ref={composer}
@@ -619,6 +688,7 @@ export function NativeSession(props: Props) {
               disabled={readOnly}
             />
             <footer>
+              <div id="operation-search" />
               <small>
                 {agent} · {target.model} · {target.effort}
                 {target.provider === "rpi" && t(" · Text only", " · 仅文本")}
@@ -635,7 +705,10 @@ export function NativeSession(props: Props) {
                 <button
                   className="primary"
                   disabled={
-                    !ready || !draft.trim() || state.controls.blocksStart
+                    !ready ||
+                    props.blocked ||
+                    !draft.trim() ||
+                    state.controls.blocksStart
                   }
                   onClick={() => {
                     submit({ type: "turn.start", payload: content(draft) });
@@ -649,6 +722,17 @@ export function NativeSession(props: Props) {
           </div>
           {empty && <p>{t("Enter inserts a new line", "Enter 换行")}</p>}
         </div>
+        {!shared && (
+          <ReviewPane
+            user={user}
+            t={t}
+            sid={sid}
+            hash={hash}
+            connected={connected}
+            composer={composer}
+            tabs={tabs}
+          />
+        )}
       </div>
     </>
   );

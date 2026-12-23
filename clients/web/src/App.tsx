@@ -2,6 +2,7 @@ import { displayName } from "./administration";
 import { FactorSettings } from "./FactorSettings";
 import { Settings } from "./SettingsEditor";
 import { errorHint } from "./locale";
+import { clearDrafts } from "./drafts";
 import { Desk, remember } from "./Desk";
 import { useEffect, useRef, useState } from "react";
 import { Access, type Copy } from "./Access";
@@ -84,7 +85,10 @@ function Switch({ t }: { t: Copy }) {
             {target ? (
               <button
                 className="primary"
-                onClick={() => location.replace(target)}
+                onClick={() => {
+                  clearDrafts();
+                  location.replace(target);
+                }}
               >
                 {t("Confirm switch", "确认切换")}
               </button>
@@ -166,6 +170,7 @@ export function App() {
   const t: Copy = (en, cn) => (zh ? cn : en);
   const [blocked, setBlocked] = useState(false);
   function requireCleanup() {
+    clearDrafts();
     factorChange.current = null;
     listener.current = null;
     setBlocked(true);
@@ -209,7 +214,10 @@ export function App() {
       if (event.data === "clear-site-data") {
         active = false;
         requireCleanup();
-      } else reset();
+      } else {
+        clearDrafts();
+        reset();
+      }
     };
     const show = (e: PageTransitionEvent) => {
       if (e.persisted) reset();
@@ -217,7 +225,10 @@ export function App() {
     window.addEventListener("pageshow", show);
     restore()
       .then((data) => {
-        if (active) setSession(data);
+        if (active) {
+          if (data.state !== "authenticated") clearDrafts();
+          setSession(data);
+        }
       })
       .catch(() => {
         if (active) setFailed((prior) => prior ?? "");
@@ -240,6 +251,7 @@ export function App() {
       const changed = await op();
       if (channel !== listener.current) return;
       if (changed) {
+        clearDrafts();
         listener.current?.postMessage("changed");
         setSession(undefined);
         setVersion((v) => v + 1);
@@ -262,6 +274,7 @@ export function App() {
       }
       setFailed(error instanceof Failure ? error.code : "");
       if (session?.state === "guest" || session?.state === "authenticated") {
+        clearDrafts();
         setSession(undefined);
         setVersion((v) => v + 1);
         return;
@@ -284,6 +297,7 @@ export function App() {
             YiwoCode
           </h1>
           {!busy && !recovery.length && <Switch t={t} />}
+          <div id="session-menu" />
           <button
             ref={menu}
             className="site-menu"
@@ -291,7 +305,15 @@ export function App() {
             aria-controls="menu"
             onClick={() => setExpanded(!expanded)}
           >
-            {t("Menu", "菜单")}
+            <span className="general-menu">{t("Menu", "菜单")}</span>
+            <span
+              className="account-menu"
+              aria-label={t("Site and account", "站点和账号")}
+            >
+              {session?.state === "authenticated"
+                ? Array.from(session.username)[0]
+                : "⋯"}
+            </span>
           </button>
         </div>
         <nav
@@ -432,6 +454,7 @@ export function App() {
             <Desk
               links={links}
               expired={() => {
+                clearDrafts();
                 if (factorChange.current) {
                   factorChange.current.expired = true;
                   setHideDesk(true);

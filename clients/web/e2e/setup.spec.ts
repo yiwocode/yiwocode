@@ -264,6 +264,7 @@ test("project access changes only discard drafts for sessions no longer authoriz
     id: String(index + 3).repeat(32),
     workspaceId,
     title: name + " note",
+    lastSeq: 0,
     profileId: "mock",
     profileRevision: 1,
     model: "compact",
@@ -374,6 +375,7 @@ test("RPi recovery creates only the displayed text target and resumes it", async
     id: "f".repeat(32),
     workspaceId: project.workspaceId,
     title: project.name,
+    lastSeq: 0,
   };
   const writes: object[] = [];
   const events: object[] = [];
@@ -541,7 +543,15 @@ test("RPi recovery creates only the displayed text target and resumes it", async
     await expect(
       page.getByRole("textbox", { name: "Message", exact: true }),
     ).toBeFocused();
+    const draft = page.getByRole("textbox", { name: "Message", exact: true });
+    await draft.fill("First line\n第二行");
+    await draft.press("ArrowLeft");
     await page.reload();
+    await expect(draft).toHaveValue("First line\n第二行");
+    await expect(draft).toBeFocused();
+    expect(
+      await draft.evaluate((node: HTMLTextAreaElement) => node.selectionStart),
+    ).toBe(13);
     await expect(composer).toContainText("RPi · sample/example-model · off");
     await expect(page.getByText(/Codex/)).toHaveCount(0);
     const message = page.getByRole("textbox", { name: "Message", exact: true });
@@ -557,8 +567,11 @@ test("RPi recovery creates only the displayed text target and resumes it", async
     await refused("Original\nmessage");
     await expect(message).toHaveValue("Original\nmessage");
     await expect(page.getByText(/not sent to RPi/i)).toBeVisible();
+    await page.reload();
+    await expect(message).toHaveValue("Original\nmessage");
     await refused("Edited", { newer: "Next draft" });
     await expect(message).toHaveValue("Next draft");
+    await page.reload();
     await page.getByText("Unsent message", { exact: true }).click();
     await expect(page.getByText("Edited", { exact: true })).toBeVisible();
     await refused("Different request", { otherRequest: true });

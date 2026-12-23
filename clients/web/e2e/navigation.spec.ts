@@ -1,0 +1,282 @@
+import { expect, test } from "@playwright/test";
+import { preview } from "vite";
+
+test("switch directly between authorized sessions without replaying actions", async ({
+  page,
+}) => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  const identity = {
+    state: "authenticated",
+    username: "lin",
+    serverId: "a".repeat(32),
+    deviceId: "b".repeat(32),
+    csrfToken: "c".repeat(64),
+  };
+  const garden = {
+    id: "d".repeat(32),
+    name: "Garden",
+    workspaceId: "e".repeat(32),
+  };
+  const atlas = {
+    id: "a".repeat(32),
+    name: "Atlas",
+    workspaceId: "f".repeat(32),
+  };
+  const binding = {
+    bindingId: "binding",
+    profileId: "codex",
+    profileRevision: 1,
+    provider: "codex",
+    host: "worker",
+    root: "projects/garden",
+    model: "server-name/long-example-model-with-version-2026",
+    effort: "low",
+  };
+  const base = {
+    ...binding,
+    workspaceId: garden.workspaceId,
+    title: "Repair cache",
+    lastSeq: 0,
+  };
+  const first = { ...base, id: "1".repeat(32) };
+  const other = { ...base, id: "2".repeat(32), workspaceId: atlas.workspaceId };
+  const shared = {
+    ...base,
+    id: "5".repeat(32),
+    shared: true,
+    title: "Shared notes",
+    workspaceId: garden.workspaceId,
+    lastSeq: 1,
+  };
+  const pending = {
+    ...base,
+    id: "3".repeat(32),
+    title: "Write tests",
+    lastSeq: 3,
+    activity: "waiting_input",
+  };
+  const running = {
+    ...base,
+    id: "4".repeat(32),
+    title: "Build",
+    lastSeq: 2,
+    activity: "running",
+  };
+  const extra = Array.from({ length: 40 }, (_, i) => ({
+    ...base,
+    id: (i + 100).toString().padStart(32, "0"),
+    title: "Session " + i,
+  }));
+  let revoked = false,
+    writes = 0;
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const picker = page.getByRole("dialog", { name: "Switch sessions" });
+  const search = page.getByRole("textbox", { name: "Search", exact: true });
+  const draft = page.getByRole("textbox", { name: "Message", exact: true });
+  try {
+    const address = server.httpServer.address();
+    if (!address || typeof address === "string")
+      throw new Error("Expected a preview server");
+    await page.route("**/api/v1/**", (route) => {
+      const request = route.request();
+      if (request.method() !== "GET") writes++;
+      const path = new URL(request.url()).pathname.slice("/api/v1/".length);
+      const reply = (json: object) => route.fulfill({ json });
+      const isShared = path.split("/")[1] === shared.id;
+      const scope = {
+        serverId: identity.serverId,
+        sessionId: path.split("/")[1],
+        epoch: "initial",
+        throughSeq: isShared ? shared.lastSeq : 0,
+      };
+      if (path === "auth/browser") return reply(identity);
+      if (path.endsWith("/snapshot"))
+        return reply({
+          ...scope,
+          shared: isShared,
+          binding: isShared
+            ? {
+                bindingId: binding.bindingId,
+                profileId: binding.profileId,
+                profileRevision: 1,
+              }
+            : binding,
+          revision: 1,
+          activeTurn: null,
+          recentItems: [],
+          openItems: [],
+        });
+      if (path.endsWith("/events"))
+        return reply({
+          ...scope,
+          highSeq: scope.throughSeq,
+          items: Array.from({ length: scope.throughSeq }, (_, i) => ({
+            kind: "event",
+            version: 1,
+            sessionId: shared.id,
+            timestamp: "2026-12-18T12:00:00Z",
+            seq: i + 1,
+            turnId: "turn",
+            requestId: "r",
+            type: "tool.delta",
+            itemId: "result",
+            attribution: {
+              actor: { actorId: first.id, clientKind: "web" },
+              execution: binding,
+            },
+            payload: { text: "Progress" },
+          })).slice(
+            Number(new URL(request.url()).searchParams.get("afterSeq")),
+          ),
+        });
+      if (path.endsWith("/git/status"))
+        return path.includes(atlas.workspaceId) && !revoked
+          ? reply({ branch: "fix/cache" })
+          : route.fulfill({ status: 403 });
+      if (path === "projects")
+        return reply({
+          items: revoked ? [garden] : [garden, atlas],
+          nextCursor: null,
+        });
+      if (path === "sessions")
+        return reply({
+          items: [
+            first,
+            pending,
+            running,
+            ...extra,
+            ...(revoked ? [] : [other, shared]),
+          ],
+          nextCursor: null,
+        });
+      return reply({ items: [], nextCursor: null });
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`http://127.0.0.1:${address.port}/#session/${first.id}`);
+    await draft.fill("Draft /compact");
+    await draft.evaluate((el: HTMLTextAreaElement) =>
+      el.setSelectionRange(1, 4),
+    );
+    const list = page.locator(".session-list");
+    await expect(list.locator("a[aria-current]")).toContainText("Repair cache");
+    await list.evaluate((el) => {
+      el.scrollTop = 390;
+    });
+    const history = await page.evaluate(() => window.history.length);
+    await button("Collapse sidebar").click();
+    await button("Expand sidebar").click();
+    await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(390);
+    await expect(page.locator(".session-nav footer")).toBeInViewport();
+    await button("Sessions").click();
+    await expect(search).toBeFocused();
+    await search.fill("repair");
+    await expect(picker.getByRole("link")).toHaveCount(2);
+    await expect(picker.getByText("Draft", { exact: true })).toBeVisible();
+    await search.fill("atlas");
+    await expect(picker.getByRole("link")).toContainText("fix/cache");
+    await search.fill("");
+    await picker.getByRole("button", { name: "Requests" }).click();
+    await expect(picker.getByRole("link")).toContainText("Write tests");
+    await picker.getByRole("button", { name: "Running" }).click();
+    await expect(picker.getByRole("link")).toContainText("Build");
+    running.lastSeq++;
+    shared.lastSeq++;
+    await picker.getByRole("button", { name: "Unread" }).click();
+    await expect(picker.getByRole("link", { name: /Build/ })).toBeVisible();
+    await expect(
+      picker.getByRole("link", { name: /Shared notes/ }),
+    ).toBeVisible();
+    await search.press("Escape");
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue("Draft /compact");
+    expect(
+      await draft.evaluate((el: HTMLTextAreaElement) => [
+        el.selectionStart,
+        el.selectionEnd,
+      ]),
+    ).toEqual([1, 4]);
+    await button("Find actions").click();
+    await search.fill("keyboard");
+    await search.press("Enter");
+    await expect(
+      page.getByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toContainText("new line");
+    await search.fill("switch");
+    await search.press("Enter");
+    await expect(picker).toBeVisible();
+    await button("Back to draft").click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const menu = button("Menu");
+    await menu.click();
+    await expect(page.locator(".session-drawer footer")).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeFocused();
+    await menu.click();
+    await page.mouse.click(371, 650);
+    await expect(menu).toBeFocused();
+    await menu.click();
+    await page
+      .getByRole("dialog", { name: "Menu" })
+      .getByRole("button", { name: "Close menu" })
+      .click();
+    await expect(menu).toBeFocused();
+    await menu.click();
+    await button("Settings").click();
+    await button("Close settings").click();
+    await expect(menu).toBeFocused();
+    await expect(draft).toHaveValue("Draft /compact");
+    const target = page.locator(".composer small");
+    expect(
+      await target.evaluate((el) => el.scrollHeight - el.clientHeight),
+    ).toBeLessThanOrEqual(1);
+    expect(await page.evaluate(() => window.history.length)).toBe(history);
+    await draft.focus();
+    await page.locator(".crumb a").click();
+    await expect(page.locator(".conversation")).toHaveCount(0);
+    await page.goBack();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue("Draft /compact");
+    await button("Switch sessions").click();
+    await search.fill("fix/cache");
+    await expect(picker.getByRole("link")).toHaveAttribute(
+      "href",
+      "#session/" + other.id,
+    );
+    await search.press("Enter");
+    await expect(page).toHaveURL(new RegExp(other.id + "$"));
+    await expect(draft).toHaveValue("");
+    await page.goBack();
+    await expect(draft).toHaveValue("Draft /compact");
+    await button("Switch sessions").click();
+    const unread = picker.getByRole("button", { name: "Unread" });
+    const sharedLink = picker.getByRole("link", { name: /Shared notes/ });
+    await unread.click();
+    await sharedLink.click();
+    await expect(
+      page.getByRole("heading", { name: /Shared session/ }),
+    ).toBeVisible();
+    await expect(page.getByTestId("cursor")).toContainText("Through event 2");
+    await page.goBack();
+    await expect(draft).toHaveValue("Draft /compact");
+    await button("Switch sessions").click();
+    await unread.click();
+    await expect(picker.getByRole("link", { name: /Build/ })).toBeVisible();
+    await expect(sharedLink).toHaveCount(0);
+    shared.lastSeq++;
+    await expect(sharedLink).toBeVisible();
+    await search.press("Escape");
+    await button("Switch sessions").click();
+    await search.fill("fix/cache");
+    await expect(picker.getByRole("link")).toBeVisible();
+    revoked = true;
+    await expect(picker.getByRole("link")).toHaveCount(0);
+    await search.fill("Atlas");
+    await expect(picker.getByRole("link")).toHaveCount(0);
+    await search.fill("Shared notes");
+    await expect(picker.getByRole("link")).toHaveCount(0);
+    expect(writes).toBe(0);
+  } finally {
+    await server.close();
+  }
+});

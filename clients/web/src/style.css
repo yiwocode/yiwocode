@@ -1408,3 +1408,54 @@ main > [role="alert"] {
     display: block;
   }
 }
+
+.account-menu,
+#session-menu {
+  display: none;
+}
+@media (max-width: 900px) {
+  #session-menu:not(:empty) {
+    display: block;
+    margin-left: auto;
+  }
+  #session-menu button {
+    font-size: 13px;
+    padding: 9px 12px;
+    white-space: nowrap;
+  }
+  #session-menu:not(:empty) + .site-menu {
+    margin: 0;
+    background: var(--tint);
+    color: var(--action);
+    border-radius: 50%;
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    padding: 0;
+  }
+  #session-menu:not(:empty) + .site-menu .general-menu {
+    display: none;
+  }
+  #session-menu:not(:empty) + .site-menu .account-menu {
+    display: inline;
+  }
+  .site-title:has(#session-menu:not(:empty)) .site-host {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+  .site-title:has(#session-menu:not(:empty)) h1 {
+    flex-shrink: 0;
+  }
+}
+@media (max-width: 1090px) {
+  .site nav[data-expanded="false"]:has(dialog[open]) {
+    display: flex;
+    visibility: hidden;
+    position: absolute;
+    inset: 0 0 auto;
+  }
+  .site nav dialog[open] {
+    visibility: visible;
+  }
+}

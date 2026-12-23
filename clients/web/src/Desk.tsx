@@ -12,7 +12,9 @@ import { HistoryList } from "./Histories";
 import { Profiles } from "./ProfileEditor";
 import { catalog, saveProfile, type Catalog } from "./profiles";
 import { Room } from "./Room";
-import { useEffect, useRef, useState } from "react";
+import { Drafts } from "./drafts";
+import { reviewRoute } from "./reviewRoute";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Copy } from "./Access";
 import { id, type Identity, Failure, IdentityChanged, current } from "./api";
 import {
@@ -37,6 +39,7 @@ type View =
       registered?: string;
       spaces?: Catalog["spaces"];
       adding?: boolean;
+      returnTo?: string | undefined;
       revoked?: boolean;
       project?: string;
       entries?: Histories;
@@ -145,7 +148,20 @@ export function Desk({ links, user, t, busy, expired }: Props) {
   const [pending, setPending] = useState(true);
   const [failed, setFailed] = useState<false | "conflict" | "error">(false);
   const generation = useRef(0);
-  const [drafts] = useState(() => new Map<string, string>());
+  const [drafts] = useState(() => new Drafts(user));
+  const [seen] = useState(() => new Map<string, number>());
+  const [hash, setHash] = useState(location.hash);
+  const active = useRef<string | undefined>(undefined);
+  const retain = useCallback(
+    (items: Library["sessions"]) => {
+      const visible = new Set(items.map((item) => item.id));
+      drafts.retain(
+        new Set(items.filter((item) => !item.shared).map((item) => item.id)),
+      );
+      for (const sid of seen.keys()) if (!visible.has(sid)) seen.delete(sid);
+    },
+    [drafts, seen],
+  );
   const panel = useRef<HTMLDivElement>(null);
   function clearIdentity() {
     generation.current++;
@@ -155,14 +171,19 @@ export function Desk({ links, user, t, busy, expired }: Props) {
   }
   async function show(load: () => Promise<View>, target?: string) {
     const ticket = ++generation.current;
+    active.current = undefined;
     setPending(true);
     setFailed(false);
     try {
       const next = await load();
       if (ticket !== generation.current) return;
       if ("room" in next && next.room.native) {
-        const hash = "#session/" + next.room.sid;
-        if (location.hash !== hash) history.pushState(null, "", hash);
+        const { sid } = next.room;
+        active.current = sid;
+        const target = "#session/" + sid;
+        if (location.hash !== target && reviewRoute(location.hash)?.sid !== sid)
+          history.pushState(null, "", target);
+        setHash(location.hash);
       } else if (("room" in next || next.revoked) && location.hash)
         history.replaceState(null, "", location.pathname);
       setView(next);
@@ -186,8 +207,10 @@ export function Desk({ links, user, t, busy, expired }: Props) {
         target &&
         error instanceof Failure &&
         [403, 404].includes(error.status)
-      )
+      ) {
         drafts.delete(target);
+        seen.delete(target);
+      }
       setFailed(
         error instanceof Failure && error.status === 409 ? "conflict" : "error",
       );
@@ -202,7 +225,14 @@ export function Desk({ links, user, t, busy, expired }: Props) {
   const open = (sid: string) =>
     show(async () => ({ room: await snapshot(user, sid) }), sid);
   function navigate() {
-    const sid = /^#session\/([0-9a-f]{32})$/.exec(location.hash)?.[1];
+    const sid =
+      /^#session\/([0-9a-f]{32})$/.exec(location.hash)?.[1] ??
+      reviewRoute(location.hash)?.sid;
+    // File, review and chat history share one live session and composer.
+    if (sid && sid === active.current) {
+      setHash(location.hash);
+      return;
+    }
     const project = /^#project\/([0-9a-f]{32})$/.exec(location.hash)?.[1];
     setView(undefined);
     if (sid) {
@@ -233,6 +263,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
   }, [user.deviceId]);
   useEffect(() => {
     if (!pending) {
+      if (view && "room" in view && view.room.native) return;
       if (restoreSessions.current && sessions.current) {
         restoreSessions.current = false;
         sessions.current.focus();
@@ -254,10 +285,8 @@ export function Desk({ links, user, t, busy, expired }: Props) {
   }, [pending, view && "room" in view ? view.room.sid : undefined]);
   // Only a completed authorized listing can retire drafts across sessions.
   useEffect(() => {
-    if (!drafts.size || !view || !("catalog" in view)) return;
-    const visible = new Set(view.catalog.sessions.map((session) => session.id));
-    for (const sid of drafts.keys()) if (!visible.has(sid)) drafts.delete(sid);
-  }, [drafts, view]);
+    if (view && "catalog" in view) retain(view.catalog.sessions);
+  }, [retain, view]);
   // Check visibility even when a shared project has no shared sessions.
   useEffect(() => {
     if (pending || !view || !("catalog" in view) || view.adding) return;
@@ -345,6 +374,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
         createPortal(
           <fieldset disabled={busy || pending}>
             <button
+              id="site-projects"
               onClick={home}
               className={view && "catalog" in view ? "current" : ""}
             >
@@ -353,7 +383,11 @@ export function Desk({ links, user, t, busy, expired }: Props) {
             <button
               className={view && "room" in view ? "current" : ""}
               onClick={() => {
-                if (view && "catalog" in view && !view.adding)
+                if (view && "room" in view && view.room.native)
+                  document
+                    .querySelector<HTMLButtonElement>("#session-switch button")
+                    ?.click();
+                else if (view && "catalog" in view && !view.adding)
                   sessions.current?.focus();
                 else {
                   home();
@@ -443,12 +477,16 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                     view.openedFromAlert,
                   ])}
                   drafts={drafts}
+                  hash={hash}
+                  seen={seen}
+                  retain={retain}
                   home={home}
                   add={() => {
-                    if (location.hash)
-                      history.pushState(null, "", location.pathname);
+                    const returnTo = hash;
+                    history.pushState(null, "", location.pathname);
                     void show(async () => ({
                       catalog: await library(user),
+                      returnTo,
                       adding: true,
                     }));
                   }}
@@ -467,13 +505,25 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                 user={user}
                 denied={denied}
                 cancel={() => {
+                  if (view.returnTo) {
+                    history.back();
+                    return;
+                  }
                   restoreAdd.current = true;
                   home();
                 }}
                 registered={(result) => {
-                  history.pushState(null, "", "#project/" + result.project);
+                  if (view.returnTo)
+                    history.replaceState(
+                      null,
+                      "",
+                      "#project/" + result.project,
+                    );
+                  else
+                    history.pushState(null, "", "#project/" + result.project);
                   void show(async () => ({
                     ...result,
+                    returnTo: view.returnTo,
                     spaces: await workspaces(user, result.project),
                   }));
                 }}
@@ -497,6 +547,15 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                       data-after-save
                     >
                       {t("Project registered", "项目已登记")}
+                      {view.returnTo && (
+                        <a
+                          className="return-session"
+                          href={view.returnTo}
+                          rel="noopener"
+                        >
+                          {t("Return to session", "返回会话")}
+                        </a>
+                      )}
                       <details>
                         <summary>
                           {t("Default workspace", "默认工作区")}

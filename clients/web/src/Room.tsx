@@ -2,22 +2,38 @@ import { FileReview } from "./FileReview";
 import { localTime, errorHint } from "./locale";
 import type { Display } from "./display";
 import { DisplayPanel } from "./DisplayPanel";
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Handoff, type Result } from "./Handoff";
 import { SessionTools } from "./SessionTools";
 import { TurnPreview, TurnSettings, useSettings } from "./TurnSettings";
 import type { Copy } from "./Access";
 import { Failure, IdentityChanged, type Identity } from "./api";
 import { advance, hasEvidence, initial } from "./replay";
-import type { Snapshot } from "./sessions";
-import { content, sendCommand, type Action } from "./commands";
+import { snapshot, type Library, type Snapshot } from "./sessions";
+import { draftScope, type Drafts } from "./drafts";
+import { selection } from "./useReading";
+import {
+  content,
+  readStartReceipt,
+  sendCommand,
+  type Action,
+} from "./commands";
 import { Reconciliation } from "./Reconciliation";
 import { LiveControls } from "./LiveControls";
 import { InputTools, useFiles } from "./InputTools";
 import { NativeSession } from "./NativeSession";
 
 type Props = {
-  drafts: Map<string, string>;
+  hash: string;
+  drafts: Drafts;
+  seen: Map<string, number>;
+  retain: (sessions: Library["sessions"]) => void;
   user: Identity;
   room: Snapshot;
   t: Copy;
@@ -37,7 +53,7 @@ export function Room(props: Props) {
   return (
     <BoundRoom
       {...props}
-      key={JSON.stringify([room.epoch, room.bindingId])}
+      key={JSON.stringify([room.epoch, room.bindingId, draftScope(room)])}
       room={room}
       replace={replace}
       result={result}
@@ -47,6 +63,9 @@ export function Room(props: Props) {
 }
 
 function BoundRoom({
+  hash,
+  seen,
+  retain,
   drafts,
   user,
   room,
@@ -67,24 +86,34 @@ function BoundRoom({
   const [state, set] = useState(() => initial(room));
   const latest = useRef(state);
   const configurable = /^mock(-[a-z0-9]{1,24})?$/.test(state.profile);
-  const [{ draft, unsent }, updateDraft] = useState<{
-    draft: string;
-    unsent?: string;
-  }>(() => ({ draft: drafts.get(room.sid) ?? "" }));
-  function edit(draft: string) {
-    updateDraft((old) => ({ ...old, draft }));
+  const [saved] = useState(() => drafts.open(room));
+  useLayoutEffect(() => saved.activate(), [saved]);
+  const { draft, unsent, submitted } = useSyncExternalStore(
+    saved.subscribe,
+    () => saved.data.composition,
+  );
+  function compose(patch: Partial<typeof saved.data.composition>) {
+    const composition = { ...saved.data.composition, ...patch };
+    if (patch.draft === undefined) saved.save({ composition });
+    else {
+      const input = composer.current;
+      saved.save({
+        composition,
+        selection:
+          input && input.value === patch.draft ? selection(input) : null,
+      });
+    }
   }
-  const submitted = useRef<{
-    command: string;
-    turnId: string;
-    revision: number;
-    target: Snapshot["native"];
-    value: string;
-  } | null>(null);
-  useEffect(() => {
-    if (draft) drafts.set(room.sid, draft);
-    else drafts.delete(room.sid);
-  }, [draft, room.sid, drafts]);
+  function edit(draft: string) {
+    compose({ draft });
+  }
+  function refuse(value: string) {
+    compose(
+      saved.data.composition.draft
+        ? { submitted: null, unsent: [...saved.data.composition.unsent, value] }
+        : { submitted: null, draft: value },
+    );
+  }
   const [connection, online] = useState<
     false | { display: Display | undefined }
   >(false);
@@ -95,6 +124,7 @@ function BoundRoom({
   const [notice, notify] = useState<{
     command: string;
     conflict: boolean;
+    refused: boolean;
     code: string;
   } | null>(null);
   const outcome = useRef<HTMLParagraphElement>(null);
@@ -144,7 +174,11 @@ function BoundRoom({
       try {
         const { next, display } = await advance(user, latest.current);
         if (!live) return;
-        if (next.bindingId !== room.bindingId || next.epoch !== room.epoch) {
+        if (
+          next.bindingId !== room.bindingId ||
+          next.epoch !== room.epoch ||
+          draftScope(next) !== saved.scope
+        ) {
           replace(next);
           return;
         }
@@ -152,13 +186,11 @@ function BoundRoom({
         if (view) serial = view.serial;
         // Acknowledgement precedes native dispatch. Only a synchronized,
         // authorized refusal of this exact start can recover the text.
-        const sent = submitted.current;
-        if (next.archived || next.native?.provider !== "rpi") {
-          submitted.current = null;
-          if (room.native?.provider === "rpi")
-            updateDraft((old) => (old.unsent ? { draft: old.draft } : old));
-        } else if (
-          sent &&
+        const sent = saved.data.composition.submitted;
+        if (
+          sent?.turnId &&
+          next.native?.provider === "rpi" &&
+          hasEvidence(next) &&
           next.high === next.through &&
           next.revision >= sent.revision &&
           !(
@@ -166,20 +198,16 @@ function BoundRoom({
             next.active.state === "accepted"
           )
         ) {
-          submitted.current = null;
           if (
             next.active?.turnId !== sent.turnId &&
-            JSON.stringify(next.native) === JSON.stringify(sent.target) &&
             next.activity.some(
               (event) =>
                 event.turnId === sent.turnId &&
                 event.refusedRequest === sent.command,
             )
           ) {
-            updateDraft(({ draft }) =>
-              draft ? { draft, unsent: sent.value } : { draft: sent.value },
-            );
-          }
+            refuse(sent.value);
+          } else compose({ submitted: null });
         }
         latest.current = next;
         if (next.archived || next.shared || next.active) show(false);
@@ -205,7 +233,39 @@ function BoundRoom({
       live = false;
       clearTimeout(timer);
     };
-  }, [user, retry, working, room.bindingId, room.epoch, room.native, replace]);
+  }, [user, retry, working, room.bindingId, room.epoch, saved, replace]);
+
+  useEffect(() => {
+    if (pending || !connected || !room.native || !submitted || submitted.turnId)
+      return;
+    let live = true;
+    const { command, revision } = submitted;
+    void readStartReceipt(user, room.sid, command, revision).then(
+      (reply) => {
+        if (!live) return;
+        drafts.settle(room, command, reply);
+        notify((message) => (message?.command === command ? null : message));
+      },
+      (error: unknown) => {
+        // Missing or inaccessible receipts do not prove a refusal.
+        if (
+          live &&
+          (error instanceof IdentityChanged ||
+            (error instanceof Failure && error.status === 401))
+        )
+          failure.current(error);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [pending, connected, room, submitted, retry, user, drafts]);
+
+  // Shared and other nonnative conversations have no Navigator. Advance
+  // their page-local cursor only after presenting an authorized timeline.
+  useEffect(() => {
+    if (!state.native) seen.set(state.sid, state.through);
+  }, [seen, state.native, state.sid, state.through]);
 
   const readOnly =
     state.shared || state.archived || state.profile === "rpi-history";
@@ -244,6 +304,9 @@ function BoundRoom({
       action.type === "approval.respond" || action.type === "input.respond";
     if (
       !synced ||
+      (action.type === "turn.start" &&
+        state.native &&
+        saved.data.composition.submitted) ||
       (selected &&
         ["turn.start", "turn.follow_up", "turn.steer", "queue.add"].includes(
           action.type,
@@ -257,6 +320,14 @@ function BoundRoom({
     sending.current = true;
     const command = crypto.randomUUID();
     const value = draft;
+    const nativeStart = state.native && action.type === "turn.start";
+    // Retire the sendable draft before any asynchronous work. Only a
+    // definite refusal may put it back, and newer edits always win.
+    if (nativeStart)
+      compose({
+        draft: "",
+        submitted: { command, value, turnId: null, revision: state.revision },
+      });
     wait(true);
     notify(null);
     try {
@@ -266,37 +337,56 @@ function BoundRoom({
         command,
         action,
       );
+      if (nativeStart) drafts.settle(state, command, { revision, turnId });
       if (!mounted.current) return;
       accepted(revision);
       if (
-        turnId &&
-        action.type === "turn.start" &&
-        state.native?.provider === "rpi"
-      )
-        submitted.current = {
-          command,
-          turnId,
-          revision,
-          target: state.native,
-          value,
-        };
-      if (
+        !nativeStart &&
         ["turn.start", "turn.follow_up", "turn.steer", "queue.add"].includes(
           action.type,
-        )
-      ) {
-        updateDraft((old) => (old.draft === value ? { draft: "" } : old));
-      }
+        ) &&
+        saved.data.composition.draft === value
+      )
+        edit("");
     } catch (error) {
-      if (!mounted.current) return;
-      if (lost(error)) {
-        failure.current(error);
+      // Only the write response carries a validated code and matching
+      // request ID. A failed receipt lookup can also return HTTP 403.
+      const refused =
+        error instanceof Failure &&
+        !!error.code &&
+        [400, 403, 409, 413, 422, 426, 429].includes(error.status);
+      if (
+        state.native &&
+        error instanceof Failure &&
+        error.status === 403 &&
+        !(error instanceof IdentityChanged)
+      ) {
+        // A write refusal does not imply that the conversation is hidden.
+        // Recheck read access before restoring any text, never retry the write.
+        try {
+          const fresh = await snapshot(user, state.sid);
+          if (draftScope(fresh) !== saved.scope) {
+            if (mounted.current) replace(fresh);
+            return;
+          }
+        } catch (readError) {
+          if (mounted.current) failure.current(readError);
+          return;
+        }
+      } else if (lost(error)) {
+        if (mounted.current) failure.current(error);
         return;
       }
+      if (nativeStart && refused) drafts.settle(state, command, null);
+      if (!mounted.current) return;
       notify({
         command,
         code: error instanceof Failure ? error.code : "",
-        conflict: error instanceof Failure && error.status === 409,
+        conflict:
+          error instanceof Failure &&
+          error.status === 409 &&
+          (!state.native || refused),
+        refused: refused && error.status !== 409,
       });
     } finally {
       sending.current = false;
@@ -313,6 +403,28 @@ function BoundRoom({
   if (state.native)
     return (
       <NativeSession
+        hash={hash}
+        seen={seen}
+        retain={retain}
+        drafts={drafts}
+        saved={saved}
+        unconfirmed={
+          !pending && submitted && !submitted.turnId ? submitted : undefined
+        }
+        blocked={!!submitted}
+        discard={(index) => {
+          if (index !== undefined)
+            compose({ unsent: unsent.filter((_, i) => i !== index) });
+          else if (
+            submitted &&
+            !submitted.turnId &&
+            saved.data.composition.submitted === submitted
+          ) {
+            compose({ submitted: null });
+            notify(null);
+          }
+          composer.current?.focus();
+        }}
         state={state}
         target={state.native}
         user={user}
@@ -478,7 +590,7 @@ function BoundRoom({
           rows={3}
           disabled={readOnly}
           maxLength={8192}
-          value={state.shared ? "" : draft}
+          value={readOnly ? "" : draft}
           onChange={(e) => edit(e.target.value)}
         />
       </label>

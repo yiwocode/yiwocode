@@ -70,6 +70,8 @@ function card(data: Data) {
     id: id(data.id),
     workspaceId: id(data.workspaceId),
     title: text(data.title),
+    lastSeq: sequence(data.lastSeq),
+    activity: data.activity === undefined ? undefined : text(data.activity),
     shared: data.shared === true,
     profileRevision: data.profileRevision,
     profileId: data.profileId === undefined ? null : text(data.profileId),

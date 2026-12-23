@@ -1,41 +1,39 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type { Copy } from "./Access";
 import { Failure, type Identity } from "./api";
 import {
   resolveWorkspace,
+  sessionReview,
   reviewPage,
+  type ReviewRequest,
   type Target,
   type Query,
   type Review,
 } from "./workspace";
+import { reviewHref, reviewRoute, type useReviewTabs } from "./reviewRoute";
+import "./review.css";
 
-type Props = { user: Identity; target: Target; t: Copy; tabs?: boolean };
+type Props = { user: Identity; target: Target; t: Copy };
 type Navigate = (query: Query) => void;
+type FileMatch = { hash: string; text: string };
 const root = { kind: "tree", path: "" } as const;
 
 export function FileReview(props: Props) {
-  const [open, setOpen] = useState<Query>();
+  const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" onClick={() => setOpen(root)}>
-        {props.tabs
-          ? props.t("Files", "文件")
-          : props.t("Browse workspace files", "浏览工作区文件")}
+      <button type="button" onClick={() => setOpen(true)}>
+        {props.t("Browse workspace files", "浏览工作区文件")}
       </button>
-      {props.tabs && (
-        <button type="button" onClick={() => setOpen({ kind: "git" })}>
-          {props.t("Changes", "变更")}
-        </button>
-      )}
-      {open && (
-        <Browser {...props} initial={open} close={() => setOpen(undefined)} />
-      )}
+      {open && <Browser {...props} close={() => setOpen(false)} />}
     </>
   );
 }
@@ -44,13 +42,12 @@ function Browser({
   user,
   target: input,
   t,
-  initial,
   close,
-}: Props & { initial: Query; close: () => void }) {
+}: Props & { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [target] = useState(input);
   const [scope, setScope] = useState("");
-  const [query, navigate] = useState<Query>(initial);
+  const [query, navigate] = useState<Query>(root);
   const [search, edit] = useState("");
   const [page, show] = useState<Review>();
   const [error, fail] = useState<number>();
@@ -185,23 +182,13 @@ function Browser({
               </button>
             )}
           </div>
-          <form
-            className="review-bar"
-            onSubmit={(event) => {
-              event.preventDefault();
-              go({ kind: "search", path: directory, q: search });
-            }}
-          >
-            <input
-              type="search"
-              maxLength={256}
-              required
-              value={search}
-              onChange={(e) => edit(e.target.value)}
-              aria-label={t("Search text in folder", "在目录中搜索文本")}
-            />
-            <button type="submit">{t("Search", "搜索")}</button>
-          </form>
+          <Search
+            t={t}
+            go={go}
+            search={search}
+            edit={edit}
+            directory={directory}
+          />
           <code dir="auto">/{directory}</code>
           {error !== undefined ? (
             <p role="alert">
@@ -225,6 +212,42 @@ function Browser({
         </>
       )}
     </dialog>
+  );
+}
+
+function Search({
+  t,
+  go,
+  search,
+  edit,
+  directory,
+}: {
+  t: Copy;
+  go: Navigate;
+  search: string;
+  edit: (text: string) => void;
+  directory: string;
+}) {
+  const label = t("Search text in folder", "在目录中搜索文本");
+  return (
+    <form
+      className="review-bar"
+      onSubmit={(e) => {
+        e.preventDefault();
+        go({ kind: "search", path: directory, q: search });
+      }}
+    >
+      <input
+        type="search"
+        maxLength={256}
+        required
+        value={search}
+        onChange={(e) => edit(e.target.value)}
+        placeholder={label}
+        aria-label={label}
+      />
+      <button type="submit">{t("Search", "搜索")}</button>
+    </form>
   );
 }
 
@@ -252,11 +275,102 @@ function highlight(value: string, match?: string) {
   return output;
 }
 
-function Contents({ page, t, go }: { page: Review; t: Copy; go: Navigate }) {
-  const [start, move] = useState(0);
-  const next = (query: Query) => (
-    <button onClick={() => go(query)}>{t("Next page", "下一页")}</button>
-  );
+function Contents({
+  page,
+  t,
+  go,
+  sid,
+  selected,
+  fileMatch,
+}: {
+  page: Review;
+  t: Copy;
+  go: Navigate;
+  sid?: string;
+  selected?: Review;
+  fileMatch?: RefObject<FileMatch | undefined>;
+}) {
+  const index =
+    page.kind === "git" && selected?.kind === "diff"
+      ? page.items.findIndex(
+          (item) =>
+            item.path === selected.path && item.scope === selected.scope,
+        )
+      : -1;
+  const [start, move] = useState(Math.max(0, Math.floor(index / 50) * 50));
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const current = list.current?.querySelector<HTMLElement>("[aria-current]");
+    if (current && list.current)
+      list.current.scrollTop =
+        current.offsetTop -
+        (list.current.clientHeight - current.offsetHeight) / 2;
+  }, [index, start]);
+  const entry = (
+    query: Query,
+    label: ReactNode,
+    key?: string,
+    current = false,
+  ) => {
+    if (
+      sid &&
+      (query.kind === "file" ||
+        query.kind === "diff" ||
+        (query.kind === "tree" && !query.cursor))
+    )
+      return (
+        <a
+          key={key}
+          rel="noopener"
+          href={reviewHref(sid, query)}
+          onClick={(e) => {
+            if (
+              fileMatch &&
+              query.kind === "file" &&
+              query.match &&
+              e.button === 0 &&
+              !e.defaultPrevented &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.shiftKey &&
+              !e.altKey
+            )
+              fileMatch.current = {
+                hash: e.currentTarget.hash,
+                text: query.match,
+              };
+          }}
+          aria-current={current ? "page" : undefined}
+        >
+          {key && (
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path
+                d={
+                  query.kind === "tree"
+                    ? "M1 3h5l2 2h7v8H1z M1 7h14"
+                    : "M3 1h6l4 4v10H3z M9 1v4h4 M5 8h6 M5 11h5"
+                }
+              />
+            </svg>
+          )}
+          {label}
+        </a>
+      );
+    return (
+      <button key={key} onClick={() => go(query)}>
+        {label}
+      </button>
+    );
+  };
+  const next = (query: Query) => entry(query, t("Next page", "下一页"));
   const empty = <p>{t("No items on this page", "本页没有条目")}</p>;
   const binary = t("Binary file", "二进制文件");
   switch (page.kind) {
@@ -265,21 +379,18 @@ function Contents({ page, t, go }: { page: Review; t: Copy; go: Navigate }) {
         <>
           {!page.items.length && empty}
           <div className="review-list">
-            {page.items.map((item) => (
-              <button
-                key={item.name}
-                onClick={() =>
-                  go(
-                    item.directory
-                      ? { kind: "tree", path: item.path }
-                      : { kind: "file", path: item.path, offset: 0 },
-                  )
-                }
-              >
-                {item.name}
-                {item.directory ? "/" : ""}
-              </button>
-            ))}
+            {page.items.map((item) =>
+              entry(
+                item.directory
+                  ? { kind: "tree", path: item.path }
+                  : { kind: "file", path: item.path, offset: 0 },
+                <>
+                  {item.name}
+                  {item.directory ? "/" : ""}
+                </>,
+                item.name,
+              ),
+            )}
           </div>
           {page.next &&
             next({ kind: "tree", path: page.path, cursor: page.next })}
@@ -296,21 +407,18 @@ function Contents({ page, t, go }: { page: Review; t: Copy; go: Navigate }) {
           </p>
           {!page.items.length && empty}
           <div className="review-list">
-            {page.items.map((item) => (
-              <button
-                key={item.path}
-                onClick={() =>
-                  go({
-                    kind: "file",
-                    path: item.path,
-                    offset: item.offset,
-                    match: page.query.q,
-                  })
-                }
-              >
-                {item.path}
-              </button>
-            ))}
+            {page.items.map((item) =>
+              entry(
+                {
+                  kind: "file",
+                  path: item.path,
+                  offset: item.offset,
+                  match: page.query.q,
+                },
+                item.path,
+                item.path,
+              ),
+            )}
           </div>
           {page.next && next({ ...page.query, cursor: page.next })}
         </>
@@ -329,15 +437,11 @@ function Contents({ page, t, go }: { page: Review; t: Copy; go: Navigate }) {
             {t("bytes", "字节")}
           </p>
           <pre tabIndex={0}>{highlight(page.content, page.query.match)}</pre>
-          {page.query.offset > 0 && (
-            <button
-              onClick={() =>
-                go({ kind: "file", path: page.query.path, offset: 0 })
-              }
-            >
-              {t("From start", "从头读取")}
-            </button>
-          )}
+          {page.query.offset > 0 &&
+            entry(
+              { kind: "file", path: page.query.path, offset: 0 },
+              t("From start", "从头读取"),
+            )}
           {page.next !== null &&
             next({ kind: "file", path: page.query.path, offset: page.next })}
         </>
@@ -380,28 +484,38 @@ function Contents({ page, t, go }: { page: Review; t: Copy; go: Navigate }) {
     case "git":
       return (
         <>
-          {!page.items.length && empty}
-          <div className="review-list">
-            {page.items.slice(start, start + 50).map((item) => (
-              <button
-                key={item.scope + ":" + item.path}
-                onClick={() =>
-                  go({
-                    kind: "diff",
-                    scope: item.scope,
-                    path: item.path,
-                    revision: page.revision,
-                  })
-                }
-              >
-                {item.scope === "staged"
-                  ? t("Staged", "已暂存")
-                  : t("Working tree", "工作区")}{" "}
-                · {item.original && item.original + " → "}
-                {item.path}
-                <small aria-hidden="true">{item.change}</small>
-              </button>
+          {!page.items.length &&
+            (sid ? (
+              <p>
+                {t(
+                  "No staged or unstaged changes.",
+                  "暂无已暂存或未暂存的变更。",
+                )}
+              </p>
+            ) : (
+              empty
             ))}
+          <div className="review-list" ref={list}>
+            {page.items.slice(start, start + 50).map((item, i) =>
+              entry(
+                {
+                  kind: "diff",
+                  scope: item.scope,
+                  path: item.path,
+                  revision: page.revision,
+                },
+                <>
+                  {item.scope === "staged"
+                    ? t("Staged", "已暂存")
+                    : t("Working tree", "工作区")}{" "}
+                  · {item.original && item.original + " → "}
+                  {item.path}
+                  <small aria-hidden="true">{item.change}</small>
+                </>,
+                item.scope + ":" + item.path,
+                i + start === index,
+              ),
+            )}
           </div>
           {start > 0 && (
             <button onClick={() => move(start - 50)}>
@@ -427,9 +541,343 @@ function Contents({ page, t, go }: { page: Review; t: Copy; go: Navigate }) {
           {page.patch === null ? (
             <p>{binary}</p>
           ) : (
-            <pre tabIndex={0}>{page.patch}</pre>
+            <pre tabIndex={0}>
+              {sid ? <PatchLines patch={page.patch} /> : page.patch}
+            </pre>
           )}
         </>
       );
   }
+}
+
+// Bound the number of nodes for large patches. Preserve the exact diff text
+// even when it exceeds the highlighting budget.
+const PatchLines = memo(function PatchLines({ patch }: { patch: string }) {
+  const nodes: ReactNode[] = [];
+  let start = 0;
+  while (start < patch.length && nodes.length < 2000) {
+    const newline = patch.indexOf("\n", start);
+    const end = newline < 0 ? patch.length : newline + 1;
+    const line = patch.slice(start, end);
+    nodes.push(
+      <span
+        key={start}
+        className={
+          line.startsWith("+")
+            ? "added"
+            : line.startsWith("-")
+              ? "deleted"
+              : undefined
+        }
+      >
+        {line}
+      </span>,
+    );
+    start = end;
+  }
+  nodes.push(patch.slice(start));
+  return nodes;
+});
+
+type PaneProps = {
+  user: Identity;
+  t: Copy;
+  sid: string;
+  hash: string;
+  connected: boolean;
+  composer: RefObject<HTMLTextAreaElement | null>;
+  tabs: ReturnType<typeof useReviewTabs>;
+};
+
+export function ReviewPane({
+  user,
+  t,
+  sid,
+  hash,
+  connected,
+  composer,
+  tabs,
+}: PaneProps) {
+  const route = reviewRoute(hash);
+  const pane = useRef<HTMLElement>(null);
+  const wasOpen = useRef(false);
+  // Carry a search hit across the pane remount without sharing it in a link.
+  const fileMatch = useRef<FileMatch | undefined>(undefined);
+  useLayoutEffect(() => {
+    fileMatch.current = undefined;
+  }, [connected, tabs.owner]);
+  const scroll = useRef({
+    files: { hash: "", top: 0 },
+    review: { hash: "", top: 0 },
+  });
+  const chat = "#session/" + sid;
+  useLayoutEffect(() => {
+    if (fileMatch.current?.hash !== hash) fileMatch.current = undefined;
+    if (pane.current) pane.current.focus({ preventScroll: true });
+    else if (wasOpen.current && hash === chat)
+      composer.current?.focus({ preventScroll: true });
+    wasOpen.current = !!pane.current;
+  }, [hash, chat, composer]);
+  if (route?.sid !== sid) return null;
+  const files = route.mode === "files";
+  const title = files ? t("Files", "文件") : t("Changes", "变更");
+  const back = t("Back to chat", "返回会话");
+  return (
+    <section
+      ref={pane}
+      tabIndex={-1}
+      className="review-pane"
+      aria-label={title}
+      onKeyDown={(e) => {
+        if (
+          e.key === "Escape" &&
+          !e.nativeEvent.isComposing &&
+          !(e.target instanceof HTMLInputElement && e.target.value)
+        ) {
+          e.preventDefault();
+          location.hash = chat;
+        }
+      }}
+    >
+      <div className="pane-tabs">
+        <strong>{title}</strong>
+        <a rel="noopener" href={files ? tabs.review : tabs.files}>
+          {files ? t("Changes", "变更") : t("Files", "文件")}
+        </a>
+        <a className="pane-back" href={chat} aria-label={back} title={back}>
+          <span aria-hidden="true">×</span>
+          <span>‹ {back}</span>
+        </a>
+      </div>
+      {connected ? (
+        <PaneContent
+          key={tabs.owner + hash}
+          user={user}
+          t={t}
+          sid={sid}
+          hash={hash}
+          initial={route.query ?? (files ? root : { kind: "git" })}
+          remember={tabs.remember}
+          fileMatch={fileMatch}
+          position={scroll.current[route.mode]}
+        />
+      ) : (
+        <p role="status">
+          {t(
+            "Waiting for a connection to verify access.",
+            "等待联网后核对访问权限。",
+          )}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function PaneContent({
+  user,
+  t,
+  sid,
+  hash,
+  initial,
+  remember,
+  fileMatch,
+  position,
+}: Pick<PaneProps, "user" | "t" | "sid" | "hash"> & {
+  initial: ReviewRequest;
+  remember: (allowed: boolean) => void;
+  fileMatch: RefObject<FileMatch | undefined>;
+  position: { hash: string; top: number };
+}) {
+  const [query, setQuery] = useState(initial);
+  const [result, show] = useState<Awaited<ReturnType<typeof sessionReview>>>();
+  const [error, fail] = useState<number>();
+  const [search, edit] = useState("");
+  const scroll = useRef<HTMLDivElement>(null);
+  const go = (next: ReviewRequest) => {
+    show(undefined);
+    fail(undefined);
+    setQuery({ ...next });
+  };
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const request =
+      query.kind === "file" && fileMatch.current?.hash === hash
+        ? { ...query, match: fileMatch.current.text }
+        : query;
+    void sessionReview(user, sid, request, signal)
+      .then((result) => {
+        if (signal.aborted) return;
+        show(result);
+        remember(true);
+      })
+      .catch((error: unknown) => {
+        if (signal.aborted) return;
+        const status = error instanceof Failure ? error.status : 0;
+        if (![400, 409, 422].includes(status)) {
+          fileMatch.current = undefined;
+          remember(false);
+          edit("");
+          position.hash = "";
+        }
+        fail(status);
+      });
+    return () => controller.abort();
+  }, [user, sid, query, remember, position, hash, fileMatch]);
+  useLayoutEffect(() => {
+    if (result && scroll.current)
+      scroll.current.scrollTop = position.hash === hash ? position.top : 0;
+  }, [hash, result, position]);
+  const files = initial.kind === "tree" || initial.kind === "file";
+  const parent =
+    "path" in query ? query.path.split("/").slice(0, -1).join("/") : "";
+  const directory =
+    query.kind === "tree" || query.kind === "search" ? query.path : parent;
+  const inFolder =
+    query.kind === "search" || (query.kind === "tree" && query.cursor);
+  const denied = error !== undefined && ![400, 409, 422].includes(error);
+  return (
+    <>
+      <div
+        className="pane-scroll"
+        ref={scroll}
+        onScroll={(e) => {
+          if (result) {
+            position.hash = hash;
+            position.top = e.currentTarget.scrollTop;
+          }
+        }}
+      >
+        {error !== undefined ? (
+          <p role="alert">
+            {error === 409
+              ? t(
+                  "The worktree changed. Refresh or select a different file.",
+                  "变更已更新，请刷新或重新选取文件。",
+                )
+              : error === 422
+                ? t("Git unavailable in this folder.", "此目录无法使用 Git。")
+                : error === 400
+                  ? t(
+                      "Cannot read this page. Check the selection or narrow the search.",
+                      "无法读取，请检查选择或缩小搜索范围。",
+                    )
+                  : t(
+                      "Access could not be verified. Refresh to check again.",
+                      "无法核对访问权限，请刷新后重试。",
+                    )}
+          </p>
+        ) : !result ? (
+          <p role="status">{t("Loading…", "正在加载…")}</p>
+        ) : (
+          <>
+            {files ? (
+              <>
+                <div className="pane-title">
+                  <strong>{t("Project files", "项目文件")}</strong>
+                  <small>{t("Read only", "只读")}</small>
+                </div>
+                {query.kind !== "file" && (
+                  <Search
+                    t={t}
+                    go={go}
+                    search={search}
+                    edit={edit}
+                    directory={directory}
+                  />
+                )}
+                {directory && query.kind !== "file" && (
+                  <p>
+                    <bdi>{directory}/</bdi>
+                  </p>
+                )}
+              </>
+            ) : (
+              query.kind !== "history" && (
+                <div className="pane-title">
+                  {t("All worktree changes", "工作树全部变更")} ·{" "}
+                  {result.status?.items.length ??
+                    (result.page.kind === "git" ? result.page.items.length : 0)}
+                  <small>{t("Read only", "只读")}</small>
+                </div>
+              )
+            )}
+            {result.unavailable && (
+              <p role="alert">
+                {t(
+                  "Cannot display this patch. Choose another file or refresh.",
+                  "此差异无法显示，请选择其他文件或刷新。",
+                )}
+              </p>
+            )}
+            {result.status && (
+              <Contents
+                t={t}
+                sid={sid}
+                page={result.status}
+                selected={result.page}
+                go={go}
+              />
+            )}
+            <div className={"pane-" + result.page.kind}>
+              <Contents
+                t={t}
+                sid={sid}
+                page={result.page}
+                go={go}
+                fileMatch={fileMatch}
+              />
+            </div>
+          </>
+        )}
+      </div>
+      <footer>
+        {files ? (
+          inFolder ? (
+            <button onClick={() => go(initial)}>
+              {t("Back to folder", "返回目录")}
+            </button>
+          ) : (
+            <>
+              {!denied && parent && (
+                <a
+                  rel="noopener"
+                  href={reviewHref(sid, { kind: "tree", path: parent })}
+                >
+                  {t("Back to folder", "返回目录")}
+                </a>
+              )}
+              {"path" in query && query.path && (
+                <a rel="noopener" href={reviewHref(sid, root)}>
+                  {t("Root", "根目录")}
+                </a>
+              )}
+            </>
+          )
+        ) : (
+          <>
+            {query.kind === "history" ? (
+              <button onClick={() => go(initial)}>
+                {t("Changes", "变更")}
+              </button>
+            ) : (
+              !denied && (
+                <button onClick={() => go({ kind: "history" })}>
+                  {t("Change evidence", "变更来源")}
+                </button>
+              )
+            )}
+            {initial.kind === "diff" && (
+              <a rel="noopener" href={"#session/" + sid + "/review"}>
+                {t("All changes", "全部变更")}
+              </a>
+            )}
+          </>
+        )}
+        <button onClick={() => go(denied ? initial : query)}>
+          {t("Refresh", "刷新")}
+        </button>
+      </footer>
+    </>
+  );
 }

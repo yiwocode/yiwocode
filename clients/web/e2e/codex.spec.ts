@@ -34,6 +34,7 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
     id: "f".repeat(32),
     workspaceId: project.workspaceId,
     title: "Garden",
+    lastSeq: 0,
   };
   const scope = {
     serverId: identity.serverId,
