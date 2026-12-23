@@ -59,7 +59,15 @@ pub(crate) struct ObservedChange {
     pub binding: Option<String>,
 }
 
+pub(crate) struct TurnPatch {
+    pub turn: String,
+    pub seq: i64,
+    pub binding: String,
+    pub files: Vec<(String, String)>,
+}
+
 pub(crate) enum Operation {
+    TurnChanges(SessionId),
     Changes(SessionId, i64),
     Upload(SessionId, Object, String, Option<i64>),
     LookupUpload(SessionId, String),
@@ -99,6 +107,7 @@ pub(crate) struct Session {
 }
 
 pub(crate) enum Output {
+    TurnChanges(Vec<TurnPatch>, bool),
     Changes(Vec<ObservedChange>, Option<i64>),
     RemovedUpload,
     Attachment {

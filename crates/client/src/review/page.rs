@@ -13,6 +13,7 @@ pub(crate) enum Page {
     Changes(List<Evidence>),
     Status(Status),
     Diff(Diff),
+    Reports(Vec<Reported>, bool),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -77,8 +78,18 @@ pub(crate) struct Status {
     pub staged: Vec<Change>,
     pub changes: Vec<Change>,
 }
+#[derive(Serialize)]
+pub(crate) struct Reported {
+    pub seq: u64,
+    pub turn: String,
+    pub path: String,
+    pub patch: String,
+}
+
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Diff {
+    #[serde(skip)]
+    pub report: Vec<Reported>,
     pub revision: u64,
     pub path: String,
     pub scope: String,
@@ -173,6 +184,70 @@ impl Evidence {
     }
 }
 impl Query {
+    fn reports(&self, raw: &[u8]) -> Result<Page, Error> {
+        #[derive(Deserialize)]
+        struct Reports {
+            items: Vec<Turn>,
+            partial: bool,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Turn {
+            turn_id: String,
+            binding_id: String,
+            seq: u64,
+            source: String,
+            files: Vec<Patch>,
+        }
+        #[derive(Deserialize)]
+        struct Patch {
+            path: String,
+            patch: String,
+        }
+        let response: Reports = http::decode(VERSION, raw)?;
+        check(response.items.len() <= 8)?;
+        let mut files = vec![];
+        for row in response.items {
+            check(
+                row.source == "toolReported"
+                    && hash(&row.turn_id, 32)
+                    && hash(&row.binding_id, 32)
+                    && row.files.len() <= 64
+                    && row.seq > 0,
+            )?;
+            for file in row.files {
+                check(
+                    valid(&file.path) && file.patch.len() <= 262144 && !file.patch.contains('\0'),
+                )?;
+                files.push(Reported {
+                    seq: row.seq,
+                    turn: row.turn_id.clone(),
+                    path: file.path,
+                    patch: file.patch,
+                });
+            }
+        }
+        if let Self::Report {
+            seq, path, turn, ..
+        } = self
+        {
+            files.retain(|f| f.seq == *seq && &f.turn == turn);
+            let file = files
+                .iter_mut()
+                .find(|f| &f.path == path)
+                .ok_or(Error::Conflict)?;
+            return Ok(Page::Diff(Diff {
+                revision: *seq,
+                path: path.clone(),
+                scope: format!("Codex #{:.6}", turn),
+                binary: false,
+                patch: Some(std::mem::take(&mut file.patch)),
+                report: files,
+            }));
+        }
+        Ok(Page::Reports(files, response.partial))
+    }
+
     pub(super) fn decode(&self, raw: &[u8]) -> Result<Page, Error> {
         Ok(match self {
             Self::Tree { path, cursor } => {
@@ -249,6 +324,7 @@ impl Query {
                 }
                 Page::Changes(page)
             }
+            Self::Reports | Self::Report { .. } => self.reports(raw)?,
             Self::Status {} => {
                 let status: Status = http::decode(VERSION, raw)?;
                 check(

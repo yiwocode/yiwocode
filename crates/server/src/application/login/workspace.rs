@@ -34,10 +34,18 @@ pub(crate) struct GitSelection {
     pub path: String,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SearchMode {
+    Content,
+    Path,
+    Name,
+}
+
 pub(crate) enum Query {
     Branches,
     Git(Option<GitSelection>),
     Search {
+        mode: SearchMode,
         path: String,
         needle: String,
         after: Option<String>,

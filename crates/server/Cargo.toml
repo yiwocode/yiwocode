@@ -21,6 +21,7 @@ data-encoding.workspace = true
 sha2.workspace = true
 
 [dependencies]
+sha1.workspace = true
 yiwocode-client.workspace = true
 futures-util = { workspace = true, features = ["sink"] }
 yiwocode-protocol.workspace = true

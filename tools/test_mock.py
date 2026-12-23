@@ -91,6 +91,8 @@ class MockTests(unittest.TestCase):
             return self.request(self.address, route + suffix, status, actor)[0]
 
         self.assertEqual(changes(self.member), dict(items=[], nextCursor=None))
+        self.assertEqual(changes(self.member, suffix="?view=turns"), dict(items=[], partial=False))
+        changes(self.admin, 404, "?view=turns")
         changes(self.admin, 404)
         self.handoff_targets()
         self.address = self.restart("--project-root", self.parent, "--mock-runtime", "changes")
@@ -138,10 +140,13 @@ class MockTests(unittest.TestCase):
                      {**self.member, "If-Match": '"2"', "Idempotency-Key": "share"},
                      dict(scope="view", approve=False), method="PUT")
         changes(peer, 403)
+        changes(peer, 403, "?view=turns")
         self.membership(self.project, "member", "view", 3, "downgrade")
         changes(self.member, 403)
+        changes(self.member, 403, "?view=turns")
         self.membership(self.project, "member", None, 4, "revoke")
         changes(self.member, 404)
+        changes(self.member, 404, "?view=turns")
 
     def test_change_attribution_pages(self):
         route = f"sessions/{self.session}/changes"

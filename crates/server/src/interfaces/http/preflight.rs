@@ -1,5 +1,4 @@
-//! Read-only comparison. Do not serialize source bytes, native identities
-//! or host filesystem metadata.
+//! Read-only comparison. Only explicit single-file review returns source text.
 use super::{Result, response::Reply};
 use crate::{
     application::login::preflight::{Preview, Query, Source},
@@ -131,13 +130,29 @@ pub(super) async fn context<S: crate::application::login::commands::CommandStore
     actor: &crate::application::login::PasswordSession,
     path: &str,
     data: &[u8],
+    query: Option<&str>,
 ) -> Result<Reply> {
+    let review = path.ends_with("/inputs/review");
+    let suffix = if review {
+        "/inputs/review"
+    } else {
+        "/inputs/context"
+    };
     let session = path
         .strip_prefix("sessions/")
-        .and_then(|p| p.strip_suffix("/inputs/context"))
+        .and_then(|p| p.strip_suffix(suffix))
         .and_then(SessionId::decode)
         .ok_or(NotFound)?;
-    let Paths { paths } = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
+    let paths = if review {
+        let raw = query
+            .and_then(|q| q.strip_prefix("path="))
+            .filter(|q| !q.contains('&') && !q.is_empty())
+            .ok_or(InvalidArgument)?;
+        vec![super::workspace::form(raw)?]
+    } else {
+        let Paths { paths } = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
+        paths
+    };
     if paths.is_empty() {
         return Err(InvalidArgument);
     }
@@ -159,11 +174,24 @@ pub(super) async fn context<S: crate::application::login::commands::CommandStore
     if plan.scope != current.scope {
         return Err(PreviewExpired);
     }
-    let items:Vec<_>=result.map_err(super::projects::error)?.into_iter().map(|r|{
-        let object=r.file.object;
-        json!({"name":object.name(),"path":r.path,"version":HEXLOWER.encode(&r.version),
-            "size":object.content().len(),"mediaType":object.media(),"sha256":HEXLOWER.encode(object.digest())})
-    }).collect();
+    let mut items = Vec::new();
+    for reference in result.map_err(super::projects::error)? {
+        let object = reference.file.object;
+        let bytes = object.content();
+        let mut value = json!({"name":object.name(),"path":reference.path,"version":HEXLOWER.encode(&reference.version),
+            "size":bytes.len(),"mediaType":object.media(),"sha256":HEXLOWER.encode(object.digest())});
+        if review {
+            // Match the postimage printed by Git. Only the binding-scoped version authorizes a selection.
+            use sha1::{Digest, Sha1};
+            let oid = Sha1::new()
+                .chain_update(format!("blob {}\0", bytes.len()))
+                .chain_update(bytes)
+                .finalize();
+            value["gitBlob"] = json!(HEXLOWER.encode(&oid));
+            value["text"] = json!(std::str::from_utf8(bytes).map_err(|_| InvalidArgument)?);
+        }
+        items.push(value);
+    }
     Ok(Reply::new(
         json!({"sessionId":session.encode(),"items":items}).to_string(),
     ))

@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::application::login::{
     Failure,
-    composer::{Action, Plan, Reference, Scope, Selection},
+    composer::{Action, Lines, Plan, Reference, Scope, Selection},
     projects::{Error, ProjectResult},
 };
 use sqlx::{Row, SqliteConnection};
@@ -92,14 +92,32 @@ pub(super) fn action(body: &[u8]) -> ProjectResult<Action> {
             Some("text") if parts.is_empty() => {
                 prompt.push_str(item["text"].as_str().ok_or(Error::Invalid)?)
             }
-            Some("file_reference") => {
+            Some(kind @ ("file_reference" | "line_reference")) => {
+                let lines = if kind == "line_reference" {
+                    let number = |key: &str| {
+                        item[key]
+                            .as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .ok_or(Error::Invalid)
+                    };
+                    Some(Lines {
+                        start: number("startLine")?,
+                        end: number("endLine")?,
+                    })
+                } else {
+                    None
+                };
                 let path = item["path"].as_str().ok_or(Error::Invalid)?.to_owned();
                 let version = HEXLOWER
                     .decode(item["version"].as_str().ok_or(Error::Invalid)?.as_bytes())
                     .map_err(|_| Error::Invalid)?
                     .try_into()
                     .map_err(|_| Error::Invalid)?;
-                parts.push(Selection::Project { path, version });
+                parts.push(Selection::Project {
+                    path,
+                    version,
+                    lines,
+                });
             }
             Some("file" | "image") => {
                 let id = item["attachmentId"]
@@ -229,10 +247,23 @@ fn assemble(
     let mut input = vec![Input::Text(prompt)];
     let mut total = 0;
     for part in parts {
-        let (object, label) = match part {
-            Selection::Project { path, .. } => {
+        let (object, label, range) = match part {
+            Selection::Project {
+                path,
+                version,
+                lines,
+            } => {
                 let file = files.next().ok_or(Error::Invalid)?;
-                (file.file.object, format!("Project file {path:?}"))
+                let mut label = format!("Project file {path:?}");
+                if let Some(range) = lines {
+                    label.push_str(&format!(
+                        " lines {}-{} version {}",
+                        range.start,
+                        range.end,
+                        HEXLOWER.encode(&version)
+                    ));
+                }
+                (file.file.object, label, lines)
             }
             Selection::Upload { id, .. } => {
                 let (_, obj) = uploads
@@ -240,10 +271,13 @@ fn assemble(
                     .filter(|(aid, _)| *aid == id)
                     .ok_or(Error::Invalid)?;
                 let label = format!("Device file {:?}", obj.name());
-                (obj, label)
+                (obj, label, None)
             }
         };
-        let bytes = object.content();
+        let bytes = match range {
+            Some(range) => range.select(object.content())?,
+            None => object.content(),
+        };
         total += bytes.len();
         if total > crate::application::login::preflight::TOTAL {
             return Err(Error::Invalid);

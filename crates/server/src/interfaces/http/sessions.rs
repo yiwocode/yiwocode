@@ -209,6 +209,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
                 .and_then(SessionId::decode)
                 .ok_or(NotFound)?;
             let after = match request.uri().query() {
+                Some("view=turns") => return Ok(Operation::TurnChanges(session)),
                 None => 0,
                 Some(q) => q
                     .strip_prefix("cursor=")
@@ -312,6 +313,13 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
             json!({"revision":revision,
             "state": if action == Action::Archive { "archived" } else { "active" }}),
         ),
+        Output::TurnChanges(rows, partial) => {
+            let items: Vec<_> = rows.into_iter().map(|row| {
+                let files: Vec<_> = row.files.into_iter().map(|(path,patch)| json!({"path":path,"patch":patch})).collect();
+                json!({"turnId":row.turn,"seq":row.seq,"bindingId":row.binding,"source":"toolReported","files":files})
+            }).collect();
+            (StatusCode::OK, json!({"items":items,"partial":partial}))
+        }
         Output::Changes(rows, next) => {
             use crate::domain::changes::Source;
             let items: Vec<_> = rows.into_iter().map(|row| {

@@ -405,6 +405,7 @@ mod tests {
         };
         let owner = tokio::spawn(async move {
             plan.inspect(Query::Search {
+                mode: crate::application::login::workspace::SearchMode::Content,
                 path: String::new(),
                 needle: "needle".into(),
                 after: None,

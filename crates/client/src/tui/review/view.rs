@@ -52,6 +52,12 @@ impl Position {
         match page {
             Page::Tree(_) => ui_format!("Workspace files  /{}", "工作区文件  /{}", self.folder()),
             Page::Search(_) => ui_format!("Search results  /{}", "搜索结果  /{}", self.folder()),
+            Page::Reports(_, partial) => if *partial {
+                tr("Codex turn reports · partial", "Codex 轮次报告 · 部分")
+            } else {
+                tr("Codex turn reports", "Codex 轮次报告")
+            }
+            .into(),
             Page::Changes(_) => tr("Change evidence", "变更证据").into(),
             Page::Status(status) => ui_format!(
                 "Git changes  {}",
@@ -62,7 +68,15 @@ impl Position {
                 ui_format!("Binary  {size} bytes", "二进制  {size} 字节")
             }
             Page::File(File::Text { offset, size, .. }) => {
-                ui_format!("Text  byte {offset}/{size}", "文本  字节 {offset}/{size}")
+                let path = if let Query::Read { path, .. } = &self.query {
+                    path.as_str()
+                } else {
+                    ""
+                };
+                ui_format!(
+                    "Text  byte {offset}/{size}  {path}",
+                    "文本  字节 {offset}/{size}  {path}"
+                )
             }
             Page::Diff(diff) => format!(
                 "{}  {}  {}",
@@ -85,6 +99,15 @@ impl Position {
             Page::Search(list) => {
                 let hit = list.items.get(n)?;
                 format!("{}  byte {}", hit.path, hit.offset)
+            }
+            Page::Reports(rows, _) => {
+                let entry = rows.get(n)?;
+                format!(
+                    "#{:.6}  {}  {}",
+                    entry.turn,
+                    entry.path,
+                    super::overview::counts(&entry.patch)
+                )
             }
             Page::Changes(list) => {
                 let e = list.items.get(n)?;
@@ -115,7 +138,9 @@ impl Position {
                 format!("{scope} {} {old}{}", item.change, item.path)
             }
             Page::File(_) | Page::Diff(_) => match &self.query {
-                Query::Read { path, .. } | Query::Diff { path, .. } => path.clone(),
+                Query::Read { path, .. }
+                | Query::Diff { path, .. }
+                | Query::Report { path, .. } => path.clone(),
                 _ => return None,
             },
         })
@@ -144,9 +169,65 @@ impl Position {
             };
         }
         frame.keys = if let Some(query) = search {
-            ui_format!(" Search /{query}", " 搜索 /{query}")
+            let mode = match self.mode {
+                Some("path") => tr("Path", "路径"),
+                Some("name") => tr("Filename", "文件名"),
+                _ => tr("Contents", "内容"),
+            };
+            ui_format!(
+                " Search {mode} /{query}  Tab mode",
+                " 搜索 {mode} /{query}  Tab 切换"
+            )
         } else if let Some(message) = notice {
             message.to_owned()
+        } else if matches!(page,Page::File(File::Text{size,..}) if *size>262144) && session {
+            tr(
+                " Too large to quote (256 KiB)   n next   BS back   Esc chat",
+                " 超出引用上限 (256 KiB)   n 下一页   退格返回   Esc 会话",
+            )
+            .into()
+        } else if let Some(pin) = &self.quote {
+            let quote = if pin.replacing {
+                tr("r replace", "r 替换引用")
+            } else {
+                tr("r quote", "r 引用")
+            };
+            let action = if self.anchor.is_some() {
+                tr("v clear", "v 清除")
+            } else {
+                tr("v select", "v 选择")
+            };
+            let chunks = if matches!(self.query, Query::Report { .. }) {
+                tr(" n file  [] hunk  w all", " n 文件  [] 块  w 全部")
+            } else if matches!(page, Page::Diff(_)) {
+                tr(" [] hunk", " [] 变更块")
+            } else {
+                ""
+            };
+            ui_format!(
+                " {quote} {action}{chunks} f refresh BS back Esc {}/{}",
+                " {quote} {action}{chunks} f 刷新 退格返回 Esc {}/{}",
+                self.index + 1,
+                len
+            )
+        } else if matches!(page, Page::Diff(_)) && self.can_quote {
+            tr(
+                " No matching lines  w all  n file  t reports  f refresh  BS back  Esc",
+                " 无匹配行  w 全部  n 文件  t 报告  f 刷新  退格返回  Esc",
+            )
+            .into()
+        } else if matches!(page, Page::Status(_)) && self.can_quote {
+            tr(
+                " Enter open   t turn reports   c evidence   f refresh   BS back   Esc chat",
+                " Enter 打开   t 轮次报告   c 证据   f 刷新   退格返回   Esc 会话",
+            )
+            .into()
+        } else if matches!(page, Page::Reports(..)) {
+            tr(
+                " Enter open   n next file   w all worktree changes   f refresh   Esc chat",
+                " Enter 打开   n 下一文件   w 工作树全部变更   f 刷新   Esc 会话",
+            )
+            .into()
         } else if let Some(anchor) = self.anchor {
             ui_format!(
                 " Selected {}   v clear",
@@ -186,6 +267,36 @@ impl Position {
                 len
             )
         };
+        if let Page::Reports(rows, _) = page {
+            let group = rows
+                .iter()
+                .take(self.index)
+                .zip(rows.iter().skip(1))
+                .filter(|(a, b)| a.seq != b.seq)
+                .count();
+            if let Some(header) = self.overview.get(group) {
+                frame.rows.push(header.clone());
+            }
+        } else {
+            frame
+                .rows
+                .extend(self.overview.iter().take(height.saturating_sub(6)).cloned());
+        }
+        if let Some(pin) = &self.quote
+            && frame.rows.len() + 3 < height
+        {
+            let version = pin.version();
+            let line = pin
+                .number(self.index)
+                .map(|i| ui_format!(" · Line {i}", " · 第 {i} 行"))
+                .unwrap_or_default();
+            frame.rows.push(ui_format!(
+                "  Version {version}{line}  · Read only",
+                "  版本 {version}{line}  · 只读"
+            ));
+        }
+        let height = height.saturating_sub(frame.rows.len()).max(1);
+        let mut marks = vec![(None, false); frame.rows.len()];
         if len == 0 {
             frame.rows.push(tr("No entries", "无条目").into())
         }
@@ -194,7 +305,6 @@ impl Position {
             .saturating_sub(height / 2)
             .min(len.saturating_sub(height));
         let mut lines = content(page).map(|s| s.lines().skip(start));
-        let mut marks = Vec::new();
         for n in start..len.min(start + height) {
             let label;
             let (text, color) = if let Some(lines) = &mut lines {
@@ -213,7 +323,11 @@ impl Position {
                 .skip(self.column)
                 .take((frame.width + 32).min(4096))
                 .collect();
-            frame.rows.push(format!("{prefix}{visible}"));
+            let number = match self.quote.as_ref().and_then(|pin| pin.number(n)) {
+                Some(line) => format!("{line:>4} "),
+                None => String::new(),
+            };
+            frame.rows.push(format!("{prefix}{number}{visible}"));
             marks.push((color, selected));
         }
         frame.draw_review(&marks)?;

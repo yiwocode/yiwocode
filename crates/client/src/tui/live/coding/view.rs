@@ -1,4 +1,5 @@
 //! Keep the active target, latest output and draft on the same screen.
+mod changes;
 use super::{
     Delivery, Focus, Frame, Key, Room, Snapshot, composer,
     history::{self, Entry},
@@ -672,6 +673,20 @@ fn history(
         );
     }
     timeline(&mut rows, state, log, width, expanded);
+    if !expanded
+        && state.active_turn.is_none()
+        && !rpi(state)
+        && let Some(reply) = state
+            .open_items
+            .last()
+            .or_else(|| state.recent_items.last())
+        && !reply
+            .role
+            .as_ref()
+            .is_some_and(|role| role.as_str() == "user")
+    {
+        changes::append_review(&mut rows, log, width, reply.turn_id.as_str());
+    }
     rows
 }
 

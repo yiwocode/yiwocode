@@ -43,10 +43,13 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
     throughSeq: 0,
   };
   const filename = "entry #2.ts";
+  let content = "<img />";
   let denied = false,
+    refuse = "",
     denyFile = false,
     revokeAfterPatch = false,
     stale = false,
+    version = "",
     writes = 0;
   try {
     const address = server.httpServer.address();
@@ -57,6 +60,8 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
       const url = new URL(request.url());
       const path = url.pathname.slice("/api/v1/".length);
       if (request.method() !== "GET") writes++;
+      if (refuse && path.endsWith(refuse))
+        return route.fulfill({ status: 403 });
       const reply = (json: object) => route.fulfill({ json });
       if (path === "auth/browser") return reply(identity);
       if (path.endsWith("/snapshot"))
@@ -72,6 +77,52 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
         return reply({ ...scope, highSeq: 0, items: [] });
       if (path === "sessions/" + sid)
         return denied ? route.fulfill({ status: 403 }) : reply(session);
+      if (
+        version &&
+        (path.endsWith("/inputs/review") || path.endsWith("/inputs/context"))
+      ) {
+        const item = {
+          path: filename,
+          name: filename,
+          mediaType: "text/plain",
+          size: content.length,
+          sha256: "e".repeat(64),
+          version,
+        };
+        if (path.endsWith("/inputs/review")) {
+          expect(request.method()).toBe("GET");
+          expect(url.searchParams.get("path")).toBe(filename);
+          return reply({
+            sessionId: sid,
+            items: [{ ...item, text: content, gitBlob: "f".repeat(40) }],
+          });
+        }
+        expect(request.postDataJSON()).toEqual({ paths: [filename] });
+        return reply({ sessionId: sid, items: [item] });
+      }
+      if (
+        version &&
+        path.endsWith("/changes") &&
+        url.searchParams.get("view") === "turns"
+      )
+        return reply({
+          partial: false,
+          items: ["3", "4"].map((key, i) => ({
+            turnId: key.repeat(32),
+            bindingId: "a".repeat(32),
+            seq: 9 - i,
+            source: "toolReported",
+            files: [
+              {
+                path: filename,
+                patch:
+                  "index aaaaaaa..fffffff 100644\n@@ -1 +1 @@\n-" +
+                  key +
+                  "\n+<img />\n",
+              },
+            ],
+          })),
+        });
       const workspace = "workspaces/" + project.workspaceId + "/";
       if (path === workspace + "git/status")
         return reply({
@@ -105,6 +156,14 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
           items: [{ name: filename, kind: "file" }],
           nextCursor: null,
         });
+      if (
+        path === workspace + "search" &&
+        url.searchParams.get("q") === "needle"
+      )
+        return reply({
+          items: [{ path: filename, offset: content.indexOf("needle") }],
+          nextCursor: null,
+        });
       if (path === workspace + "search" && url.searchParams.get("q") === "img")
         return reply({
           items: [{ path: filename, offset: 1 }],
@@ -115,8 +174,8 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
         const offset = Number(url.searchParams.get("offset"));
         return reply({
           kind: "text",
-          size: 7,
-          text: "<img />".slice(offset),
+          size: content.length,
+          text: content.slice(offset),
           offset,
           nextOffset: null,
         });
@@ -224,6 +283,97 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
     await expect(pane.locator("pre")).toHaveText("img />");
     await expect(pane.locator("pre mark")).toHaveCount(0);
     expect(writes).toBe(0);
+    content = "row\n".repeat(249) + "needle\n";
+    version = "3".repeat(64);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(fileURL);
+    const line = pane.getByRole("button", { name: "Line 1", exact: true });
+    await line.click();
+    for (let i = 0; i < 2; i++) {
+      await search.fill("needle");
+      await search.press("Enter");
+      await result.click();
+      await expect(pane.locator("pre mark")).toHaveText("needle");
+      await expect(
+        pane.getByRole("button", { name: "Line 250" }),
+      ).toBeVisible();
+    }
+    content = "<img />";
+    version = "1".repeat(64);
+    await page.goto(fileURL);
+    await line.click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(pane.getByRole("searchbox")).toBeVisible();
+    await expect(pane.locator('.review-list [aria-current="page"]')).toHaveText(
+      filename,
+    );
+    const preview = await pane.locator(".line-review").boundingBox();
+    const tree = await pane.locator(".review-list").boundingBox();
+    expect(preview!.x + preview!.width).toBeLessThan(tree!.x);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(writes).toBe(0);
+    version = "2".repeat(64);
+    const quote = pane.getByRole("button", { name: "Quote 1" });
+    // Keep the regular session and event polls successful. A refusal on a
+    // subordinate resource must clear the entire pane on its own.
+    refuse = "/inputs/context";
+    await quote.click();
+    await expect(pane.getByRole("alert")).toContainText("Access");
+    await expect(pane.locator("pre, .review-list")).toHaveCount(0);
+    refuse = "/inputs/review";
+    await refresh.click();
+    await expect(pane.getByRole("alert")).toContainText("Access");
+    await expect(pane.locator("pre, .review-list")).toHaveCount(0);
+    refuse = "";
+    version = "1".repeat(64);
+    await refresh.click();
+    await expect(line).toHaveAttribute("aria-pressed", "false");
+    await line.click();
+    version = "2".repeat(64);
+    await quote.click();
+    await expect(pane.getByRole("alert")).toContainText("reselect");
+    await refresh.click();
+    await line.click();
+    await quote.click();
+    await expect(page).toHaveURL(base);
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue("private draft");
+    await expect(page.getByText(/22222222/).first()).toBeVisible();
+    await page
+      .locator(".thread-actions")
+      .getByRole("link", { name: "Files" })
+      .click();
+    await expect(line).toHaveAttribute("aria-pressed", "true");
+    await pane.getByRole("button", { name: "Replace reference 1" }).click();
+    await expect(draft).toBeFocused();
+    await expect(page.getByText(/22222222/)).toHaveCount(1);
+    const report = base + "/review/turn/";
+    const select = pane.getByRole("combobox", { name: "Turn report" });
+    refuse = "/changes";
+    await page.goto(report + "4".repeat(32));
+    await expect(pane.getByRole("alert")).toContainText("Access");
+    await expect(pane.locator("pre, .review-list")).toHaveCount(0);
+    await expect(pane).not.toContainText("All worktree changes");
+    refuse = "";
+    await refresh.click();
+    await expect(select).toHaveValue("4".repeat(32));
+    await expect(pane.locator("pre")).toContainText("-4");
+    await select.selectOption("3".repeat(32));
+    await expect(page).toHaveURL(report + "3".repeat(32));
+    await page.reload();
+    await expect(select).toHaveValue("3".repeat(32));
+    await select.selectOption("");
+    await expect(page).toHaveURL(base + "/review/all");
+    await page.reload();
+    await expect(select).toHaveValue("");
+    await expect(pane).toContainText("All worktree changes");
+    await page.goto(base);
+    await page.goto(report + "3".repeat(32));
+    await expect(select).toHaveValue("3".repeat(32));
+    await expect(pane.locator("pre")).toContainText("-3");
+    await page.goto(report + "5".repeat(32));
+    await expect(pane).toContainText("no longer available");
+    await expect(pane.locator(".pane-diff")).toHaveCount(0);
   } finally {
     await server.close();
   }

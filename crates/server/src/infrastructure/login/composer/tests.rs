@@ -125,3 +125,38 @@ async fn removed_upload_expires_the_selection_without_losing_the_session() -> sq
     ));
     db.close().await
 }
+
+#[tokio::test]
+async fn line_reference_delivers_only_the_pinned_inclusive_range() {
+    let original = plan(File("hidden\r\n中文\r\nthird\nprivate", "one"), "first");
+    let paths = vec![String::from("same.txt")];
+    let refs = original.inspect(paths.clone()).await.unwrap();
+    let version = HEXLOWER.encode(&refs[0].version);
+    let selected = |start, end| {
+        let body = serde_json::to_vec(&json!({"type":"turn.start","payload":{"content":[
+            {"type":"text","text":"explain"},
+            {"type":"line_reference","path":"same.txt","version":version,"startLine":start,"endLine":end}
+        ]}})).unwrap();
+        action(&body)
+    };
+    for (start, end) in [(0, 1), (3, 2), (3, 5)] {
+        assert!(selected(start, end).and_then(|a| a.verify(&refs)).is_err());
+    }
+    let replaced = plan(File("hidden\r\n中文\r\nthird\nprivate", "two"), "first")
+        .inspect(paths)
+        .await
+        .unwrap();
+    assert!(matches!(
+        selected(2, 3).unwrap().verify(&replaced),
+        Err(Error::Expired)
+    ));
+    let Delivery::Message(items) = assemble(selected(2, 3).unwrap(), refs, vec![]).unwrap() else {
+        panic!("expected message")
+    };
+    let [_, Input::Text(lines)] = items.as_slice() else {
+        panic!("expected quoted lines")
+    };
+    assert!(lines.contains(&version) && lines.contains("same.txt") && lines.contains("2-3"));
+    assert!(lines.ends_with("中文\r\nthird\n"));
+    assert!(!lines.contains("hidden") && !lines.contains("private"));
+}

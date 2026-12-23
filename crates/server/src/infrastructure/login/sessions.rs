@@ -92,7 +92,8 @@ impl SessionStore for Store {
         let exposure = self.exposure();
         let mut tx = if matches!(
             op,
-            Operation::Changes(..)
+            Operation::TurnChanges(..)
+                | Operation::Changes(..)
                 | Operation::Recovery(..)
                 | Operation::Display(..)
                 | Operation::Download(..)
@@ -139,13 +140,17 @@ impl SessionStore for Store {
                 let (effective, restart) = parameters::resolve(&mut tx, &id.encode(), turn).await?;
                 Output::Preview(effective, restart)
             }
-            Operation::Changes(id, after) => {
+            Operation::Changes(id, _) | Operation::TurnChanges(id) => {
                 let session = access
                     .read(&mut tx, Some(id), None, None, 1)
                     .await?
                     .pop()
                     .ok_or(Error::Missing)?;
-                changes::read(&mut tx, &session, after).await?
+                if let Operation::Changes(_, after) = op {
+                    changes::read(&mut tx, &session, after).await?
+                } else {
+                    changes::turns(&mut tx, &session).await?
+                }
             }
             Operation::Recovery(id, _) | Operation::Display(id, _, _) => {
                 let (page, kinds) = match op {

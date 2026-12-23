@@ -6,7 +6,12 @@ import { pathOf, type Query, type Scope } from "./workspace";
 type Location =
   | Extract<Query, { kind: "file" | "tree" }>
   | { kind: "diff"; path: string; scope: Scope };
-type Route = { sid: string; mode: "files" | "review"; query?: Location };
+type Route = {
+  sid: string;
+  mode: "files" | "review";
+  turn?: string;
+  query?: Location;
+};
 
 // Only publish a relative location. Searches, pagination cursors, and
 // authorization or revision data stay out of shareable browser links.
@@ -34,6 +39,16 @@ export function reviewRoute(hash: string): Route | undefined {
   )
     return;
   if (kind === undefined) return { sid, mode };
+  if (mode === "review" && kind === "all" && !parts.length)
+    return { sid, mode, turn: "" };
+  if (
+    mode === "review" &&
+    kind === "turn" &&
+    parts.length === 1 &&
+    parts[0] &&
+    /^[0-9a-f]{32}$/.test(parts[0])
+  )
+    return { sid, mode, turn: parts[0] };
   try {
     const path = pathOf(decodeURIComponent(parts.at(-1) ?? ""));
     let query: Location;
@@ -76,7 +91,8 @@ export function useReviewTabs(
         save((previous) => ({
           ...(previous?.owner === owner && previous),
           owner,
-          [route.mode]: hash,
+          [route.mode]:
+            route.turn !== undefined ? "#session/" + sid + "/review" : hash,
         }));
     },
     [hash, owner, sid],

@@ -47,6 +47,7 @@ pub(crate) struct Position {
     pub drafts: Option<Box<SessionDrafts>>,
     pub context: crate::inputs::composer::Context,
     pub uncertain: Option<Box<UncertainTurn>>,
+    pub file_review: Option<(crate::review::Query, usize, usize)>,
     pub review: Option<(crate::review::Query, usize, usize)>,
     pub caret: Option<usize>,
     pub expanded: bool,

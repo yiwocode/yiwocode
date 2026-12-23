@@ -126,6 +126,7 @@ impl<'a> Source<'a> {
                         .and_then(|path| {
                             path.strip_suffix("/events")
                                 .or_else(|| path.strip_suffix("/changes"))
+                                .or_else(|| path.strip_suffix("/inputs/review"))
                         })
                         .is_some_and(|id| !id.is_empty() && !id.contains('/')))
                     && req.method() == Method::GET))

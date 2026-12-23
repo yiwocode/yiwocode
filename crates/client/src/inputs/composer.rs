@@ -35,8 +35,14 @@ pub(crate) enum Upload {
 
 #[derive(Clone, PartialEq)]
 pub(crate) enum Source {
-    Project { version: String },
-    Device { key: String, upload: Upload },
+    Project {
+        version: String,
+        lines: Option<(usize, usize)>,
+    },
+    Device {
+        key: String,
+        upload: Upload,
+    },
 }
 
 #[derive(Clone, PartialEq)]
@@ -102,7 +108,9 @@ impl Context {
         let mut parts = vec![json!({"type":"text","text":text})];
         for item in &self.items {
             parts.push(match &item.source {
-                Source::Project { version } => {
+                Source::Project { version, lines:Some((start,end)) } =>
+                    json!({"type":"line_reference","version":version,"path":item.path,"startLine":start,"endLine":end}),
+                Source::Project { version, lines:None } => {
                     json!({"type":"file_reference","version":version,"path":item.path})
                 }
                 Source::Device { key, upload } => {
@@ -166,7 +174,10 @@ fn references(raw: &[u8], sid: &str, paths: &[&str]) -> Result<Vec<Item>, Error>
             Ok(Item {
                 path: r.path,
                 info: r.info,
-                source: Source::Project { version: r.version },
+                source: Source::Project {
+                    version: r.version,
+                    lines: None,
+                },
                 sample: String::new(),
             })
         })
@@ -207,6 +218,45 @@ impl Room<'_> {
         })
     }
 
+    pub(crate) async fn review_source(&self, path: &str) -> Result<(Item, String, String), Error> {
+        let sid = self.session()?;
+        let raw = self
+            .wire
+            .request(
+                &format!(
+                    "sessions/{sid}/inputs/review?path={}",
+                    crate::review::encode(path)
+                ),
+                None,
+                Some(self.token),
+                200,
+            )
+            .await?;
+        let item = references(&raw, sid, &[path])?
+            .pop()
+            .ok_or(Error::Protocol)?;
+        #[derive(Deserialize)]
+        struct Review {
+            items: Vec<Content>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Content {
+            text: String,
+            git_blob: String,
+        }
+        let mut review: Review = http::decode(VERSION, &raw)?;
+        let Content { text, git_blob } = review.items.pop().ok_or(Error::Protocol)?;
+        if git_blob.len() != 40
+            || !git_blob.bytes().all(|b| b.is_ascii_hexdigit())
+            || text.len() != item.info.size
+            || text.contains('\0')
+        {
+            return Err(Error::Protocol);
+        }
+        Ok((item, text, git_blob))
+    }
+
     pub(crate) async fn references(&self, paths: &[&str]) -> Result<Vec<Item>, Error> {
         if paths.is_empty() {
             return Ok(Vec::new());
@@ -228,7 +278,9 @@ impl Room<'_> {
         let refs = items.iter().filter(|i| !i.device());
         let paths: Vec<_> = refs.clone().map(|i| i.path.as_str()).collect();
         for (old, new) in refs.zip(self.references(&paths).await?) {
-            if old.source != new.source || old.info != new.info {
+            if !matches!((&old.source,&new.source),(Source::Project{version:a,..},Source::Project{version:b,..}) if a==b)
+                || old.info != new.info
+            {
                 return Err(Error::Conflict);
             }
         }

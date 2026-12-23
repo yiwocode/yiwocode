@@ -41,6 +41,17 @@ pub enum Part {
         )]
         version: Option<Id>,
     },
+    /// An inclusive range of lines from one immutable workspace file version.
+    LineReference {
+        /// Path within the authorized workspace.
+        path: Text,
+        /// Same opaque version as the whole-file selection.
+        version: Id,
+        /// First selected line, starting at one.
+        start_line: u32,
+        /// Last selected line, inclusive.
+        end_line: u32,
+    },
     /// An explicit menu selection, never parsed from a prompt.
     NativeCommand {
         /// Canonical name without a slash.

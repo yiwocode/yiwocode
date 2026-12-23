@@ -5,7 +5,13 @@ export type Target = { project: string; workspace: string } | { sid: string };
 export type Scope = "staged" | "worktree";
 export type Query =
   | { kind: "tree"; path: string; cursor?: string }
-  | { kind: "search"; path: string; q: string; cursor?: string }
+  | {
+      kind: "search";
+      mode?: "content" | "path" | "name";
+      path: string;
+      q: string;
+      cursor?: string;
+    }
   | { kind: "file"; path: string; offset: number; match?: string }
   | { kind: "history"; cursor?: string }
   | { kind: "git" }
@@ -255,6 +261,8 @@ export async function reviewPage(
       if (!query.q.length || bytes(query.q) > 256 || query.q.includes("\u0000"))
         throw new Failure(400);
       params.set("q", query.q);
+      if (query.mode && query.mode !== "content")
+        params.set("mode", query.mode);
       route += "search";
       break;
     case "file":

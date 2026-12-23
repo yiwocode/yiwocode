@@ -15,10 +15,23 @@ fn summary(item: &Item) -> String {
                 Upload::Unknown => tr("Storage unknown", "存储未知"),
             },
         ),
-        Source::Project { version } => (tr("Project", "项目"), version, tr("Reference", "引用")),
+        Source::Project { version, .. } => {
+            (tr("Project", "项目"), version, tr("Reference", "引用"))
+        }
+    };
+    let range = match &item.source {
+        Source::Project {
+            lines: Some((a, b)),
+            ..
+        } if a == b => format!(":{a}"),
+        Source::Project {
+            lines: Some((a, b)),
+            ..
+        } => format!(":{a}-{b}"),
+        _ => String::new(),
     };
     format!(
-        "[{origin}] {}  {} B  {:.8}  {state}",
+        "[{origin}] {}{range}  {} B  {:.8}  {state}",
         item.path, item.info.size, version
     )
 }

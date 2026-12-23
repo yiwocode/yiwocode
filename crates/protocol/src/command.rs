@@ -163,24 +163,29 @@ fn operation(name: String, payload: Value) -> Result<Operation, DecodeError> {
         return Err(DecodeError::InvalidPayload);
     }
     if let Some(parts) = payload["content"].as_array()
-        && (parts.is_empty()
-            || parts.iter().any(|part| {
-                !part["type"].is_string()
-                    || (part["type"] == "native_command"
-                        && (name != "turn.start"
-                            || parts.len() != 1
-                            || part["name"] != "compact"
-                            || payload.get("overrides").is_some()))
-                    || part["version"].as_str().is_some_and(|v| {
-                        v.len() != 64
-                            || !v
-                                .bytes()
-                                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-                    })
-                    || part["path"]
-                        .as_str()
-                        .is_some_and(|path| !workspace_relative(path))
-            }))
+        && (parts.is_empty() || parts.iter().any(|part| {
+            !part["type"].is_string()
+                || (part["type"] == "line_reference"
+                    && (name != "turn.start"
+                        || !matches!(
+                            (part["startLine"].as_u64(), part["endLine"].as_u64()),
+                            (Some(start), Some(end)) if start > 0 && start <= end && end <= 262144
+                        )))
+                || (part["type"] == "native_command"
+                    && (name != "turn.start"
+                        || parts.len() != 1
+                        || part["name"] != "compact"
+                        || payload.get("overrides").is_some()))
+                || part["version"].as_str().is_some_and(|v| {
+                    v.len() != 64
+                        || !v
+                            .bytes()
+                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                })
+                || part["path"]
+                    .as_str()
+                    .is_some_and(|path| !workspace_relative(path))
+        }))
     {
         return Err(DecodeError::InvalidPayload);
     }
