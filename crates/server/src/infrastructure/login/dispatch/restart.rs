@@ -32,7 +32,7 @@ pub(super) async fn recover(
         let profile: &str = row.try_get("profile_id")?;
         let namespace: &str = row.try_get("namespace")?;
         if !((namespace == "mock-local" && (profile == "mock" || profile.starts_with("mock-")))
-            || (namespace == "codex-native" && super::super::coding::codex(profile)))
+            || super::super::coding::namespace(profile) == Some(namespace))
         {
             return Err(Failure::InvalidState.into());
         }
@@ -83,7 +83,7 @@ pub(super) async fn recover(
             "INSERT INTO history_holds(session_id,turn_id)
             SELECT DISTINCT c.session_id,c.turn_id FROM outbox o JOIN commands c USING(command_id)
             JOIN bindings b USING(binding_id,session_id)
-            WHERE b.namespace IN ('mock-local','codex-native') AND o.state='queued'
+            WHERE b.namespace IN ('mock-local','codex-native','rpi-native') AND o.state='queued'
             AND c.operation IN ('turn.start','queue.add','queue.update')
             AND NOT EXISTS(SELECT 1 FROM dispatch_attempts a WHERE a.command_id=c.command_id)",
         )

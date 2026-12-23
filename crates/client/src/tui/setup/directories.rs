@@ -224,7 +224,9 @@ impl Registration {
                             .register_project(token, &self.name, &page.path, &id)
                             .await
                         {
-                            Ok(project) => return Ok(Some(Action::Workspace(project))),
+                            Ok(project) => {
+                                return Ok(Some(Action::Workspace(project, super::Agent::Codex)));
+                            }
                             Err(Error::Conflict) => {
                                 self.message = tr(
                                     "Already registered or in use. Esc to review projects.",

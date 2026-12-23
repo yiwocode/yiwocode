@@ -3,6 +3,7 @@
 //! A prompt is consumed before exposing its bytes. A failed write, timeout,
 //! protocol failure or exit never makes that prompt available again.
 mod events;
+pub(crate) mod live;
 mod readings;
 mod resume;
 pub use resume::{RpiQuery, RpiResume};
@@ -246,12 +247,7 @@ impl Rpi {
             }
             let value = yiwocode_protocol::checked_json(&self.line)?;
             self.line = Zeroizing::default();
-            let event = if value["type"] == "response" {
-                self.response(&value)?
-            } else {
-                self.event(&value)?
-            };
-            if let Some(event) = event {
+            if let Some(event) = self.accept(&value)? {
                 events.push(event);
             }
         }
@@ -259,6 +255,16 @@ impl Rpi {
             self.outstanding = false;
         }
         Ok(events)
+    }
+
+    // The supervised transport owns its own bounded, cancellation-safe line
+    // buffer. Both paths dispatch only after strict checked_json decoding.
+    fn accept(&mut self, value: &Value) -> Result<Option<StreamEvent>> {
+        if value["type"] == "response" {
+            self.response(value)
+        } else {
+            self.event(value)
+        }
     }
 
     fn response(&mut self, value: &Value) -> Result<Option<StreamEvent>> {

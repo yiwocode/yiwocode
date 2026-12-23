@@ -148,9 +148,11 @@ pub(super) async fn finish(
     };
     if let Request::Native(project, intent) = observation.request {
         let probe = catalog.probe.as_ref().ok_or(Failure::InvalidState)?;
-        catalog.profiles = profiles(db, project).await?;
+        if !matches!(intent, Intent::InspectRpi) {
+            catalog.profiles = profiles(db, project).await?;
+        }
         match intent {
-            Intent::Inspect => (),
+            Intent::Inspect | Intent::InspectRpi => (),
             Intent::Select(_, profile) => {
                 if !profile.matches_selection(&catalog.profiles) || !profile.supported(probe) {
                     return Err(Error::Conflict);

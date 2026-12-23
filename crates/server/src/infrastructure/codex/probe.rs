@@ -21,6 +21,8 @@ static SLOTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(thiserror::Error)]
 pub(crate) enum Error {
+    #[error("Codex child failed")]
+    Process(#[from] crate::infrastructure::supervisor::Error),
     #[error("Codex approval has no supported refusal")]
     NoRefusal,
     #[error("Codex deadline exceeded")]

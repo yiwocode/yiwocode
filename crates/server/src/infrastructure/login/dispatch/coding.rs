@@ -2,6 +2,7 @@
 //! Preparation and reads yield immediately. Only bounded writes retain the
 //! fence after committing an attempt. Unknown delivery is never retried.
 mod events;
+mod history;
 use super::{
     Clock, Failure, Job, ProjectResult, SessionId, Step, Store, commit, device_role, full,
     interactions, one, playback, transition, writers,
@@ -10,8 +11,10 @@ use crate::{
     application::login::{playback::Reply, projects::Error, writers::WriterLease},
     domain::authorization::ProjectId,
     infrastructure::{
-        codex::live::{Event, Live},
+        codex::live::Live as Codex,
+        coding::{Event, Live},
         login::{coding::native_error, membership},
+        rpi::live::Live as Rpi,
     },
 };
 use futures_util::FutureExt;
@@ -31,6 +34,7 @@ type Root = crate::infrastructure::roots::Parent;
 #[derive(PartialEq, Eq)]
 struct Target {
     thread: String,
+    namespace: String,
     model: String,
     effort: String,
     directory: PathBuf,
@@ -67,12 +71,12 @@ async fn target(
         return Ok(None);
     };
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
-        b.model,b.native_id,x.effort,p.root,p.root_identity,t.turn_id
+        b.model,b.native_id,b.namespace,x.effort,p.root,p.root_identity,t.turn_id
         FROM commands c JOIN dispatch_grants g USING(command_id)
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
         JOIN workspaces w ON w.workspace_id=s.workspace_id AND w.is_default=1
         JOIN projects p ON p.project_id=w.project_id AND p.removed=0 AND p.parent_identity=?
-        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace='codex-native'
+        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' ELSE 'codex-native' END
         JOIN coding_opens x ON x.session_id=c.session_id AND x.owner_id=c.user_id AND x.workspace_id=w.workspace_id
          AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
         JOIN turns t ON t.command_id=c.command_id AND t.session_id=c.session_id AND t.turn_id=c.turn_id
@@ -105,6 +109,7 @@ async fn target(
     };
     Ok(Some(Target {
         thread: row.try_get("native_id")?,
+        namespace: row.try_get("namespace")?,
         model: row.try_get("model")?,
         effort: row.try_get("effort")?,
         directory,
@@ -156,7 +161,7 @@ pub(in crate::infrastructure::login) async fn poll(
 
 async fn schedule(store: &mut Store, clock: &Clock) -> ProjectResult<bool> {
     let Some((id,command,login))=sqlx::query_as::<_,(String,String,Vec<u8>)>(
-        "SELECT session_id,command_id,login_id FROM ready_dispatch WHERE namespace='codex-native' ORDER BY arrival LIMIT 1")
+        "SELECT session_id,command_id,login_id FROM ready_dispatch WHERE namespace IN ('codex-native','rpi-native') ORDER BY arrival LIMIT 1")
         .fetch_optional(&mut store.0).await? else {return Ok(false)};
     let session = SessionId::decode(&id).ok_or(Failure::InvalidState)?;
     let job = Job {
@@ -175,16 +180,42 @@ async fn schedule(store: &mut Store, clock: &Clock) -> ProjectResult<bool> {
         commit(tx).await?;
         return Ok(true);
     };
-    let (pending, opening): (Task, bool) =
-        if let Some(index) = store.4.idle.iter().position(|r| r.session == session) {
-            let live = store.4.idle.swap_remove(index).live;
-            (Box::pin(async move { Ok(live) }), false)
-        } else {
-            (
-                Box::pin(async { Live::prepare().await.map_err(native_error) }),
-                true,
-            )
-        };
+    let (pending, opening): (Task, bool) = if target.namespace == "rpi-native" {
+        let dir = store
+            .2
+            .as_deref()
+            .ok_or(Failure::InvalidState)?
+            .rpi_sessions(session);
+        let prior = history::expected(&mut store.0, session).await?;
+        let (workspace, model, effort, thread) = (
+            target.directory.clone(),
+            target.model.clone(),
+            target.effort.clone(),
+            target.thread.clone(),
+        );
+        (
+            Box::pin(async move {
+                let prior = prior.ok_or(Error::Conflict)?;
+                let live = Rpi::open(&workspace, &dir, &model, &effort, Some((&thread, &prior)))
+                    .await
+                    .map_err(native_error)?;
+                Ok(Live::Rpi(Box::new(live)))
+            }),
+            false,
+        )
+    } else if let Some(index) = store.4.idle.iter().position(|r| r.session == session) {
+        let live = store.4.idle.swap_remove(index).live;
+        (Box::pin(async move { Ok(Live::Codex(live)) }), false)
+    } else {
+        (
+            Box::pin(async {
+                Ok(Live::Codex(Box::new(
+                    Codex::prepare().await.map_err(native_error)?,
+                )))
+            }),
+            true,
+        )
+    };
     store.4.pending = Some(Preparing {
         job,
         target,
@@ -208,7 +239,7 @@ impl Preparing {
         let job = &self.job;
         let Some(raw) = sqlx::query_scalar::<_, Vec<u8>>(
             "SELECT c.canonical FROM ready_dispatch d JOIN commands c USING(command_id,session_id)
-            WHERE d.command_id=? AND d.session_id=? AND d.namespace='codex-native'",
+            WHERE d.command_id=? AND d.session_id=? AND d.namespace IN ('codex-native','rpi-native')",
         )
         .bind(&job.command)
         .bind(job.session.encode())
@@ -242,6 +273,9 @@ impl Preparing {
         };
         if self.opening {
             tx.rollback().await?;
+            let Live::Codex(mut live) = live else {
+                return Err(Failure::InvalidState.into());
+            };
             let result = live
                 .open(
                     &self.target.directory,
@@ -253,7 +287,7 @@ impl Preparing {
             self.pending = Box::pin(async move {
                 result.map_err(native_error)?;
                 live.opened().await.map_err(native_error)?;
-                Ok(live)
+                Ok(Live::Codex(live))
             });
             store.4.pending = Some(self);
             return Ok(false);
@@ -293,7 +327,9 @@ impl Preparing {
         .await?;
         transition(&mut tx, job, Step::Attempt, now).await?;
         commit(tx).await?;
-        let sent = live.start(&text, &self.target.effort).await;
+        let sent = live
+            .start(&text, &self.target.effort, &self.target.turn)
+            .await;
         let running = Running {
             job: self.job,
             target: self.target,
@@ -316,9 +352,9 @@ impl Preparing {
 
 impl Running {
     async fn release(&self, tx: &mut Transaction<'_, Sqlite>) -> ProjectResult<()> {
-        one(sqlx::query("UPDATE native_leases SET binding_id=NULL,holder=NULL WHERE namespace='codex-native'
+        one(sqlx::query("UPDATE native_leases SET binding_id=NULL,holder=NULL WHERE namespace=?
             AND native_id=? AND generation=? AND holder=? AND binding_id=(SELECT binding_id FROM commands WHERE command_id=?)")
-            .bind(&self.target.thread).bind(self.lease.generation).bind(self.lease.holder.as_slice()).bind(&self.job.command)
+            .bind(&self.target.namespace).bind(&self.target.thread).bind(self.lease.generation).bind(self.lease.holder.as_slice()).bind(&self.job.command)
             .execute(&mut **tx).await?.rows_affected())?;
         Ok(())
     }

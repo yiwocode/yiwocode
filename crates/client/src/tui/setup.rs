@@ -3,7 +3,7 @@ mod directories;
 mod native;
 
 use super::{
-    Desk, Error, Event, Frame, Key, KeyEventKind, Panel, Prompts, Wire, navigation::Action,
+    Agent, Desk, Error, Event, Frame, Key, KeyEventKind, Panel, Prompts, Wire, navigation::Action,
     screen::wrap, tr,
 };
 use crate::projects::{self, Project};
@@ -103,8 +103,8 @@ impl Projects {
                 .into(),
             );
             frame.keys = tr(
-                " j/k move   Enter project   v files   g Git   m members   Esc home ",
-                " j/k 移动   Enter 打开项目   v 文件   g Git   m 成员   Esc 首页 ",
+                " j/k move   Enter project   p RPi   v files   g Git   m members   Esc home ",
+                " j/k 移动   Enter 打开项目   p RPi   v 文件   g Git   m 成员   Esc 首页 ",
             )
             .into();
         }
@@ -219,7 +219,12 @@ impl Projects {
                     self.help = !self.help;
                     return None;
                 }
-                Key::Enter => return self.current().cloned().map(Action::Workspace),
+                Key::Enter => {
+                    return Some(Action::Workspace(self.current()?.clone(), Agent::Codex));
+                }
+                Key::Char('p') => {
+                    return Some(Action::Workspace(self.current()?.clone(), Agent::Rpi));
+                }
                 Key::Down | Key::Char('j') => position.map_or(0, |i| i + 1),
                 Key::Up | Key::Char('k') => position.unwrap_or_default().saturating_sub(1),
                 _ => return None,
@@ -286,9 +291,11 @@ impl Desk {
                 }
                 list.input(event)
             }
-            Panel::ReadOnly(project) => match key(event) {
+            Panel::ReadOnly(project, agent) => match key(event) {
                 Some(Key::Char('q')) => Some(Action::Quit),
-                Some(Key::Char('r') | Key::Enter) => Some(Action::Workspace(project.clone())),
+                Some(Key::Char('r') | Key::Enter) => {
+                    Some(Action::Workspace(project.clone(), *agent))
+                }
                 Some(Key::Esc) => Some(Action::Projects),
                 _ => None,
             },
@@ -297,7 +304,7 @@ impl Desk {
                 Err(Error::Denied | Error::Status(404))
                     if !wire.executable(token, &setup.project).await? =>
                 {
-                    self.panel = Panel::ReadOnly(setup.project.clone());
+                    self.panel = Panel::ReadOnly(setup.project.clone(), setup.agent);
                     return Ok(false);
                 }
                 result => result?,
@@ -318,12 +325,12 @@ impl Desk {
         let token = session.token().ok_or(Error::Denied)?;
         match &mut self.panel {
             Panel::Projects(list) => list.refresh(&wire, token, prompts).await?,
-            Panel::ReadOnly(project) => {
+            Panel::ReadOnly(project, _) => {
                 wire.executable(token, project).await?;
             }
             Panel::Setup(setup) => {
                 if !wire.executable(token, &setup.project).await? {
-                    self.panel = Panel::ReadOnly(setup.project.clone());
+                    self.panel = Panel::ReadOnly(setup.project.clone(), setup.agent);
                 }
             }
             Panel::Registration(form) => form.verify_access(&wire, token).await?,

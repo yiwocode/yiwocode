@@ -13,8 +13,9 @@ use crate::{
         login::Exposure,
     },
     infrastructure::{
-        codex::{live::Live, probe::probe},
+        codex::{live::Live as Codex, probe::probe},
         roots::Parent,
+        rpi::live as rpi,
     },
 };
 use sha2::{Digest, Sha256};
@@ -29,19 +30,25 @@ pub(crate) struct Target {
     model: String,
     effort: String,
     acl: i64,
+    rpi: bool,
+}
+
+pub(crate) enum Prepared {
+    Codex(Box<Codex>),
+    Rpi(std::path::PathBuf),
 }
 
 pub(crate) struct Opening {
     id: SessionId,
     target: Target,
-    live: Live,
+    process: Prepared,
 }
 
 pub(crate) struct Opened(Opening, String);
 
 pub(super) struct Resident {
     pub session: SessionId,
-    pub live: Live,
+    pub live: Box<Codex>,
     pub since: Instant,
 }
 
@@ -56,8 +63,12 @@ pub(super) fn native_error(e: impl std::error::Error + Send + Sync + 'static) ->
     Failure::Native(Box::new(e)).into()
 }
 
-pub(super) fn codex(profile: &str) -> bool {
-    matches!(profile, "codex" | "codex-1" | "codex-2")
+pub(super) fn namespace(profile: &str) -> Option<&'static str> {
+    match profile {
+        "codex" | "codex-1" | "codex-2" => Some("codex-native"),
+        "rpi" => Some("rpi-native"),
+        _ => None,
+    }
 }
 
 async fn target(
@@ -84,7 +95,7 @@ async fn target(
     let model = input.model.as_deref().ok_or(Error::Invalid)?;
     let effort = &selection.effort;
     let slot = match input.profile.as_str() {
-        "codex" => None,
+        "codex" | "rpi" => None,
         "codex-1" => Some(1),
         "codex-2" => Some(2),
         _ => return Err(Error::Invalid),
@@ -115,12 +126,13 @@ async fn target(
         model: model.into(),
         effort: effort.clone(),
         acl: row.try_get("acl")?,
+        rpi: input.profile == "rpi",
     })
 }
 
 impl CodingStore for Store {
     type Target = Target;
-    type Process = Live;
+    type Process = Prepared;
     type Attempt = Opening;
     type Opened = Opened;
     async fn plan(
@@ -168,8 +180,12 @@ impl CodingStore for Store {
         Ok(Plan::New(expected))
     }
 
-    async fn prepare(t: &Target) -> ProjectResult<Live> {
-        let result = probe().await;
+    async fn prepare(t: &Target) -> ProjectResult<Prepared> {
+        let result = if t.rpi {
+            rpi::probe().await
+        } else {
+            probe().await
+        };
         if result.status != crate::domain::native::Status::Ready
             || !result
                 .models
@@ -178,7 +194,13 @@ impl CodingStore for Store {
         {
             return Err(Error::Conflict);
         }
-        Live::prepare().await.map_err(native_error)
+        if t.rpi {
+            Ok(Prepared::Rpi(std::path::PathBuf::new()))
+        } else {
+            Ok(Prepared::Codex(Box::new(
+                Codex::prepare().await.map_err(native_error)?,
+            )))
+        }
     }
 
     async fn begin(
@@ -186,7 +208,7 @@ impl CodingStore for Store {
         actor: &PasswordSession,
         selection: &Selection,
         expected: Target,
-        mut live: Live,
+        mut process: Prepared,
         clock: &Clock,
     ) -> ProjectResult<Opening> {
         let exposure = self.exposure();
@@ -218,18 +240,32 @@ impl CodingStore for Store {
             .fetch_optional(&mut *tx).await?.ok_or(Error::Conflict)?;
         let id = SessionId::decode(&raw).ok_or(Failure::InvalidState)?;
         tx.commit().await.map_err(super::commit_failure)?;
-        live.open(&expected.path, &expected.model, None)
-            .await
-            .map_err(native_error)?;
+        match &mut process {
+            Prepared::Codex(live) => live
+                .open(&expected.path, &expected.model, None)
+                .await
+                .map_err(native_error)?,
+            Prepared::Rpi(dir) => *dir = self.2.as_deref().ok_or(Error::Missing)?.rpi_sessions(id),
+        }
         Ok(Opening {
             id,
             target: expected,
-            live,
+            process,
         })
     }
 
     async fn observe(mut attempt: Opening) -> ProjectResult<Opened> {
-        let thread = attempt.live.opened().await.map_err(native_error)?;
+        let t = &attempt.target;
+        let thread = match &mut attempt.process {
+            Prepared::Codex(live) => live.opened().await.map_err(native_error)?,
+            // RPi writes no history until the first prompt. Verify the native
+            // identity now, then recheck it on a fresh process at dispatch.
+            Prepared::Rpi(dir) => rpi::Live::open(&t.path, dir, &t.model, &t.effort, None)
+                .await
+                .map_err(native_error)?
+                .native_id()
+                .to_owned(),
+        };
         Ok(Opened(attempt, thread))
     }
 
@@ -244,7 +280,7 @@ impl CodingStore for Store {
             Opening {
                 id,
                 target: expected,
-                live,
+                process,
             },
             thread,
         ) = opened;
@@ -271,18 +307,20 @@ impl CodingStore for Store {
             .bind(&selection.input.title).bind(now).bind(id.encode()).bind(&actor.user).bind(actor.binding.device.as_slice()).fetch_one(&mut *tx).await?;
         let session = super::sessions::project_row(&row, true)?;
         one(sqlx::query("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
-            SELECT lower(hex(randomblob(16))),session_id,profile_id,profile_revision,model,'codex-native',?
-            FROM sessions WHERE session_id=?").bind(thread).bind(id.encode()).execute(&mut *tx).await?.rows_affected())?;
+            SELECT lower(hex(randomblob(16))),session_id,profile_id,profile_revision,model,?,?
+            FROM sessions WHERE session_id=?").bind(namespace(&selection.input.profile).ok_or(Error::Invalid)?).bind(thread).bind(id.encode()).execute(&mut *tx).await?.rows_affected())?;
         one(sqlx::query("INSERT INTO session_creation_audit(session_id,event_id,request_id,recorded_at,server_id,user_id,device_id,action,outcome,reason)
             VALUES(?,randomblob(16),randomblob(16),?,?,?,?,'session.create','success','private')")
             .bind(id.encode()).bind(now).bind(expected.server).bind(&actor.user).bind(actor.binding.device.as_slice())
             .execute(&mut *tx).await?.rows_affected())?;
         tx.commit().await.map_err(super::commit_failure)?;
-        self.4.idle.push(Resident {
-            session: id,
-            live,
-            since: Instant::now(),
-        });
+        if let Prepared::Codex(live) = process {
+            self.4.idle.push(Resident {
+                session: id,
+                live,
+                since: Instant::now(),
+            });
+        }
         Ok(session)
     }
 

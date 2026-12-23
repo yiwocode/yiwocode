@@ -19,6 +19,7 @@ export type Activity = {
   turnId: string;
   itemId: string;
   detail: string;
+  refusedRequest?: string;
 };
 export type Timeline = Snapshot & {
   events: Activity[];
@@ -64,6 +65,7 @@ function frame(item: Data, sid: string) {
       type,
       payload,
       actor: "",
+      requestId: "",
       turnId: "",
       itemId: "",
     };
@@ -73,7 +75,7 @@ function frame(item: Data, sid: string) {
       type.startsWith("queue.") && type !== "queue.dispatched"
         ? ""
         : text(item.turnId);
-  text(item.requestId);
+  const requestId = text(item.requestId);
   const itemId =
     type.startsWith("message.") || type.startsWith("tool.")
       ? text(item.itemId)
@@ -155,6 +157,7 @@ function frame(item: Data, sid: string) {
     detail,
     payload,
     actor,
+    requestId,
     turnId,
     itemId,
     timestamp,
@@ -310,10 +313,19 @@ export function applyPage(
       itemId: event.itemId,
     };
     next.events.push(entry);
-    if (next.codex) {
+    if (next.native) {
       const length =
         entry.type === "message.delta" ? text(event.payload.text).length : 0;
-      appendActivity(next.activity, { ...entry, length });
+      const refused =
+        next.native.provider === "rpi" &&
+        event.type === "turn.failed" &&
+        event.payload.notDispatched === true &&
+        event.requestId;
+      appendActivity(next.activity, {
+        ...entry,
+        length,
+        ...(refused && { refusedRequest: refused }),
+      });
     }
   }
   check(through === (last || previous.through));
@@ -347,7 +359,7 @@ async function page(user: Identity, state: Timeline, history = false) {
 // poll so long, heavily streamed turns cannot block current activity.
 async function backfill(user: Identity, state: Timeline) {
   const oldest = state.messages[0];
-  if (!state.codex || !oldest || state.shared) return state;
+  if (!state.native || !oldest || state.shared) return state;
   for (let pageIndex = 0; pageIndex < 4; pageIndex++) {
     const first = state.activity[0];
     if (
@@ -430,7 +442,7 @@ export async function advance(
       visible.bindingId !== next.bindingId ||
       visible.profile !== next.profile ||
       visible.profileRevision !== next.profileRevision ||
-      JSON.stringify(visible.codex) !== JSON.stringify(next.codex) ||
+      JSON.stringify(visible.native) !== JSON.stringify(next.native) ||
       visible.messages.some((m) =>
         next.messages.some(
           (old) => old.itemId === m.itemId && old.source !== m.source,

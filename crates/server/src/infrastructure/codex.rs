@@ -22,9 +22,7 @@ const MAX_FRAME: usize = 256 * 1024;
 const MAX_TEXT: usize = 65536;
 const VERSION: &str = "0.179.0";
 
-pub(super) fn valid_prompt(text: &str) -> bool {
-    text.len() <= MAX_TEXT && !text.trim().is_empty()
-}
+use super::coding::valid_prompt;
 
 /// Failures omit native error payloads and user data. On transport loss
 /// the host closes the instance and reconciles any uncertain delivery.

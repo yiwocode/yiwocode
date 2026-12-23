@@ -1,5 +1,13 @@
 import { id, request, type Identity } from "./api";
-import { check, create, rows, safeText, sequence, snapshot } from "./sessions";
+import {
+  check,
+  checkRpiTarget,
+  create,
+  rows,
+  safeText,
+  sequence,
+  snapshot,
+} from "./sessions";
 
 export async function browse(
   user: Identity,
@@ -40,10 +48,13 @@ export type Profile = {
   effort: string;
 };
 export type Choice = { action: "save" | "select"; profile: Profile };
+export const agentNames = { codex: "Codex", rpi: "RPi" };
+export type Provider = keyof typeof agentNames;
 
 export function parseNative(
   data: Record<string, unknown>,
   workspaceId: string,
+  provider: Provider = "codex",
 ) {
   const { status, git, canManage } = data;
   check(
@@ -54,8 +65,9 @@ export function parseNative(
   check(
     status === "ready" ||
       status === "missing" ||
-      status === "signedOut" ||
-      status === "unsupportedLogin" ||
+      (provider === "codex" &&
+        (status === "signedOut" || status === "unsupportedLogin")) ||
+      (provider === "rpi" && status === "missingModel") ||
       status === "unsupported" ||
       status === "unavailable",
   );
@@ -91,7 +103,18 @@ export function parseNative(
     };
   });
   check(new Set(profiles.map((p) => p.slot)).size === profiles.length);
+  if (provider === "rpi") {
+    check(
+      profiles.length === 0 && models.length === (status === "ready" ? 1 : 0),
+    );
+    const model = models[0];
+    if (model) {
+      check(model.inputs.length === 1 && model.efforts.length === 1);
+      checkRpiTarget(model.id, model.defaultEffort);
+    }
+  }
   return {
+    provider,
     host: safeText(data.host),
     root: safeText(data.root),
     status,
@@ -105,7 +128,7 @@ export function parseNative(
 
 export type Native = ReturnType<typeof parseNative>;
 
-export async function createCodex(
+export async function createNative(
   user: Identity,
   target: Target,
   native: Native,
@@ -117,7 +140,7 @@ export async function createCodex(
       (profile.slot === 0 ||
         matching(native, profile)?.revision === profile.revision),
   );
-  const id = profile.slot ? "codex-" + profile.slot : "codex";
+  const id = profile.slot ? "codex-" + profile.slot : native.provider;
   const revision = profile.slot ? profile.revision : 1;
   const { model, effort } = profile;
   const project = Array.from(target.name).slice(0, 100).join("");
@@ -136,10 +159,11 @@ export async function createCodex(
       !room.archived &&
       room.profile === id &&
       room.profileRevision === revision &&
-      room.codex?.model === model &&
-      room.codex.effort === effort &&
-      room.codex.host === native.host &&
-      room.codex.root === native.root,
+      room.native?.provider === native.provider &&
+      room.native.model === model &&
+      room.native.effort === effort &&
+      room.native.host === native.host &&
+      room.native.root === native.root,
   );
   return room;
 }
@@ -167,9 +191,15 @@ export async function discover(
   user: Identity,
   target: Target,
   signal: AbortSignal,
+  provider: Provider,
   change?: Choice,
 ) {
-  const path = "projects/" + id(target.id) + "/native";
+  check(!change || provider === "codex");
+  const path =
+    "projects/" +
+    id(target.id) +
+    "/native" +
+    (provider === "rpi" ? "?provider=rpi" : "");
   const data = change
     ? await request(
         path,
@@ -184,7 +214,7 @@ export async function discover(
         signal,
       )
     : await request(path, user, undefined, undefined, undefined, signal);
-  const native = parseNative(data, target.workspaceId);
+  const native = parseNative(data, target.workspaceId, provider);
   if (change && native.status === "ready") {
     const { profile, action } = change;
     check(available(native, profile));

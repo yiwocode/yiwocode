@@ -1,5 +1,5 @@
 //! Keep the active target, latest output and draft on the same screen.
-use super::{Focus, Frame, Room, Snapshot, review, tr, wrap};
+use super::{Focus, Frame, Room, Snapshot, review, rpi, tr, wrap};
 use unicode_width::UnicodeWidthStr;
 
 fn label(state: &Snapshot, last: Option<&str>) -> &'static str {
@@ -111,9 +111,16 @@ impl Room {
             frame
                 .rows
                 .push(tr("  n   Insert newline", "  n   换行").into());
-            frame
-                .rows
-                .push(tr("  o   Tool output and diff", "  o   工具输出与差异").into());
+            if self.saved_drafts() > 0 {
+                frame
+                    .rows
+                    .push(tr("  d   Swap drafts", "  d   切换草稿").into());
+            }
+            if !rpi(state) {
+                frame
+                    .rows
+                    .push(tr("  o   Tool output and diff", "  o   工具输出与差异").into());
+            }
             frame
                 .rows
                 .push(tr("  v   Review files", "  v   审阅文件").into());
@@ -134,6 +141,9 @@ impl Room {
         let mut footer = Vec::new();
         if !self.notice.is_empty() {
             wrap(&mut footer, &self.notice, width);
+        }
+        if self.saved_drafts() > 0 {
+            footer.push(tr("  Tab → d   Swap drafts", "  Tab → d   切换草稿").into());
         }
         if approval {
             footer.push(
@@ -168,14 +178,33 @@ impl Room {
         lines(&mut draft, &format!("{}▏", self.draft), width - 2);
         let skip = draft.len().saturating_sub(4);
         footer.extend(draft.into_iter().skip(skip).map(|row| format!("> {row}")));
-        let profile = format!(
-            "{} / {} / {}",
-            binding.profile_id.as_str(),
-            model.as_str(),
-            effort.as_str()
-        );
-        footer.push(rule(&profile, width));
-        frame.keys = if active {
+        let profile = if rpi(state) {
+            ui_format!(
+                "RPi / {} / {} · Text only",
+                "RPi / {} / {} · 仅文本",
+                model.as_str(),
+                effort.as_str()
+            )
+        } else {
+            format!(
+                "{} / {} / {}",
+                binding.profile_id.as_str(),
+                model.as_str(),
+                effort.as_str()
+            )
+        };
+        wrap(&mut footer, &rule(&profile, width), width);
+        frame.keys = if rpi(state) && active {
+            tr(
+                " Tab actions   PgUp read   Esc home ",
+                " Tab 操作   PgUp 回看   Esc 首页 ",
+            )
+        } else if rpi(state) {
+            tr(
+                " Enter send  Ctrl+J newline  Tab actions  PgUp read  Esc home",
+                " Enter 发送   Ctrl+J 换行   Tab 操作   PgUp 回看   Esc 首页",
+            )
+        } else if active {
             tr(
                 " Tab actions   Ctrl+O tools   PgUp read   Esc home ",
                 " Tab 操作   Ctrl+O 工具   PgUp 回看   Esc 首页 ",
@@ -256,17 +285,31 @@ fn history(
             width,
         );
         rows.push(
-            tr(
-                "  Type a question or describe a change.",
-                "  输入问题或描述希望修改的内容。",
-            )
+            if rpi(state) {
+                tr(
+                    "  Ask a question. Text only · No tools.",
+                    "  输入问题。仅文本 · 无工具。",
+                )
+            } else {
+                tr(
+                    "  Type a question or describe a change.",
+                    "  输入问题或描述希望修改的内容。",
+                )
+            }
             .into(),
         );
         rows.push(tr("  No task has been sent.", "  未发送任务。").into());
     }
     while let Some(item) = items.next() {
         let user = item.role.as_ref().is_some_and(|r| r.as_str() == "user");
-        rows.push(if user { tr("You", "你") } else { "Codex" }.into());
+        let sender = if user {
+            tr("You", "你")
+        } else if rpi(state) {
+            "RPi"
+        } else {
+            "Codex"
+        };
+        rows.push(sender.into());
         if user {
             lines(&mut rows, &item.text, width);
         }

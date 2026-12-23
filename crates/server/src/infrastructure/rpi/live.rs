@@ -1,0 +1,298 @@
+//! One supervised RPi process per authorized open or dispatch. The caller
+//! owns the durable attempt and must reconcile uncertain delivery.
+mod process;
+mod session;
+#[cfg(test)]
+mod tests;
+
+use super::{MAX_FRAME, Phase, Rpi, RpiError, StreamEvent, Value};
+use crate::infrastructure::{coding::Event, data, supervisor};
+pub(crate) use process::probe;
+pub(crate) use session::Exchange;
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    time::timeout,
+};
+use zeroize::Zeroizing;
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(thiserror::Error)]
+pub(crate) enum Error {
+    #[error("RPi not found")]
+    Missing,
+    #[error("unsupported RPi version")]
+    Unsupported,
+    #[error("RPi has no available models")]
+    MissingModel,
+    #[error("RPi operation failed")]
+    Protocol(#[from] RpiError),
+    #[error("RPi transport or file operation failed")]
+    Io(#[from] io::Error),
+    #[error("RPi deadline exceeded")]
+    Timeout(#[from] tokio::time::error::Elapsed),
+    #[error("RPi process failed")]
+    Process(#[from] supervisor::Error),
+    #[error("RPi session directory is not private")]
+    Directory(#[from] data::DirectoryError),
+    #[error("RPi host inspection failed")]
+    Worker(#[from] tokio::task::JoinError),
+}
+
+impl std::fmt::Debug for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+pub(crate) struct Live {
+    rpc: Rpi,
+    read: BufReader<Box<dyn AsyncRead + Send + Sync + Unpin>>,
+    write: Box<dyn AsyncWrite + Send + Sync + Unpin>,
+    owner: Option<supervisor::Guard>,
+    partial: Zeroizing<Vec<u8>>,
+    remaining: usize,
+    native: String,
+    file: PathBuf,
+    effort: String,
+    turn: String,
+    terminal: Option<Event>,
+    verify: Zeroizing<Vec<u8>>,
+}
+
+impl Live {
+    /// The host supplies an authorized workspace, unique private directory,
+    /// exact target, and any existing binding with its dispatch history.
+    pub(crate) async fn open(
+        workspace: &Path,
+        sessions: &Path,
+        model: &str,
+        effort: &str,
+        prior: Option<(&str, &[Exchange])>,
+    ) -> Result<Self> {
+        timeout(Duration::from_secs(15), async {
+            let mut rpc = process::target(model, effort)?;
+            if let Some((id, _)) = prior {
+                rpc = rpc.resume(id)?;
+            }
+            let turns = prior.map_or(&[][..], |(_, history)| history);
+            let (child, file) = process::launch(
+                workspace,
+                sessions,
+                model,
+                effort,
+                prior.map(|(id, history)| (id, !history.is_empty())),
+            )
+            .await?;
+            let mut live = Self {
+                rpc,
+                read: BufReader::new(Box::new(child.output)),
+                write: Box::new(child.input.ok_or(RpiError::State)?),
+                owner: Some(child.guard),
+                partial: Zeroizing::default(),
+                remaining: 16 * 1024 * 1024,
+                native: String::new(),
+                file: PathBuf::new(),
+                effort: effort.into(),
+                turn: String::new(),
+                terminal: None,
+                verify: Zeroizing::default(),
+            };
+            live.initialize(sessions, file.as_deref(), turns).await?;
+            Ok(live)
+        })
+        .await?
+    }
+
+    pub(crate) fn native_id(&self) -> &str {
+        &self.native
+    }
+
+    pub(crate) fn exited(&self) -> bool {
+        self.owner.as_ref().is_some_and(supervisor::Guard::exited)
+    }
+
+    async fn initialize(
+        &mut self,
+        dir: &Path,
+        expected: Option<&Path>,
+        turns: &[Exchange],
+    ) -> Result<()> {
+        let probe = self.rpc.probe()?;
+        self.send(&probe).await?;
+        let frame = self.read_frame().await?;
+        self.rpc.accept(&frame)?;
+        let data = &frame["data"];
+        self.native = self.rpc.native_id().ok_or(RpiError::Protocol)?.into();
+        self.file = PathBuf::from(data["sessionFile"].as_str().ok_or(RpiError::Protocol)?);
+        session::check_path(dir, &self.native, &self.file)?;
+        if expected.is_some_and(|p| p != self.file)
+            || data["thinkingLevel"] != self.effort
+            || !data["model"]["input"]
+                .as_array()
+                .is_some_and(|v| v.iter().any(|s| s == "text"))
+        {
+            return Err(RpiError::Protocol.into());
+        }
+        let history = self.rpc.history()?;
+        self.send(&history).await?;
+        let history = self.read_frame().await?;
+        self.rpc.accept(&history)?;
+        let messages = history["data"]["messages"]
+            .as_array()
+            .ok_or(RpiError::Protocol)?;
+        if !self.rpc.ready()
+            || data["messageCount"] != messages.len()
+            || self.rpc.history_count() != Some(messages.len())
+            || !self.history_matches(messages, turns)
+        {
+            return Err(RpiError::Protocol.into());
+        }
+        Ok(())
+    }
+
+    fn history_matches(&self, messages: &[Value], turns: &[Exchange]) -> bool {
+        if turns.is_empty() {
+            return messages.is_empty();
+        }
+        let Some((system, history)) = messages.split_first() else {
+            return false;
+        };
+        let (pairs, extra) = history.as_chunks::<2>();
+        system["role"] == "system"
+            && system["content"] == ""
+            && system["sections"]["preamble"] == process::PREAMBLE
+            && pairs.len() == turns.len()
+            && extra.is_empty()
+            && pairs
+                .iter()
+                .zip(turns)
+                .all(|([user, assistant], expected)| {
+                    assistant["provider"] == self.rpc.provider
+                        && assistant["model"] == self.rpc.model
+                        && expected.matches(user, assistant)
+                })
+    }
+
+    // Never make a prompt available again after a short or cancelled write.
+    async fn send(&mut self, bytes: &[u8]) -> Result<()> {
+        let phase = std::mem::replace(&mut self.rpc.phase, Phase::Closed);
+        if phase == Phase::Closed || self.exited() {
+            return Err(RpiError::State.into());
+        }
+        timeout(Duration::from_secs(2), self.write.write_all(bytes)).await??;
+        self.rpc.phase = phase;
+        Ok(())
+    }
+
+    async fn read_frame(&mut self) -> Result<Value> {
+        let budget = MAX_FRAME - self.partial.len();
+        (&mut self.read)
+            .take(budget as u64)
+            .read_until(b'\n', &mut self.partial)
+            .await?;
+        self.remaining = self
+            .remaining
+            .checked_sub(self.partial.len())
+            .ok_or(RpiError::Limit)?;
+        let bytes = std::mem::take(&mut self.partial);
+        let body = bytes.strip_suffix(b"\n").ok_or(RpiError::Protocol)?;
+        Ok(yiwocode_protocol::checked_json(body).map_err(RpiError::from)?)
+    }
+
+    /// Only after the server's durable attempt. Native RPi has no turn IDs,
+    /// so the one-shot process binds its start and abort to the platform turn.
+    pub(crate) async fn start(&mut self, text: &str, turn: &str) -> Result<()> {
+        if !self.turn.is_empty() || turn.is_empty() {
+            return Err(RpiError::State.into());
+        }
+        let frame = self.rpc.prompt(text)?;
+        self.turn = format!("rpi-{turn}");
+        self.send(&frame).await
+    }
+
+    /// A late cancellation cannot change an already observed native outcome.
+    pub(crate) async fn interrupt(&mut self, turn: &str) -> Result<()> {
+        if self.turn.is_empty() || self.turn != turn || self.rpc.abort_requested {
+            return Err(RpiError::State.into());
+        }
+        if self.terminal.is_some()
+            || matches!(
+                self.rpc.phase,
+                Phase::TurnEnd | Phase::AgentEnd | Phase::Settle
+            )
+        {
+            return Ok(());
+        }
+        let frame = self.rpc.interrupt()?;
+        self.send(&frame).await
+    }
+
+    /// Retain partial reads and the terminal verification request across
+    /// cancelled polls. The dispatch loop owns inactivity and stop deadlines.
+    pub(crate) async fn next(&mut self) -> Result<Event> {
+        let result = self.advance().await;
+        if result.is_err() {
+            self.rpc.phase = Phase::Closed;
+            // In particular, stop the native process on any retry notice.
+            drop(self.owner.take());
+        }
+        result
+    }
+
+    async fn advance(&mut self) -> Result<Event> {
+        if self.turn.is_empty() || self.rpc.phase == Phase::Closed {
+            return Err(RpiError::State.into());
+        }
+        // Keep the service responsive even if a peer floods the pipe with
+        // hidden thinking updates. The byte budget spans all polls.
+        let mut frames = 0;
+        while self.remaining > 0 {
+            if frames == 32 {
+                tokio::task::yield_now().await;
+                frames = 0;
+            }
+            if !self.verify.is_empty() {
+                let n = self.write.write(&self.verify).await?;
+                if n == 0 {
+                    return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+                }
+                self.verify.drain(..n);
+                continue;
+            }
+            let frame = self.read_frame().await?;
+            frames += 1;
+            let event = self.rpc.accept(&frame)?;
+            if let Some(terminal) = self.terminal.take() {
+                let data = &frame["data"];
+                if !self.rpc.ready()
+                    || data["thinkingLevel"] != self.effort
+                    || data["sessionFile"].as_str().map(Path::new) != Some(self.file.as_path())
+                {
+                    return Err(RpiError::Protocol.into());
+                }
+                self.rpc.phase = Phase::Closed;
+                return Ok(terminal);
+            }
+            let terminal = match event {
+                None | Some(StreamEvent::MessageStarted | StreamEvent::MessageCompleted) => {
+                    continue;
+                }
+                Some(StreamEvent::TurnStarted) => return Ok(Event::Started(self.turn.clone())),
+                Some(StreamEvent::Text(s)) => return Ok(Event::Text(s)),
+                Some(StreamEvent::TurnCompleted) => Event::Completed,
+                Some(StreamEvent::TurnInterrupted) => Event::Interrupted,
+                Some(StreamEvent::TurnFailed) => Event::Failed,
+                _ => return Err(RpiError::Protocol.into()),
+            };
+            self.terminal = Some(terminal);
+            self.verify = self.rpc.probe()?;
+        }
+        Err(RpiError::Limit.into())
+    }
+}

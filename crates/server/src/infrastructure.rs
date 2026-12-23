@@ -3,11 +3,13 @@ pub(crate) mod acp;
 pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod codex;
+pub(crate) mod coding;
 pub(crate) mod grok;
 pub(crate) mod login;
 pub(crate) mod mock;
 pub(crate) mod pi;
 pub(crate) mod rpi;
+pub(crate) mod supervisor;
 
 pub(crate) mod admin;
 pub(crate) mod control;

@@ -380,7 +380,7 @@ impl Access<'_> {
                     )
                     .is_ok_and(|catalog| {
                         managed
-                            || super::coding::codex(profile)
+                            || super::coding::namespace(profile).is_some()
                             || (profile == "rpi-history"
                                 && model == "model-a"
                                 && revision == 1

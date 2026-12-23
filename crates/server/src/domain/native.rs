@@ -3,6 +3,7 @@
 pub(crate) enum Status {
     Ready,
     Missing,
+    MissingModel,
     SignedOut,
     UnsupportedLogin,
     Unsupported,
@@ -66,6 +67,19 @@ pub(crate) fn valid_model(model: &str) -> bool {
         && model
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+/// A text target is a single provider/model pair. Neither component
+/// nor the reasoning level may be parsed as a command-line option.
+pub(crate) fn rpi_target<'a>(model: &'a str, effort: &str) -> Option<(&'a str, &'a str)> {
+    let (provider, id) = model.split_once('/')?;
+    (model.len() <= 128
+        && [provider, id]
+            .into_iter()
+            .all(|part| valid_model(part) && !part.starts_with('-'))
+        && valid_effort(effort)
+        && !effort.starts_with('-'))
+    .then_some((provider, id))
 }
 
 pub(crate) fn valid_effort(effort: &str) -> bool {

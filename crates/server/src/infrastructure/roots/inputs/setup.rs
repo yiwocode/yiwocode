@@ -29,8 +29,12 @@ pub(crate) fn hostname() -> io::Result<String> {
 }
 
 impl Host for SetupHost {
-    fn probe(&self) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>> {
-        Box::pin(crate::infrastructure::codex::probe::probe())
+    fn probe(&self, rpi: bool) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>> {
+        if rpi {
+            Box::pin(crate::infrastructure::rpi::live::probe())
+        } else {
+            Box::pin(crate::infrastructure::codex::probe::probe())
+        }
     }
 
     fn inspect(&self, path: &str, expected: Option<&str>) -> io::Result<Directory> {

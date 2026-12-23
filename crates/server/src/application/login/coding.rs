@@ -6,7 +6,7 @@ use super::{
     projects::{Error, ProjectResult},
     sessions::{Create, Session},
 };
-use crate::domain::native::{valid_effort, valid_model};
+use crate::domain::native::{rpi_target, valid_effort, valid_model};
 
 pub(crate) struct Selection {
     pub input: Create,
@@ -17,7 +17,7 @@ impl Selection {
     pub fn validate(&self) -> ProjectResult<()> {
         let c = &self.input;
         let valid = match c.profile.as_str() {
-            "codex" => c.profile_revision == Some(1),
+            "codex" | "rpi" => c.profile_revision == Some(1),
             "codex-1" | "codex-2" => c
                 .profile_revision
                 .is_some_and(|r| (1..=9_007_199_254_740_991).contains(&r)),
@@ -25,7 +25,13 @@ impl Selection {
         };
         if !valid
             || c.overrides.is_some()
-            || !c.model.as_deref().is_some_and(valid_model)
+            || !c.model.as_deref().is_some_and(|model| {
+                if c.profile == "rpi" {
+                    rpi_target(model, &self.effort).is_some()
+                } else {
+                    valid_model(model)
+                }
+            })
             || !valid_effort(&self.effort)
             || c.title.trim().is_empty()
             || c.title.chars().count() > 128

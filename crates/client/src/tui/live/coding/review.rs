@@ -11,6 +11,9 @@ pub(super) enum Kind {
 }
 
 pub(super) fn request(state: &Snapshot) -> Option<&Approval> {
+    if super::rpi(state) {
+        return None;
+    }
     let [request] = state.approvals.as_slice() else {
         return None;
     };
@@ -129,7 +132,8 @@ impl Review {
         };
         if let (Some(host), Some(root)) = (&binding.host, &binding.root) {
             detail.push(format!(
-                "Codex     {} / {}",
+                "{:<10}{} / {}",
+                if super::rpi(state) { "RPi" } else { "Codex" },
                 escape(host.as_str()),
                 escape(root.as_str())
             ));
@@ -154,10 +158,17 @@ impl Review {
             }
             Kind::Interrupt => {
                 detail.push(
-                    tr(
-                        "! Completed changes remain. Queued messages are kept.",
-                        "! 已完成的修改不会撤销。排队消息仍会保留。",
-                    )
+                    if super::rpi(state) {
+                        tr(
+                            "! Stop this response. Keep the draft.",
+                            "! 停止本轮回答，保留草稿。",
+                        )
+                    } else {
+                        tr(
+                            "! Completed changes remain. Queued messages are kept.",
+                            "! 已完成的修改不会撤销。排队消息仍会保留。",
+                        )
+                    }
                     .into(),
                 );
                 tr("Review interruption", "核对中断目标")
@@ -273,6 +284,28 @@ mod tests {
                           "options":["deny"],"detail":"line\n".repeat(24)+"last\u{1b}"}],
             "handoff":null,"openItems":[],"recentItems":[],"inputs":[],"queue":[],"dispatches":[]
         })).unwrap()
+    }
+
+    #[test]
+    fn rpi_is_text_only_and_requires_a_complete_current_binding() {
+        let mut state = pending();
+        state.binding.profile_id = String::from("rpi").try_into().unwrap();
+        state.binding.profile_revision = 1;
+        state.binding.model = Some(String::from("provider/model").try_into().unwrap());
+        assert!(super::super::profile(&state));
+        assert!(!super::super::enabled(&state));
+        state.binding.provider = Some(String::from("rpi").try_into().unwrap());
+        assert!(super::super::enabled(&state));
+        assert!(Review::open(&state, Kind::Approve).is_none());
+        assert!(Review::open(&state, Kind::Interrupt).is_some());
+        state.binding.profile_revision = 2;
+        assert!(!super::super::enabled(&state));
+        state.binding.profile_revision = 1;
+        state.shared = true;
+        assert!(!super::super::enabled(&state));
+        state.shared = false;
+        state.binding.profile_id = String::from("rpi-history").try_into().unwrap();
+        assert!(!super::super::enabled(&state));
     }
 
     #[test]

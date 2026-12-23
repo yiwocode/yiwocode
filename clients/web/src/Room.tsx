@@ -14,7 +14,7 @@ import { content, sendCommand, type Action } from "./commands";
 import { Reconciliation } from "./Reconciliation";
 import { LiveControls } from "./LiveControls";
 import { InputTools, useFiles } from "./InputTools";
-import { CodexSession } from "./CodexSession";
+import { NativeSession } from "./NativeSession";
 
 type Props = {
   drafts: Map<string, string>;
@@ -67,7 +67,20 @@ function BoundRoom({
   const [state, set] = useState(() => initial(room));
   const latest = useRef(state);
   const configurable = /^mock(-[a-z0-9]{1,24})?$/.test(state.profile);
-  const [draft, edit] = useState(() => drafts.get(room.sid) ?? "");
+  const [{ draft, unsent }, updateDraft] = useState<{
+    draft: string;
+    unsent?: string;
+  }>(() => ({ draft: drafts.get(room.sid) ?? "" }));
+  function edit(draft: string) {
+    updateDraft((old) => ({ ...old, draft }));
+  }
+  const submitted = useRef<{
+    command: string;
+    turnId: string;
+    revision: number;
+    target: Snapshot["native"];
+    value: string;
+  } | null>(null);
   useEffect(() => {
     if (draft) drafts.set(room.sid, draft);
     else drafts.delete(room.sid);
@@ -137,6 +150,37 @@ function BoundRoom({
         }
         const view = display && display.serial >= serial ? display : undefined;
         if (view) serial = view.serial;
+        // Acknowledgement precedes native dispatch. Only a synchronized,
+        // authorized refusal of this exact start can recover the text.
+        const sent = submitted.current;
+        if (next.archived || next.native?.provider !== "rpi") {
+          submitted.current = null;
+          if (room.native?.provider === "rpi")
+            updateDraft((old) => (old.unsent ? { draft: old.draft } : old));
+        } else if (
+          sent &&
+          next.high === next.through &&
+          next.revision >= sent.revision &&
+          !(
+            next.active?.turnId === sent.turnId &&
+            next.active.state === "accepted"
+          )
+        ) {
+          submitted.current = null;
+          if (
+            next.active?.turnId !== sent.turnId &&
+            JSON.stringify(next.native) === JSON.stringify(sent.target) &&
+            next.activity.some(
+              (event) =>
+                event.turnId === sent.turnId &&
+                event.refusedRequest === sent.command,
+            )
+          ) {
+            updateDraft(({ draft }) =>
+              draft ? { draft, unsent: sent.value } : { draft: sent.value },
+            );
+          }
+        }
         latest.current = next;
         if (next.archived || next.shared || next.active) show(false);
         set(next);
@@ -161,7 +205,7 @@ function BoundRoom({
       live = false;
       clearTimeout(timer);
     };
-  }, [user, retry, working, room.bindingId, room.epoch, replace]);
+  }, [user, retry, working, room.bindingId, room.epoch, room.native, replace]);
 
   const readOnly =
     state.shared || state.archived || state.profile === "rpi-history";
@@ -172,7 +216,7 @@ function BoundRoom({
   const files = useFiles(configurable && ready);
   const selected = files.items.length > 0;
   const responds =
-    (configurable || (!!state.codex && !readOnly)) &&
+    (configurable || (state.native?.provider === "codex" && !readOnly)) &&
     !state.archived &&
     !!state.active &&
     !!(state.controls.approval || state.controls.input);
@@ -216,15 +260,32 @@ function BoundRoom({
     wait(true);
     notify(null);
     try {
-      const revision = await sendCommand(user, state, command, action);
+      const { revision, turnId } = await sendCommand(
+        user,
+        state,
+        command,
+        action,
+      );
       if (!mounted.current) return;
       accepted(revision);
+      if (
+        turnId &&
+        action.type === "turn.start" &&
+        state.native?.provider === "rpi"
+      )
+        submitted.current = {
+          command,
+          turnId,
+          revision,
+          target: state.native,
+          value,
+        };
       if (
         ["turn.start", "turn.follow_up", "turn.steer", "queue.add"].includes(
           action.type,
         )
       ) {
-        edit((old) => (old === value ? "" : old));
+        updateDraft((old) => (old.draft === value ? { draft: "" } : old));
       }
     } catch (error) {
       if (!mounted.current) return;
@@ -249,11 +310,11 @@ function BoundRoom({
       }
     }
   }
-  if (state.codex)
+  if (state.native)
     return (
-      <CodexSession
+      <NativeSession
         state={state}
-        target={state.codex}
+        target={state.native}
         user={user}
         t={t}
         home={home}
@@ -262,13 +323,14 @@ function BoundRoom({
         connected={connected}
         ready={ready}
         draft={draft}
+        unsent={unsent}
         edit={edit}
         composer={composer}
         submit={submit}
         refresh={refresh}
       >
         {tools}
-      </CodexSession>
+      </NativeSession>
     );
   return (
     <>

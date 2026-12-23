@@ -41,6 +41,23 @@ pub(crate) struct Position {
     pub display: DisplayLayout,
     pub anchor: Option<String>,
     pub selected: Option<String>,
+    pub drafts: Option<Box<SessionDrafts>>,
+}
+
+// Only in the authenticated connection's memory, including while away from a room.
+#[derive(Clone)]
+pub(crate) struct SessionDrafts {
+    pub epoch: String,
+    pub binding: String,
+    pub submitted: Option<SubmittedDraft>,
+    pub saved: std::collections::VecDeque<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SubmittedDraft {
+    pub turn: String,
+    pub request: String,
+    pub text: String,
 }
 
 #[derive(Default)]

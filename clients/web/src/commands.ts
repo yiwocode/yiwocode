@@ -45,8 +45,13 @@ export async function sendCommand(
         action.payload.attemptId === state.controls.resolution?.attemptId,
     );
   }
-  if (state.codex) {
+  if (state.native) {
     check(!state.shared && !state.archived);
+    if (state.native.provider === "rpi")
+      check(
+        action.type === "turn.interrupt" ||
+          (action.type === "turn.start" && !action.payload.overrides),
+      );
     if (action.type === "approval.respond")
       check(
         state.active?.state === "waiting_approval" &&
@@ -70,7 +75,7 @@ export async function sendCommand(
     return accepted(reply, state, id, action);
   } catch (error) {
     if (
-      !state.codex ||
+      !state.native ||
       (error instanceof Failure && error.status >= 400 && error.status < 500)
     )
       throw error;
@@ -101,6 +106,7 @@ function accepted(
       reply.status === "accepted" &&
       reply.requestId === id,
   );
+  let turnId: string | undefined;
   if (action.type.startsWith("queue.")) {
     const entry = text(reply.entryId);
     check(
@@ -108,13 +114,13 @@ function accepted(
         (!("entryId" in action.payload) || action.payload.entryId === entry),
     );
   } else {
-    const turn = text(reply.turnId);
+    turnId = text(reply.turnId);
     check(
       reply.entryId === undefined &&
-        (action.type === "turn.start" || turn === state.active?.turnId),
+        (action.type === "turn.start" || turnId === state.active?.turnId),
     );
   }
   const revision = sequence(reply.revision);
   check(revision === state.revision + 1);
-  return revision;
+  return { revision, turnId };
 }

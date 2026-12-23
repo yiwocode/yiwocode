@@ -64,3 +64,38 @@ test("discard a mismatched workspace or ambiguous model and slot information", (
     expect(() => parseNative({ ...report, ...changes }, workspaceId)).toThrow();
   }
 });
+
+test("RPi accepts one fixed text-only target after missing-model recovery", () => {
+  const target = {
+    id: "sample/example-model",
+    efforts: ["off"],
+    inputs: ["text"],
+    defaultEffort: "off",
+  };
+  const read = (changes = {}) =>
+    parseNative(
+      { ...report, profiles: [], models: [target], ...changes },
+      workspaceId,
+      "rpi",
+    );
+  expect(read({ status: "missingModel", models: [] }).status).toBe(
+    "missingModel",
+  );
+  expect(read().models).toEqual([target]);
+  for (const change of [
+    { profiles: [profile] },
+    { status: "signedOut" },
+    { status: "missingModel" },
+    { models: [target, { ...target, id: "sample/other" }] },
+    { models: [{ ...target, id: "sample/other/id" }] },
+    { models: [{ ...target, id: "missing-provider" }] },
+    { models: [{ ...target, id: "-a/b" }] },
+    { models: [{ ...target, id: "a/-b" }] },
+    { models: [{ ...target, efforts: ["-off"], defaultEffort: "-off" }] },
+    { models: [{ ...target, id: "sample/" + "a".repeat(122) }] },
+    { models: [{ ...target, inputs: ["text", "image"] }] },
+    { models: [{ ...target, efforts: ["off", "high"] }] },
+    { models: [{ ...target, efforts: ["low"], defaultEffort: "off" }] },
+  ])
+    expect(() => read(change)).toThrow();
+});

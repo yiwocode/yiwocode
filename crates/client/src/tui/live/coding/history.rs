@@ -12,6 +12,7 @@ enum Entry {
     Text(String, String),
     Tool(String, String),
     Outcome(String),
+    Refused { turn: String, request: String },
     Other,
 }
 
@@ -27,8 +28,15 @@ impl History {
     pub(super) fn result(&self) -> Option<&str> {
         self.entries.iter().rev().find_map(|entry| match entry {
             Entry::Outcome(kind) => Some(kind.as_str()),
+            Entry::Refused { .. } => Some("turn.failed"),
             _ => None,
         })
+    }
+
+    pub(super) fn refused(&self, submitted: &crate::connections::SubmittedDraft) -> bool {
+        self.entries.iter().any(|entry| matches!(entry,
+            Entry::Refused { turn, request } if turn == &submitted.turn && request == &submitted.request
+        ))
     }
 
     pub(super) fn tools(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -120,6 +128,10 @@ fn entry(event: &Value, kind: &str) -> Result<Entry, Error> {
             turn()?,
             event["itemId"].as_str().ok_or(Error::Protocol)?.into(),
         ),
+        "turn.failed" if body["notDispatched"] == true => Entry::Refused {
+            turn: turn()?,
+            request: event["requestId"].as_str().ok_or(Error::Protocol)?.into(),
+        },
         "turn.completed" | "turn.failed" | "turn.interrupted" | "dispatch.unknown" => {
             Entry::Outcome(kind.into())
         }
@@ -142,4 +154,30 @@ fn entry(event: &Value, kind: &str) -> Result<Entry, Error> {
         "tool.failed" => Entry::Tool(turn()?, tr("[Tool failed]", "[工具失败]").into()),
         _ => Entry::Other,
     })
+}
+
+#[test]
+fn only_a_correlated_refusal_allows_draft_recovery() {
+    let submitted = crate::connections::SubmittedDraft {
+        turn: "turn".into(),
+        request: "request".into(),
+        text: "draft".into(),
+    };
+    let event = serde_json::json!({
+        "turnId": "turn", "requestId": "request", "payload": {"notDispatched": true}
+    });
+    let refused = |kind: &str, event: &Value| {
+        History {
+            entries: vec![entry(event, kind).unwrap()],
+            ..History::default()
+        }
+        .refused(&submitted)
+    };
+    assert!(refused("turn.failed", &event));
+    assert!(!refused("dispatch.unknown", &event));
+    for field in ["turnId", "requestId", "payload"] {
+        let mut stale = event.clone();
+        stale[field] = Value::from("other");
+        assert!(!refused("turn.failed", &stale));
+    }
 }

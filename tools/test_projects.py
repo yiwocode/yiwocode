@@ -76,11 +76,16 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(result, dict(host=root["host"], root="repo", git=True,
                                       workspaceId=project["workspaceId"], canManage=True,
                                       status="missing", version=None, models=[], profiles=[]))
+        rpi = native + "?provider=rpi"
+        self.assertEqual(self.request(address, rpi, 200, admin)[0], result)
+        self.request(address, rpi, 404, member)
+        self.request(address, native + "?provider=unknown", 400, admin)
         self.request(address, native, 404, member)
         grant = base + "/members/member"
         self.request(address, grant, 200, {**admin, "If-Match": '"1"', "Idempotency-Key": "view"},
                      dict(scope="view"), method="PUT")
         self.request(address, native, 403, member)
+        self.request(address, rpi, 403, member)
         self.request(address, grant, 200, {**admin, "If-Match": '"2"', "Idempotency-Key": "execute"},
                      dict(scope="execute"), method="PUT")
         self.assertFalse(self.request(address, native, 200, member)[0]["canManage"])
@@ -94,6 +99,10 @@ class ProjectTests(unittest.TestCase):
                          {**body, **change}, method="PUT")
         self.request(address, grant, 204, {**admin, "If-Match": '"3"', "Idempotency-Key": "revoke"},
                      method="DELETE")
+        rpi = native + "?provider=rpi"
+        self.assertEqual(self.request(address, rpi, 200, admin)[0], result)
+        self.request(address, rpi, 404, member)
+        self.request(address, native + "?provider=unknown", 400, admin)
         self.request(address, native, 404, member)
         self.assertEqual(self.request(address, "projects", 200, member)[0]["items"], [])
         with closing(sqlite3.connect(database)) as db:
@@ -1957,7 +1966,7 @@ class ProjectTests(unittest.TestCase):
 
 
 @unittest.skipUnless(os.name == "posix", "requires a synthetic POSIX executable")
-class CodexReplayTests(unittest.TestCase):
+class NativeReplayTests(unittest.TestCase):
     """Exercise the service and its durable state with a scripted stdio receiver."""
 
     request = ProjectTests.request
@@ -1973,25 +1982,26 @@ class CodexReplayTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.parent = self.root / "allowed"
         (self.parent / "repo").mkdir(parents=True)
-        peer = Path(__file__).resolve().with_name("codex_replay.py")
-        binary = self.root / "codex"
+        peer = Path(__file__).resolve().with_name(self.provider + "_replay.py")
+        binary = self.root / self.provider
         argv = shlex.join([sys.executable, "-I", "-B", str(peer), str(self.root)])
         binary.write_text('#!/bin/sh\nexec ' + argv + ' "$@"\n')
         binary.chmod(0o700)
-        self.service_settings = dict(PATH=str(self.root), CODEX_HOME=str(self.root / "home"))
+        self.service_settings = {"PATH": str(self.root), self.home_variable: str(self.root / "home")}
         self.address, self.db = self.instance("--project-root", self.parent)
         self.admin = self.login(self.address, "admin")
         self.member = self.login(self.address, "member")
         self.project = self.register("repo", "register")
         self.membership(self.project, "member", "execute", 1, "grant")
-        self.selection = dict(workspaceId=self.project["workspaceId"], profileId="codex",
-                              profileRevision=1, model="sample", effort="low", title="Private")
+        self.selection = dict(workspaceId=self.project["workspaceId"], profileId=self.provider,
+                              profileRevision=1, model=self.model, effort="low", title="Private")
+
+    def create_session(self):
         headers = {**self.member, "Idempotency-Key": "create"}
         session = self.request(self.address, "sessions", 201, headers, self.selection)[0]
         self.sid = session["id"]
         self.path = "sessions/" + self.sid
         self.assertEqual(self.request(self.address, "sessions", 201, headers, self.selection)[0], session)
-        self.assertEqual(self.received(), ["thread/start"])
 
     def received(self):
         return (self.root / "received").read_text().splitlines()
@@ -2025,6 +2035,17 @@ class CodexReplayTests(unittest.TestCase):
 
     def receipt(self, key):
         return self.request(self.address, self.path + "/commands/" + key, 200, self.member)[0]
+
+
+class CodexReplayTests(NativeReplayTests):
+    provider = "codex"
+    home_variable = "CODEX_HOME"
+    model = "sample"
+
+    def setUp(self):
+        super().setUp()
+        self.create_session()
+        self.assertEqual(self.received(), ["thread/start"])
 
     def test_read_only_and_revoked_before_dispatch(self):
         blocked = self.command("blocked")
@@ -2184,6 +2205,180 @@ class CodexReplayTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (1,))
             self.assertEqual(db.execute("SELECT count(*) FROM events WHERE kind='dispatch.unknown'").fetchone(), (1,))
+
+
+class RpiReplayTests(NativeReplayTests):
+    provider = "rpi"
+    home_variable = "RPI_CODING_AGENT_DIR"
+    model = "local/sample"
+
+    def check_attempts(self, count):
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (count,))
+            self.assertEqual(db.execute("SELECT count(*) FROM native_leases WHERE holder IS NOT NULL").fetchone(),
+                             (0,))
+
+    def finish(self, key, state="completed"):
+        command = self.command(key)
+        ack = self.submit(command)
+        snap = self.wait_for(None)
+        self.assertEqual(self.receipt(key)["state"], state)
+        self.assertEqual(self.submit(command), ack)
+        return snap
+
+    def test_selection_refuses_missing_and_changed_model(self):
+        native = "projects/" + self.project["id"] + "/native?provider=rpi"
+        catalog = self.request(self.address, native, 200, self.member)[0]
+        self.assertEqual((catalog["version"], catalog["status"]), ("0.1.11", "ready"))
+        self.assertEqual(catalog["models"], [dict(id=self.model, inputs=["text"], efforts=["low"],
+                                                  defaultEffort="low")])
+        headers = {**self.member, "Idempotency-Key": "create"}
+        missing = self.root / "missing-model"
+        missing.touch()
+        blocked = self.request(self.address, native, 200, self.member)[0]
+        self.assertEqual((blocked["status"], blocked["models"]), ("missingModel", []))
+        self.request(self.address, "sessions", 409, headers, self.selection)
+        missing.unlink()
+        changed = self.root / "changed-model"
+        changed.touch()
+        self.request(self.address, "sessions", 409, headers, self.selection)
+        self.assertEqual(self.received(), ["probe"] * 4)
+        changed.unlink()
+        self.create_session()
+        binding = self.snapshot()["binding"]
+        self.assertEqual((binding["provider"], binding["model"], binding["effort"]), ("rpi", self.model, "low"))
+        changed.touch()
+        self.finish("stale", "failed")
+        events = self.request(self.address, self.path + "/events?epoch=initial&afterSeq=0", 200, self.member)[0]
+        failed = events["items"][-1]
+        self.assertEqual((failed["type"], failed["requestId"]), ("turn.failed", "stale"))
+        self.assertIs(failed["payload"].get("notDispatched"), True)
+        self.check_attempts(0)
+        changed.unlink()
+        self.finish("fresh")
+        self.assertEqual(self.received(), ["probe"] * 5 + ["open", "empty", "empty", "prompt fresh"])
+        self.check_attempts(1)
+
+    def test_native_error_does_not_claim_non_delivery(self):
+        self.create_session()
+        self.finish("native-error", "failed")
+        events = self.request(self.address, self.path + "/events?epoch=initial&afterSeq=0", 200, self.member)[0]
+        self.assertEqual(events["items"][-1]["type"], "turn.failed")
+        self.assertNotIn("notDispatched", str(events))
+        self.check_attempts(1)
+        self.finish("explicit")
+        self.check_attempts(2)
+
+    def test_revocation_during_empty_resume(self):
+        self.create_session()
+        self.address = self.restart()
+        hold = self.root / "hold-history"
+        hold.touch()
+        command = self.command("pending")
+        ack = self.submit(command)
+        self.wait_received("hold-history")
+        self.membership(self.project, "member", "view", 2, "downgrade")
+        self.request(self.address, self.path + "/snapshot", 403, self.member)
+        self.membership(self.project, "member", "execute", 3, "restore")
+        hold.unlink()
+        self.wait_for(None)
+        self.assertEqual(self.receipt("pending")["state"], "cancelled")
+        self.assertEqual(self.submit(command), ack)
+        self.check_attempts(0)
+        self.finish("fresh")
+        self.assertEqual(self.received(), ["probe", "open", "empty", "hold-history", "empty", "prompt fresh"])
+        self.check_attempts(1)
+
+    def test_interrupt_waits_for_late_abort_response(self):
+        self.create_session()
+        hold = self.root / "hold-ack"
+        hold.touch()
+        ack = self.submit(self.command("stream"))
+        deadline = time.monotonic() + 6
+        while not (items := self.wait_for("running")["openItems"]):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.02)
+        self.assertEqual([(m["role"], m["text"]) for m in items], [("assistant", "reply")])
+        stop = self.command("stop", "turn.interrupt", turnId=ack["turnId"])
+        accepted = self.submit(stop)
+        self.wait_received("hold-ack")
+        self.assertEqual(self.snapshot()["activeTurn"]["state"], "cancelling")
+        hold.unlink()
+        snap = self.wait_for(None)
+        start = self.receipt("stream")
+        self.assertEqual((start["state"], start["attempt"]["state"]), ("cancelled", "cancelled"))
+        self.assertEqual(self.receipt("stop")["state"], "interrupted")
+        self.assertEqual(self.submit(stop), accepted)
+        self.assertEqual([m["text"] for m in snap["recentItems"] if m["role"] == "assistant"], ["reply"])
+        self.assertNotIn("hidden", str(snap))
+        history, = (self.db.parent / ("rpi-" + self.sid)).glob("*.jsonl")
+        original = history.read_text()
+        self.assertIn('"reply"', original)
+        history.write_text(original.replace('"reply"', '"changed"'))
+        self.finish("diverged", "failed")
+        self.check_attempts(1)
+        history.write_text(original)
+        self.finish("again")
+        self.assertEqual(self.received(), ["probe", "open", "empty", "prompt stream", "abort", "hold-ack",
+                                           "resume", "resume", "prompt again"])
+        self.check_attempts(2)
+
+    def test_dispatched_resume_requires_original_history(self):
+        self.create_session()
+        self.finish("first")
+        self.address = self.restart()
+        history, = (self.db.parent / ("rpi-" + self.sid)).glob("*.jsonl")
+        original = history.read_text()
+        header, entries = original.split("\n", 1)
+        history.write_text(json.dumps(dict(json.loads(header), id="00000000-0000-4000-8000-000000000000"))
+                           + "\n" + entries)
+        self.finish("stale", "failed")
+        history.unlink()
+        self.finish("missing", "failed")
+        self.assertEqual(self.received(), ["probe", "open", "empty", "prompt first"])
+        self.check_attempts(1)
+        history.write_text(original)
+        self.finish("next")
+        self.assertEqual(self.received(), ["probe", "open", "empty", "prompt first", "resume", "prompt next"])
+        self.check_attempts(2)
+
+    def test_resume_refuses_divergent_history_with_matching_count(self):
+        self.create_session()
+        self.finish("first")
+        self.finish("second")
+        history, = (self.db.parent / ("rpi-" + self.sid)).glob("*.jsonl")
+        original = history.read_text()
+        for marker in ("first", "reply"):
+            changed = original.replace(f'"{marker}"', '"different"', 1)
+            self.assertNotEqual(original, changed)
+            history.write_text(changed)
+            self.finish("refuse-" + marker, "failed")
+            self.check_attempts(2)
+            self.assertEqual(history.read_text(), changed)
+        history.write_text(original)
+        self.finish("explicit")
+        self.check_attempts(3)
+        self.assertEqual([line for line in self.received() if line.startswith("prompt ")],
+                         ["prompt first", "prompt second", "prompt explicit"])
+
+    def test_resume_refuses_older_history_with_matching_identity(self):
+        self.create_session()
+        self.finish("first")
+        history, = (self.db.parent / ("rpi-" + self.sid)).glob("*.jsonl")
+        earlier = history.read_bytes()
+        self.finish("second")
+        current = history.read_bytes()
+        self.assertTrue(current.startswith(earlier))
+        self.assertGreater(len(current), len(earlier))
+        history.write_bytes(earlier)
+        self.finish("third", "failed")
+        self.check_attempts(2)
+        self.assertEqual(history.read_bytes(), earlier)
+        history.write_bytes(current)
+        self.finish("fresh")
+        self.assertEqual(self.received(), ["probe", "open", "empty", "prompt first", "resume", "prompt second",
+                                           "resume", "resume", "prompt fresh"])
+        self.check_attempts(3)
 
 
 if __name__ == "__main__":

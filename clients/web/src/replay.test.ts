@@ -484,7 +484,7 @@ test("Codex approval scope and choices come from the current binding and turn", 
     );
   }
   expect(read()).toMatchObject({
-    codex: { host: "worker", root: "projects/atlas", model: "example" },
+    native: { host: "worker", root: "projects/atlas", model: "example" },
     controls: { approval: "a", detail: approval.detail, canAllow: false },
   });
   const options = ["allow", "deny"];
@@ -504,4 +504,48 @@ test("Codex approval scope and choices come from the current binding and turn", 
     { model: "" },
   ])
     expect(() => read({ options }, change)).toThrow();
+});
+
+test("only a verified private RPi profile opens a native conversation", () => {
+  const binding = {
+    provider: "rpi",
+    profileId: "rpi",
+    profileRevision: 1,
+    bindingId: "b",
+    host: "worker",
+    root: "projects/atlas",
+    model: "sample/example-model",
+    effort: "off",
+  };
+  function read(changes = {}, shared = false) {
+    return parseSnapshot(
+      {
+        ...scope,
+        shared,
+        binding: { ...binding, ...changes },
+        revision: 1,
+        throughSeq: 0,
+        activeTurn: null,
+        openItems: [],
+        recentItems: [],
+      },
+      "a",
+      "s",
+    );
+  }
+  expect(read()).toMatchObject({
+    native: { provider: "rpi", model: binding.model, effort: binding.effort },
+  });
+  expect(read({}, true)).toMatchObject({ native: null });
+  expect(read({ profileId: "rpi-history" })).toMatchObject({ native: null });
+  for (const change of [
+    { provider: "codex" },
+    { profileRevision: 2 },
+    { host: undefined },
+    { root: "wrong\npath" },
+    { model: "missing-provider" },
+    { model: "sample/other/model" },
+    { effort: "" },
+  ])
+    expect(() => read(change)).toThrow();
 });
