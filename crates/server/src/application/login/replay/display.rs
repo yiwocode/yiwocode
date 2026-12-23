@@ -1,4 +1,4 @@
-//! Project only the deterministic Mock facts authorized by this recovery
+//! Project only the display facts authorized by this recovery
 //! transaction. No provider text, account IDs or dispatch details are copied.
 use super::{Data, Recovery};
 use crate::domain::display::{
@@ -13,14 +13,28 @@ use crate::domain::display::{
 /// A completed Mock turn reports a fixed count and zero cost. Binding
 /// totals remain unknown when earlier completed turns lack a reading.
 pub(crate) const MOCK_OUTPUT: u64 = 84;
-pub(crate) struct Totals {
+pub(crate) enum Totals {
+    Native(Vec<Item>),
+    Mock(MockTotals),
+}
+
+impl Totals {
+    pub fn metrics(&self) -> Option<Vec<Item>> {
+        match self {
+            Self::Native(items) => project(items.iter()),
+            Self::Mock(mock) => mock.metrics(),
+        }
+    }
+}
+
+pub(crate) struct MockTotals {
     pub turn: String,
     pub output: u64,
     pub cumulative: Option<u64>,
 }
 
-impl Totals {
-    pub fn metrics(&self) -> Option<Vec<Item>> {
+impl MockTotals {
+    fn metrics(&self) -> Option<Vec<Item>> {
         if self.output != MOCK_OUTPUT || self.cumulative.is_some_and(|n| n < self.output || n > MAX)
         {
             return None;
@@ -65,6 +79,7 @@ impl Totals {
 
 pub(crate) struct Frame {
     progress_command: Option<String>,
+    window_command: Option<String>,
     pub serial: u64,
     pub binding: String,
     pub coverage: Option<Coverage>,
@@ -72,6 +87,46 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    /// Only a metric request from the authorized initiator may inspect
+    /// this live command. A resumed process cannot reuse an old command.
+    pub fn attach_window(
+        &mut self,
+        lookup: impl FnOnce(&str) -> Option<(u16, Option<u64>)>,
+    ) -> Option<()> {
+        if let Some(command) = self.window_command.take()
+            && let Some((revision, limit)) = lookup(&command)
+        {
+            self.serial = self
+                .serial
+                .checked_add(u64::from(revision))
+                .filter(|s| *s <= MAX)?;
+            if let Some(tokens) = limit {
+                let mut view = ContextView::default();
+                view.apply(
+                    1,
+                    ContextUpdate::Reading(ContextReading {
+                        used: None,
+                        limit: Some(Count {
+                            tokens,
+                            source: Native,
+                        }),
+                        aligned: false,
+                        complete_partition: false,
+                        parts: &[],
+                    }),
+                    ContextAccess {
+                        limit: true,
+                        ..ContextAccess::default()
+                    },
+                )
+                .ok()?;
+                self.items.extend_from_slice(view.items());
+                self.items = project(self.items.iter())?;
+            }
+        }
+        Some(())
+    }
+
     /// Join only to the exact authorized live command. A historical binding
     /// or another process cannot supply a sample for this turn.
     pub fn progress(&mut self, samples: &super::super::playback::Samples) -> Option<()> {
@@ -103,7 +158,11 @@ impl Recovery {
 
     /// All observers may see Mock activity. Only the owner sees measurements.
     /// A private widget additionally requires an authenticated active operation.
-    pub fn mock_frame(&self, totals: Option<Totals>, initiator: Option<String>) -> Option<Frame> {
+    pub fn display_frame(
+        &self,
+        totals: Option<Totals>,
+        initiator: Option<String>,
+    ) -> Option<Frame> {
         let Data::Snapshot {
             binding,
             archived,
@@ -114,12 +173,13 @@ impl Recovery {
         else {
             return None;
         };
-        if binding.provider != "mock" {
+        if !matches!(binding.provider, "mock" | "rpi" | "codex") {
             return None;
         }
         let mut items = Vec::new();
         let mut coverage = None;
         let mut progress_command = None;
+        let mut window_command = None;
         let allowed = |k| self.kinds.contains(&k);
         if !archived
             && !shared
@@ -128,7 +188,18 @@ impl Recovery {
         {
             items.extend(totals.metrics()?);
         }
-        if !archived
+        if binding.provider == "codex"
+            && !archived
+            && !shared
+            && allowed(Kind::Metric)
+            && active
+                .as_ref()
+                .is_some_and(|a| matches!(a.state.as_str(), "running" | "waiting_approval"))
+        {
+            window_command = initiator.clone();
+        }
+        if binding.provider == "mock"
+            && !archived
             && active.as_ref().is_some_and(|a| {
                 matches!(
                     a.state.as_str(),
@@ -198,6 +269,7 @@ impl Recovery {
         }
         Some(Frame {
             progress_command,
+            window_command,
             serial: self.display_serial()?,
             binding: binding.binding.clone(),
             coverage,

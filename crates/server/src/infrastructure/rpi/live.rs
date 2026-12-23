@@ -268,13 +268,19 @@ impl Live {
             let frame = self.read_frame().await?;
             frames += 1;
             let event = self.rpc.accept(&frame)?;
-            if let Some(terminal) = self.terminal.take() {
+            if let Some(mut terminal) = self.terminal.take() {
                 let data = &frame["data"];
                 if !self.rpc.ready()
                     || data["thinkingLevel"] != self.effort
                     || data["sessionFile"].as_str().map(Path::new) != Some(self.file.as_path())
                 {
                     return Err(RpiError::Protocol.into());
+                }
+                if let Event::Completed(totals) = &mut terminal {
+                    *totals = self
+                        .rpc
+                        .take_usage()
+                        .and_then(crate::infrastructure::coding::NativeTotals::rpi);
                 }
                 self.rpc.phase = Phase::Closed;
                 return Ok(terminal);
@@ -285,7 +291,7 @@ impl Live {
                 }
                 Some(StreamEvent::TurnStarted) => return Ok(Event::Started(self.turn.clone())),
                 Some(StreamEvent::Text(s)) => return Ok(Event::Text(s)),
-                Some(StreamEvent::TurnCompleted) => Event::Completed,
+                Some(StreamEvent::TurnCompleted) => Event::Completed(None),
                 Some(StreamEvent::TurnInterrupted) => Event::Interrupted,
                 Some(StreamEvent::TurnFailed) => Event::Failed,
                 _ => return Err(RpiError::Protocol.into()),

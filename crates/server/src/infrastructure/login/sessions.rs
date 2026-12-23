@@ -149,10 +149,17 @@ impl SessionStore for Store {
                     .await?
                     .pop()
                     .ok_or(Error::Missing)?;
-                Output::Recovery(Box::new(
+                let mut recovery =
                     super::replay::read(&mut tx, server, session, page, &actor.user, kinds, now)
-                        .await?,
-                ))
+                        .await?;
+                if let Some(frame) = &mut recovery.display {
+                    frame
+                        .attach_window(|command| {
+                            self.4.active.iter().find_map(|run| run.window(command))
+                        })
+                        .ok_or(Failure::InvalidState)?;
+                }
+                Output::Recovery(Box::new(recovery))
             }
             Operation::Detail(id) => {
                 let mut page = access.read(&mut tx, Some(id), None, None, 1).await?;

@@ -123,7 +123,7 @@
 .thread-log.empty h2 {
   font-size: clamp(26px, 3vw, 34px);
 }
-.thread-log span,
+.thread-log > span,
 .turn-result,
 .codex-decision > strong {
   font-family: inherit;
@@ -135,6 +135,7 @@
 }
 .thread-log .turn-result {
   width: fit-content;
+  margin-block: 12px;
 }
 .thread .answer,
 .thread .user-message {
@@ -149,9 +150,116 @@
   border-radius: 18px 18px 0 18px;
   background: light-dark(#eeeae4, #38393c);
 }
-.answer > strong {
+.answer-by {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.answer-by i {
+  flex: 0 0 30px;
+  text-align: center;
+  line-height: 30px;
+  font-style: normal;
+  background: var(--ink);
+  color: var(--base);
+  border-radius: 50%;
+}
+.answer-by time,
+.answer-by small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.answer-by small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.answer h3 {
+  margin: 4px 0;
+  font-size: 1.12em;
+}
+.answer blockquote {
+  color: var(--muted);
+  border-inline-start: 3px solid var(--line);
+  padding-inline-start: 12px;
+  margin: 4px 0;
+}
+.code-block,
+.thread .tool-output pre {
+  background: var(--soft);
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin: 8px 0;
+}
+.code-block > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.code-block small:first-child {
+  margin-inline-end: auto;
+}
+.code-block button {
+  padding: 6px 9px;
+}
+.code-block pre {
+  margin: 0;
+  padding: 6px 0;
+}
+.thread .code-block pre code {
+  padding: 0;
+  border: 0;
+  font-size: inherit;
+  white-space: pre;
+}
+.code-block pre,
+.thread .tool-output pre {
+  white-space: pre;
+  overflow-x: auto;
+  tab-size: 4;
+  cursor: text;
+  user-select: text;
+}
+.code-block pre strong {
+  color: var(--action);
+}
+.thread .older {
   display: block;
-  margin-bottom: 12px;
+  margin: 4px auto 12px;
+}
+.thread .display-panel {
+  padding: 0;
+  border: 0;
+  margin: 4px 0;
+  max-height: min(26dvh, 240px);
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+.thread .display-panel summary {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 8px 4px;
+}
+.thread .display-panel summary span {
+  display: inline;
+  vertical-align: baseline;
+}
+.thread .display-panel[open] summary span {
+  display: none;
+}
+@media (min-width: 731px) {
+  .thread .answer,
+  .thread .tool-output,
+  .thread .turn-result,
+  .thread .agent-result {
+    margin-inline-start: 42px;
+  }
+  .answer-by {
+    margin-inline-start: -40px;
+  }
 }
 .answer code {
   background: var(--soft);
@@ -176,8 +284,62 @@
   border-radius: 10px;
   margin: 10px 0;
 }
-.tool-output {
-  padding: 12px 15px;
+.thread-log .tool-output,
+.agent-result {
+  color: var(--ink);
+  font-size: 15px;
+  line-height: 1.5;
+}
+.agent-result {
+  margin-block: 8px;
+}
+.tool-output summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+}
+.tool-output summary::before {
+  content: "▸";
+  color: var(--muted);
+}
+.tool-output[open] summary::before {
+  content: "▾";
+}
+.tool-output summary > bdi {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-output summary small {
+  font-size: 13px;
+  color: var(--action);
+}
+.thread .tool-output pre,
+.thread .tool-output p {
+  margin: 0 10px 10px;
+}
+.tool-output .select-output {
+  display: block;
+  margin: 0 10px 8px auto;
+}
+.thread .tool-selection {
+  width: min(92vw, 760px);
+  max-width: none;
+  padding: 16px;
+  cursor: auto;
+  font-size: 16px;
+}
+.tool-selection textarea {
+  user-select: text;
+  height: 50dvh;
+  resize: none;
+  font:
+    16px/1.5 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .tool-output:has(+ .tool-output) {
   margin-bottom: 0;

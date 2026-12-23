@@ -194,8 +194,12 @@ export function composition(items: Reading[], coverage: Display["coverage"]) {
 
 // Only authorized completion counters may become activity text. Never
 // infer an execution profile from the current binding after a switch.
-export function historicalUsage(raw: unknown, origin: unknown, turn: string) {
-  if (raw === undefined) return "";
+export function historicalReadings(
+  raw: unknown,
+  origin: unknown,
+  turn: string,
+): Reading[] {
+  if (raw === undefined) return [];
   try {
     const data = record(raw);
     fields(data, ["bindingId", "items"]);
@@ -208,36 +212,42 @@ export function historicalUsage(raw: unknown, origin: unknown, turn: string) {
     valid(Array.isArray(data.items) && data.items.length <= 32);
     const items = data.items.map(parseItem);
     valid(new Set(items.map(identity)).size === items.length);
-    return items
-      .map((item) => {
-        valid(
-          item.kind === "metric" &&
-            item.key.startsWith("usage.") &&
-            !item.text &&
-            item.windowMs === undefined &&
-            item.value !== undefined &&
-            item.value >= 0,
-        );
-        valid(
-          item.scope === "binding" ||
-            (item.scope === "turn" && item.turnId === turn),
-        );
-        valid(
-          item.key === "usage.cost"
-            ? /^[A-Z]{3}$/.test(item.unit ?? "")
-            : item.unit === "tokens" && Number.isSafeInteger(item.value),
-        );
-        return [
-          item.key.slice(6),
-          item.scope,
-          item.value,
-          item.unit,
-          item.source,
-        ].join(" ");
-      })
-      .join(" · ");
+    for (const item of items) {
+      valid(
+        item.kind === "metric" &&
+          item.key.startsWith("usage.") &&
+          !item.text &&
+          item.windowMs === undefined &&
+          item.value !== undefined &&
+          item.value >= 0,
+      );
+      valid(
+        item.scope === "binding" ||
+          (item.scope === "turn" && item.turnId === turn),
+      );
+      valid(
+        item.key === "usage.cost"
+          ? /^[A-Z]{3}$/.test(item.unit ?? "")
+          : item.unit === "tokens" && Number.isSafeInteger(item.value),
+      );
+    }
+    return items;
   } catch (error) {
     if (!(error instanceof Failure)) throw error;
-    return "";
+    return [];
   }
+}
+
+export function usageText(items: Reading[]) {
+  return items
+    .map((item) =>
+      [item.key.slice(6), item.scope, item.value, item.unit, item.source].join(
+        " ",
+      ),
+    )
+    .join(" · ");
+}
+
+export function historicalUsage(raw: unknown, origin: unknown, turn: string) {
+  return usageText(historicalReadings(raw, origin, turn));
 }

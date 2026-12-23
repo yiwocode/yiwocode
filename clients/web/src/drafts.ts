@@ -31,6 +31,7 @@ type Composition = {
 type Saved = {
   composition: Composition;
   selection: Selection | null;
+  expanded?: number[];
   reading: Reading | null;
   focus: "log" | "composer";
 };
@@ -52,13 +53,17 @@ function message(value: unknown) {
 function restore(raw: string, scope: string): Saved {
   const data = record(JSON.parse(raw));
   check(data.scope === scope);
-  const { composition, selection, reading, focus } = record(data.saved);
+  const { composition, selection, reading, focus, expanded } = record(
+    data.saved,
+  );
   check(focus === "log" || focus === "composer");
   const body = record(composition);
   const draft = message(body.draft);
   const sent = body.submitted === null ? null : record(body.submitted);
   const saved = empty();
   saved.focus = focus;
+  if (Array.isArray(expanded) && expanded.length <= 64)
+    saved.expanded = expanded.map(sequence);
   check(Array.isArray(body.unsent));
   saved.composition = {
     draft,
@@ -294,6 +299,7 @@ export class Drafts {
             !composition.unsent.length &&
             !composition.submitted &&
             !reading &&
+            !entry.data.expanded?.length &&
             focus === "composer"
           )
             sessionStorage.removeItem(key);

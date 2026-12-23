@@ -1,10 +1,10 @@
 //! Local layout never holds the underlying readings. Text inside the
 //! details panel cannot become an action or a terminal command.
+use super::screen::wrap;
 use super::{Frame, Key};
 use crate::display::{Item, View};
 use crate::presentation::text as tr;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use unicode_width::UnicodeWidthChar;
 
 use crate::connections::DisplayLayout as Layout;
 
@@ -24,11 +24,55 @@ pub(super) struct Panel {
     limit: std::cell::Cell<usize>,
 }
 
+fn metric(key: &str) -> &str {
+    match key {
+        "usage.input" => tr("Input", "输入"),
+        "usage.output" => tr("Output", "输出"),
+        "usage.reasoning" => tr("Reasoning", "推理"),
+        "usage.cache_read" => tr("Cache read", "缓存读取"),
+        "usage.cache_write" => tr("Cache write", "缓存写入"),
+        "usage.cost" => tr("Cost", "费用"),
+        "usage.total" => tr("Total usage", "累计用量"),
+        "context.used" => tr("Context used", "已用上下文"),
+        "context.limit" => tr("Context limit", "上下文容量"),
+        "context.remaining" => tr("Context remaining", "剩余上下文"),
+        "context.percent" => tr("Context", "上下文"),
+        "context.state" => tr("Context state", "上下文状态"),
+        "context.part.tools" => tr("Tools", "工具"),
+        "context.part.system" => tr("System", "系统"),
+        "context.part.user" => tr("User messages", "用户消息"),
+        "context.part.assistant" => tr("Agent messages", "助手消息"),
+        "context.part.attachments" => tr("Attachments", "附件"),
+        "context.part.results" => tr("Results", "结果"),
+        "context.part.skills" => tr("Skills", "技能"),
+        "rate.output" => tr("Output speed", "输出速度"),
+        "rate.average" => tr("Average speed", "平均速度"),
+        "latency.ttft" => tr("First token", "首个词元"),
+        "turn.duration" => tr("Duration", "耗时"),
+        _ => key,
+    }
+}
+
+fn scope_label(scope: &str, turn: Option<&str>, active: Option<&str>) -> &'static str {
+    match turn {
+        Some(t) if Some(t) == active => tr("Current turn", "当前轮次"),
+        Some(_) => tr("Previous turn", "历史轮次"),
+        None if scope == "session" => tr("Session", "会话"),
+        _ => tr("Current binding", "当前绑定"),
+    }
+}
+
 fn value(item: &Item) -> String {
     if let (Some(n), Some(unit), Some(source)) = (item.value, &item.unit, &item.source) {
         let window = item
             .window_ms
             .map_or(String::new(), |ms| format!(" / {ms} ms"));
+        let source = match source.as_str() {
+            "native" => tr("native", "原生"),
+            "calculated" => tr("calculated", "计算"),
+            "estimated" => tr("estimated", "估算"),
+            _ => tr("unknown", "未知"),
+        };
         format!("{n} {unit} {source}{window}")
     } else {
         item.text.as_deref().unwrap_or_default().replace('\t', " ")
@@ -77,6 +121,43 @@ impl Panel {
                 .unwrap_or(usize::MAX)
         });
         rows
+    }
+
+    pub fn coding_summary(
+        &self,
+        layout: &Layout,
+        state: &yiwocode_protocol::events::snapshot::Snapshot,
+    ) -> Option<String> {
+        let view = self.view.as_ref()?;
+        let active = state.active_turn.as_ref().map(|t| t.turn_id.as_str());
+        let rows = self.rows(layout);
+        let visible = rows.iter().filter(|(k, _)| !layout.hidden.contains(k));
+        let first = visible
+            .clone()
+            .find(|(_, i)| i.key.starts_with("context."))
+            .or_else(|| {
+                visible
+                    .clone()
+                    .find(|(_, i)| i.turn_id.as_deref() == active)
+            })
+            .or_else(|| visible.into_iter().next());
+        let hint = tr("Tab → u details", "Tab → u 详情");
+        let Some((_, item)) = first else {
+            let status = if view.items.is_empty() {
+                tr("Unknown", "未知")
+            } else {
+                tr("All hidden", "全部隐藏")
+            };
+            return Some(format!("  {hint} · {status}"));
+        };
+        let (key, scope, turn) = item.identity();
+        let label = scope_label(scope, turn, active);
+        let key = metric(key);
+        let reading = value(item);
+        Some(format!(
+            "  {hint} · {label} · {key}  {}",
+            reading.lines().next().unwrap_or_default()
+        ))
     }
 
     pub fn summary(&self, layout: &Layout) -> Option<String> {
@@ -147,7 +228,7 @@ impl Panel {
         self.offset = 0;
     }
 
-    pub fn render(&self, frame: &mut Frame, layout: &Layout) -> bool {
+    pub fn render(&self, frame: &mut Frame, layout: &Layout, active_turn: Option<&str>) -> bool {
         frame.title = tr("Run details", "运行详情").into();
         frame.keys = tr(
             " Esc back  h hide/show  j/k select  J/K move  PgUp/PgDn scroll ",
@@ -155,11 +236,17 @@ impl Panel {
         )
         .into();
         let Some(view) = &self.view else {
-            frame.rows.push("Unavailable".into());
+            frame.rows.push(
+                tr(
+                    "Readings unavailable for this session",
+                    "当前会话暂无可用读数",
+                )
+                .into(),
+            );
             return false;
         };
         if view.items.is_empty() {
-            frame.rows.push("Unknown".into());
+            frame.rows.push(tr("Unknown", "未知").into());
             return false;
         }
         let rows = self.rows(layout);
@@ -168,9 +255,14 @@ impl Panel {
             let hidden = rows
                 .iter()
                 .any(|(k, i)| i.key.starts_with("context.") && layout.hidden.contains(k));
-            lines.push(format!(
-                "Context composition: {}",
-                if hidden { "partial" } else { c }
+            let coverage = if hidden || c == "partial" {
+                tr("partial", "部分")
+            } else {
+                tr("complete", "完整")
+            };
+            lines.push(ui_format!(
+                "Context composition · {coverage}",
+                "上下文组成 · {coverage}"
             ));
         }
         let mut selected = 0;
@@ -181,16 +273,23 @@ impl Panel {
             }
             let prefix = if active { "> " } else { "  " };
             let (key, scope, turn) = item.identity();
+            let key = metric(key);
             if layout.hidden.contains(id) {
-                wrap(&mut lines, &format!("{prefix}{key}  hidden"), frame.width);
+                wrap(
+                    &mut lines,
+                    &ui_format!("{prefix}{key}  hidden", "{prefix}{key}  已隐藏"),
+                    frame.width,
+                );
                 continue;
             }
-            let mut label = format!("{prefix}{key}  {}  {scope}", item.kind);
+            let mut label = if item.value.is_some() {
+                let phase = scope_label(scope, turn, active_turn);
+                format!("{prefix}{key}  {} · {phase}", value(item))
+            } else {
+                format!("{prefix}{key}  {}", item.kind)
+            };
             if let Some(turn) = turn {
-                label.push_str(&format!(" {turn}"));
-            }
-            if item.value.is_some() {
-                label.push_str(&format!("  {}", value(item)));
+                label.push_str(&format!(" #{turn:.8}"));
             }
             wrap(&mut lines, &label, frame.width);
             if let Some(text) = &item.text {
@@ -212,22 +311,6 @@ impl Panel {
             .extend(lines.into_iter().skip(start).take(frame.height));
         false
     }
-}
-
-fn wrap(lines: &mut Vec<String>, text: &str, width: usize) {
-    let mut line = String::new();
-    let mut used = 0;
-    for ch in text.chars() {
-        let w = ch.width().unwrap_or(1);
-        if used + w > width {
-            lines.push(line);
-            line = String::new();
-            used = 0;
-        }
-        line.push(ch);
-        used += w;
-    }
-    lines.push(line);
 }
 
 #[cfg(test)]
@@ -268,9 +351,9 @@ mod tests {
                     View::snapshot(&serde_json::to_vec(&body).unwrap(), &state),
                     false,
                 );
-                panel.render(&mut frame, &layout);
+                panel.render(&mut frame, &layout, None);
                 let text = frame.rows.join("\n");
-                assert_eq!(text.contains("Unknown"), items.is_empty());
+                assert_eq!(text.contains(tr("Unknown", "未知")), items.is_empty());
                 for (key, label) in [
                     ("aNote", "A only"),
                     ("bNote", "B only"),
@@ -289,7 +372,7 @@ mod tests {
                         false,
                     );
                     frame.rows.clear();
-                    panel.render(&mut frame, &layout);
+                    panel.render(&mut frame, &layout, None);
                     assert!(frame.rows.iter().any(|r| r.contains("compressing")));
                     assert!(
                         !frame
@@ -323,5 +406,39 @@ mod tests {
         assert!(panel.summary(&layout).unwrap().contains("Unknown"));
         panel.replace(None, false);
         assert!(panel.summary(&layout).is_none());
+    }
+
+    #[test]
+    fn readings_keep_values_visible_with_explicit_sources_and_short_turns() {
+        let turn = "a".repeat(32);
+        let view:View = serde_json::from_value(json!({"version":1,"kind":"display","type":"display.updated","sessionId":"s","bindingId":"b","serial":1,"throughSeq":42,"items":[
+            {"key":"usage.input","kind":"metric","scope":"turn","turnId":turn,"source":"native","unit":"tokens","value":185},
+            {"key":"usage.output","kind":"metric","scope":"turn","turnId":"active","source":"native","unit":"tokens","value":0},
+            {"key":"context.used","kind":"metric","scope":"binding","source":"estimated","unit":"tokens","value":500}
+        ]})).unwrap();
+        let mut panel = Panel::default();
+        panel.replace(Some(view), true);
+        let mut frame = Frame {
+            width: 77,
+            height: 20,
+            rows: vec![],
+            title: String::new(),
+            keys: String::new(),
+        };
+        panel.render(&mut frame, &Layout::default(), Some("active"));
+        assert_eq!(frame.rows.len(), 3);
+        assert!(frame.rows[0].contains(tr(
+            "Input  185 tokens native · Previous turn #aaaaaaaa",
+            "输入  185 tokens 原生 · 历史轮次 #aaaaaaaa"
+        )));
+        assert!(frame.rows[1].contains(tr(
+            "Output  0 tokens native · Current turn",
+            "输出  0 tokens 原生 · 当前轮次"
+        )));
+        assert!(frame.rows[2].contains(tr(
+            "Context used  500 tokens estimated",
+            "已用上下文  500 tokens 估算"
+        )));
+        assert!(!frame.rows.join("").contains(&turn));
     }
 }

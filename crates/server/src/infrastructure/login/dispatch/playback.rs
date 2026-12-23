@@ -155,6 +155,7 @@ impl PlaybackStore for Store {
             super::follow_up::finish(&mut tx, &claim.command, queue, now).await?;
         }
         let context = Context {
+            native_usage: None,
             mock: namespace == "mock-local",
             correlated: stream.native_queue().is_some(),
             steer: stream.native_queue().is_some_and(|q| q.supports_steer()),
@@ -192,6 +193,7 @@ impl PlaybackStore for Store {
 }
 
 pub(super) struct Context<'a> {
+    pub(super) native_usage: Option<crate::infrastructure::coding::NativeTotals>,
     mock: bool,
     correlated: bool,
     steer: bool,
@@ -204,6 +206,7 @@ pub(super) struct Context<'a> {
 impl<'a> Context<'a> {
     pub(super) fn coding(session: &'a str, turn: &'a str, command: &'a str, now: i64) -> Self {
         Self {
+            native_usage: None,
             mock: false,
             correlated: false,
             steer: false,
@@ -423,6 +426,10 @@ impl<'a> Context<'a> {
             .await?;
         let payload = if self.mock && state == "completed" {
             super::super::replay::display::completion(tx, self.session, self.command).await?
+        } else if state == "completed"
+            && let Some(totals) = &self.native_usage
+        {
+            json!({"nativeUsage": totals})
         } else {
             json!({})
         };

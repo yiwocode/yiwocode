@@ -1,19 +1,37 @@
 //! Verified observations shared by live native text receivers.
+mod totals;
+pub(crate) use totals::NativeTotals;
+
 /// Only validated fields for authorized viewers. Do not log these values.
 pub(crate) enum Event {
     Started(String),
     Text(String),
-    Tool(String),
-    Diff(String),
+    Tool {
+        ordinal: u16,
+        stage: ToolStage,
+        text: String,
+    },
+    Diff {
+        revision: u32,
+        text: String,
+    },
     Approval {
         key: u64,
         detail: String,
         allow: bool,
     },
     Resolved(u64),
-    Completed,
+    Completed(Option<NativeTotals>),
     Failed,
     Interrupted,
+}
+
+/// One verified item notification. A file change has no process exit code.
+pub(crate) enum ToolStage {
+    Started(&'static str),
+    Output,
+    Completed(Option<i32>),
+    Failed,
 }
 
 use super::{codex, rpi};

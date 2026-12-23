@@ -3,6 +3,7 @@ use super::{
     Event, ProjectResult, Running, Sqlite, Transaction, interactions, one, playback::Context,
 };
 use crate::application::stream::StreamEvent;
+use crate::infrastructure::coding::ToolStage;
 use serde_json::json;
 
 impl Running {
@@ -14,7 +15,7 @@ impl Running {
     ) -> ProjectResult<Option<bool>> {
         let sid = self.job.session.encode();
         let command = &self.job.command;
-        let cx = Context::coding(&sid, &self.target.turn, command, now);
+        let mut cx = Context::coding(&sid, &self.target.turn, command, now);
         let stream = match event {
             Event::Started(id) if self.native.is_none() => {
                 let recorded = sqlx::query(
@@ -43,8 +44,49 @@ impl Running {
                 }
                 StreamEvent::Text(text)
             }
-            Event::Diff(text) => StreamEvent::ToolOutput(format!("Diff\n{text}")),
-            Event::Tool(text) => StreamEvent::ToolOutput(text),
+            Event::Diff { revision, text } => {
+                let id = format!("{}-diff-{revision}", self.target.turn);
+                cx.append(
+                    tx,
+                    "tool.started",
+                    Some(&id),
+                    json!({"name":format!("Diff {revision}")}),
+                    false,
+                )
+                .await?;
+                if !text.is_empty() {
+                    cx.append(tx, "tool.delta", Some(&id), json!({"text":text}), false)
+                        .await?;
+                }
+                cx.append(tx, "tool.completed", Some(&id), json!({}), false)
+                    .await?;
+                return Ok(Some(false));
+            }
+            Event::Tool {
+                ordinal,
+                stage,
+                text,
+            } => {
+                // Keep the detail and its boundary in the same authorized
+                // transaction. Parallel native items have distinct platform IDs.
+                let id = format!("{}-tool-{ordinal}", self.target.turn);
+                if let ToolStage::Started(name) = stage {
+                    cx.append(tx, "tool.started", Some(&id), json!({"name":name}), false)
+                        .await?;
+                }
+                cx.append(tx, "tool.delta", Some(&id), json!({"text":text}), false)
+                    .await?;
+                let (kind, payload) = match stage {
+                    ToolStage::Completed(Some(code)) => {
+                        ("tool.completed", json!({"exitCode":code}))
+                    }
+                    ToolStage::Completed(None) => ("tool.completed", json!({})),
+                    ToolStage::Failed => ("tool.failed", json!({})),
+                    ToolStage::Started(_) | ToolStage::Output => return Ok(Some(false)),
+                };
+                cx.append(tx, kind, Some(&id), payload, false).await?;
+                return Ok(Some(false));
+            }
             Event::Approval { key, detail, allow } => {
                 if self.stopping.is_some() {
                     return Ok(Some(false));
@@ -97,7 +139,12 @@ impl Running {
                     .bind(command).execute(&mut **tx).await?;
                 return Ok(Some(false));
             }
-            Event::Completed => StreamEvent::TurnCompleted,
+            Event::Completed(totals) => {
+                if self.stopping.is_none() {
+                    cx.native_usage = totals;
+                }
+                StreamEvent::TurnCompleted
+            }
             Event::Interrupted => StreamEvent::TurnInterrupted,
         };
         if matches!(

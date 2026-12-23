@@ -153,19 +153,23 @@ impl Frame {
     }
 
     pub(super) fn draw_marked(self, marks: &[(Option<Color>, bool)]) -> io::Result<()> {
-        self.paint(marks, false, 0..0)
+        self.paint(marks, false, 0..0, &[])
     }
 
     pub(super) fn draw_review(self, marks: &[(Option<Color>, bool)]) -> io::Result<()> {
-        self.paint(marks, true, 0..usize::MAX)
+        self.paint(marks, true, 0..usize::MAX, &[])
     }
 
     pub(super) fn draw_setup(self) -> io::Result<()> {
-        self.paint(&[], true, 0..usize::MAX)
+        self.paint(&[], true, 0..usize::MAX, &[])
     }
 
     pub(super) fn draw_focused(self, rows: std::ops::Range<usize>) -> io::Result<()> {
-        self.paint(&[], true, rows)
+        self.paint(&[], true, rows, &[])
+    }
+
+    pub(super) fn draw_editor(self, caret: usize, tones: &[Tone]) -> io::Result<()> {
+        self.paint(&[], true, caret..caret.saturating_add(1), tones)
     }
 
     fn paint(
@@ -173,6 +177,7 @@ impl Frame {
         marks: &[(Option<Color>, bool)],
         setup: bool,
         focus_rows: std::ops::Range<usize>,
+        tones: &[Tone],
     ) -> io::Result<()> {
         let mut out = io::stdout().lock();
         let preferences = current();
@@ -248,6 +253,48 @@ impl Frame {
                     queue!(out, SetAttribute(Attribute::Reverse))?;
                 }
             }
+            if let Some(tone) = tones.get(i) {
+                let text = visible(line, self.width);
+                let light = preferences.theme == Theme::Light;
+                let color = match tone {
+                    Tone::Heading => Some(if light {
+                        rgb(153, 64, 8)
+                    } else {
+                        rgb(255, 156, 93)
+                    }),
+                    Tone::Add => Some(if light {
+                        rgb(21, 112, 67)
+                    } else {
+                        rgb(122, 211, 160)
+                    }),
+                    Tone::Remove => Some(if light {
+                        rgb(174, 38, 46)
+                    } else {
+                        rgb(255, 141, 150)
+                    }),
+                    Tone::Detail => Some(if light {
+                        rgb(83, 87, 101)
+                    } else {
+                        rgb(192, 190, 189)
+                    }),
+                    _ => None,
+                };
+                if !preferences.plain
+                    && let Some(color) = color
+                {
+                    queue!(out, SetForegroundColor(color))?;
+                }
+                if matches!(tone, Tone::Heading) {
+                    queue!(out, SetAttribute(Attribute::Bold))?;
+                }
+                if matches!(tone, Tone::Code) {
+                    code(&mut out, &text, light, preferences.plain)?;
+                } else {
+                    queue!(out, Print(text))?;
+                }
+                queue!(out, SetAttribute(Attribute::Reset))?;
+                continue;
+            }
             let focus = setup && focus_rows.contains(&i) && line.starts_with("> ");
             if setup && (focus || i == 0 || line.starts_with("! ") || line.starts_with("─  ")) {
                 queue!(out, SetAttribute(Attribute::Bold))?;
@@ -301,4 +348,139 @@ fn terminal_never_splits_an_emoji_sequence() {
     let mut rows = Vec::new();
     wrap(&mut rows, &format!("a{emoji}"), 2);
     assert_eq!(rows, ["a", emoji]);
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) enum Tone {
+    #[default]
+    Text,
+    Heading,
+    Add,
+    Remove,
+    Detail,
+    Code,
+}
+
+// The terminal sees only clipped, sanitized spans. Highlight common source
+// tokens without turning a language tag or native text into an escape.
+fn code(out: &mut impl Write, line: &str, light: bool, plain: bool) -> io::Result<()> {
+    let mut rest = line;
+    while let Some(first) = rest.chars().next() {
+        let (n, emphasis) = if rest.starts_with("//") || rest.starts_with('#') {
+            (rest.len(), Some(Color::DarkGrey))
+        } else if matches!(first, '"' | '\'') {
+            let mut escape = false;
+            let end = rest[1..].find(|c| {
+                let closed = c == first && !escape;
+                escape = !escape && c == '\\';
+                closed
+            });
+            (
+                end.map_or(rest.len(), |n| n + 2),
+                Some(if light {
+                    Color::DarkGreen
+                } else {
+                    Color::Green
+                }),
+            )
+        } else if first.is_alphanumeric() || first == '_' {
+            let n = rest
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(rest.len());
+            let color = if first.is_ascii_digit() {
+                Some(if light {
+                    Color::DarkMagenta
+                } else {
+                    Color::Magenta
+                })
+            } else if matches!(
+                &rest[..n],
+                "fn" | "fun"
+                    | "let"
+                    | "mut"
+                    | "class"
+                    | "def"
+                    | "return"
+                    | "import"
+                    | "from"
+                    | "public"
+                    | "pub"
+                    | "const"
+                    | "struct"
+                    | "enum"
+                    | "impl"
+                    | "use"
+                    | "function"
+                    | "type"
+                    | "interface"
+                    | "export"
+                    | "if"
+                    | "else"
+                    | "match"
+                    | "for"
+                    | "while"
+                    | "true"
+                    | "false"
+                    | "null"
+                    | "async"
+                    | "await"
+                    | "var"
+                    | "in"
+            ) {
+                Some(if light { Color::DarkBlue } else { Color::Cyan })
+            } else {
+                None
+            };
+            (n, color)
+        } else {
+            (first.len_utf8(), None)
+        };
+        let (token, tail) = rest.split_at(n);
+        if let Some(color) = emphasis {
+            queue!(out, SetAttribute(Attribute::Bold))?;
+            if !plain {
+                queue!(out, SetForegroundColor(color))?;
+            }
+            queue!(out, Print(token), SetAttribute(Attribute::NormalIntensity))?;
+            if !plain {
+                let ink = match current().theme {
+                    Theme::Light => Color::Rgb {
+                        r: 37,
+                        g: 38,
+                        b: 41,
+                    },
+                    Theme::Dark => Color::Rgb {
+                        r: 252,
+                        g: 250,
+                        b: 245,
+                    },
+                    Theme::System => Color::Reset,
+                };
+                queue!(out, SetForegroundColor(ink))?;
+            }
+        } else {
+            queue!(out, Print(token))?;
+        }
+        rest = tail;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn code_spans_survive_plain_mode_and_cannot_print_native_controls() {
+    let source = visible("fn demo() { let x = 12; } // \x1b]52;c;secret\x07", 77);
+    for light in [false, true] {
+        for plain in [false, true] {
+            let mut bytes = Vec::new();
+            code(&mut bytes, &source, light, plain).unwrap();
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(text.contains("\x1b[1m") && text.contains("demo()"));
+            assert!(!text.contains("\x1b]52;") && !text.contains('\x07'));
+            assert_eq!(
+                text.contains("\x1b[38;"),
+                !plain && !crossterm::style::Colored::ansi_color_disabled()
+            );
+        }
+    }
 }

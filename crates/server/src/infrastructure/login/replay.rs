@@ -2,6 +2,8 @@
 //! its revision and high sequence. Project origin groups independently.
 
 pub(super) mod display;
+#[cfg(test)]
+mod tools;
 use crate::application::login::{
     Failure,
     projects::{Error, ProjectResult},
@@ -38,12 +40,14 @@ pub(crate) async fn read(
     mut kinds: Vec<Kind>,
     now: i64,
 ) -> ProjectResult<Recovery> {
-    if !session
+    match session
         .execution
         .as_ref()
-        .is_some_and(|(profile, _, _)| profile == "mock" || profile.starts_with("mock-"))
+        .map(|(profile, _, _)| profile.as_str())
     {
-        kinds.clear();
+        Some(id) if id == "mock" || id.starts_with("mock-") => {}
+        Some(id) if super::coding::namespace(id).is_some() => kinds.retain(|k| *k == Kind::Metric),
+        _ => kinds.clear(),
     }
     if session.shared_revision.is_some() {
         kinds.retain(|kind| *kind == Kind::Status);
@@ -63,6 +67,10 @@ pub(crate) async fn read(
         }
         let rows=sqlx::query(
             "SELECT e.seq,e.recorded_at,e.kind,e.revision,coalesce(e.turn_id,c.turn_id) AS turn_id,e.item_id,
+             CASE WHEN e.kind='turn.completed' THEN EXISTS(
+                 SELECT 1 FROM active_bindings current WHERE current.session_id=e.session_id
+                 AND current.binding_id=c.binding_id) END AS current_binding,
+             json_extract(e.payload,'$.nativeUsage') AS native_usage,
              json_extract(e.payload,'$.mockOutput') AS output,json_extract(e.payload,'$.mockCumulative') AS cumulative,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
              json_extract(e.payload,'$.name') AS name,json_extract(e.payload,'$.exitCode') AS exit_code,
@@ -267,7 +275,11 @@ fn body(
             match kind {
                 "tool.started" => activity = Some(Activity::ToolName(row.try_get("name")?)),
                 "tool.delta" => text = Some(row.try_get("content")?),
-                "tool.completed" => activity = Some(Activity::Exit(row.try_get("exit_code")?)),
+                "tool.completed" => {
+                    activity = row
+                        .try_get::<Option<i32>, _>("exit_code")?
+                        .map(Activity::Exit)
+                }
                 "tool.failed" => {}
                 _ => {
                     activity = Some(Activity::Child {
@@ -295,9 +307,12 @@ fn body(
     Ok(Some(EventBody {
         usage: if metrics
             && kind == "turn.completed"
-            && execution(session, row)?.is_some_and(|e| e.provider == "mock")
+            && let Some(execution) = execution(session, row)?
+            && (execution.provider == "mock"
+                || (super::coding::namespace(&execution.profile).is_some()
+                    && row.try_get::<bool, _>("current_binding")?))
         {
-            display::totals(row)?
+            display::totals(row, execution.provider)?
         } else {
             None
         },

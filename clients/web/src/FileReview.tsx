@@ -1,3 +1,4 @@
+import { highlight } from "./highlight";
 import {
   memo,
   useEffect,
@@ -249,30 +250,6 @@ function Search({
       <button type="submit">{t("Search", "搜索")}</button>
     </form>
   );
-}
-
-// Keep syntax accents local to a single text page. Render every token
-// as a React text node, including any HTML or terminal escape sequences.
-function highlight(value: string, match?: string) {
-  const output: ReactNode[] = [];
-  let index = 0;
-  if (match && value.startsWith(match)) {
-    output.push(<mark key="match">{match}</mark>);
-    index = match.length;
-  }
-  const keywords =
-    /\b(?:async|await|break|case|class|const|def|else|enum|export|false|fn|for|from|function|if|impl|import|in|interface|let|match|mod|mut|new|null|pub|return|static|struct|true|type|use|var|while)\b/g;
-  keywords.lastIndex = index;
-  for (const token of value.matchAll(keywords)) {
-    if (output.length >= 1024) break;
-    output.push(
-      value.slice(index, token.index),
-      <strong key={token.index}>{token[0]}</strong>,
-    );
-    index = token.index + token[0].length;
-  }
-  output.push(value.slice(index));
-  return output;
 }
 
 function Contents({

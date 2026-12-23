@@ -39,6 +39,8 @@ impl Action {
             Self::Editor('s') => "interrupt",
             Self::Editor('o') => "tools",
             Self::Editor('r') => "refresh",
+            Self::Editor('y') => "copy",
+            Self::Editor('u') => "readings",
             Self::Editor('d') => "drafts",
             _ => "",
         }
@@ -80,6 +82,16 @@ fn actions((approval, interrupt, swap, tools): (bool, bool, bool, bool)) -> Vec<
             tr("Tool output and diff", "工具输出与差异"),
         );
     }
+    push(
+        Editor('u'),
+        "u",
+        tr("Run details · Usage and context", "运行详情 · 用量与上下文"),
+    );
+    push(
+        Editor('y'),
+        "Ctrl+Y",
+        tr("Copy visible code", "复制可见代码块"),
+    );
     push(Editor('r'), "Ctrl+R", tr("Refresh session", "核对会话状态"));
     push(Help, "?", tr("Keyboard help", "键盘帮助"));
     items
@@ -214,6 +226,7 @@ impl Palette {
                 Key::Char('p') => Some(Action::Switch),
                 Key::Char('n') => Some(Action::New),
                 Key::Char('r') => Some(Action::Editor('r')),
+                Key::Char('y') => Some(Action::Editor('y')),
                 Key::Char('o') if flags.3 => Some(Action::Editor('o')),
                 _ => None,
             };
