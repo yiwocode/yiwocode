@@ -1,0 +1,690 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import type { Copy } from "./Access";
+import { Failure, type Identity } from "./api";
+import { content, type Action } from "./commands";
+import { ContextPicker } from "./ContextPicker";
+import { printable } from "./Markdown";
+import { Modal } from "./Navigator";
+import type { SessionDraft } from "./drafts";
+import { viewers } from "./history";
+import { agentNames, type Target } from "./native";
+import type { Snapshot } from "./sessions";
+import {
+  capabilities,
+  addDevice,
+  cleanup,
+  emptyInputs,
+  deviceBytes,
+  lookup,
+  fitsTurn,
+  prepareTurn,
+  type Audience,
+  type Device,
+  type TurnInputs,
+} from "./turnInputs";
+
+const compactHint = Symbol();
+
+type Props = {
+  user: Identity;
+  t: Copy;
+  state: Snapshot;
+  project: Target | undefined;
+  target: NonNullable<Snapshot["native"]>;
+  composer: RefObject<HTMLTextAreaElement | null>;
+  edit: (draft: string) => void;
+  saved: SessionDraft;
+  submit: (action: Action) => void;
+  ready: boolean;
+  blocked: boolean;
+  workState: { busy: boolean; wait: (value: boolean) => void };
+  children: ReactNode;
+};
+
+export function NativeComposer({
+  user,
+  t,
+  state,
+  project,
+  target,
+  composer,
+  edit,
+  saved,
+  submit,
+  ready,
+  blocked,
+  workState,
+  children,
+}: Props) {
+  const { sid, active, archived, shared } = state;
+  const readOnly = shared || archived;
+  const agent = agentNames[target.provider];
+  const { draft, inputs = emptyInputs, submitted } = saved.data.composition;
+  const { items } = inputs;
+  const upload = items.some((p) => "key" in p && p.upload === null);
+  const [audience, show] = useState<Audience>();
+  const [retry, refresh] = useState(0);
+  const [notice, warn] = useState<string | typeof compactHint>("");
+  useEffect(() => {
+    if (submitted?.compact || draft.trim() !== "/compact")
+      warn((current) => (current === compactHint ? "" : current));
+  }, [submitted?.compact, draft]);
+  const { busy, wait } = workState;
+  const work = useRef<AbortController | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const hasItems = items.length > 0;
+  const oversized = !readOnly && !!draft && !fitsTurn(state, draft, inputs);
+  const [query, choose] = useState<string>();
+  const [efforts, options] = useState<string[]>();
+  const [deletion, confirmDelete] = useState<Device>();
+  const [deleted, reportDelete] = useState("");
+  function focus() {
+    queueMicrotask(() => composer.current?.focus({ preventScroll: true }));
+  }
+  function configure() {
+    void run(async (signal) => {
+      const model = await capabilities(user, project, state, signal);
+      signal.throwIfAborted();
+      options(model.efforts);
+    });
+  }
+
+  useEffect(() => {
+    const input = picker.current;
+    const cancel = () => composer.current?.focus();
+    input?.addEventListener("cancel", cancel);
+    return () => input?.removeEventListener("cancel", cancel);
+  }, [composer]);
+  useEffect(() => {
+    let current = true;
+    show(undefined);
+    if (hasItems && !readOnly)
+      void viewers(user, sid).then(
+        (readers) => {
+          if (current) show(readers);
+        },
+        () => {
+          if (current)
+            warn(
+              t(
+                "Check reader access before sending.",
+                "发送前请核对查看权限。",
+              ),
+            );
+        },
+      );
+    return () => {
+      current = false;
+    };
+  }, [user, sid, hasItems, readOnly, retry, t]);
+  useLayoutEffect(() => () => work.current?.abort(), []);
+  function save(next: TurnInputs) {
+    const inputs =
+      next.items.length || next.effort || next.invalid ? next : undefined;
+    saved.save({ composition: { ...saved.data.composition, inputs } });
+  }
+  async function run(task: (signal: AbortSignal) => Promise<void>) {
+    if (work.current || readOnly) return;
+    const controller = new AbortController();
+    work.current = controller;
+    wait(true);
+    reportDelete("");
+    warn("");
+    try {
+      await task(controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const failure = error instanceof Failure ? error : undefined;
+      warn(
+        failure?.status === 404
+          ? t(
+              "Could not verify this file. Check access and upload status before selecting it again.",
+              "未能核对文件。请先核对权限和上传状态，再重新选择。",
+            )
+          : failure?.code === "READERS"
+            ? t(
+                "Readers changed. Review access before sending.",
+                "查看者已变化，请核对后再发送。",
+              )
+            : failure?.code === "STALE"
+              ? t(
+                  "Project file changed. Remove it and select it again.",
+                  "项目文件已更改，请移除后重新选择。",
+                )
+              : failure?.status === 422
+                ? t(
+                    "This target or file type is unsupported. Check the model and selection.",
+                    "目标或文件类型不支持。请检查模型和所选文件。",
+                  )
+                : failure?.status === 413
+                  ? t(
+                      "Choose up to 8 files, 256 KiB each and 512 KiB total.",
+                      "最多 8 个文件，每个 256 KiB，共 512 KiB。",
+                    )
+                  : t(
+                      "Could not complete this action. Check access, file status and your connection.",
+                      "操作未完成。请核对权限、文件状态和连接。",
+                    ),
+      );
+      refresh((n) => n + 1);
+    } finally {
+      work.current = null;
+      if (!controller.signal.aborted) {
+        wait(false);
+        composer.current?.focus({ preventScroll: true });
+      }
+    }
+  }
+  function add(files: File[]) {
+    void run(async (signal) => {
+      save({ ...inputs, invalid: true });
+      if (target.provider !== "codex") throw new Failure(422);
+      const next = await addDevice(items, files);
+      signal.throwIfAborted();
+      save({ ...inputs, items: next, invalid: false });
+    });
+  }
+  function remove(index: number) {
+    save({ ...inputs, items: items.filter((_, i) => i !== index) });
+    warn("");
+    composer.current?.focus();
+  }
+  function manage(file: Device, index: number) {
+    void run(async (signal) => {
+      if (file.upload === "unknown") {
+        const stored = await lookup(user, sid, file, signal);
+        signal.throwIfAborted();
+        save({
+          ...inputs,
+          items: items.map((p, i) => (i === index ? stored : p)),
+        });
+      } else {
+        save({
+          ...inputs,
+          items: items.map((p) =>
+            p === file ? { ...p, upload: "unknown" } : p,
+          ),
+        });
+        await cleanup(user, sid, file, signal);
+        signal.throwIfAborted();
+        remove(index);
+        reportDelete(
+          t(
+            "Deleted from server and removed from draft",
+            "已从服务删除并从草稿移除",
+          ) +
+            " · " +
+            file.name,
+        );
+      }
+    });
+  }
+  function send() {
+    if (draft.trim() === "/compact") {
+      warn(compactHint);
+      return;
+    }
+    if (oversized) return;
+    if (!hasItems && !inputs.effort) {
+      reportDelete("");
+      warn("");
+      submit({ type: "turn.start", payload: content(draft) });
+      composer.current?.focus();
+      return;
+    }
+    void run(async (signal) => {
+      const action = await prepareTurn(
+        user,
+        project,
+        state,
+        draft,
+        inputs,
+        audience,
+        signal,
+        (items) => {
+          signal.throwIfAborted();
+          save({ ...inputs, items });
+        },
+      );
+      signal.throwIfAborted();
+      if (saved.data.composition.draft === draft) submit(action);
+    });
+  }
+  const missing = items.some(
+    (p) =>
+      "key" in p &&
+      (p.upload === "unknown" || (!p[deviceBytes] && p.upload === null)),
+  );
+  return (
+    <>
+      {query !== undefined && (
+        <ContextPicker
+          user={user}
+          sid={sid}
+          t={t}
+          root={target.host + " / " + target.root}
+          draft={draft}
+          items={items}
+          term={query}
+          close={(next) => {
+            if (
+              next &&
+              saved.data.composition.inputs ===
+                (inputs === emptyInputs ? undefined : inputs)
+            ) {
+              save({ ...inputs, items: next });
+              warn("");
+            }
+            choose(undefined);
+            focus();
+          }}
+        />
+      )}
+      {deletion && (
+        <Modal
+          label={t("Delete stored file", "删除已上传文件")}
+          cancel={() => {
+            confirmDelete(undefined);
+            focus();
+          }}
+        >
+          <div className="palette-content">
+            <h2>
+              {t("Delete this file from the server?", "从服务删除此文件？")}
+            </h2>
+            <p>
+              {location.host} · <bdi>{deletion.name}</bdi> · {deletion.size} B ·{" "}
+              {deletion.sha256.slice(0, 8)}
+            </p>
+            <p>
+              {t(
+                "Removes it from this draft and stops downloads by all session readers. Previous downloads are unaffected.",
+                "将从草稿移除，所有会话成员都不能再下载该文件。已下载的副本不受影响。",
+              )}
+            </p>
+            <div className="foot">
+              <button
+                onClick={() => {
+                  confirmDelete(undefined);
+                  focus();
+                }}
+              >
+                {t("Cancel", "取消")}
+              </button>
+              <button
+                className="primary"
+                disabled={!items.includes(deletion) || busy}
+                onClick={() => {
+                  confirmDelete(undefined);
+                  manage(deletion, items.indexOf(deletion));
+                }}
+              >
+                {t("Confirm deletion", "确认删除")}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {efforts && (
+        <Modal
+          label={t("Turn settings", "本轮参数")}
+          cancel={() => {
+            options(undefined);
+            focus();
+          }}
+        >
+          <div className="palette-content">
+            <h2>{t("Reasoning for this turn", "本轮推理强度")}</h2>
+            <p>
+              {agent} · {target.model} · {target.host} / {target.root}
+            </p>
+            <div id="palette-results">
+              {["", ...efforts.filter((e) => e !== target.effort)].map((e) => (
+                <button
+                  key={e}
+                  aria-pressed={e === inputs.effort}
+                  data-selected={e === inputs.effort}
+                  onClick={() => {
+                    save({ ...inputs, effort: e });
+                    options(undefined);
+                    focus();
+                  }}
+                >
+                  {e ||
+                    t("Session default", "会话默认值") + " · " + target.effort}
+                  {e === inputs.effort ? " ✓" : ""}
+                </button>
+              ))}
+            </div>
+            <div className="foot">
+              <button
+                onClick={() => {
+                  options(undefined);
+                  focus();
+                }}
+              >
+                {t("Cancel", "取消")}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      <div
+        className="composer"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          if (e.dataTransfer.types.includes("Files")) {
+            e.preventDefault();
+            add([...e.dataTransfer.files]);
+          }
+        }}
+        onPaste={(e) => {
+          if (e.clipboardData.files.length) {
+            e.preventDefault();
+            add([...e.clipboardData.files]);
+          }
+        }}
+      >
+        {submitted?.inputs?.items.length && submitted.turnId ? (
+          <div role="status">
+            {t(
+              "Context accepted by server. Waiting for Codex.",
+              "服务已受理上下文。正在等待 Codex。",
+            )}
+          </div>
+        ) : null}
+        {hasItems && (
+          <div className="turn-preview">
+            <div>
+              {location.host} → {target.host} · {agent} · {target.model} ·{" "}
+              {items.length} {t("selected", "项已选")}
+            </div>
+            <div>
+              {items.some((p) => "key" in p)
+                ? t(
+                    "Can read uploads even if sending fails",
+                    "上传后即使发送失败也可查看",
+                  )
+                : t("Readers", "可查看者")}{" "}
+              ·{" "}
+              {audience ? (
+                <>
+                  <bdi>{printable(user.username)}</bdi>
+                  {audience.members.map((m) => (
+                    <span key={m}>
+                      {" "}
+                      · <bdi>{m}</bdi>
+                    </span>
+                  ))}
+                </>
+              ) : (
+                t("Checking…", "核对中…")
+              )}{" "}
+              <button
+                disabled={busy}
+                onClick={() => {
+                  warn("");
+                  refresh((n) => n + 1);
+                }}
+              >
+                {t("Refresh readers", "刷新查看者")}
+              </button>
+            </div>
+            {items.map((p, i) => {
+              const device = "key" in p;
+              const label = device
+                ? t("Device", "此设备") +
+                  " · " +
+                  p.name +
+                  " · " +
+                  (p.upload === "unknown"
+                    ? t("Upload unknown", "上传结果未知")
+                    : p.upload
+                      ? t("Uploaded to server", "已上传至服务端")
+                      : p[deviceBytes]
+                        ? t("Pending upload", "待上传")
+                        : t("Reselect file", "需重新选择"))
+                : t("Project", "远程项目") + " · " + p.path;
+              return (
+                <span className="turn-file" key={device ? p.key : p.path}>
+                  <bdi>
+                    {label} · {p.size} B ·{" "}
+                    {(device ? p.sha256 : p.version).slice(0, 8)}
+                  </bdi>
+                  {device && p.upload ? (
+                    <>
+                      <button
+                        disabled={busy}
+                        aria-label={
+                          (p.upload === "unknown"
+                            ? t("Check upload ", "核对上传 ")
+                            : t("Delete from server ", "从服务删除 ")) + p.name
+                        }
+                        onClick={() =>
+                          p.upload === "unknown"
+                            ? manage(p, i)
+                            : confirmDelete(p)
+                        }
+                      >
+                        {p.upload === "unknown"
+                          ? t("Check upload", "核对上传")
+                          : t("Delete from server", "从服务删除")}
+                      </button>
+                      <button
+                        disabled={busy}
+                        aria-label={
+                          t("Remove from draft only ", "仅从草稿移除 ") + p.name
+                        }
+                        onClick={() => {
+                          remove(i);
+                          warn(
+                            t(
+                              "Removed from draft only. Any stored copy remains readable.",
+                              "仅从草稿移除。已上传的副本仍可查看。",
+                            ),
+                          );
+                        }}
+                      >
+                        {t("Remove from draft only", "仅从草稿移除")}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      disabled={busy}
+                      aria-label={t("Remove ", "移除 ") + label}
+                      onClick={() => remove(i)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+          </div>
+        )}
+        {notice === compactHint
+          ? !submitted?.compact &&
+            draft.trim() === "/compact" && (
+              <div role="alert">
+                {target.provider === "rpi"
+                  ? t(
+                      "RPi does not support /compact. Nothing sent.",
+                      "RPi 不支持 /compact。未发送。",
+                    )
+                  : t(
+                      "Use Find actions to run /compact. Nothing sent.",
+                      "请通过查找操作执行 /compact。未发送。",
+                    )}
+              </div>
+            )
+          : notice && <div role="alert">{notice}</div>}
+        {oversized && (
+          <div role="alert">
+            {t(
+              "Request exceeds 16 KiB. Shorten the message or remove files.",
+              "请求超过 16 KiB。请缩短消息或移除文件。",
+            )}
+          </div>
+        )}
+        {deleted && <div role="status">{deleted}</div>}
+        {inputs.invalid && !busy && (
+          <div role="alert">
+            {target.provider === "rpi"
+              ? t("RPi accepts text messages only.", "RPi 仅支持文本消息。")
+              : t(
+                  "Files not added. Choose UTF-8 text or PNG.",
+                  "文件未添加。请选择 UTF-8 文本或 PNG。",
+                )}
+            <button
+              disabled={busy}
+              onClick={() => {
+                save({ ...inputs, invalid: false });
+                warn("");
+                composer.current?.focus();
+              }}
+            >
+              {t("Discard failed selection", "放弃失败的选择")}
+            </button>
+          </div>
+        )}
+        <textarea
+          ref={composer}
+          data-after-save
+          aria-label={t("Message", "消息")}
+          placeholder={t("Write a message", "输入消息")}
+          value={readOnly ? "" : draft}
+          onChange={(e) => {
+            const input = e.target;
+            const text = input.value;
+            const caret = input.selectionStart;
+            const event = e.nativeEvent;
+            if (
+              event instanceof InputEvent &&
+              !event.isComposing &&
+              event.inputType === "insertText" &&
+              event.data?.includes("@")
+            ) {
+              const token = /(?:^|\s)@([^\s@]*)$/u.exec(text.slice(0, caret));
+              if (token && target.provider === "codex") {
+                const start = caret - token[1]!.length - 1;
+                input.value = text.slice(0, start) + text.slice(caret);
+                input.setSelectionRange(start, start);
+                edit(input.value);
+                choose(token[1]);
+                return;
+              }
+            }
+            edit(text);
+          }}
+          rows={2}
+          maxLength={8192}
+          disabled={readOnly}
+          readOnly={busy}
+        />
+        <footer>
+          <div className="composer-tools" inert={busy}>
+            {!readOnly && target.provider === "codex" && (
+              <>
+                <input
+                  hidden
+                  multiple
+                  type="file"
+                  ref={picker}
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files ?? []);
+                    e.target.value = "";
+                    if (files.length) add(files);
+                  }}
+                />
+                <button
+                  id="open-context"
+                  aria-label={t("Choose context", "选择上下文")}
+                  aria-haspopup="dialog"
+                  onClick={() => choose("")}
+                >
+                  @
+                </button>
+                <button
+                  className="device-pick"
+                  aria-label={t("Add from this device", "从此设备添加")}
+                  disabled={busy}
+                  onClick={() => picker.current?.click()}
+                >
+                  <svg
+                    aria-hidden="true"
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                    fill="none"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                  >
+                    <path d="M20 11 11 20a6 6 0 1 1-8-9L12 2a4.5 4.5 0 0 1 6.4 6.4l-9 9a2.5 2.5 0 0 1-3.5-3.5l8-8" />
+                  </svg>
+                  <span>{t("Add from this device", "从此设备添加")}</span>
+                </button>
+              </>
+            )}
+            <div id="operation-search" />
+          </div>
+          <small>
+            {target.provider === "codex" && !readOnly ? (
+              <button
+                className="turn-effort"
+                aria-label={t("Turn settings", "本轮参数")}
+                aria-haspopup="dialog"
+                disabled={busy}
+                onClick={configure}
+              >
+                {agent} · {target.model} · {inputs.effort || target.effort}
+                {inputs.effort && t(" · This turn", " · 仅本轮")} ▾
+              </button>
+            ) : (
+              <>
+                {agent} · {target.model} · {target.effort}
+                {target.provider === "rpi" && t(" · Text only", " · 仅文本")}
+              </>
+            )}
+          </small>
+          {readOnly ? (
+            <strong>
+              {archived
+                ? t("Archived session", "已归档会话")
+                : t("View only", "仅可查看")}
+            </strong>
+          ) : active ? (
+            children
+          ) : (
+            <button
+              className="primary"
+              disabled={
+                !ready ||
+                blocked ||
+                busy ||
+                inputs.invalid ||
+                oversized ||
+                missing ||
+                (hasItems && !audience) ||
+                !draft.trim() ||
+                state.controls.blocksStart
+              }
+              onClick={send}
+            >
+              {upload ? t("Upload and send", "上传并发送") : t("Send", "发送")}
+            </button>
+          )}
+        </footer>
+      </div>
+    </>
+  );
+}

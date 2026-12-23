@@ -18,6 +18,48 @@ use sha2::{Digest, Sha256};
 use sqlx::{Connection, Row};
 
 impl CommandStore for Store {
+    type Verification = super::composer::Prepared;
+
+    async fn validation(
+        &mut self,
+        actor: &PasswordSession,
+        command: &Submission,
+        clock: &Clock,
+    ) -> ProjectResult<Self::Verification> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin().await?;
+        writers::authorize(&mut tx, actor, command.session, clock, exposure, self.3).await?;
+        let result = super::composer::prepare(
+            &mut tx,
+            command.session,
+            self.2.as_ref(),
+            &command.canonical,
+        )
+        .await?;
+        tx.commit().await.map_err(super::commit_failure)?;
+        Ok(result)
+    }
+
+    async fn verify(
+        input: Self::Verification,
+    ) -> ProjectResult<crate::application::login::composer::Scope> {
+        let scope = input.plan.scope.clone();
+        input.materialize().await?;
+        Ok(scope)
+    }
+    async fn context_plan(
+        &mut self,
+        actor: &PasswordSession,
+        session: SessionId,
+        clock: &Clock,
+    ) -> ProjectResult<crate::application::login::composer::Plan> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin().await?;
+        writers::authorize(&mut tx, actor, session, clock, exposure, self.3).await?;
+        let plan = super::composer::plan(&mut tx, session, self.2.as_ref()).await?;
+        tx.commit().await.map_err(super::commit_failure)?;
+        Ok(plan)
+    }
     async fn receipt(
         &mut self,
         actor: &PasswordSession,
@@ -170,8 +212,10 @@ impl CommandStore for Store {
                 tx.commit().await.map_err(super::commit_failure)?;
                 return Ok(receipt);
             }
-            let Intent::TextStart(overrides) = input.intent else {
-                return Err(Error::Unsupported);
+            let overrides = match input.intent {
+                Intent::TextStart(o) => o,
+                Intent::Composed(_) => None,
+                _ => return Err(Error::Unsupported),
             };
             let expected = input.expected_revision;
             let revision = expected
@@ -189,15 +233,25 @@ impl CommandStore for Store {
             .await?
             .ok_or(Error::Unsupported)?;
             let coding = super::coding::namespace(&profile).is_some();
-            if coding && overrides.is_some() {
-                return Err(Error::Unsupported);
-            }
-            if coding
-                && !super::super::coding::valid_prompt(&super::dispatch::command_text(
-                    body.as_slice(),
-                )?)
-            {
-                return Err(Error::Invalid);
+            let mut uploads = Vec::new();
+            if matches!(input.intent, Intent::Composed(_)) || (coding && overrides.is_some()) {
+                if super::coding::namespace(&profile) != Some("codex-native") {
+                    return Err(Error::Unsupported);
+                }
+                let Intent::Composed(Some(verified)) = &input.intent else {
+                    return Err(Error::Expired);
+                };
+                let prepared =
+                    super::composer::prepare(&mut tx, session, self.2.as_ref(), body).await?;
+                if &prepared.plan.scope != verified.as_ref() {
+                    return Err(Error::Conflict);
+                }
+                uploads = prepared.uploads;
+            } else if coding {
+                let text = super::dispatch::command_text(body)?;
+                if !super::super::coding::valid_prompt(&text) || text.trim() == "/compact" {
+                    return Err(Error::Invalid);
+                }
             }
             if profile == "rpi-probe" {
                 if overrides.is_some() {
@@ -254,6 +308,13 @@ impl CommandStore for Store {
                 .bind(input.device_bound).bind(client(actor.binding)).bind(&actor.login_id)
                 .bind(binding).bind(digest.as_slice()).bind(body.as_slice()).bind(revision).bind(&turn).bind(now)
                 .fetch_one(&mut *tx).await?;
+            for (id, _) in uploads {
+                sqlx::query("INSERT INTO attachment_links(attachment_id,command_id) VALUES(?,?)")
+                    .bind(id.encode())
+                    .bind(&command)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             if !coding && profile != "rpi-probe" {
                 let (launch, _) =
                     parameters::resolve(&mut tx, &id, overrides.unwrap_or_default()).await?;

@@ -166,6 +166,17 @@ fn operation(name: String, payload: Value) -> Result<Operation, DecodeError> {
         && (parts.is_empty()
             || parts.iter().any(|part| {
                 !part["type"].is_string()
+                    || (part["type"] == "native_command"
+                        && (name != "turn.start"
+                            || parts.len() != 1
+                            || part["name"] != "compact"
+                            || payload.get("overrides").is_some()))
+                    || part["version"].as_str().is_some_and(|v| {
+                        v.len() != 64
+                            || !v
+                                .bytes()
+                                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                    })
                     || part["path"]
                         .as_str()
                         .is_some_and(|path| !workspace_relative(path))

@@ -318,3 +318,72 @@ async fn dispatch_playback_queued_interrupt_consumes_no_attempt() -> sqlx::Resul
     service.close().await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_queued_stop_replays_the_unattempted_start_identity() -> sqlx::Result<()> {
+    use crate::application::login::{
+        replay::{Activity, Data, EPOCH, Page},
+        sessions::{Operation, Output},
+    };
+    let root = Root::new("native-stop");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    service.db().execute(
+        "INSERT INTO coding_opens VALUES(printf('%032x',4),'fixture-id',zeroblob(16),randomblob(32),printf('%032x',2),'codex',1,'example','low',1,0);
+         INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
+           VALUES(printf('%032x',4),'fixture-id',printf('%032x',2),'First','codex',1,'example',0,randomblob(32));
+         INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
+           VALUES(printf('%032x',5),printf('%032x',4),'codex',1,'example','codex-native','original')"
+    ).await?;
+    let id = SessionId::from(4);
+    let first = actor(&mut service, 1).await;
+    let second = actor(&mut service, 2).await;
+    let command = |key, revision, kind, payload| {
+        let value = serde_json::json!({"kind":"command","version":1,"id":key,"sessionId":id.encode(),
+            "expectedRevision":revision,"type":kind,"payload":payload});
+        crate::interfaces::commands::decode(
+            Route::WebSocket {
+                negotiated_version: 1,
+            },
+            value.to_string().as_bytes(),
+        )
+        .unwrap()
+    };
+    let submit = command(
+        "start",
+        1,
+        "turn.start",
+        serde_json::json!({"content":[{"type":"text","text":"example"}]}),
+    );
+    let start = service.flow.submit(&first, &submit).await.unwrap();
+    let stop = command(
+        "stop",
+        start.revision,
+        "turn.interrupt",
+        serde_json::json!({"turnId":start.turn_id}),
+    );
+    service.flow.submit(&second, &stop).await.unwrap();
+    let history = Operation::Recovery(
+        id,
+        Some(Page {
+            after: 0,
+            limit: 10,
+            epoch: EPOCH.into(),
+        }),
+    );
+    let Output::Recovery(view) = service.flow.sessions(&first, history).await.unwrap() else {
+        panic!("expected recovery")
+    };
+    let Data::Events { items, .. } = view.data else {
+        panic!("expected replay")
+    };
+    let end = items.last().unwrap().body.as_ref().unwrap();
+    assert_eq!(end.kind, "turn.interrupted");
+    assert_eq!(end.turn, start.turn_id);
+    assert_eq!(end.request, "stop");
+    assert!(
+        matches!(&end.activity,Some(Activity::NotDispatched { start_request }) if start_request=="start")
+    );
+    service.close().await.unwrap();
+    Ok(())
+}

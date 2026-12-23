@@ -43,12 +43,29 @@ pub(crate) struct Position {
     pub anchor: Option<String>,
     pub selected: Option<String>,
     pub drafts: Option<Box<SessionDrafts>>,
+    pub context: crate::inputs::composer::Context,
+    pub uncertain: Option<Box<UncertainTurn>>,
     pub review: Option<(crate::review::Query, usize, usize)>,
     pub caret: Option<usize>,
     pub expanded: bool,
     pub reading: Option<Reading>,
     pub tools_reading: Option<Reading>,
-    pub scope: Option<(String, String)>,
+    pub scope: Option<RoomScope>,
+}
+
+// Pinned to one authenticated connection. A host change or replaced binding
+// invalidates any saved selections, even if a stale session ID still matches.
+#[derive(Clone, PartialEq)]
+pub(crate) struct RoomScope {
+    pub epoch: String,
+    pub session: String,
+    pub binding: String,
+    pub profile: String,
+    pub revision: u64,
+    pub host: Option<String>,
+    pub root: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -70,13 +87,21 @@ impl Position {
     }
 }
 
+// A lost response is reconciled by reading this command, never by posting again.
+#[derive(Clone)]
+pub(crate) struct UncertainTurn {
+    pub request: String,
+    pub revision: u64,
+    pub message: Option<(String, crate::inputs::composer::Context)>,
+}
+
 // Only in the authenticated connection's memory, including while away from a room.
 #[derive(Clone)]
 pub(crate) struct SessionDrafts {
     pub epoch: String,
     pub binding: String,
     pub submitted: Option<SubmittedDraft>,
-    pub saved: std::collections::VecDeque<String>,
+    pub saved: std::collections::VecDeque<(String, crate::inputs::composer::Context)>,
 }
 
 #[derive(Clone)]
@@ -84,6 +109,7 @@ pub(crate) struct SubmittedDraft {
     pub turn: String,
     pub request: String,
     pub text: String,
+    pub context: crate::inputs::composer::Context,
 }
 
 #[derive(Default)]
@@ -249,6 +275,12 @@ impl Session<'_> {
             .views
             .get(&(String::new(), sid.to_owned()))
             .is_some_and(|view| !view.draft.is_empty())
+            || self
+                .0
+                .state
+                .positions
+                .get(sid)
+                .is_some_and(|p| p.context.active() || p.uncertain.is_some())
     }
 
     pub(crate) fn seen(&self, sid: &str) -> Option<u64> {

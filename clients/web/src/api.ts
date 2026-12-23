@@ -112,6 +112,7 @@ async function failureCode(reply: Response, expected: string | null) {
         "BINDING_CHANGED",
         "IDEMPOTENCY_CONFLICT",
       ],
+      410: ["PREVIEW_EXPIRED"],
       413: ["PAYLOAD_TOO_LARGE"],
       422: ["UNSUPPORTED_CAPABILITY"],
       426: ["VERSION_UNSUPPORTED"],

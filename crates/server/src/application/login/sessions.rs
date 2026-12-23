@@ -61,7 +61,9 @@ pub(crate) struct ObservedChange {
 
 pub(crate) enum Operation {
     Changes(SessionId, i64),
-    Upload(SessionId, Object, String),
+    Upload(SessionId, Object, String, Option<i64>),
+    LookupUpload(SessionId, String),
+    RemoveUpload(SessionId, AttachmentId),
     Download(SessionId, AttachmentId, usize),
     Members(SessionId),
     Share(Share),
@@ -97,11 +99,13 @@ pub(crate) struct Session {
 
 pub(crate) enum Output {
     Changes(Vec<ObservedChange>, Option<i64>),
+    RemovedUpload,
     Attachment {
         session: SessionId,
         id: AttachmentId,
         object: Object,
         offset: Option<usize>,
+        created: bool,
     },
     Members(i64, Vec<(String, Option<bool>)>),
     Granted(i64),

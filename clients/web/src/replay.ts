@@ -384,11 +384,15 @@ export function applyPage(
         !next.messages.some((m) => m.itemId === entry.itemId)
           ? text(event.payload.text)
           : "";
+      // An interrupt carries its own request ID. Only the original start
+      // can identify an undelivered message in this editor.
       const refused =
-        next.native.provider === "rpi" &&
-        event.type === "turn.failed" &&
         event.payload.notDispatched === true &&
-        event.requestId;
+        (event.type === "turn.failed"
+          ? event.requestId
+          : event.type === "turn.interrupted" &&
+            typeof event.payload.startRequestId === "string" &&
+            event.payload.startRequestId);
       appendActivity(next.activity, {
         ...entry,
         length,

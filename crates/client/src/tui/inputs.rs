@@ -43,7 +43,7 @@ fn open(path: &Path) -> Result<File, Error> {
         .open(path)?)
 }
 
-fn read(path: &str) -> Result<Local, Error> {
+pub(super) fn read(path: &str) -> Result<Local, Error> {
     if !visible(path) || path.trim() != path {
         return Err(Error::ScriptUsage);
     }

@@ -1,6 +1,6 @@
 //! Scripted peer. Does not open a native thread, run commands or contact a model.
 use super::*;
-use crate::infrastructure::coding::ToolStage;
+use crate::infrastructure::coding::{Delivery, Input, ToolStage};
 use tokio::io::{DuplexStream, duplex, split};
 
 struct Peer {
@@ -87,7 +87,24 @@ async fn next(live: &mut Live) -> Event {
         .unwrap()
 }
 
-async fn active() -> (Live, Peer) {
+#[tokio::test]
+async fn compact_must_never_fall_back_to_a_text_turn() {
+    let (mut live, mut peer) = ready().await;
+    assert!(live.start("/compact", "low").await.is_err());
+    drop(live);
+    assert_eq!(
+        timeout(
+            Duration::from_secs(1),
+            peer.input.read_to_end(&mut Vec::new())
+        )
+        .await
+        .unwrap()
+        .unwrap(),
+        0
+    );
+}
+
+async fn ready() -> (Live, Peer) {
     let (mut live, mut peer) = connected();
     live.open(workspace(), "gpt", Some("thread")).await.unwrap();
     let resume = peer.receive().await;
@@ -96,6 +113,11 @@ async fn active() -> (Live, Peer) {
     assert_eq!(resume["params"]["excludeTurns"], true);
     peer.send(response()).await;
     assert_eq!(live.opened().await.unwrap(), "thread");
+    (live, peer)
+}
+
+async fn active() -> (Live, Peer) {
+    let (mut live, mut peer) = ready().await;
     live.start("fix", "low").await.unwrap();
     assert!(live.start("second", "low").await.is_err());
     let start = peer.receive().await;
@@ -706,4 +728,219 @@ async fn equivalent_turn_diffs_are_snapshots_not_output_deltas() {
         live.event(first).unwrap(),
         Some(Event::Diff { revision: 3, .. })
     ));
+}
+
+fn text(value: &str) -> Input {
+    Input::Text(Zeroizing::new(value.to_owned()))
+}
+
+#[tokio::test]
+async fn multipart_turn_preserves_order_and_handles_large_native_echoes_privately() {
+    let (mut live, mut peer) = ready().await;
+    // A framing fixture. The attachment boundary validates actual containers.
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(crate::domain::attachments::MAX_BYTES, 0xf7);
+    let prompt = "Explain /compact here";
+    let reference = "Project reference\n\"synthetic\"";
+    let message = Delivery::Message(vec![
+        text(prompt),
+        text(reference),
+        Input::Png(Zeroizing::new(png.clone())),
+    ]);
+    assert!(fits(&message));
+    let (result, request) = tokio::join!(live.deliver(&message, "high"), peer.receive());
+    result.unwrap();
+    assert_eq!(request["method"], "turn/start");
+    let params = &request["params"];
+    assert_eq!(params["threadId"], "thread");
+    assert_eq!(params["effort"], "high");
+    assert_eq!(params["sandboxPolicy"], sandbox());
+    assert_eq!(params["approvalPolicy"], policy());
+    let parts = &params["input"];
+    assert_eq!(parts.as_array().unwrap().len(), 3);
+    assert_eq!(parts[0], json!({"type":"text","text":prompt}));
+    assert_eq!(parts[1], json!({"type":"text","text":reference}));
+    assert_eq!(parts[2]["type"], "image");
+    assert!(
+        parts[2]["url"]
+            == format!(
+                "data:image/png;base64,{}",
+                data_encoding::BASE64.encode(&png)
+            )
+    );
+    let turn = json!({"id":"turn","status":"inProgress","items":[]});
+    peer.send(json!({"id":4,"result":{"turn":turn}})).await;
+    peer.send(json!({"method":"turn/started","params":{"threadId":"thread","turn":turn}}))
+        .await;
+    assert!(matches!(next(&mut live).await, Event::Started(t) if t=="turn"));
+    timeout(Duration::from_secs(3), async {
+        let (_, event) = tokio::join!(
+            async {
+                for method in ["item/started", "item/completed"] {
+                    let echo = item(
+                        method,
+                        json!({"id":"user","type":"userMessage","content":parts}),
+                    );
+                    let mut bytes = serde_json::to_vec(&echo).unwrap();
+                    bytes.push(b'\n');
+                    assert!(bytes.len() > MAX_FRAME);
+                    peer.input.get_mut().write_all(&bytes).await.unwrap();
+                }
+                peer.send(done("completed")).await;
+            },
+            live.next()
+        );
+        assert!(matches!(event, Ok(Event::Completed(_))));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn invalid_or_oversized_parts_cannot_send_a_partial_message() {
+    let (mut live, mut peer) = ready().await;
+    for parts in [
+        vec![],
+        vec![text(" ")],
+        vec![text("ask"), Input::Png(Zeroizing::new(vec![1]))],
+        vec![text("ask"), text(&"\u{1b}".repeat(256 * 1024))],
+        (0..18).map(|_| text("fragment")).collect(),
+    ] {
+        let input = Delivery::Message(parts);
+        assert!(!fits(&input));
+        assert!(live.deliver(&input, "high").await.is_err());
+    }
+    live.start("corrected", "low").await.unwrap();
+    assert_eq!(
+        peer.receive().await["params"]["input"],
+        json!([{"type":"text","text":"corrected"}])
+    );
+}
+
+async fn compact_started(response_first: bool) -> (Live, Peer) {
+    let (mut live, mut peer) = ready().await;
+    live.deliver(&Delivery::Compact, "low").await.unwrap();
+    assert_eq!(
+        peer.receive().await,
+        json!({"id":4,"method":"thread/compact/start","params":{"threadId":"thread"}})
+    );
+    let mut pair = [
+        json!({"id":4,"result":{}}),
+        json!({"method":"turn/started","params":{"threadId":"thread",
+            "turn":{"id":"turn","status":"inProgress","items":[],"itemsView":"notLoaded"}}}),
+    ];
+    if !response_first {
+        pair.reverse();
+    }
+    for frame in pair {
+        peer.send(frame).await;
+    }
+    assert!(matches!(next(&mut live).await, Event::Started(t) if t=="turn"));
+    (live, peer)
+}
+
+fn compaction(id: &str) -> Value {
+    json!({"type":"contextCompaction","id":id})
+}
+
+#[tokio::test]
+async fn native_compaction_requires_both_correlated_item_and_successful_turn() {
+    for response_first in [true, false] {
+        let (mut live, mut peer) = compact_started(response_first).await;
+        peer.send(item("item/started", compaction("native"))).await;
+        peer.send(item("item/completed", compaction("native")))
+            .await;
+        let mut end = done("completed");
+        if !response_first {
+            end["params"]["turn"]["itemsView"] = json!("full");
+            end["params"]["turn"]["items"] = json!([compaction("native")]);
+        }
+        peer.send(end).await;
+        assert!(matches!(next(&mut live).await, Event::Completed(None)));
+        assert!(live.deliver(&Delivery::Compact, "low").await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn unrelated_or_unverified_events_never_confirm_compaction() {
+    let mut stale = item("item/completed", compaction("native"));
+    stale["params"]["turnId"] = json!("previous");
+    let mut other = item("item/completed", compaction("native"));
+    other["params"]["threadId"] = json!("other");
+    for frame in [
+        stale,
+        other,
+        item("item/completed", compaction("other")),
+        json!({"method":"thread/compacted","params":{"threadId":"thread","turnId":"turn"}}),
+        item(
+            "item/completed",
+            json!({"id":"native","type":"userMessage","content":[]}),
+        ),
+        approval(),
+    ] {
+        let (mut live, mut peer) = compact_started(true).await;
+        peer.send(item("item/started", compaction("native"))).await;
+        peer.send(frame).await;
+        peer.send(done("completed")).await;
+        assert!(
+            timeout(Duration::from_secs(1), live.next())
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert!(live.adapter.phase == Phase::Closed);
+    }
+}
+
+#[tokio::test]
+async fn contradictory_terminal_evidence_seals_the_receiver() {
+    for error in [true, false] {
+        let (mut live, mut peer) = compact_started(true).await;
+        peer.send(item("item/started", compaction("native"))).await;
+        peer.send(item("item/completed", compaction("native")))
+            .await;
+        let mut end = done("completed");
+        if error {
+            peer.send(json!({"method":"error","params":{
+                "threadId":"thread","turnId":"turn","willRetry":false
+            }}))
+            .await;
+        } else {
+            end["params"]["turn"]["itemsView"] = json!("full");
+            end["params"]["turn"]["items"] = json!([compaction("other")]);
+        }
+        peer.send(end).await;
+        assert!(
+            timeout(Duration::from_secs(1), live.next())
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert!(live.adapter.phase == Phase::Closed);
+    }
+}
+
+#[tokio::test]
+async fn compaction_refusal_interruption_and_failure_do_not_report_success_or_retry() {
+    let (mut live, mut peer) = ready().await;
+    live.deliver(&Delivery::Compact, "low").await.unwrap();
+    peer.receive().await;
+    peer.send(json!({"id":4,"error":{"code":-32601,"message":"synthetic private marker"}}))
+        .await;
+    assert!(matches!(next(&mut live).await, Event::Failed));
+    assert!(live.deliver(&Delivery::Compact, "low").await.is_err());
+    for status in ["failed", "interrupted"] {
+        let (mut live, mut peer) = compact_started(true).await;
+        peer.send(item("item/started", compaction("native"))).await;
+        if status == "interrupted" {
+            live.interrupt("turn").await.unwrap();
+            assert_eq!(peer.receive().await["params"]["turnId"], "turn");
+            peer.send(json!({"id":5,"result":{}})).await;
+        }
+        peer.send(done(status)).await;
+        assert!(matches!(
+            (status, next(&mut live).await),
+            ("failed", Event::Failed) | ("interrupted", Event::Interrupted)
+        ));
+    }
 }

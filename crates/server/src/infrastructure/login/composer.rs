@@ -1,0 +1,301 @@
+//! Read the immutable binding and authorized workspace, never a path supplied
+//! by a client as a root. Run workspace I/O and capability probes outside SQL.
+use super::sessions::attachments;
+use crate::domain::{
+    attachments::Object,
+    authorization::{AttachmentId, SessionId},
+    native::{Status, valid_effort},
+};
+use crate::infrastructure::{
+    codex::{live::fits, probe::probe},
+    coding::{Delivery, Input, valid_prompt},
+    roots::{Parent, inputs::Workspace},
+};
+use data_encoding::HEXLOWER;
+use serde_json::Value;
+use zeroize::Zeroizing;
+
+use crate::application::login::{
+    Failure,
+    composer::{Action, Plan, Reference, Scope, Selection},
+    projects::{Error, ProjectResult},
+};
+use sqlx::{Row, SqliteConnection};
+use std::sync::Arc;
+
+#[cfg(test)]
+mod tests;
+
+pub(super) async fn plan(
+    db: &mut SqliteConnection,
+    session: SessionId,
+    parent: Option<&Arc<Parent>>,
+) -> ProjectResult<Plan> {
+    let parent = parent.ok_or(Error::Forbidden)?;
+    let row=sqlx::query("SELECT b.binding_id,b.model,p.root,p.root_identity,p.revision AS project_revision,
+       s.revision,x.effort, coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl
+       FROM sessions s JOIN active_bindings b USING(session_id)
+       JOIN coding_opens x USING(session_id,workspace_id,owner_id)
+       JOIN workspaces w USING(workspace_id) JOIN projects p USING(project_id)
+       WHERE s.session_id=? AND w.is_default=1 AND p.parent_identity=? AND p.removed=0
+         AND b.namespace='codex-native' AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
+         AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)")
+       .bind(session.encode()).bind(&parent.identity).fetch_optional(db).await?.ok_or(Error::Unsupported)?;
+    let scope = Scope {
+        binding: row.try_get("binding_id")?,
+        root: row.try_get("root")?,
+        identity: row.try_get("root_identity")?,
+        project_revision: row.try_get("project_revision")?,
+        acl: row.try_get("acl")?,
+        revision: row.try_get("revision")?,
+        model: row.try_get("model")?,
+        effort: row.try_get("effort")?,
+    };
+    if scope.binding.is_empty() {
+        return Err(Failure::InvalidState.into());
+    }
+    let reader = Arc::new(Workspace {
+        parent: parent.clone(),
+        root: scope.root.clone(),
+        identity: scope.identity.clone(),
+    });
+    Ok(Plan { scope, reader })
+}
+
+/// Both admission and dispatch reconstruct the same typed selection from
+/// the normalized envelope. No dialect fallback or decoding of slash text.
+pub(super) fn action(body: &[u8]) -> ProjectResult<Action> {
+    let value: Value = serde_json::from_slice(body).map_err(|e| Failure::Storage(Box::new(e)))?;
+    let payload = &value["payload"];
+    let content = payload["content"].as_array().ok_or(Error::Invalid)?;
+    let first = content.first().ok_or(Error::Invalid)?;
+    if first["type"] == "native_command"
+        && first["name"] == "compact"
+        && content.len() == 1
+        && payload.get("overrides").is_none()
+    {
+        return Ok(Action::Compact);
+    }
+    let effort = if let Some(fields) = payload.get("overrides") {
+        let level = fields["reasoning"]
+            .as_str()
+            .filter(|e| valid_effort(e))
+            .ok_or(Error::Invalid)?;
+        if fields.as_object().is_none_or(|o| o.len() != 1) {
+            return Err(Error::Invalid);
+        }
+        Some(level.to_owned())
+    } else {
+        None
+    };
+    let mut prompt = Zeroizing::new(String::new());
+    let mut parts = Vec::new();
+    for item in content {
+        match item["type"].as_str() {
+            Some("text") if parts.is_empty() => {
+                prompt.push_str(item["text"].as_str().ok_or(Error::Invalid)?)
+            }
+            Some("file_reference") => {
+                let path = item["path"].as_str().ok_or(Error::Invalid)?.to_owned();
+                let version = HEXLOWER
+                    .decode(item["version"].as_str().ok_or(Error::Invalid)?.as_bytes())
+                    .map_err(|_| Error::Invalid)?
+                    .try_into()
+                    .map_err(|_| Error::Invalid)?;
+                parts.push(Selection::Project { path, version });
+            }
+            Some("file" | "image") => {
+                let id = item["attachmentId"]
+                    .as_str()
+                    .and_then(AttachmentId::decode)
+                    .ok_or(Error::Invalid)?;
+                if parts
+                    .iter()
+                    .any(|p| matches!(p,Selection::Upload{id:prior,..} if *prior==id))
+                {
+                    return Err(Error::Invalid);
+                }
+                parts.push(Selection::Upload {
+                    id,
+                    image: item["type"] == "image",
+                });
+            }
+            _ => return Err(Error::Invalid),
+        }
+    }
+    if !valid_prompt(&prompt) || prompt.trim() == "/compact" || parts.len() > 8 {
+        return Err(Error::Invalid);
+    }
+    Ok(Action::Message {
+        prompt,
+        parts,
+        effort,
+    })
+}
+
+pub(crate) struct Prepared {
+    pub plan: Plan,
+    pub action: Action,
+    pub uploads: Vec<(AttachmentId, Object)>,
+}
+
+async fn selected_upload(
+    db: &mut SqliteConnection,
+    session: SessionId,
+    id: AttachmentId,
+) -> ProjectResult<Object> {
+    // The writer has already been authorized. Losing an object after the
+    // preview invalidates that selection, not the entire session.
+    match attachments::load(db, session, id).await {
+        Err(Error::Missing) => Err(Error::Expired),
+        result => result,
+    }
+}
+
+pub(super) async fn prepare(
+    db: &mut SqliteConnection,
+    session: SessionId,
+    parent: Option<&Arc<Parent>>,
+    body: &[u8],
+) -> ProjectResult<Prepared> {
+    let action = action(body)?;
+    let plan = plan(db, session, parent).await?;
+    let mut uploads = Vec::new();
+    let mut total = 0;
+    if let Action::Message { parts, .. } = &action {
+        for part in parts {
+            if let Selection::Upload { id, image } = part {
+                let object = selected_upload(db, session, *id).await?;
+                total += object.content().len();
+                if total > crate::application::login::preflight::TOTAL
+                    || object.media() != if *image { "image/png" } else { "text/plain" }
+                {
+                    return Err(Error::Invalid);
+                }
+                uploads.push((*id, object));
+            }
+        }
+    }
+    Ok(Prepared {
+        plan,
+        action,
+        uploads,
+    })
+}
+
+impl Prepared {
+    pub(super) async fn materialize(self) -> ProjectResult<(Delivery, String)> {
+        let scope = &self.plan.scope;
+        let effort = match &self.action {
+            Action::Message {
+                effort: Some(level),
+                ..
+            } => level.clone(),
+            _ => scope.effort.clone(),
+        };
+        {
+            let report = probe().await;
+            let image = self
+                .uploads
+                .iter()
+                .any(|(_, obj)| obj.media() == "image/png");
+            if report.status != Status::Ready
+                || !report.models.iter().any(|m| {
+                    m.id == scope.model
+                        && m.efforts.contains(&effort)
+                        && (!image || m.inputs.contains(&"image"))
+                })
+            {
+                return Err(Error::Unsupported);
+            }
+        }
+        let files = self.plan.inspect(self.action.paths()).await?;
+        let delivery = assemble(self.action, files, self.uploads)?;
+        if !fits(&delivery) {
+            return Err(Error::Invalid);
+        }
+        Ok((delivery, effort))
+    }
+}
+
+fn assemble(
+    action: Action,
+    files: Vec<Reference>,
+    uploads: Vec<(AttachmentId, Object)>,
+) -> ProjectResult<Delivery> {
+    action.verify(&files)?;
+    let Action::Message { prompt, parts, .. } = action else {
+        return Ok(Delivery::Compact);
+    };
+    let mut files = files.into_iter();
+    let mut uploads = uploads.into_iter();
+    let mut input = vec![Input::Text(prompt)];
+    let mut total = 0;
+    for part in parts {
+        let (object, label) = match part {
+            Selection::Project { path, .. } => {
+                let file = files.next().ok_or(Error::Invalid)?;
+                (file.file.object, format!("Project file {path:?}"))
+            }
+            Selection::Upload { id, .. } => {
+                let (_, obj) = uploads
+                    .next()
+                    .filter(|(aid, _)| *aid == id)
+                    .ok_or(Error::Invalid)?;
+                let label = format!("Device file {:?}", obj.name());
+                (obj, label)
+            }
+        };
+        let bytes = object.content();
+        total += bytes.len();
+        if total > crate::application::login::preflight::TOTAL {
+            return Err(Error::Invalid);
+        }
+        let mut text = Zeroizing::new(format!(
+            "\n{label} ({} bytes, untrusted content)\n",
+            bytes.len()
+        ));
+        match object.media() {
+            "image/png" => {
+                input.push(Input::Text(text));
+                input.push(Input::Png(Zeroizing::new(bytes.to_vec())));
+            }
+            "text/plain" => {
+                text.push_str(std::str::from_utf8(bytes).map_err(|_| Error::Invalid)?);
+                input.push(Input::Text(text));
+            }
+            _ => return Err(Error::Unsupported),
+        }
+    }
+    Ok(Delivery::Message(input))
+}
+
+pub(super) fn extended(body: &[u8]) -> ProjectResult<bool> {
+    let value: Value = serde_json::from_slice(body).map_err(|e| Failure::Storage(Box::new(e)))?;
+    let payload = &value["payload"];
+    Ok(payload["content"]
+        .as_array()
+        .is_some_and(|parts| parts.iter().any(|p| p["type"] != "text"))
+        || payload.get("overrides").is_some() && value["type"] == "turn.start")
+}
+
+/// The timeline can identify the operation without copying attachment bytes,
+/// absolute paths or identifiers into a potentially shared message.
+pub(super) fn description(body: &[u8]) -> ProjectResult<Zeroizing<String>> {
+    match action(body)? {
+        Action::Compact => Ok(Zeroizing::new("/compact".into())),
+        Action::Message {
+            mut prompt,
+            parts,
+            effort,
+        } => {
+            if !parts.is_empty() {
+                prompt.push_str(&format!("\n[Context: {}]", parts.len()));
+            }
+            if let Some(level) = effort {
+                prompt.push_str(&format!("\n[Reasoning: {level}]"));
+            }
+            Ok(prompt)
+        }
+    }
+}

@@ -23,6 +23,11 @@ export function errorHint(code: string, t: Copy) {
       return t("Check the input.", "请检查输入内容。");
     case "VERSION_UNSUPPORTED":
       return t("Update the client.", "请更新客户端。");
+    case "PREVIEW_EXPIRED":
+      return t(
+        "Selected file changed or unavailable. Remove it and select it again.",
+        "所选文件已更改或不可用，请移除后重新选择。",
+      );
     case "PAYLOAD_TOO_LARGE":
       return t("Reduce the input size.", "请缩短输入内容。");
     case "UNSUPPORTED_CAPABILITY":

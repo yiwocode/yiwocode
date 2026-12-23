@@ -1,9 +1,11 @@
 //! A private, server-bound coding session. Only the editor consumes text.
 //! An active turn never changes an editing key into a queue or approval action.
 mod clipboard;
+mod composer;
 mod editor;
 pub(super) mod history;
 mod markdown;
+mod recovery;
 mod review;
 mod tool_reader;
 mod view;
@@ -12,7 +14,6 @@ use super::{
     Control, Error, Event, Frame, Intent, Key, KeyModifiers, Lookup, Prompts, Room, Snapshot, Wire,
     command_id, tr,
 };
-use crate::connections::{SessionDrafts, SubmittedDraft};
 use crate::tui::screen::wrap;
 use crate::tui::{Agent, valid_rpi_target};
 use crate::turns::Readback;
@@ -51,6 +52,7 @@ enum Focus {
     #[default]
     Draft,
     Menu,
+    Composer(composer::Panel),
     Review(Review),
     Copy(clipboard::Selection),
     Tool(tool_reader::Reader),
@@ -61,6 +63,8 @@ enum Focus {
 pub(super) struct Editor {
     focus: Focus,
     waiting_to_send: bool,
+    size_hint: Option<&'static str>,
+    context_visible: bool,
     start: usize,
     shown: usize,
     editor_start: usize,
@@ -73,6 +77,9 @@ enum Command {
     Stay,
     Back,
     Send,
+    Reviewed,
+    Compact,
+    Open(char),
     Interrupt(String),
     Copy(clipboard::Block),
     Respond(Control),
@@ -120,6 +127,10 @@ impl Room {
         !self.readings.open && self.coding.at_editor()
     }
 
+    pub(super) fn composer_open(&self) -> bool {
+        matches!(self.coding.focus, Focus::Composer(_))
+    }
+
     pub(in crate::tui) fn tools_expanded(&self) -> bool {
         self.position.expanded
     }
@@ -142,49 +153,33 @@ impl Room {
         self.coding.editor_start
     }
 
+    // Preserve a reading anchor, or the tail of the latest answer. Do not
+    // mistake padding or composer metadata for conversation rows.
+    pub(in crate::tui) fn action_history(&self, space: usize) -> Vec<String> {
+        let rows = &self.coding.rows;
+        let reading = if self.position.expanded {
+            &self.position.tools_reading
+        } else {
+            &self.position.reading
+        };
+        let start = if reading.is_some() {
+            self.coding.start
+        } else {
+            rows.len().saturating_sub(space)
+        };
+        rows.iter()
+            .skip(start)
+            .take(space)
+            .map(|line| line.text.clone())
+            .collect()
+    }
+
     pub(in crate::tui) fn open_menu(&mut self) {
         self.coding.open_menu();
     }
 
     fn saved_drafts(&self) -> usize {
         self.position.drafts.as_ref().map_or(0, |d| d.saved.len())
-    }
-
-    pub(super) fn check_submission(&mut self) {
-        let Some(drafts) = &mut self.position.drafts else {
-            return;
-        };
-        let state = self.replay.snapshot();
-        if !enabled(state)
-            || !rpi(state)
-            || state.epoch.as_str() != drafts.epoch
-            || state.binding.binding_id.as_str() != drafts.binding
-        {
-            self.position.drafts = None;
-            return;
-        }
-        let Some(submitted) = drafts.submitted.take() else {
-            return;
-        };
-        if let Some(active) = &state.active_turn
-            && active.turn_id.as_str() == submitted.turn
-        {
-            if active.state.as_str() == "accepted" {
-                drafts.submitted = Some(submitted);
-            }
-        } else if self.activity.history.refused(&submitted) {
-            if self.draft.is_empty() {
-                self.draft = submitted.text;
-                self.position.caret = None;
-            } else {
-                drafts.saved.push_front(submitted.text);
-            }
-            self.notice = tr(
-                "RPi did not receive your text. Check the host model and session history.",
-                "上一条消息未发送给 RPi。请检查主机上的模型与会话历史。",
-            )
-            .into();
-        }
     }
 
     fn copy_preview(&mut self) {
@@ -216,6 +211,11 @@ impl Room {
     fn edit_coding(&mut self, event: Event, confirmed: bool) -> Command {
         let state = self.replay.snapshot();
         let editor = &mut self.coding;
+        if matches!(&event, Event::Paste(_))
+            || matches!(&event, Event::Key(k) if k.kind != KeyEventKind::Release)
+        {
+            editor.size_hint = None;
+        }
         let key = match event {
             Event::Paste(text) if matches!(editor.focus, Focus::Draft) => {
                 self.insert_coding(&text);
@@ -236,6 +236,7 @@ impl Room {
             return Command::Stay;
         }
         match &mut editor.focus {
+            Focus::Composer(_) => return Command::Stay,
             Focus::Review(r) => return r.input(key.code, confirmed, state),
             Focus::Copy(s) => return s.input(key.code, confirmed),
             Focus::Tool(reader) => return reader.input(key.code, &self.activity.history),
@@ -254,14 +255,17 @@ impl Room {
                 Key::Char('a') => editor.review(state, Kind::Approve),
                 Key::Char('s') => editor.review(state, Kind::Interrupt),
                 Key::Char('r') => return Command::Refresh,
-                Key::Char('d') if rpi(state) => {
+                Key::Char(c @ ('m' | '@' | 'h' | 'f')) => return Command::Open(c),
+                Key::Char('c') => return Command::Compact,
+                Key::Char('d') => {
                     if let Some(drafts) = &mut self.position.drafts
-                        && let Some(text) = drafts.saved.pop_front()
+                        && let Some((text, context)) = drafts.saved.pop_front()
                     {
                         let previous = std::mem::replace(&mut self.draft, text);
                         self.position.caret = None;
-                        if !previous.is_empty() {
-                            drafts.saved.push_back(previous);
+                        let prior = std::mem::replace(&mut self.position.context, context);
+                        if !previous.is_empty() || prior.active() {
+                            drafts.saved.push_back((previous, prior));
                         }
                     }
                     return Command::Back;
@@ -327,6 +331,16 @@ impl Room {
                 {
                     self.move_or_delete(key.code)
                 }
+                Key::Char('@')
+                    if press
+                        && (ordinary || key.modifiers == KeyModifiers::SHIFT)
+                        && self.draft[..self.caret()]
+                            .chars()
+                            .next_back()
+                            .is_none_or(char::is_whitespace) =>
+                {
+                    return Command::Open('@');
+                }
                 Key::Char(c)
                     if !c.is_control() && (ordinary || key.modifiers == KeyModifiers::SHIFT) =>
                 {
@@ -346,14 +360,35 @@ impl Room {
         confirmed: bool,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
-        let action = self.edit_coding(event, confirmed);
+        let action = if self.composer_open() {
+            match self
+                .composer_input(event, confirmed, wire, token, prompts)
+                .await
+            {
+                Ok(action) => action,
+                Err(e) => return self.composer_error(e),
+            }
+        } else {
+            self.edit_coding(event, confirmed)
+        };
+        let reviewed = matches!(action, Command::Reviewed);
+        let action = if reviewed { Command::Send } else { action };
         if matches!(action, Command::Stay) {
             return Ok(());
         }
         self.coding.focus = Focus::Draft;
         let state = self.snapshot();
         let intent = match &action {
-            Command::Stay | Command::Back => return Ok(()),
+            Command::Stay | Command::Back | Command::Reviewed => return Ok(()),
+            Command::Open(key) => {
+                // If opening fails, keep receiving picker keystrokes here.
+                // A queued path or Enter must never reach the message editor.
+                self.coding.focus = Focus::Composer(composer::Panel::Unavailable);
+                return match self.open_composer(*key, wire, token, prompts).await {
+                    Ok(()) => Ok(()),
+                    Err(e) => self.composer_error(e),
+                };
+            }
             Command::Copy(code) => {
                 // Recheck authorization and binding before exporting any content.
                 prompts.check().await?;
@@ -379,6 +414,9 @@ impl Room {
                 .into();
                 return Ok(());
             }
+            Command::Refresh if self.position.uncertain.is_some() => {
+                return self.check_unknown(wire, token).await;
+            }
             Command::Refresh => {
                 self.notice = tr(
                     "Session refreshed. No requests repeated.",
@@ -388,11 +426,53 @@ impl Room {
                 self.refresh(wire, token, true).await?;
                 return Ok(());
             }
-            Command::Send if state.active_turn.is_some() || state.handoff.is_some() => {
+            Command::Compact | Command::Send if self.position.uncertain.is_some() => {
+                self.notice = tr(
+                    "Receipt unknown. Ctrl+R to check. Nothing resent.",
+                    "回执未知，Ctrl+R 核对。没有重发。",
+                )
+                .into();
+                return Ok(());
+            }
+            Command::Compact if rpi(state) => {
+                self.notice = tr(
+                    "RPi does not support /compact. Nothing sent.",
+                    "RPi 不支持 /compact。未发送。",
+                )
+                .into();
+                return Ok(());
+            }
+            Command::Send | Command::Compact
+                if state.active_turn.is_some() || state.handoff.is_some() =>
+            {
                 self.coding.waiting_to_send = true;
                 return Ok(());
             }
-            Command::Send if self.draft.trim().is_empty() => return Ok(()),
+            Command::Compact => Intent::Compact,
+            Command::Send if self.draft.trim() == "/compact" => {
+                self.notice = tr(
+                    "Use Tab /compact to run the command. Nothing sent.",
+                    "请使用 Tab /compact 执行原生命令。未发送。",
+                )
+                .into();
+                return Ok(());
+            }
+            Command::Send if self.draft.trim().is_empty() => {
+                self.notice = tr("Type a message before sending.", "请先输入消息。").into();
+                return Ok(());
+            }
+            Command::Send
+                if self.position.context.active() && !reviewed && !self.coding.context_visible =>
+            {
+                self.notice.clear();
+                self.coding.focus = Focus::Composer(composer::Panel::Review {
+                    start: 0,
+                    page: 1,
+                    end: false,
+                    width: 0,
+                });
+                return Ok(());
+            }
             // Reserve one slot for a refusal, even if another draft is typed meanwhile.
             Command::Send if self.saved_drafts() >= 16 => {
                 self.notice = tr(
@@ -411,16 +491,23 @@ impl Room {
             request_id: command_id()?,
         };
         let revision = state.revision;
-        let submission = match lookup.command(revision, intent) {
-            Err(Error::ScriptUsage) => {
-                self.notice = tr(
-                    "Check message contents and size. Nothing sent.",
-                    "请检查消息内容和长度。未发送。",
-                )
-                .into();
-                return Ok(());
+        let submission = if matches!(action, Command::Send) && self.position.context.active() {
+            match self.prepare(wire, token, &lookup, prompts).await {
+                Ok(Some(submission)) => submission,
+                Ok(None) => return Ok(()),
+                Err(e) => return self.composer_error(e),
             }
-            other => other?,
+        } else {
+            match lookup.command(revision, intent) {
+                Err(Error::ScriptUsage) => {
+                    self.coding.size_hint = Some(tr(
+                        "Check message contents and size. Nothing sent.",
+                        "请检查消息内容和长度。未发送。",
+                    ));
+                    return Ok(());
+                }
+                other => other?,
+            }
         };
         prompts.check().await?;
         self.recovery_notice = Some(ui_format!(
@@ -430,7 +517,15 @@ impl Room {
         ));
         let accepted = match wire.submit_turn(token, &lookup, submission).await {
             Ok(outcome) => outcome,
-            Err(Error::Conflict | Error::Status(400 | 422)) => {
+            Err(Error::PreviewExpired(_)) => {
+                self.notice = tr(
+                    "Preview expired. No turn started. Tab /manage to check or remove files.",
+                    "预览已过期，未发起本轮。Tab /manage 核对或移除文件。",
+                )
+                .into();
+                return self.refresh_after_write(wire, token).await;
+            }
+            Err(Error::Conflict | Error::RateLimited | Error::Status(400 | 413 | 422)) => {
                 self.notice = tr(
                     "Request refused or changed. Review the current session.",
                     "请求被拒绝或已失效。请核对当前会话。",
@@ -444,13 +539,29 @@ impl Room {
                 // the original command, with the same session and request ID.
                 let observed = match wire.receipt(token, &lookup).await {
                     Ok(Readback::Turn(o))
-                        if matches!(&action,Command::Send if o.operation=="turn.start")
+                        if matches!(&action,Command::Send|Command::Compact if o.operation=="turn.start" && o.revision==revision+1 && o.state!="unknown")
                             || matches!(&action,Command::Interrupt(turn) if o.operation=="turn.interrupt" && o.turn==*turn) =>
                     {
                         o
                     }
                     Ok(Readback::Control(o, _)) if matches!(&action,Command::Respond(Control::Approval{turn,..}) if o.operation=="approval.respond" && o.turn==*turn) => {
                         o
+                    }
+                    Err(Error::Denied) => return Err(Error::Denied),
+                    _ if matches!(action, Command::Send | Command::Compact) => {
+                        self.position.uncertain =
+                            Some(Box::new(crate::connections::UncertainTurn {
+                                request: lookup.request_id,
+                                revision,
+                                message: matches!(action, Command::Send)
+                                    .then(|| (self.draft.clone(), self.position.context.clone())),
+                            }));
+                        self.notice = tr(
+                            "Receipt unknown. Ctrl+R to check. Nothing resent.",
+                            "回执未知，Ctrl+R 核对。没有重发。",
+                        )
+                        .into();
+                        return Ok(());
                     }
                     _ => return Err(error),
                 };
@@ -460,43 +571,32 @@ impl Room {
                 observed
             }
         };
-        self.notice = match action {
+        match action {
             Command::Send => {
-                let state = self.replay.snapshot();
-                if rpi(state)
-                    && matches!(accepted.state, "accepted" | "failed")
-                    && accepted.attempt.is_none()
-                {
-                    let drafts = self.position.drafts.get_or_insert_with(|| {
-                        Box::new(SessionDrafts {
-                            epoch: state.epoch.as_str().into(),
-                            binding: state.binding.binding_id.as_str().into(),
-                            submitted: None,
-                            saved: Default::default(),
-                        })
-                    });
-                    drafts.submitted = Some(SubmittedDraft {
-                        turn: accepted.turn,
-                        request: lookup.request_id,
-                        text: std::mem::take(&mut self.draft),
-                    });
-                } else {
-                    self.draft.clear();
-                }
-                self.position.caret = None;
+                let message = self.take_message();
+                self.notice.clear();
+                self.record_submission(accepted, lookup.request_id, message);
                 self.position.reading = None;
                 self.position.tools_reading = None;
                 self.position.expanded = false;
-                String::new()
             }
             // The refreshed lifecycle shows Stopping, Interrupted or the
             // actual terminal outcome. An acknowledgement cannot tell us which.
-            Command::Interrupt(_) => String::new(),
-            _ => tr(
-                "Decision received. Check the tool result.",
-                "决定已受理。请核对工具结果。",
-            )
-            .into(),
+            Command::Interrupt(_) => self.notice.clear(),
+            Command::Compact => {
+                self.notice = tr(
+                    "Service accepted /compact. Check the Codex result.",
+                    "服务已受理 /compact 请求。请核对结果。",
+                )
+                .into()
+            }
+            _ => {
+                self.notice = tr(
+                    "Decision received. Check the tool result.",
+                    "决定已受理。请核对工具结果。",
+                )
+                .into()
+            }
         };
         self.refresh_after_write(wire, token).await
     }
@@ -633,6 +733,23 @@ mod tests {
     }
 
     #[test]
+    fn compact_menu_keeps_the_answer_or_the_current_reading_anchor() {
+        let mut room = room(7, &format!("{}Latest answer", "Older row\n".repeat(45)));
+        room.activity.history.entries.push(history::Entry::Outcome {
+            turn: "turn".into(),
+            kind: "turn.completed".into(),
+            usage: Some("input 20389 tokens native ".repeat(17)),
+        });
+        room.insert_coding("再检查一下空缓存的情况。");
+        let frame = render(&mut room, 77, 20);
+        assert!(frame.rows[room.caret_row()].contains("再检查"));
+        assert!(room.action_history(8).iter().any(|s| s == "Latest answer"));
+        key(&mut room, Key::PageUp);
+        let reading = render(&mut room, 77, 20);
+        assert_eq!(room.action_history(8), reading.rows[..8]);
+    }
+
+    #[test]
     fn long_session_title_keeps_id_and_destination_on_the_first_line() {
         use unicode_width::UnicodeWidthStr;
         let mut room = room(1, "answer");
@@ -723,7 +840,7 @@ mod tests {
         );
         assert!(current.coding.rows.len() <= 8192);
         let mut changed = room(8, "");
-        prior.position.scope = Some(("other".into(), "b".into()));
+        prior.position.scope.as_mut().unwrap().epoch = "other".into();
         changed.resume(&prior.draft, prior.position);
         assert!(changed.draft.is_empty() && changed.position.reading.is_none());
     }

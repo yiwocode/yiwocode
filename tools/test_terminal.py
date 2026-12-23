@@ -2658,7 +2658,79 @@ class TerminalTests(unittest.TestCase):
     def test_rpi_refused_draft(self):
         self.coding_session_replay(False, rpi=True, refusal=True)
 
-    def coding_session_replay(self, deny, rpi=False, refusal=False, oversized=False):
+    def exercise_selected_context(self, acl, version, uploaded, removed, posted):
+        path = self.root / "example.txt"
+        path.write_text("DEVICE")
+        unwanted = self.root / "other.txt"
+        unwanted.write_text("REMOVED")
+
+        def step(marker, keys):
+            time.sleep(.08)
+            self.pending = b""
+            self.expect(marker, keys)
+
+        def attach(file):
+            step('Device path', b'\t/attach\r')
+            step('Enter upload and send', b'\x1b[200~' + str(file).encode() + b'\x1b[201~\r')
+
+        step("> Compare", b'Compare ')
+        step('@ Project files', b'@exa')
+        step("REMOTE", b' ')
+        step("Readers: admin, reader-1", b'\r')
+        attach(unwanted)
+        step('x remove', b'\t/manage\r')
+        step('REMOVED', b'\x1b[B')
+        step('Readers: admin, reader-1', b'x')
+        attach(path)
+        step("This turn only", b"\t/reasoning\r")
+        step("Reasoning low", b'\x1b[B\r')
+        self.assertFalse(uploaded)
+        version[0] = "c"
+        step("Target or file changed", b'\r')
+        self.assertFalse(uploaded)
+        version[0] = "a"
+        acl[0] = 2
+        step("Readers changed", b'\r')
+        self.assertFalse(uploaded)
+        step("Storage unknown", b'\r')
+        self.assertEqual(len(uploaded), 1)
+        step("x remove", b'\t/manage\r')
+        step("r check upload", b'\x1b[B')
+        step("Storage verified", b'r')
+        step("Enter send", b'\x1b')
+        step("Request refused", b'\r')
+        self.assertEqual(len(uploaded), 1)
+        step("x remove", b'\t/manage\r')
+        step("d delete", b'\x1b[B')
+        step("Enter delete", b'd')
+        step("Deleted stored attachment", b'\r')
+        self.assertEqual(len(removed), 1)
+        attach(path)
+        step("Enter send", b'\r')
+        self.assertEqual(len(uploaded), 2)
+        self.assertEqual(len(posted), 3)
+        for upload in uploaded:
+            self.assertEqual(upload["data"], "REVWSUNF")
+            self.assertEqual(upload["aclRevision"], 2)
+        self.assertEqual(posted[-1]["payload"], dict(content=[
+            dict(type="text", text="Compare "),
+            dict(type="file_reference", path="example.txt", version="a"*64),
+            dict(type="file", attachmentId="0"*32)
+        ], overrides=dict(reasoning="low")))
+        step("> Preserved", b"Preserved")
+        step("accepted /compact", b"\t/compact\r")
+        self.assertEqual(posted[-1]["payload"], dict(content=[dict(type="native_command", name="compact")]))
+        step("Receipt unknown", b"\r")
+        step("Receipt unknown", b"\r")
+        step("Receipt still unknown", b"\x12")
+        self.assertEqual(len(posted), 5)
+        self.assertEqual(posted[-1]["payload"], dict(content=[dict(type="text", text="Preserved")]))
+        self.stop(b"\x03")
+
+    def test_coding_selected_context(self):
+        self.coding_session_replay(False, composer=True)
+
+    def coding_session_replay(self, deny, rpi=False, refusal=False, oversized=False, composer=False):
         # Controlled HTTP projections exercise the full-screen client only.
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from urllib.parse import parse_qs, urlsplit
@@ -2679,6 +2751,8 @@ class TerminalTests(unittest.TestCase):
         model, effort = ("second", "low") if deny else ("first", "high")
         agent = "rpi" if rpi else "codex"
         probes = []
+        uploaded, saved, removed = [], {}, []
+        acl, version = [1], ["a"]
         if rpi:
             model, effort = "local-lab/answer.v1", "off"
         binding = dict(bindingId="1" * 32, profileId=agent, profileRevision=1,
@@ -2706,6 +2780,10 @@ class TerminalTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(body)
 
+            def do_DELETE(self):
+                removed.append(self.path)
+                self.reply(204)
+
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path.endswith("/auth/login"):
@@ -2713,15 +2791,35 @@ class TerminalTests(unittest.TestCase):
                     return self.reply(200, dict(state="authenticated", clientKind="cli", deviceId="device",
                                                 accessToken="token", refreshToken="refresh", accessExpiresAt=expiry,
                                                 refreshExpiresAt=expiry))
+                if composer and self.path.endswith("/inputs/context"):
+                    item = dict(path="example.txt", name="example.txt", mediaType="text/plain", size=6,
+                                sha256=hashlib.sha256(b"REMOTE").hexdigest(), version=version[0] * 64)
+                    return self.reply(200, dict(sessionId=sid, items=[item]))
+                if composer and self.path.endswith("/attachments/lookup"):
+                    return self.reply(200, saved[body["key"]])
+                if composer and self.path.endswith("/attachments"):
+                    uploaded.append(body)
+                    key = self.headers.get("idempotency-key")
+                    obj = {k: v for k, v in body.items() if k not in ("aclRevision", "data")}
+                    saved[key] = dict(**obj, sessionId=sid, attachmentId="0"*32, state="ready")
+                    if len(uploaded) == 1:
+                        return  # Stored, but the upload response was lost.
+                    return self.reply(201, saved[key])
                 posted.append(body)
                 if self.path.endswith("/sessions"):
                     session["title"] = body["title"]
                     return self.reply(201, session)
                 if not self.path.endswith("/commands"):
                     return self.reply(400)
+                if composer and len(posted) == 2:
+                    return self.reply(422)
+                if composer and len(posted) == 5:
+                    return  # Never repeat a command after a lost response.
                 snap["revision"] += 1
                 ack = dict(version=1, kind="ack", status="accepted", requestId=body["id"],
                            revision=snap["revision"], turnId=turn)
+                if composer:
+                    return self.reply(202, ack)
                 if body["type"] == "turn.start":
                     if refusal:
                         snap["activeTurn"] = dict(turnId=turn, state="accepted")
@@ -2804,9 +2902,19 @@ class TerminalTests(unittest.TestCase):
                 if self.path.endswith("/native"):
                     return self.reply(200, dict(workspaceId=ws, host="host", root="demo", git=True,
                         canManage=True, status="ready", models=[
-                            dict(id="first", inputs=["text"], efforts=["high"], defaultEffort="high"),
+                            dict(id="first", inputs=["text"], efforts=["low", "high"] if composer else ["high"],
+                                 defaultEffort="high"),
                             dict(id="second", inputs=["text"], efforts=["low"], defaultEffort="low")
                         ], profiles=[]))
+                if composer and self.path.endswith("/members"):
+                    item = dict(userId="reader-" + str(acl[0]), scope="view", approve=False)
+                    return self.reply(200, dict(aclRevision=acl[0], items=[item]))
+                if composer and "/tree?" in self.path:
+                    return self.reply(200, dict(items=[dict(name="example.txt", kind="file")]))
+                if composer and "/search?" in self.path:
+                    return self.reply(200, dict(items=[]))
+                if composer and "/file?" in self.path:
+                    return self.reply(200, dict(kind="text", text="REMOTE", size=6, offset=0, nextOffset=None))
                 if self.path.endswith("/sessions/" + sid):
                     return self.reply(200, session)
                 if self.path.endswith("/sessions?limit=100"):
@@ -2956,6 +3064,8 @@ class TerminalTests(unittest.TestCase):
                 self.assertRegex(session["title"], r"^Example · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$")
                 self.assertEqual(posted, [dict(workspaceId=ws, title=session["title"], profileId="codex",
                                                profileRevision=1, model=model, effort=effort)])
+                if composer:
+                    return self.exercise_selected_context(acl, version, uploaded, removed, posted)
                 self.expect("> iqv", b"iqv")
                 self.expect("> fix", b"\x1b[200~\nfix\x1b[201~")
                 self.assertEqual(len(posted), 1)

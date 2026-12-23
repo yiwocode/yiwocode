@@ -391,6 +391,8 @@ where
                     && (path.ends_with("/commands")
                         || native::session(path).is_some()
                         || path.ends_with("/parameters")
+                        || path.ends_with("/attachments/lookup")
+                        || path.ends_with("/inputs/context")
                         || path.ends_with("/inputs/preflight")) =>
             {
                 true
@@ -399,6 +401,7 @@ where
             (&Method::PUT, path) if path.starts_with("sessions/") && path.contains("/members/") => {
                 true
             }
+            (&Method::DELETE, path) if attachments::item(path).is_some() => false,
             (&Method::DELETE, path)
                 if path.starts_with("sessions/") && path.contains("/members/") =>
             {
@@ -624,6 +627,10 @@ where
                         .release(current, page)
                         .map(workspace::reply)
                         .map_err(projects::error);
+                }
+                if method == Method::POST && path.ends_with("/inputs/context") {
+                    drop(state);
+                    return preflight::context(service, &session, path, &data).await;
                 }
                 if method == Method::POST && path.ends_with("/inputs/preflight") {
                     let query = preflight::decode(path, &data)?;

@@ -11,6 +11,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use std::{pin::Pin, time::Duration};
 use tokio::{net::TcpStream, time::timeout};
+use yiwocode_protocol::error::{ErrorCode, ErrorEnvelope};
 use zeroize::Zeroizing;
 
 #[derive(Clone)]
@@ -154,6 +155,18 @@ impl Wire {
             .await
     }
 
+    pub(crate) async fn delete_attachment(&self, path: &str, token: &str) -> Result<(), Error> {
+        self.transmit(
+            Request::builder().method("DELETE"),
+            path,
+            None,
+            Some(token),
+            204,
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(crate) async fn delete(
         &self,
         path: &str,
@@ -280,6 +293,11 @@ impl Wire {
         reading_error: &mut bool,
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
         let event_read = request.method() == "GET" && request.uri().path().ends_with("/events");
+        let command = if request.method() == "POST" && request.uri().path().ends_with("/commands") {
+            request.headers().get("idempotency-key").cloned()
+        } else {
+            None
+        };
         let io = TokioIo::new(stream);
         let (mut client, connection) = http1::Builder::new()
             .max_buf_size(32 * 1024)
@@ -319,18 +337,58 @@ impl Wire {
                 buffer.extend_from_slice(&bytes);
             }
             if *reading_error {
-                use yiwocode_protocol::error::{ErrorCode, ErrorEnvelope};
-                // One outstanding request per socket. GET uses the server's
-                // trace ID and never carries a caller-supplied command ID.
                 let envelope = ErrorEnvelope::decode(yiwocode_protocol::VERSION, &buffer)?;
-                if envelope.code() == ErrorCode::CursorExpired {
-                    return Err(Error::CursorExpired);
-                }
-                return Err(Error::Status(actual));
+                return Err(expiry(
+                    &envelope,
+                    command.as_ref().and_then(|h| h.to_str().ok()),
+                ));
             }
             Ok(buffer)
         };
         let (_, bytes) = tokio::try_join!(async { connection.await.map_err(Error::from) }, read)?;
         Ok(bytes)
     }
+}
+
+fn expiry(envelope: &ErrorEnvelope, command: Option<&str>) -> Error {
+    // GET uses the service trace ID. Only a refused command can echo
+    // our idempotency key and prove that the preview was rejected.
+    match envelope.code() {
+        ErrorCode::CursorExpired => Error::CursorExpired,
+        ErrorCode::PreviewExpired if command == Some(envelope.request_id().as_str()) => {
+            Error::PreviewExpired(Box::new(Error::Status(410)))
+        }
+        _ => Error::Status(410),
+    }
+}
+
+#[test]
+fn only_a_correlated_expired_preview_proves_command_refusal() {
+    let decode = |code: &str, request| {
+        let body = serde_json::json!({"version":1,"kind":"error","requestId":"one","code":code,
+            "message":"expired","retryable":false});
+        let envelope =
+            ErrorEnvelope::decode(yiwocode_protocol::VERSION, body.to_string().as_bytes()).unwrap();
+        expiry(&envelope, request)
+    };
+    assert!(matches!(
+        decode("PREVIEW_EXPIRED", Some("one")),
+        Error::PreviewExpired(_)
+    ));
+    assert!(matches!(
+        decode("PREVIEW_EXPIRED", Some("two")),
+        Error::Status(410)
+    ));
+    assert!(matches!(
+        decode("PREVIEW_EXPIRED", None),
+        Error::Status(410)
+    ));
+    assert!(matches!(
+        decode("RECEIPT_EXPIRED", Some("one")),
+        Error::Status(410)
+    ));
+    assert!(matches!(
+        decode("CURSOR_EXPIRED", None),
+        Error::CursorExpired
+    ));
 }

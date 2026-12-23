@@ -1,0 +1,333 @@
+import { Failure, id, record, request, type Identity } from "./api";
+import { fitsCommand, type Action, type TurnPart } from "./commands";
+import { viewers } from "./history";
+import { hash, matches, metadata, prepare } from "./inputs";
+import { discover, type Target } from "./native";
+import {
+  check,
+  draftScope,
+  rows,
+  safeText,
+  snapshot,
+  type Snapshot,
+} from "./sessions";
+import { pathOf } from "./workspace";
+
+type Meta = ReturnType<typeof metadata>;
+// A symbol cannot enter JSON storage. Reloaded device selections need a fresh
+// file or an authenticated receipt for the already stored object.
+export const deviceBytes = Symbol();
+export type Device = Meta & {
+  key: string;
+  // In memory only. An unresolved upload always needs a lookup, never a replay.
+  [deviceBytes]?: string;
+  upload: null | "unknown" | string;
+};
+export type Reference = Meta & { path: string; version: string };
+export type Pick = Device | Reference;
+export type TurnInputs = { items: Pick[]; effort: string; invalid: boolean };
+export const emptyInputs: TurnInputs = {
+  items: [],
+  effort: "",
+  invalid: false,
+};
+export type Audience = Awaited<ReturnType<typeof viewers>>;
+
+export function limits(items: Pick[]) {
+  if (items.length > 8 || items.reduce((n, p) => n + p.size, 0) > 524288)
+    throw new Failure(413);
+}
+
+export function restoreInputs(value: unknown) {
+  const raw = record(value);
+  const items = rows(raw.items).map((item): Pick => {
+    const meta = metadata(item);
+    safeText(meta.name);
+    if ("path" in item) {
+      const path = pathOf(item.path);
+      check(
+        meta.mediaType === "text/plain" && path.split("/").at(-1) === meta.name,
+      );
+      return { ...meta, path, version: hash(item.version) };
+    }
+    const key = safeText(item.key);
+    check(
+      /^[0-9a-f-]{36}$/.test(key) &&
+        meta.mediaType !== "application/octet-stream",
+    );
+    const upload =
+      item.upload === null || item.upload === "unknown"
+        ? item.upload
+        : id(item.upload);
+    return { ...meta, key, upload };
+  });
+  limits(items);
+  check(typeof raw.invalid === "boolean");
+  return {
+    items,
+    effort: raw.effort === "" ? "" : safeText(raw.effort),
+    invalid: raw.invalid,
+  };
+}
+
+export async function addDevice(items: Pick[], files: File[]) {
+  if (items.length + files.length > 8 || files.some((f) => f.size > 262144))
+    throw new Failure(413);
+  check(files.length > 0);
+  const next = items.slice();
+  for (const file of files) {
+    const { data, ...meta } = await prepare(file);
+    safeText(meta.name);
+    if (meta.mediaType === "image/png") {
+      // Bound the native preview decoder to the same dimensions as the server.
+      const header = Uint8Array.from(atob(data.slice(0, 32)), (c) =>
+        c.charCodeAt(0),
+      );
+      if (header.length < 24) throw new Failure(422);
+      const dimensions = new DataView(header.buffer);
+      if (
+        dimensions.getUint32(12) !== 0x49484452 ||
+        [16, 20].some((offset) => {
+          const size = dimensions.getUint32(offset);
+          return size === 0 || size > 8192;
+        })
+      )
+        throw new Failure(422);
+    }
+
+    if (meta.mediaType === "application/octet-stream" || !meta.size)
+      throw new Failure(422);
+    next.push({
+      ...meta,
+      [deviceBytes]: data,
+      key: crypto.randomUUID(),
+      upload: null,
+    });
+    limits(next);
+  }
+  return next;
+}
+
+export async function contextFiles(
+  user: Identity,
+  sid: string,
+  paths: string[],
+  signal: AbortSignal,
+): Promise<Reference[]> {
+  const data = await request(
+    "sessions/" + id(sid) + "/inputs/context",
+    user,
+    { paths },
+    undefined,
+    undefined,
+    signal,
+  );
+  const items = rows(data.items);
+  check(data.sessionId === sid && items.length === paths.length);
+  return items.map((item, i) => {
+    const path = pathOf(item.path);
+    const meta = metadata(item);
+    check(
+      path === paths[i] &&
+        path.split("/").at(-1) === meta.name &&
+        meta.mediaType === "text/plain",
+    );
+    return { ...meta, path, version: hash(item.version) };
+  });
+}
+
+function stored(sid: string, file: Device, reply: Record<string, unknown>) {
+  check(reply.sessionId === sid && reply.state === "ready");
+  matches(file, metadata(reply));
+  return { ...file, upload: id(reply.attachmentId) };
+}
+
+export async function lookup(
+  user: Identity,
+  sid: string,
+  file: Device,
+  signal: AbortSignal,
+) {
+  const reply = await request(
+    "sessions/" + id(sid) + "/attachments/lookup",
+    user,
+    { key: file.key },
+    undefined,
+    undefined,
+    signal,
+  );
+  const result = stored(sid, file, reply);
+  if (file.upload !== "unknown") check(result.upload === file.upload);
+  return result;
+}
+
+export async function cleanup(
+  user: Identity,
+  sid: string,
+  file: Device,
+  signal: AbortSignal,
+) {
+  const checked = await lookup(user, sid, file, signal);
+  await request(
+    "sessions/" + sid + "/attachments/" + checked.upload,
+    user,
+    null,
+    crypto.randomUUID(),
+    { method: "DELETE", editRevision: null },
+    signal,
+  );
+}
+
+export async function capabilities(
+  user: Identity,
+  project: Target | undefined,
+  room: Snapshot,
+  signal: AbortSignal,
+) {
+  if (!project || room.native?.provider !== "codex") throw new Failure(422);
+  const probe = await discover(user, project, signal, "codex");
+  const model = probe.models.find((m) => m.id === room.native?.model);
+  if (
+    probe.status !== "ready" ||
+    !model ||
+    probe.host !== room.native.host ||
+    probe.root !== room.native.root
+  )
+    throw new Failure(422);
+  return model;
+}
+
+export async function prepareTurn(
+  user: Identity,
+  project: Target | undefined,
+  room: Snapshot,
+  draft: string,
+  inputs: TurnInputs,
+  audience: Audience | undefined,
+  signal: AbortSignal,
+  update: (items: Pick[]) => void,
+): Promise<Action> {
+  check(!inputs.invalid && draft.trim() && room.native?.provider === "codex");
+  const items = inputs.items.slice();
+  limits(items);
+  const model = await capabilities(user, project, room, signal);
+  if (
+    !model.efforts.includes(inputs.effort || room.native.effort) ||
+    (items.some((p) => p.mediaType === "image/png") &&
+      !model.inputs.includes("image"))
+  )
+    throw new Failure(422);
+  const refs = items.filter((p) => "path" in p);
+  if (refs.length) {
+    const current = await contextFiles(
+      user,
+      room.sid,
+      refs.map((r) => r.path),
+      signal,
+    );
+    for (const [i, ref] of current.entries()) {
+      if (ref.version !== refs[i]!.version || ref.sha256 !== refs[i]!.sha256)
+        throw new Failure(409, "STALE");
+    }
+  }
+  const latest = await snapshot(user, room.sid);
+  if (
+    latest.revision !== room.revision ||
+    draftScope(latest) !== draftScope(room) ||
+    latest.active
+  )
+    throw new Failure(409);
+  if (items.length) {
+    const readers = await viewers(user, room.sid);
+    if (
+      !audience ||
+      readers.revision !== audience.revision ||
+      readers.members.length !== audience.members.length ||
+      readers.members.some((member) => !audience.members.includes(member))
+    )
+      throw new Failure(409, "READERS");
+  }
+  for (const [index, file] of items.entries()) {
+    signal.throwIfAborted();
+    if ("path" in file) continue;
+    if (file.upload) {
+      check(file.upload !== "unknown");
+      await lookup(user, room.sid, file, signal);
+    } else {
+      const data = file[deviceBytes];
+      check(data && audience);
+      // Record uncertainty before the first write, even if navigation or reload
+      // races the reply. Never infer that losing the receipt removed the file.
+      items[index] = { ...file, upload: "unknown" };
+      update(items.slice());
+      const { key, name, mediaType, size, sha256 } = file;
+      try {
+        const reply = await request(
+          "sessions/" + room.sid + "/attachments",
+          user,
+          {
+            name,
+            mediaType,
+            size,
+            sha256,
+            data,
+            aclRevision: audience.revision,
+          },
+          key,
+          undefined,
+          signal,
+        );
+        const saved = stored(room.sid, file, reply);
+        items[index] = saved;
+        update(items.slice());
+      } catch (error) {
+        if (
+          error instanceof Failure &&
+          [400, 403, 409, 413, 422, 429].includes(error.status)
+        ) {
+          items[index] = file;
+          update(items.slice());
+        }
+        throw error;
+      }
+    }
+  }
+  return turnAction(draft, { ...inputs, items }, (file) => id(file.upload));
+}
+
+export function fitsTurn(room: Snapshot, draft: string, inputs: TurnInputs) {
+  // A stored attachment ID is exactly 32 ASCII bytes. Measure the full
+  // command before uploading any device data.
+  return fitsCommand(
+    room,
+    turnAction(draft, inputs, () => "0".repeat(32)),
+  );
+}
+
+function turnAction(
+  draft: string,
+  inputs: TurnInputs,
+  attachment: (file: Device) => string,
+): Action {
+  const content: TurnPart[] = [{ type: "text", text: draft }];
+  for (const file of inputs.items) {
+    if ("path" in file)
+      content.push({
+        type: "file_reference",
+        path: file.path,
+        version: file.version,
+      });
+    else
+      content.push({
+        type: file.mediaType === "image/png" ? "image" : "file",
+        attachmentId: attachment(file),
+      });
+  }
+  return {
+    type: "turn.start",
+    payload: {
+      content,
+      ...(inputs.effort && { overrides: { reasoning: inputs.effort } }),
+    },
+  };
+}

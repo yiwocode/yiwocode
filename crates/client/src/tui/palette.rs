@@ -34,6 +34,11 @@ impl Action {
             Self::Help => "help",
             Self::Files => "files",
             Self::Diff => "diff",
+            Self::Editor('f') => "attach",
+            Self::Editor('m') => "manage",
+            Self::Editor('@') => "reference",
+            Self::Editor('h') => "reasoning",
+            Self::Editor('c') => "compact",
             Self::Editor('n') => "newline",
             Self::Editor('a') => "approval",
             Self::Editor('s') => "interrupt",
@@ -71,6 +76,18 @@ fn actions((approval, interrupt, swap, tools): (bool, bool, bool, bool)) -> Vec<
         tr("Review changes · Git diff", "审阅变更 · Git 差异"),
     );
     push(Files, "v", tr("Review files", "审阅文件"));
+    push(
+        Editor('@'),
+        "@",
+        tr("Reference project files", "引用项目文件"),
+    );
+    push(Editor('f'), "", tr("Attach device file", "添加设备文件"));
+    push(Editor('m'), "", tr("Manage attachments", "管理附件"));
+    push(
+        Editor('h'),
+        "",
+        tr("Model · Reasoning this turn", "模型 · 本轮推理强度"),
+    );
     push(Editor('n'), "", tr("Insert newline", "插入换行"));
     if swap {
         push(Editor('d'), "d", tr("Swap drafts", "切换草稿"));
@@ -94,6 +111,18 @@ fn actions((approval, interrupt, swap, tools): (bool, bool, bool, bool)) -> Vec<
     );
     push(Editor('r'), "Ctrl+R", tr("Refresh session", "核对会话状态"));
     push(Help, "?", tr("Keyboard help", "键盘帮助"));
+    push(
+        Editor('c'),
+        "",
+        if tools {
+            tr(
+                "Codex command  /compact · Compress context",
+                "Codex 原生命令  /compact · 压缩上下文",
+            )
+        } else {
+            tr("RPi  /compact · Unavailable", "RPi  /compact · 不支持")
+        },
+    );
     items
 }
 
@@ -172,13 +201,24 @@ impl Palette {
             }
         }
         let choices = self.choices(flags);
-        let capacity = frame.height.saturating_sub(frame.rows.len() + 1);
+        let available = frame.height.saturating_sub(frame.rows.len() + 1);
+        let capacity = if self.help {
+            available
+        } else {
+            // Leave up to eight conversation rows above the inline menu.
+            available.min(available.saturating_sub(8).max(2))
+        };
         let start = (self.index + 1).saturating_sub(capacity);
         frame.rows.push(ui_format!(
             "─  Session actions   / {}▏",
             "─  会话操作   / {}▏",
             self.filter
         ));
+        if choices.len() > capacity
+            && let Some(header) = frame.rows.last_mut()
+        {
+            header.push_str(&format!("   {}/{}", self.index + 1, choices.len()));
+        }
         for (i, item) in choices.iter().enumerate().skip(start).take(capacity) {
             let mark = if i == self.index { ">" } else { " " };
             let label = if self.help {
@@ -307,6 +347,46 @@ mod tests {
         }
         assert!(palette.full_screen());
         assert_eq!(palette.input(&key(Key::Enter), flags), Some(Action::Switch));
+    }
+
+    #[test]
+    fn composer_actions_are_searchable_by_keyboard() {
+        for term in ["attach", "compact", "reasoning"] {
+            let mut palette = Palette::new(true);
+            let flags = (false, false, false, true);
+            for c in term.chars() {
+                assert_eq!(palette.input(&key(Key::Char(c)), flags), None);
+            }
+            assert!(palette.input(&key(Key::Enter), flags).is_some(), "{term}");
+        }
+    }
+
+    #[test]
+    fn compact_action_list_leaves_transcript_space_and_scrolls_to_last_command() {
+        let mut palette = Palette::default();
+        let mut frame = Frame {
+            width: 77,
+            height: 17,
+            title: String::new(),
+            rows: vec![],
+            keys: String::new(),
+        };
+        let flags = (false, false, false, true);
+        let total = palette.choices(flags).len();
+        for index in 0..total {
+            frame.rows.clear();
+            palette.render(&mut frame, flags);
+            assert!(frame.rows.len() <= 10);
+            assert_eq!(frame.rows.iter().filter(|s| s.starts_with('>')).count(), 1);
+            if index + 1 < total {
+                assert_eq!(palette.input(&key(Key::Down), flags), None);
+            }
+        }
+        assert!(frame.rows.iter().any(|s| s.contains("/compact")));
+        assert_eq!(
+            palette.input(&key(Key::Enter), flags),
+            Some(Action::Editor('c'))
+        );
     }
 
     #[test]

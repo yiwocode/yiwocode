@@ -43,12 +43,12 @@ function target(room: Snapshot, data: Data) {
   );
 }
 
-function hash(value: unknown) {
+export function hash(value: unknown) {
   check(typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
   return value;
 }
 
-function metadata(row: Data) {
+export function metadata(row: Data) {
   const name = text(row.name),
     mediaType = text(row.mediaType),
     size = sequence(row.size);
@@ -61,7 +61,7 @@ function metadata(row: Data) {
   return { name, mediaType, size, sha256: hash(row.sha256) };
 }
 
-function matches(a: Metadata, b: Metadata) {
+export function matches(a: Metadata, b: Metadata) {
   check(
     a.name === b.name &&
       a.mediaType === b.mediaType &&
@@ -75,7 +75,10 @@ function compatible(settings: Settings, media: string) {
     throw new Failure(422);
 }
 
-async function prepare(file: File, settings: Settings): Promise<Prepared> {
+export async function prepare(
+  file: File,
+  settings?: Settings,
+): Promise<Prepared> {
   const { name, size } = file;
   check(
     size <= 262144 &&
@@ -102,7 +105,7 @@ async function prepare(file: File, settings: Settings): Promise<Prepared> {
       /* Opaque bytes. */
     }
   }
-  compatible(settings, mediaType);
+  if (settings) compatible(settings, mediaType);
   const sha256 = Array.from(
     new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
     (b) => b.toString(16).padStart(2, "0"),

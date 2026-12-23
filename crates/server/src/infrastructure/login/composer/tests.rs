@@ -1,0 +1,127 @@
+use super::*;
+use crate::application::login::preflight::{ProjectFile, WorkspaceReader};
+use serde_json::json;
+
+struct File(&'static str, &'static str);
+
+fn object(text: &str) -> Object {
+    Object::project("same.txt".into(), Zeroizing::new(text.as_bytes().to_vec())).unwrap()
+}
+
+impl WorkspaceReader for File {
+    fn read(&self, path: &str) -> std::io::Result<ProjectFile> {
+        assert_eq!(path, "same.txt");
+        Ok(ProjectFile {
+            object: object(self.0),
+            identity: self.1.into(),
+        })
+    }
+}
+
+fn plan(file: File, binding: &str) -> Plan {
+    Plan {
+        reader: Arc::new(file),
+        scope: Scope {
+            binding: binding.into(),
+            root: "atlas".into(),
+            identity: "workspace".into(),
+            project_revision: 1,
+            acl: 1,
+            revision: 1,
+            model: "example".into(),
+            effort: "low".into(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn mixed_inputs_pin_the_file_identity_contents_and_binding() {
+    let paths = vec![String::from("same.txt")];
+    let original = plan(File("remote-marker", "one"), "first");
+    for path in [".git/config", "folder/.GIT/hooks/a", "../same.txt"] {
+        assert!(original.inspect(vec![path.into()]).await.is_err());
+    }
+    let refs = original.inspect(paths.clone()).await.unwrap();
+    let key = "0123456789abcdef0123456789abcdef";
+    let id = AttachmentId::decode(key).unwrap();
+    let body = serde_json::to_vec(&json!({"type":"turn.start","payload":{"content":[
+        {"type":"text","text":"compare"},
+        {"type":"file_reference","path":"same.txt","version":HEXLOWER.encode(&refs[0].version)},
+        {"type":"file","attachmentId":key}
+    ],"overrides":{"reasoning":"medium"}}}))
+    .unwrap();
+    let act = || action(&body).unwrap();
+    for current in [
+        plan(File("changed", "one"), "first"),
+        plan(File("remote-marker", "two"), "first"),
+        plan(File("remote-marker", "one"), "next"),
+    ] {
+        let replaced = current.inspect(paths.clone()).await.unwrap();
+        assert!(matches!(act().verify(&replaced), Err(Error::Expired)));
+    }
+    let Delivery::Message(items) =
+        assemble(act(), refs, vec![(id, object("local-marker"))]).unwrap()
+    else {
+        panic!("expected message")
+    };
+    let [
+        Input::Text(prompt),
+        Input::Text(project),
+        Input::Text(device),
+    ] = items.as_slice()
+    else {
+        panic!("expected ordered inputs")
+    };
+    assert_eq!(prompt.as_str(), "compare");
+    assert!(project.starts_with("\nProject file") && project.ends_with("remote-marker"));
+    assert!(device.starts_with("\nDevice file") && device.ends_with("local-marker"));
+    let visible = description(&body).unwrap();
+    assert_eq!(
+        visible.as_str(),
+        "compare\n[Context: 2]\n[Reasoning: medium]"
+    );
+    assert!(!visible.contains(key));
+}
+
+#[test]
+fn commands_reject_silent_fallback_duplicates_and_unexpected_overrides() {
+    let text = json!({"type":"text","text":"read"});
+    let compact = json!({"type":"native_command","name":"compact"});
+    let file = json!({"type":"file","attachmentId":"0123456789abcdef0123456789abcdef"});
+    for payload in [
+        json!({"content":[{"type":"text","text":"  /compact\n"}]}),
+        json!({"content":[text,compact]}),
+        json!({"content":[file,text]}),
+        json!({"content":[text,file,file]}),
+        json!({"content":[text,{"type":"file_reference","path":"a"}]}),
+        json!({"content":[text],"overrides":{"model":"other","reasoning":"high"}}),
+        json!({"content":[compact],"overrides":{"reasoning":"high"}}),
+    ] {
+        let bytes = serde_json::to_vec(&json!({"payload":payload})).unwrap();
+        assert!(action(&bytes).is_err());
+    }
+    let bytes = serde_json::to_vec(&json!({"payload":{"content":[compact]}})).unwrap();
+    assert!(matches!(action(&bytes), Ok(Action::Compact)));
+}
+
+#[tokio::test]
+async fn removed_upload_expires_the_selection_without_losing_the_session() -> sqlx::Result<()> {
+    use sqlx::{Connection, Executor};
+    let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+    db.execute(
+        "CREATE TABLE attachments(session_id,attachment_id,name,media_type,sha256,size,content)",
+    )
+    .await?;
+    let id = AttachmentId::decode("0123456789abcdef0123456789abcdef").unwrap();
+    let session = SessionId::from(1);
+    assert!(matches!(
+        selected_upload(&mut db, session, id).await,
+        Err(Error::Expired)
+    ));
+    db.execute("DROP TABLE attachments").await?;
+    assert!(!matches!(
+        selected_upload(&mut db, session, id).await,
+        Err(Error::Expired)
+    ));
+    db.close().await
+}

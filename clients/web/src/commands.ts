@@ -3,6 +3,11 @@ import { check, sequence, type Snapshot } from "./sessions";
 import type { TurnOptions } from "./profiles";
 
 type Content = { content: { type: "text"; text: string }[] };
+export type TurnPart =
+  | { type: "text"; text: string }
+  | { type: "file" | "image"; attachmentId: string }
+  | { type: "file_reference"; path: string; version: string }
+  | { type: "native_command"; name: "compact" };
 export type Action =
   | {
       type: "dispatch.resolve";
@@ -12,7 +17,10 @@ export type Action =
         acknowledgeRisk: true;
       };
     }
-  | { type: "turn.start"; payload: Content & { overrides?: TurnOptions } }
+  | {
+      type: "turn.start";
+      payload: { content: TurnPart[]; overrides?: TurnOptions };
+    }
   | { type: "turn.interrupt"; payload: { turnId: string } }
   | {
       type: "turn.steer" | "turn.follow_up";
@@ -29,6 +37,23 @@ export type Action =
 
 export function content(value: string): Content {
   return { content: [{ type: "text", text: value }] };
+}
+
+function envelope(state: Snapshot, id: string, action: Action) {
+  return {
+    version: 1,
+    kind: "command",
+    id,
+    sessionId: state.sid,
+    expectedRevision: state.revision,
+    ...action,
+  };
+}
+
+export function fitsCommand(state: Snapshot, action: Action) {
+  // The HTTP body includes the 36-byte UUID and JSON escapes.
+  const body = envelope(state, "0".repeat(36), action);
+  return new TextEncoder().encode(JSON.stringify(body)).byteLength <= 16 * 1024;
 }
 
 export async function sendCommand(
@@ -50,7 +75,10 @@ export async function sendCommand(
     if (state.native.provider === "rpi")
       check(
         action.type === "turn.interrupt" ||
-          (action.type === "turn.start" && !action.payload.overrides),
+          (action.type === "turn.start" &&
+            !action.payload.overrides &&
+            action.payload.content.length === 1 &&
+            action.payload.content[0]?.type === "text"),
       );
     if (action.type === "approval.respond")
       check(
@@ -64,14 +92,7 @@ export async function sendCommand(
   }
   const route = "sessions/" + state.sid + "/commands";
   try {
-    const reply = await request(route, user, {
-      version: 1,
-      kind: "command",
-      id,
-      sessionId: state.sid,
-      expectedRevision: state.revision,
-      ...action,
-    });
+    const reply = await request(route, user, envelope(state, id, action));
     return accepted(reply, state, id, action);
   } catch (error) {
     if (

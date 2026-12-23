@@ -37,7 +37,13 @@ fn default_title() -> String {
 }
 
 pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<Operation> {
-    if super::attachments::collection(path).is_some() || super::attachments::item(path).is_some() {
+    if path
+        .strip_suffix("/lookup")
+        .and_then(super::attachments::collection)
+        .is_some()
+        || super::attachments::collection(path).is_some()
+        || super::attachments::item(path).is_some()
+    {
         return super::attachments::decode(request, path, data);
     }
     if let Some((id, target)) = path
@@ -267,6 +273,7 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
             id,
             object,
             offset,
+            created,
         } => {
             let mut metadata = json!({"sessionId":session.encode(),"attachmentId":id.encode(),"state":"ready",
                 "name":object.name(),"mediaType":object.media(),"size":object.content().len(),"sha256":super::hex(object.digest())});
@@ -276,7 +283,14 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
                     json!(data_encoding::BASE64.encode(object.page(start).ok_or(InvalidArgument)?));
                 (StatusCode::OK, metadata)
             } else {
-                (StatusCode::CREATED, metadata)
+                (
+                    if created {
+                        StatusCode::CREATED
+                    } else {
+                        StatusCode::OK
+                    },
+                    metadata,
+                )
             }
         }
         Output::Members(revision, ids) => (
@@ -285,7 +299,7 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
             "items":ids.into_iter().map(|(id,control)|json!({"userId":id,"scope":if control.is_some() {"control"} else {"view"},"approve":control.unwrap_or(false)})).collect::<Vec<_>>() }),
         ),
         Output::Granted(revision) => (StatusCode::OK, json!({"aclRevision":revision})),
-        Output::Revoked => {
+        Output::Revoked | Output::RemovedUpload => {
             let mut reply = Response::new(String::new());
             *reply.status_mut() = StatusCode::NO_CONTENT;
             return Ok(reply);

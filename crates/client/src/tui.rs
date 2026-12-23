@@ -621,11 +621,15 @@ impl Desk {
                 }
             }
             if editable
-                && !send_ready
                 && matches!(&event, Event::Key(k)
                 if k.code == Key::Enter || k.code == Key::Char('s') && k.modifiers == KeyModifiers::CONTROL)
             {
-                continue;
+                if !send_ready {
+                    continue;
+                }
+                // A failed send can produce a different reader list or upload
+                // receipt. A queued key cannot authorize that new disclosure.
+                send_ready = false;
             }
             if let Some(overlay) = self.overlay(&event) {
                 send_ready = false;

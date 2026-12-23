@@ -390,6 +390,7 @@ test("RPi recovery creates only the displayed text target and resumes it", async
     newer?: string;
     otherRequest?: boolean;
     uncertain?: boolean;
+    interrupted?: boolean;
   };
   let fail: (failure: Failure) => void;
   let ready = false;
@@ -421,16 +422,17 @@ test("RPi recovery creates only the displayed text target and resumes it", async
         };
         events.push(start);
         activeTurn = { turnId, state: "accepted", attribution };
-        fail = ({ otherRequest, uncertain }) => {
+        fail = ({ otherRequest, uncertain, interrupted }) => {
           activeTurn = null;
           events.push({
             ...start,
             seq: events.length + 1,
-            type: "turn.failed",
-            requestId: otherRequest ? "another" : id,
+            type: interrupted ? "turn.interrupted" : "turn.failed",
+            requestId: interrupted || !otherRequest ? id : "another",
             payload: {
               revision: ++revision,
               notDispatched: uncertain ? undefined : true,
+              startRequestId: interrupted && otherRequest ? "another" : id,
             },
           });
         };
@@ -544,7 +546,21 @@ test("RPi recovery creates only the displayed text target and resumes it", async
       page.getByRole("textbox", { name: "Message", exact: true }),
     ).toBeFocused();
     const draft = page.getByRole("textbox", { name: "Message", exact: true });
+    await draft.fill("/compact");
+    await button("Send").click();
+    await expect(composer).toContainText("RPi does not support /compact");
+    await button("Find actions").click();
+    const search = page.getByRole("textbox", { name: "Search" });
+    await search.fill("/compact");
+    await expect(
+      page.getByRole("dialog", { name: "Find actions" }),
+    ).toContainText("Native commands are unavailable");
+    await search.press("Enter");
+    await search.press("Escape");
+    await expect(draft).toHaveValue("/compact");
+    expect(writes).toHaveLength(2);
     await draft.fill("First line\n第二行");
+    await expect(composer).not.toContainText("Nothing sent");
     await draft.press("ArrowLeft");
     await page.reload();
     await expect(draft).toHaveValue("First line\n第二行");
@@ -578,11 +594,17 @@ test("RPi recovery creates only the displayed text target and resumes it", async
     await expect(message).toHaveValue("");
     await refused("Uncertain delivery", { uncertain: true });
     await expect(message).toHaveValue("");
+    await refused("Different start", { interrupted: true, otherRequest: true });
+    await expect(message).toHaveValue("");
+    await refused("Already started", { interrupted: true, uncertain: true });
+    await expect(message).toHaveValue("");
     expect(prompts).toEqual([
       "Original\nmessage",
       "Edited",
       "Different request",
       "Uncertain delivery",
+      "Different start",
+      "Already started",
     ]);
     await page.goBack();
     await rpi.click();

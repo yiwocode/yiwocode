@@ -10,7 +10,7 @@ use crate::projects::{self, Project};
 use unicode_width::UnicodeWidthStr;
 
 pub(super) use directories::Registration;
-pub(super) use native::Setup;
+pub(super) use native::{Setup, capabilities};
 
 pub(super) struct Projects {
     entries: Vec<Project>,

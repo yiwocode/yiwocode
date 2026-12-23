@@ -76,6 +76,14 @@ pub(crate) async fn read(
              json_extract(e.payload,'$.name') AS name,json_extract(e.payload,'$.exitCode') AS exit_code,
              json_extract(e.payload,'$.promptId') AS prompt_id,coalesce(json_extract(e.payload,'$.allowOnce'),1) AS allow_once,
              json_extract(e.payload,'$.agentId') AS agent_id,json_extract(e.payload,'$.state') AS agent_state,
+             CASE WHEN e.kind IN ('turn.failed','turn.interrupted') THEN (
+                SELECT start.request_id FROM turns t
+                JOIN commands start ON start.command_id=t.command_id AND start.session_id=t.session_id
+                WHERE t.session_id=e.session_id AND t.turn_id=e.turn_id AND start.turn_id=t.turn_id
+                  AND t.state IN ('failed','interrupted') AND start.binding_id=c.binding_id
+                  AND start.operation='turn.start' AND NOT EXISTS (
+                      SELECT 1 FROM dispatch_attempts sent WHERE sent.command_id=t.command_id)
+             ) END AS undispatched_request,
              c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,original.operation,a.attempt_id
              FROM (
                 SELECT session_id,seq,command_id,recorded_at,kind,revision,turn_id,item_id,payload FROM retained_events
@@ -253,17 +261,20 @@ fn body(
             }
             dispatch = Some((row.try_get("attempt_id")?, row.try_get("operation")?));
         }
-        // RPi has no path to the prompt before its immutable attempt.
-        // Do not infer non-delivery from a missing turn.started event.
-        "turn.failed" => {
-            if execution(session, row)?.is_some_and(|e| e.profile == "rpi")
-                && row.try_get::<Option<&str>, _>("attempt_id")?.is_none()
+        // The interrupt can have its own command. Only the original start's
+        // immutable attempt record determines whether it reached dispatch.
+        "turn.failed" | "turn.interrupted" => {
+            if execution(session, row)?
+                .is_some_and(|e| super::coding::namespace(&e.profile).is_some())
+                && let Some(start_request) =
+                    row.try_get::<Option<String>, _>("undispatched_request")?
+                && (kind == "turn.interrupted"
+                    || start_request == row.try_get::<&str, _>("request_id")?)
             {
-                activity = Some(Activity::NotDispatched);
+                activity = Some(Activity::NotDispatched { start_request });
             }
         }
-        "turn.accepted" | "turn.started" | "turn.completed" | "turn.interrupted"
-        | "turn.cancelling" => {}
+        "turn.accepted" | "turn.started" | "turn.completed" | "turn.cancelling" => {}
         "tool.started" | "tool.delta" | "tool.completed" | "tool.failed" | "agent.spawned"
         | "agent.completed" => {
             if execution(session, row)?.is_none() {

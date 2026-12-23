@@ -91,6 +91,7 @@ impl Desk {
                     return Err(Error::Conflict);
                 };
                 menu.render(&mut frame, room.menu_flags());
+                earlier = room.action_history(frame.height.saturating_sub(frame.rows.len()));
             }
             Overlay::Sessions(list) => list.render(&mut frame),
         }

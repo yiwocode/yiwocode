@@ -12,7 +12,7 @@ use crate::{
     domain::authorization::ProjectId,
     infrastructure::{
         codex::live::Live as Codex,
-        coding::{Event, Live},
+        coding::{Delivery, Event, Input, Live},
         login::{coding::native_error, membership},
         rpi::live::Live as Rpi,
     },
@@ -27,7 +27,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-type Task = Pin<Box<dyn Future<Output = ProjectResult<Live>> + Send>>;
+type Checked = (Delivery, String);
+type Ready = (Live, Option<Checked>);
+type Task = Pin<Box<dyn Future<Output = ProjectResult<Ready>> + Send>>;
 type Scope = crate::domain::login::Exposure;
 type Root = crate::infrastructure::roots::Parent;
 
@@ -100,7 +102,7 @@ async fn target(
         Err(Error::Forbidden | Error::Missing) => return Ok(None),
         Err(e) => return Err(e),
     };
-    if !access.execute || access.id != row.try_get::<&str, _>("workspace_id")? {
+    if access.overlap || !access.execute || access.id != row.try_get::<&str, _>("workspace_id")? {
         return Ok(None);
     }
     let Ok(directory) = parent.coding_path(row.try_get("root")?, row.try_get("root_identity")?)
@@ -199,19 +201,23 @@ async fn schedule(store: &mut Store, clock: &Clock) -> ProjectResult<bool> {
                 let live = Rpi::open(&workspace, &dir, &model, &effort, Some((&thread, &prior)))
                     .await
                     .map_err(native_error)?;
-                Ok(Live::Rpi(Box::new(live)))
+                Ok((Live::Rpi(Box::new(live)), None))
             }),
             false,
         )
     } else if let Some(index) = store.4.idle.iter().position(|r| r.session == session) {
         let live = store.4.idle.swap_remove(index).live;
-        (Box::pin(async move { Ok(Live::Codex(live)) }), false)
+        (
+            Box::pin(async move { Ok((Live::Codex(live), None)) }),
+            false,
+        )
     } else {
         (
             Box::pin(async {
-                Ok(Live::Codex(Box::new(
-                    Codex::prepare().await.map_err(native_error)?,
-                )))
+                Ok((
+                    Live::Codex(Box::new(Codex::prepare().await.map_err(native_error)?)),
+                    None,
+                ))
             }),
             true,
         )
@@ -230,7 +236,7 @@ impl Preparing {
         mut self,
         store: &mut Store,
         clock: &Clock,
-        result: ProjectResult<Live>,
+        result: ProjectResult<Ready>,
         limits: crate::MockLimits,
     ) -> ProjectResult<bool> {
         let scope = store.exposure();
@@ -248,7 +254,7 @@ impl Preparing {
         else {
             return Ok(false);
         };
-        let text = playback::command_text(&Zeroizing::new(raw))?;
+        let raw = Zeroizing::new(raw);
         if target(&mut tx, job, now, scope, store.2.as_deref())
             .await?
             .as_ref()
@@ -258,7 +264,7 @@ impl Preparing {
             commit(tx).await?;
             return Ok(true);
         }
-        let Ok(mut live) = result else {
+        let Ok((mut live, checked)) = result else {
             // The host refused setup before any prompt or attempt.
             let sid = job.session.encode();
             playback::Context::coding(&sid, &self.target.turn, &job.command, now)
@@ -287,16 +293,36 @@ impl Preparing {
             self.pending = Box::pin(async move {
                 result.map_err(native_error)?;
                 live.opened().await.map_err(native_error)?;
-                Ok(Live::Codex(live))
+                Ok((Live::Codex(live), None))
             });
             store.4.pending = Some(self);
             return Ok(false);
         }
         if full(&mut tx, limits, false).await? {
-            self.pending = Box::pin(async move { Ok(live) });
+            self.pending = Box::pin(async move { Ok((live, None)) });
             store.4.pending = Some(self);
             return Ok(false);
         }
+        let (delivery, effort) = if let Some(checked) = checked {
+            checked
+        } else if self.target.namespace == "codex-native" && super::super::composer::extended(&raw)?
+        {
+            // Reassemble after receiver startup. A refusal before the claim
+            // can restore the draft. Check the grant again on the next poll.
+            let input =
+                super::super::composer::prepare(&mut tx, job.session, store.2.as_ref(), &raw)
+                    .await?;
+            tx.rollback().await?;
+            self.pending = Box::pin(async move { Ok((live, Some(input.materialize().await?))) });
+            store.4.pending = Some(self);
+            return Ok(false);
+        } else {
+            let text = playback::command_text(&raw)?;
+            (
+                Delivery::Message(vec![Input::Text(text)]),
+                self.target.effort.clone(),
+            )
+        };
         let lease = match writers::reserve(&mut tx, job.session, job.login.clone()).await {
             Ok(lease) => lease,
             Err(Error::Conflict) => {
@@ -327,9 +353,7 @@ impl Preparing {
         .await?;
         transition(&mut tx, job, Step::Attempt, now).await?;
         commit(tx).await?;
-        let sent = live
-            .start(&text, &self.target.effort, &self.target.turn)
-            .await;
+        let sent = live.start(&delivery, &effort, &self.target.turn).await;
         let running = Running {
             job: self.job,
             target: self.target,

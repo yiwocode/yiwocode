@@ -33,6 +33,18 @@ pub enum Part {
     FileReference {
         /// The server must resolve and verify containment before any file access.
         path: Text,
+        /// Required for live dispatch. Legacy preflight accepts an unversioned path.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        version: Option<Id>,
+    },
+    /// An explicit menu selection, never parsed from a prompt.
+    NativeCommand {
+        /// Canonical name without a slash.
+        name: Id,
     },
 }
 

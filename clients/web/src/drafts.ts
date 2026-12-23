@@ -1,5 +1,6 @@
+import { restoreInputs, type TurnInputs } from "./turnInputs";
 import { record, text, type Identity } from "./api";
-import { check, sequence, type Snapshot } from "./sessions";
+import { check, draftScope, sequence, type Snapshot } from "./sessions";
 
 type Selection = {
   start: number;
@@ -16,6 +17,9 @@ export type Reading = {
 };
 
 type Submission = {
+  inputs?: TurnInputs;
+  compact?: boolean;
+  consumeSlash?: boolean;
   command: string;
   value: string;
   turnId: string | null;
@@ -23,8 +27,9 @@ type Submission = {
 };
 
 type Composition = {
+  inputs?: TurnInputs | undefined;
   draft: string;
-  unsent: string[];
+  unsent: (string | { value: string; inputs: TurnInputs })[];
   submitted: Submission | null;
 };
 
@@ -66,9 +71,19 @@ function restore(raw: string, scope: string): Saved {
     saved.expanded = expanded.map(sequence);
   check(Array.isArray(body.unsent));
   saved.composition = {
+    ...(body.inputs !== undefined && { inputs: restoreInputs(body.inputs) }),
     draft,
-    unsent: body.unsent.map(message),
+    unsent: body.unsent.map((value) => {
+      if (typeof value === "string") return message(value);
+      const copy = record(value);
+      return { value: message(copy.value), inputs: restoreInputs(copy.inputs) };
+    }),
     submitted: sent && {
+      ...(sent.inputs !== undefined && { inputs: restoreInputs(sent.inputs) }),
+      ...(sent.compact === true && {
+        compact: true,
+        consumeSlash: sent.consumeSlash === true,
+      }),
       command: text(sent.command),
       value: message(sent.value),
       turnId: sent.turnId === null ? null : text(sent.turnId),
@@ -98,6 +113,22 @@ function restore(raw: string, scope: string): Saved {
   return saved;
 }
 
+export function recover(body: Composition): Partial<Saved> {
+  const sent = body.submitted;
+  if (!sent) return {};
+  const composition = { ...body, submitted: null };
+  if (sent.compact) return { composition };
+  if (!body.draft && !body.inputs)
+    return {
+      composition: { ...composition, draft: sent.value, inputs: sent.inputs },
+      selection: null,
+    };
+  const copy = sent.inputs
+    ? { value: sent.value, inputs: sent.inputs }
+    : sent.value;
+  return { composition: { ...composition, unsent: [...body.unsent, copy] } };
+}
+
 const prefix = "yiwo.draft.1.";
 let generation = 0;
 
@@ -116,19 +147,6 @@ function discard(except?: (key: string) => boolean) {
 export function clearDrafts() {
   generation++;
   discard();
-}
-
-export function draftScope(room: Snapshot) {
-  if (room.archived || room.shared || room.profile === "rpi-history")
-    return null;
-  if (!room.native) return "";
-  return JSON.stringify([
-    room.epoch,
-    room.bindingId,
-    room.profile,
-    room.profileRevision,
-    room.native,
-  ]);
 }
 
 export class Drafts {
@@ -166,7 +184,13 @@ export class Drafts {
     const entry = this.entries.get(sid);
     return (
       this.generation === generation &&
-      (entry ? !!entry.data.composition.draft : this.marked.has(sid))
+      (entry
+        ? !!(
+            entry.data.composition.draft ||
+            entry.data.composition.inputs ||
+            entry.data.composition.unsent.length
+          )
+        : this.marked.has(sid))
     );
   }
 
@@ -218,26 +242,31 @@ export class Drafts {
     const sent = body.submitted;
     if (!sent || sent.command !== command || sent.turnId) return;
     if (ack) {
+      // Keep the most recent file labels in memory for the matching native
+      // timeline item. An acknowledgement by itself cannot prove delivery.
+      if (ack.turnId && sent.inputs?.items.length)
+        entry.receipt = {
+          turnId: ack.turnId,
+          files: sent.inputs.items.map((p) =>
+            "path" in p
+              ? { project: true, name: p.path, digest: p.version }
+              : { project: false, name: p.name, digest: p.sha256 },
+          ),
+        };
       const submitted =
-        room.native?.provider === "rpi" && ack.turnId
+        (room.native?.provider === "rpi" || sent.inputs) && ack.turnId
           ? { ...sent, turnId: ack.turnId, revision: ack.revision }
           : null;
-      entry.save({ composition: { ...body, submitted } });
+      // The native action carries no draft. Retire only its matching slash
+      // text after an acknowledgement, including a later receipt lookup.
+      if (sent.compact && sent.consumeSlash && body.draft.trim() === "/compact")
+        entry.save({
+          composition: { ...body, submitted, draft: "" },
+          selection: null,
+        });
+      else entry.save({ composition: { ...body, submitted } });
     } else {
-      entry.save(
-        body.draft
-          ? {
-              composition: {
-                ...body,
-                submitted: null,
-                unsent: [...body.unsent, sent.value],
-              },
-            }
-          : {
-              composition: { ...body, submitted: null, draft: sent.value },
-              selection: null,
-            },
-      );
+      entry.save(recover(body));
     }
   }
 
@@ -271,6 +300,9 @@ export class Drafts {
         return () => listeners.delete(listener);
       },
       scope,
+      ...(scope &&
+        previous?.scope === scope &&
+        previous.receipt && { receipt: previous.receipt }),
       data: initial,
       activate: () => {
         if (this.generation !== generation) return;
@@ -292,10 +324,11 @@ export class Drafts {
           return;
         try {
           const { composition, focus, reading } = entry.data;
-          const key = composition.draft ? marked : base;
-          sessionStorage.removeItem(composition.draft ? base : marked);
+          const hasDraft = composition.draft || composition.inputs;
+          const key = hasDraft ? marked : base;
+          sessionStorage.removeItem(hasDraft ? base : marked);
           if (
-            !composition.draft &&
+            !hasDraft &&
             !composition.unsent.length &&
             !composition.submitted &&
             !reading &&
@@ -324,6 +357,10 @@ export class Drafts {
 }
 
 export type SessionDraft = {
+  receipt?: {
+    turnId: string;
+    files: { project: boolean; name: string; digest: string }[];
+  };
   scope: string | null;
   data: Saved;
   subscribe: (listener: () => void) => () => void;

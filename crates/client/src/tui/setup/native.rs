@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Model {
+pub(in crate::tui) struct Model {
     id: String,
-    inputs: Vec<String>,
-    efforts: Vec<String>,
+    pub(in crate::tui) inputs: Vec<String>,
+    pub(in crate::tui) efforts: Vec<String>,
     default_effort: String,
 }
 
@@ -928,4 +928,42 @@ impl Setup {
         .into();
         fits && data.supports(row)
     }
+}
+
+/// Reuse native discovery without applying defaults or changing the session target.
+pub(in crate::tui) async fn capabilities(
+    room: &crate::inputs::Room<'_>,
+    workspace: &str,
+    prompts: &mut super::Prompts,
+) -> Result<Model, Error> {
+    let mut projects = projects::list(room.wire, room.token, prompts)
+        .await?
+        .into_iter()
+        .filter(|p| p.workspace_id == workspace);
+    let project = projects.next().ok_or(Error::Conflict)?;
+    if projects.next().is_some() {
+        return Err(Error::Conflict);
+    }
+    let setup = Setup::open(room.wire, room.token, project, Agent::Codex).await?;
+    let b = &room.state.binding;
+    if b.host.as_ref().map(|s| s.as_str()) != Some(setup.data.host.as_str())
+        || b.root.as_ref().map(|s| s.as_str()) != Some(setup.data.root.as_str())
+        || setup.data.status != Status::Ready
+    {
+        return Err(Error::Status(422));
+    }
+    let mut matches = setup
+        .data
+        .models
+        .into_iter()
+        .filter(|m| Some(m.id.as_str()) == b.model.as_ref().map(|v| v.as_str()));
+    let model = matches.next().ok_or(Error::Status(422))?;
+    if matches.next().is_some()
+        || b.effort
+            .as_ref()
+            .is_none_or(|s| !model.efforts.iter().any(|v| v == s.as_str()))
+    {
+        return Err(Error::Status(422));
+    }
+    Ok(model)
 }

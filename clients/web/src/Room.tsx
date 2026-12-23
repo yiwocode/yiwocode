@@ -15,8 +15,8 @@ import { TurnPreview, TurnSettings, useSettings } from "./TurnSettings";
 import type { Copy } from "./Access";
 import { Failure, IdentityChanged, type Identity } from "./api";
 import { advance, hasEvidence, initial } from "./replay";
-import { snapshot, type Library, type Snapshot } from "./sessions";
-import { draftScope, type Drafts } from "./drafts";
+import { draftScope, snapshot, type Library, type Snapshot } from "./sessions";
+import { recover, type Drafts } from "./drafts";
 import { selection } from "./useReading";
 import {
   content,
@@ -106,14 +106,13 @@ function BoundRoom({
     }
   }
   function edit(draft: string) {
-    compose({ draft });
-  }
-  function refuse(value: string) {
-    compose(
-      saved.data.composition.draft
-        ? { submitted: null, unsent: [...saved.data.composition.unsent, value] }
-        : { submitted: null, draft: value },
-    );
+    const sent = saved.data.composition.submitted;
+    compose({
+      draft,
+      ...(sent?.consumeSlash && {
+        submitted: { ...sent, consumeSlash: false },
+      }),
+    });
   }
   const [connection, online] = useState<
     false | { display: Display | undefined }
@@ -194,13 +193,14 @@ function BoundRoom({
         const sent = saved.data.composition.submitted;
         if (
           sent?.turnId &&
-          next.native?.provider === "rpi" &&
+          (next.native?.provider === "rpi" || sent.inputs) &&
           hasEvidence(next) &&
           next.high === next.through &&
           next.revision >= sent.revision &&
           !(
             next.active?.turnId === sent.turnId &&
-            next.active.state === "accepted"
+            (next.active.state === "accepted" ||
+              next.active.state === "cancelling")
           )
         ) {
           if (
@@ -211,7 +211,7 @@ function BoundRoom({
                 event.refusedRequest === sent.command,
             )
           ) {
-            refuse(sent.value);
+            saved.save(recover(saved.data.composition));
           } else compose({ submitted: null });
         }
         latest.current = next;
@@ -328,11 +328,24 @@ function BoundRoom({
     const nativeStart = state.native && action.type === "turn.start";
     // Retire the sendable draft before any asynchronous work. Only a
     // definite refusal may put it back, and newer edits always win.
-    if (nativeStart)
+    if (nativeStart && action.type === "turn.start") {
+      const compact = action.payload.content[0]?.type === "native_command";
+      const { inputs } = saved.data.composition;
       compose({
-        draft: "",
-        submitted: { command, value, turnId: null, revision: state.revision },
+        ...(!compact && { draft: "", inputs: undefined }),
+        submitted: {
+          command,
+          value: compact ? "/compact" : value,
+          turnId: null,
+          revision: state.revision,
+          ...(compact
+            ? { compact: true, consumeSlash: value.trim() === "/compact" }
+            : inputs
+              ? { inputs }
+              : {}),
+        },
       });
+    }
     wait(true);
     notify(null);
     try {
@@ -359,7 +372,7 @@ function BoundRoom({
       const refused =
         error instanceof Failure &&
         !!error.code &&
-        [400, 403, 409, 413, 422, 426, 429].includes(error.status);
+        [400, 403, 409, 410, 413, 422, 426, 429].includes(error.status);
       if (
         state.native &&
         error instanceof Failure &&
@@ -425,6 +438,20 @@ function BoundRoom({
           !pending && submitted && !submitted.turnId ? submitted : undefined
         }
         blocked={!!submitted}
+        restore={(index) => {
+          const item = unsent[index];
+          if (!item || submitted) return;
+          const { inputs } = saved.data.composition;
+          const keep = unsent.filter((_, i) => i !== index);
+          if (inputs) keep.push({ value: draft, inputs });
+          else if (draft) keep.push(draft);
+          compose({
+            unsent: keep,
+            draft: typeof item === "string" ? item : item.value,
+            inputs: typeof item === "string" ? undefined : item.inputs,
+          });
+          composer.current?.focus();
+        }}
         discard={(index) => {
           if (index !== undefined)
             compose({ unsent: unsent.filter((_, i) => i !== index) });

@@ -28,6 +28,7 @@ pub(crate) enum Intent {
         approval: bool,
     },
     Queue(Queue),
+    Composed(Option<Box<super::composer::Scope>>),
     TextStart(Option<crate::domain::profiles::Overrides>),
     Interrupt {
         turn: String,
@@ -57,6 +58,20 @@ pub(crate) struct Receipt {
 }
 
 pub(crate) trait CommandStore: SessionStore {
+    type Verification;
+    async fn validation(
+        &mut self,
+        actor: &PasswordSession,
+        command: &Submission,
+        clock: &Clock,
+    ) -> ProjectResult<Self::Verification>;
+    async fn verify(input: Self::Verification) -> ProjectResult<super::composer::Scope>;
+    async fn context_plan(
+        &mut self,
+        actor: &PasswordSession,
+        session: SessionId,
+        clock: &Clock,
+    ) -> ProjectResult<super::composer::Plan>;
     async fn receipt(
         &mut self,
         actor: &PasswordSession,

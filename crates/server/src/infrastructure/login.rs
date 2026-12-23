@@ -6,6 +6,7 @@ mod audit;
 mod authorization;
 mod coding;
 mod commands;
+mod composer;
 mod delivery;
 mod device;
 mod dispatch;

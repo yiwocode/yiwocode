@@ -306,6 +306,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const COMPOSER_SCHEMA: &str = include_str!("database/042_composer.sql");
 const RPI_SCHEMA: &str = include_str!("database/041_rpi.sql");
 const CODING_SCHEMA: &str = include_str!("database/040_coding.sql");
 const NATIVE_SCHEMA: &str = include_str!("database/039_native_profiles.sql");
@@ -399,6 +400,11 @@ async fn verify_identity_objects(
             HISTORY_SCHEMA,
             ARCHIVE_SCHEMA,
             SHARES_SCHEMA,
+            if devices == RENEWAL_SCHEMA {
+                COMPOSER_SCHEMA
+            } else {
+                ""
+            },
             QUEUE_SCHEMA,
             INTERACTIONS_SCHEMA,
             ATTACHMENTS_SCHEMA,
@@ -433,10 +439,13 @@ async fn verify_identity_objects(
             schema.trim().split("\n\n").filter(move |ddl| {
                 ddl.starts_with("CREATE ")
                     && !(devices == RENEWAL_SCHEMA
-                        && ((schema == CODING_SCHEMA
-                            && (ddl.starts_with("CREATE TABLE coding_opens ")
-                                || ddl.starts_with("CREATE TRIGGER coding_opens_")
-                                || ddl.starts_with("CREATE TRIGGER session_initial_binding ")))
+                        && ((schema == SHARES_SCHEMA
+                            && ddl.starts_with("CREATE VIEW current_session_views "))
+                            || (schema == CODING_SCHEMA
+                                && (ddl.starts_with("CREATE TABLE coding_opens ")
+                                    || ddl.starts_with("CREATE TRIGGER coding_opens_")
+                                    || ddl
+                                        .starts_with("CREATE TRIGGER session_initial_binding ")))
                             || (schema == HISTORY_SCHEMA
                                 && ddl.starts_with("CREATE TRIGGER session_initial_binding "))
                             || (schema == INTERACTIONS_SCHEMA
@@ -665,6 +674,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 41,
         sql: RPI_SCHEMA,
+    },
+    migrations::Migration {
+        version: 42,
+        sql: COMPOSER_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

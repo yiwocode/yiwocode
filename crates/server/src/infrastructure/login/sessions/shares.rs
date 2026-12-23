@@ -122,7 +122,7 @@ impl Access<'_> {
              JOIN users target ON target.user_id=?
              JOIN password_policy tp ON tp.user_id=target.user_id AND tp.disabled=0
              WHERE s.session_id=? AND s.owner_id=? AND p.removed=0
-             AND (s.profile_id='mock' OR s.profile_id GLOB 'mock-*' OR s.profile_id='rpi-history')
+             AND (s.profile_id IN ('mock','codex','codex-1','codex-2') OR s.profile_id GLOB 'mock-*' OR s.profile_id='rpi-history')
              AND (p.owner_id=target.user_id OR EXISTS(SELECT 1 FROM project_members m
                    WHERE m.project_id=p.project_id AND m.user_id=target.user_id))",
         ).bind(next).bind(action).bind(key.as_slice()).bind(server)
