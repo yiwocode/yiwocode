@@ -1,0 +1,115 @@
+//! Publish only the native facts correlated to this owner and generation.
+use super::{
+    Event, ProjectResult, Running, Sqlite, Transaction, interactions, one, playback::Context,
+};
+use crate::application::stream::StreamEvent;
+use serde_json::json;
+
+impl Running {
+    pub(super) async fn record(
+        &mut self,
+        tx: &mut Transaction<'_, Sqlite>,
+        now: i64,
+        event: Event,
+    ) -> ProjectResult<Option<bool>> {
+        let sid = self.job.session.encode();
+        let command = &self.job.command;
+        let cx = Context::coding(&sid, &self.target.turn, command, now);
+        let stream = match event {
+            Event::Started(id) if self.native.is_none() => {
+                let recorded = sqlx::query(
+                    "INSERT INTO coding_turns(command_id,native_turn)
+                   SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM coding_turns WHERE native_turn=?)",
+                )
+                .bind(command)
+                .bind(&id)
+                .bind(&id)
+                .execute(&mut **tx)
+                .await?
+                .rows_affected();
+                if recorded != 1 {
+                    return Ok(None);
+                }
+                self.native = Some(id);
+                StreamEvent::TurnStarted
+            }
+            Event::Failed => StreamEvent::TurnFailed,
+            _ if self.native.is_none() => return Ok(None),
+            Event::Started(_) => return Ok(None),
+            Event::Text(text) => {
+                if !self.text {
+                    cx.project(tx, StreamEvent::MessageStarted, vec![]).await?;
+                    self.text = true;
+                }
+                StreamEvent::Text(text)
+            }
+            Event::Diff(text) => StreamEvent::ToolOutput(format!("Diff\n{text}")),
+            Event::Tool(text) => StreamEvent::ToolOutput(text),
+            Event::Approval { key, detail, allow } => {
+                if self.stopping.is_some() {
+                    return Ok(Some(false));
+                }
+                if self.decision.is_some() || !(1..=16384).contains(&detail.chars().count()) {
+                    return Ok(None);
+                }
+                let request:String=sqlx::query_scalar("INSERT INTO interaction_requests(request_id,command_id,generation,kind,state)
+                    VALUES(lower(hex(randomblob(16))),?,?,'approval','pending') RETURNING request_id")
+                    .bind(command).bind(self.lease.generation).fetch_one(&mut **tx).await?;
+                let deadline = super::super::super::settings::current(tx)
+                    .await?
+                    .approval_deadline(now);
+                sqlx::query("INSERT INTO coding_approvals(request_id,detail,allow_once,expires_at) VALUES(?,?,?,?)")
+                    .bind(&request).bind(detail).bind(allow).bind(deadline).execute(&mut **tx).await?;
+                one(sqlx::query("UPDATE turns SET state='waiting_approval' WHERE command_id=? AND state='running'")
+                    .bind(command).execute(&mut **tx).await?.rows_affected())?;
+                cx.append(
+                    tx,
+                    "approval.requested",
+                    None,
+                    json!({"promptId":request,"allowOnce":allow}),
+                    false,
+                )
+                .await?;
+                self.decision = Some((key, false));
+                return Ok(Some(false));
+            }
+            // The adapter has matched this withdrawal to a native ticket.
+            // A late request during stop never created a platform decision.
+            Event::Resolved(key)
+                if self.stopping.is_some()
+                    && self.decision.is_none_or(|(expected, _)| key != expected) =>
+            {
+                return Ok(Some(false));
+            }
+            Event::Resolved(key) => {
+                let Some((expected, sent)) = self.decision.take() else {
+                    return Ok(None);
+                };
+                if key != expected {
+                    return Ok(None);
+                }
+                if sent {
+                    interactions::confirm(tx, command).await?;
+                } else {
+                    interactions::invalidate(tx, command, now).await?;
+                }
+                sqlx::query("UPDATE turns SET state='running' WHERE command_id=? AND state='waiting_approval'")
+                    .bind(command).execute(&mut **tx).await?;
+                return Ok(Some(false));
+            }
+            Event::Completed => StreamEvent::TurnCompleted,
+            Event::Interrupted => StreamEvent::TurnInterrupted,
+        };
+        if matches!(
+            stream,
+            StreamEvent::TurnCompleted | StreamEvent::TurnInterrupted | StreamEvent::TurnFailed
+        ) {
+            interactions::invalidate(tx, command, now).await?;
+            if self.text {
+                cx.project(tx, StreamEvent::MessageCompleted, vec![])
+                    .await?;
+            }
+        }
+        cx.project(tx, stream, vec![]).await.map(Some)
+    }
+}

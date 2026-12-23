@@ -19,8 +19,8 @@ test("recover a rejected host directory and verify Codex without dispatch", asyn
   page,
 }) => {
   const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
-  let registered = false,
-    signedIn = false;
+  let registered = false;
+  let status = "signedOut";
   const commands: unknown[] = [];
   const profiles: Profile[] = [];
   let stale = false;
@@ -85,6 +85,7 @@ test("recover a rejected host directory and verify Codex without dispatch", asyn
             };
           }
         }
+        const signedIn = status === "ready";
         return route.fulfill({
           json: {
             host: "worker",
@@ -93,7 +94,7 @@ test("recover a rejected host directory and verify Codex without dispatch", asyn
             git: true,
             canManage,
             version: "1.0",
-            status: signedIn ? "ready" : "signedOut",
+            status,
             models: signedIn
               ? [
                   {
@@ -144,10 +145,19 @@ test("recover a rejected host directory and verify Codex without dispatch", asyn
     await button("atlas").click();
     await expect(page.getByLabel("Project name")).toHaveValue("Garden");
     await button("Confirm registration").click();
-    await expect(page.getByText(/codex login/)).toBeVisible();
-    signedIn = true;
+    await expect(page.getByText(/codex login.*ChatGPT/)).toBeVisible();
+    await expect(button("Create private session")).toHaveCount(0);
+    status = "unsupportedLogin";
+    await button("Recheck").click();
+    await expect(
+      page.getByText(/login method.*codex login.*ChatGPT/),
+    ).toBeVisible();
+    await expect(button("Create private session")).toHaveCount(0);
+    await expect(button("Use profile")).toHaveCount(0);
+    status = "ready";
     await button("Recheck").click();
     await expect(page.getByText(/Model inputs/)).toContainText("Text, Image");
+    await expect(button("Create private session")).toBeEnabled();
     await expect(button("Use profile")).toBeInViewport({ ratio: 1 });
     await page
       .getByRole("combobox", { name: "Model", exact: true })

@@ -4,6 +4,7 @@ pub(crate) mod accounts;
 pub(crate) mod administration;
 pub(crate) mod audit;
 pub(crate) mod authorization;
+pub(crate) mod coding;
 pub(crate) mod commands;
 pub(crate) mod delivery;
 pub(crate) mod device;
@@ -52,6 +53,8 @@ pub(crate) enum Failure {
     #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
     #[error("native test channel unavailable")]
     Probe(#[source] Cause),
+    #[error("native operation unavailable")]
+    Native(#[source] Cause),
     #[error("login storage failed")]
     Storage(#[source] Cause),
     #[error("login commit uncertain")]

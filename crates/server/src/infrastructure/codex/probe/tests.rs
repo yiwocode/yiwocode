@@ -120,3 +120,22 @@ async fn wrong_handshake_version_stops_before_reading_account() {
     ));
     assert_eq!(sent.iter().filter(|b| **b == b'\n').count(), 1);
 }
+
+#[tokio::test]
+async fn only_a_supported_chatgpt_login_can_expose_models() {
+    for (account, required) in [
+        (json!({"type":"apiKey"}), true),
+        (json!({"type":"amazonBedrock"}), false),
+        (json!({"type":"gcp"}), true),
+        (json!({"type":"chatgpt"}), false),
+        (Value::Null, false),
+    ] {
+        let result = replay(
+            json!({"account":account,"requiresOpenaiAuth":required}),
+            json!({"data":[model("a",true)]}),
+        )
+        .await;
+        assert_eq!(result.status, Status::UnsupportedLogin);
+        assert!(result.models.is_empty());
+    }
+}

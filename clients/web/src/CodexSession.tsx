@@ -1,0 +1,611 @@
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import type { Copy } from "./Access";
+import type { Identity } from "./api";
+import { content, type Action } from "./commands";
+import { FileReview } from "./FileReview";
+import { errorHint } from "./locale";
+import type { Activity, Timeline } from "./replay";
+import { library, type Library } from "./sessions";
+import "./conversation.css";
+
+type Props = {
+  state: Timeline;
+  target: NonNullable<Timeline["codex"]>;
+  t: Copy;
+  user: Identity;
+  submit: (action: Action) => void;
+  ready: boolean;
+  connected: boolean;
+  draft: string;
+  edit: (value: string) => void;
+  composer: RefObject<HTMLTextAreaElement | null>;
+  home: () => void;
+  add: () => void;
+  refresh: () => void;
+  notice: { code: string; command: string; conflict: boolean } | null;
+  children: ReactNode;
+};
+
+function printable(value: string) {
+  return value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, (c) =>
+    c === "\n" || c === "\t"
+      ? c
+      : "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
+}
+
+// Format common answer markup as inert text. Commands, diffs and decisions
+// are shown verbatim, and model output can never create links or HTML.
+function answer(value: string) {
+  const text = printable(value);
+  if (text.length > 32768) return text;
+  return text.split("```").map((part, index) =>
+    index % 2 ? (
+      <pre key={index}>{part}</pre>
+    ) : (
+      part
+        .replace(/^- /gm, "• ")
+        .split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g)
+        .map((word, position) => {
+          if (position % 2 === 0) return word;
+          return word.startsWith("`") ? (
+            <code key={position}>{word.slice(1, -1)}</code>
+          ) : (
+            <strong key={position}>{word.slice(2, -2)}</strong>
+          );
+        })
+    ),
+  );
+}
+
+function sessionTitle(title: string, project: string, id: string) {
+  if (title === project) return "Codex · " + id.slice(0, 8);
+  const stamp = title.match(/ · (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC)$/);
+  return stamp?.[1] ?? printable(title);
+}
+
+function result(event: Activity, t: Copy) {
+  switch (event.type) {
+    case "tool.started":
+      return "‹/› " + printable(event.detail);
+    case "tool.delta":
+      return printable(event.detail);
+    case "tool.completed":
+      return t("Exit code ", "退出码 ") + event.detail;
+    case "tool.failed":
+      return t("Tool failed", "工具执行失败");
+    case "turn.interrupted":
+      return t(
+        "Turn interrupted. Check for partial changes.",
+        "轮次已中断。请检查已产生的变更。",
+      );
+    case "turn.failed":
+      return t(
+        "Turn failed. Check Codex on the host and inspect any changes.",
+        "轮次失败。请检查主机上的 Codex 和已产生的变更。",
+      );
+    case "turn.completed":
+      return t("Completed", "已完成");
+    case "approval.expired":
+      return t("Approval expired", "审批已过期");
+    case "approval.invalidated":
+      return t("Request no longer active", "请求已失效");
+    case "approval.resolved":
+      return t("Decision received", "已收到决定");
+  }
+}
+
+const Messages = memo(function Messages({
+  messages,
+  activity,
+  t,
+}: Pick<Timeline, "messages" | "activity"> & { t: Copy }) {
+  // Work backwards from the authorized message bodies. A reopened event
+  // window may start in the middle of a message, or omit earlier ones.
+  const remaining = new Map(messages.map((m) => [m.itemId, m]));
+  const entries: (
+    | { seq: number; message: Timeline["messages"][number] }
+    | { seq: number; event: Activity }
+  )[] = [];
+  for (const event of activity.toReversed()) {
+    const { seq, itemId, length } = event;
+    if (!length) {
+      entries.push({ seq, event });
+      continue;
+    }
+    const item = remaining.get(itemId);
+    if (!item || item.turnId !== event.turnId) continue;
+    entries.push({ seq, message: { ...item, text: item.text.slice(-length) } });
+    remaining.set(itemId, { ...item, text: item.text.slice(0, -length) });
+  }
+  for (const message of [...remaining.values()].reverse())
+    if (message.text) entries.push({ seq: 0, message });
+  entries.reverse();
+  return (
+    <div data-testid="messages">
+      {entries.map((entry) => {
+        if ("event" in entry) {
+          const value = result(entry.event, t);
+          if (!value) return null;
+          const tool = entry.event.type.startsWith("tool.");
+          return (
+            <pre
+              key={entry.seq}
+              className={tool ? "tool-output" : "turn-result"}
+              data-seq={entry.seq}
+            >
+              {value}
+            </pre>
+          );
+        }
+        const { message: m } = entry;
+        if (!m.text) return null;
+        const own = m.role === "user";
+        return (
+          <section
+            key={"m-" + m.itemId + "-" + entry.seq}
+            data-item={m.itemId}
+            className={own ? "user-message" : "answer"}
+          >
+            {!own && <strong>‹/› Codex</strong>}
+            <div>{own ? printable(m.text) : answer(m.text)}</div>
+            {m.source && (
+              <details>
+                <summary>{t("Source", "来源")}</summary>
+                {m.source}
+              </details>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+});
+
+type Controls = Pick<
+  Props,
+  "state" | "target" | "ready" | "submit" | "composer" | "t" | "user"
+>;
+
+function Decision({
+  state,
+  target,
+  ready,
+  submit,
+  composer,
+  t,
+  user,
+}: Controls) {
+  const [later, defer] = useState(false);
+  const { approval, detail, canAllow } = state.controls;
+  if (!approval || !detail || !state.active) return null;
+  const [actor, client] = state.active.source.split(" · ")[0]!.split("/");
+  function decide(decision: "allow" | "deny") {
+    if (!approval || !ready) return;
+    submit({
+      type: "approval.respond",
+      payload: { approvalId: approval, decision },
+    });
+    composer.current?.focus();
+  }
+  if (later)
+    return (
+      <button onClick={() => defer(false)}>
+        {t("Review request", "查看请求")}
+      </button>
+    );
+  return (
+    <section className="codex-decision">
+      <strong>
+        {t("Decision needed · This request only", "等待你决定 · 仅此请求")}
+      </strong>
+      <div>
+        <div>
+          {t("Requested by ", "发起人 ")}
+          {printable(user.username)} · {client}
+          <small>{actor}</small>
+        </div>
+        <pre>{printable(detail)}</pre>
+        <div>
+          {target.host} / {target.root} ·{" "}
+          {canAllow
+            ? t(
+                "This operation may run code or change files.",
+                "该操作可能执行代码或修改文件。",
+              )
+            : t(
+                "This operation cannot be authorized here.",
+                "无法在此授权该操作。",
+              )}
+        </div>
+      </div>
+      <footer>
+        <button
+          onClick={() => {
+            defer(true);
+            composer.current?.focus();
+          }}
+        >
+          {t("Later", "稍后")}
+        </button>
+        <button disabled={!ready} onClick={() => decide("deny")}>
+          {t("Deny", "拒绝")}
+        </button>
+        {canAllow && (
+          <button
+            disabled={!ready}
+            className="primary"
+            onClick={() => decide("allow")}
+          >
+            {t("Allow once", "仅允许本次")}
+          </button>
+        )}
+      </footer>
+    </section>
+  );
+}
+
+function Interrupt({ state, target, ready, submit, t }: Controls) {
+  const modal = useRef<HTMLDialogElement>(null);
+  const live = state.active;
+  if (
+    !live ||
+    ![
+      "running",
+      "accepted",
+      "dispatched",
+      "waiting_approval",
+      "waiting_input",
+    ].includes(live.state)
+  )
+    return null;
+  const turnId = live.turnId;
+  return (
+    <>
+      <button disabled={!ready} onClick={() => modal.current?.showModal()}>
+        {t("Interrupt", "中断")}
+      </button>
+      <dialog ref={modal} aria-labelledby="interrupt-title">
+        <h2 id="interrupt-title">{t("Interrupt this turn?", "中断本轮？")}</h2>
+        <p>
+          Codex · {target.host} / {target.root}
+        </p>
+        <code>
+          {t("Turn", "轮次")} · {turnId}
+        </code>
+        <p>
+          {t(
+            "This asks Codex to stop. Changes already made will remain.",
+            "将要求 Codex 停止执行。已产生的修改会保留。",
+          )}
+        </p>
+        <footer>
+          <button onClick={() => modal.current?.close()}>
+            {t("Cancel", "取消")}
+          </button>
+          <button
+            className="primary"
+            disabled={!ready}
+            onClick={() => {
+              if (!ready) return;
+              modal.current?.close();
+              submit({ type: "turn.interrupt", payload: { turnId } });
+            }}
+          >
+            {t("Confirm interrupt", "确认中断")}
+          </button>
+        </footer>
+      </dialog>
+    </>
+  );
+}
+
+function phase(state: string, t: Copy) {
+  switch (state) {
+    case "cancelling":
+      return t("Waiting for Codex to stop…", "等待 Codex 停止…");
+    case "waiting_approval":
+      return t("Awaiting approval", "等待审批");
+    case "accepted":
+      return t("Accepted", "已受理");
+    case "running":
+      return t("Running…", "运行中…");
+    case "unknown":
+      return t(
+        "Outcome unknown. Check the turn and workspace before continuing.",
+        "结果未知。请核对本轮及工作区后再继续。",
+      );
+    default:
+      return state;
+  }
+}
+
+export function CodexSession(props: Props) {
+  const {
+    state,
+    target,
+    user,
+    composer,
+    home,
+    add,
+    refresh,
+    t,
+    ready,
+    connected,
+    notice,
+    children,
+    draft,
+    edit,
+    submit,
+  } = props;
+  const { active, shared, archived, sid } = state;
+  const readOnly = shared || archived;
+  const [catalog, setCatalog] = useState<Library>();
+  const [collapsed, collapse] = useState(false);
+  const details = useRef<HTMLDialogElement>(null);
+  const log = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const logSize = useRef({ width: 0, height: 0 });
+  const [unread, setUnread] = useState(false);
+  useEffect(() => {
+    let live = true;
+    let timer: number;
+    async function poll() {
+      const next = await library(user).catch(() => undefined);
+      if (!live) return;
+      setCatalog(next);
+      timer = window.setTimeout(poll, 6000);
+    }
+    void poll();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [user]);
+  useLayoutEffect(() => {
+    const element = log.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      logSize.current = {
+        width: element.clientWidth,
+        height: element.clientHeight,
+      };
+      if (follow.current) element.scrollTop = element.scrollHeight;
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const element = log.current;
+    if (!element) return;
+    if (follow.current) element.scrollTop = element.scrollHeight;
+    else setUnread(true);
+  }, [state.through, state.activity, state.controls.approval]);
+  const session = catalog?.sessions.find((item) => item.id === sid);
+  const project = catalog?.projects.find(
+    (item) => item.workspaceId === session?.workspaceId,
+  );
+  const projectName = project ? printable(project.name) : target.root;
+  const empty =
+    !active && !state.through && !state.messages.length && !readOnly;
+  return (
+    <>
+      <div className="crumb">
+        <button
+          className="collapse"
+          aria-expanded={!collapsed}
+          onClick={() => collapse(!collapsed)}
+        >
+          {collapsed
+            ? t("Expand sidebar", "展开侧栏")
+            : t("Collapse sidebar", "收起侧栏")}
+        </button>
+        <button onClick={home}>{t("Projects", "项目")}</button> ›
+        <bdi>{projectName}</bdi> ›
+        <strong>
+          {empty
+            ? t("New session", "新会话")
+            : session
+              ? sessionTitle(session.title, projectName, sid)
+              : "Codex"}
+        </strong>
+        <span role="status">
+          {connected
+            ? t("● Connected", "● 已连接")
+            : t("Syncing or offline", "同步中或离线")}
+        </span>
+      </div>
+      <div className="session-layout">
+        <aside hidden={collapsed}>
+          <div className="session-list">
+            <strong>
+              {projectName} · {t("Sessions", "会话")}
+            </strong>
+            {project && (
+              <a href={"#project/" + project.id}>
+                ＋ {t("New session", "新建会话")}
+              </a>
+            )}
+            {catalog?.sessions
+              .filter((s) => s.workspaceId === session?.workspaceId)
+              .map((s) => (
+                <a
+                  key={s.id}
+                  href={"#session/" + s.id}
+                  title={s.id}
+                  aria-current={s.id === sid ? "page" : undefined}
+                >
+                  {sessionTitle(s.title, projectName, s.id)}
+                  {s.id === sid && active && (
+                    <small>{phase(active.state, t)}</small>
+                  )}
+                </a>
+              ))}
+          </div>
+          <button onClick={add}>＋ {t("Add project", "添加项目")}</button>
+          <button
+            onClick={() => document.getElementById("server-settings")?.click()}
+          >
+            {t("Settings", "设置")}
+          </button>
+        </aside>
+        <div className="thread">
+          <div className="thread-actions">
+            <bdi>
+              {target.host} / {target.root}
+            </bdi>
+            <strong>{t("Chat", "对话")}</strong>
+            {connected && !shared && (
+              <FileReview tabs user={user} target={{ sid }} t={t} />
+            )}
+            <button
+              aria-label={t("Session details", "会话详情")}
+              onClick={() => details.current?.showModal()}
+            >
+              •••
+            </button>
+          </div>
+          <dialog ref={details} aria-label={t("Session details", "会话详情")}>
+            <button onClick={() => details.current?.close()}>
+              {t("Close", "关闭")}
+            </button>
+            <p>
+              {t("Session", "会话")} ·{" "}
+              <code data-testid="session-id">{sid}</code>
+            </p>
+            <p>
+              {state.profile}@{state.profileRevision} · {state.bindingId}
+            </p>
+            <p data-testid="cursor">
+              {t("Through event", "已同步事件")} {state.through}
+            </p>
+            <button onClick={refresh}>{t("Reconnect", "重新连接")}</button>
+            {children}
+          </dialog>
+          {!connected && (
+            <button className="reconnect" onClick={refresh}>
+              {t("Reconnect", "重新连接")}
+            </button>
+          )}
+          <div
+            ref={log}
+            className={"thread-log" + (empty ? " empty" : "")}
+            role="region"
+            tabIndex={0}
+            aria-label={t("Activity", "活动")}
+            onScroll={(event) => {
+              const el = event.currentTarget;
+              // A scroll from the previous layout can arrive before the
+              // resize observer. Preserve the reader's choice across reflow.
+              if (
+                el.clientWidth !== logSize.current.width ||
+                el.clientHeight !== logSize.current.height
+              )
+                return;
+              follow.current =
+                el.scrollHeight - el.scrollTop - el.clientHeight < 16;
+              if (follow.current) setUnread(false);
+            }}
+          >
+            {empty ? (
+              <div>
+                <span>{t("Private session", "私有会话")}</span>
+                <h2>
+                  {t("What would you like to do in ", "想在 ")}
+                  {projectName}
+                  {t("?", " 中完成什么？")}
+                </h2>
+                <p>
+                  Codex · {target.host} / {target.root}
+                </p>
+              </div>
+            ) : (
+              <Messages
+                messages={state.messages}
+                activity={state.activity}
+                t={t}
+              />
+            )}
+            {active && <span role="status">{phase(active.state, t)}</span>}
+            {!readOnly && <Decision key={state.controls.approval} {...props} />}
+          </div>
+          {unread && (
+            <button
+              onClick={() => {
+                if (log.current)
+                  log.current.scrollTop = log.current.scrollHeight;
+              }}
+            >
+              {t("Latest activity ↓", "最新活动 ↓")}
+            </button>
+          )}
+          {notice && (
+            <div role="alert">
+              {errorHint(notice.code, t)}{" "}
+              {notice.conflict
+                ? t(
+                    "Request expired. Check the current turn.",
+                    "请求已过期，请核对当前轮次。",
+                  )
+                : t(
+                    "Result unconfirmed. Check activity before retrying.",
+                    "结果未确认。重试前请核对活动。",
+                  )}
+              <code>{notice.command}</code>
+              <button onClick={refresh}>{t("Check status", "核对状态")}</button>
+            </div>
+          )}
+          <div className="composer">
+            <textarea
+              ref={composer}
+              data-after-save
+              aria-label={t("Message", "消息")}
+              placeholder={t("Write a message", "输入消息")}
+              value={readOnly ? "" : draft}
+              onChange={(e) => edit(e.target.value)}
+              rows={2}
+              maxLength={8192}
+              disabled={readOnly}
+            />
+            <footer>
+              <small>
+                Codex · {target.model} · {target.effort}
+              </small>
+              {readOnly ? (
+                <strong>
+                  {archived
+                    ? t("Archived session", "已归档会话")
+                    : t("View only", "仅可查看")}
+                </strong>
+              ) : active ? (
+                <Interrupt key={active.turnId} {...props} />
+              ) : (
+                <button
+                  className="primary"
+                  disabled={
+                    !ready || !draft.trim() || state.controls.blocksStart
+                  }
+                  onClick={() => {
+                    submit({ type: "turn.start", payload: content(draft) });
+                    composer.current?.focus();
+                  }}
+                >
+                  {t("Send", "发送")}
+                </button>
+              )}
+            </footer>
+          </div>
+          {empty && <p>{t("Enter inserts a new line", "Enter 换行")}</p>}
+        </div>
+      </div>
+    </>
+  );
+}

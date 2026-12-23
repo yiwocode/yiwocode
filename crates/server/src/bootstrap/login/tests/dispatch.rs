@@ -59,7 +59,7 @@ async fn dispatch_race_and_revoke() -> sqlx::Result<()> {
         &sqlx::sqlite::SqliteConnectOptions::new().filename(root.0.join("yiwocode.sqlite3")),
     )
     .await?;
-    let mut rival = Store(db, None, None, None);
+    let mut rival = Store::new(db, None, None, None);
     let (one, two) = (input("one"), input("two"));
     let id = SessionId::from(3);
     let (a, b) = tokio::join!(

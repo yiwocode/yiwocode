@@ -1,9 +1,11 @@
 //! Only commands with an original grant can enter the dispatcher. Normal
 //! access-token rotation does not revoke a live background device family.
 
+pub(super) mod coding;
 pub(super) mod follow_up;
 pub(super) mod interactions;
 mod playback;
+pub(super) use playback::command_text;
 #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
 pub(super) mod probe;
 mod queued;
@@ -147,7 +149,7 @@ pub(super) async fn full(
     let used: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outbox o JOIN commands c USING(command_id)
          JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
-         WHERE b.namespace='mock-local' AND c.operation NOT IN ('turn.follow_up','turn.steer') AND o.state IN ('claimed','attempting','dispatched')",
+         WHERE b.namespace IN ('mock-local','codex-native') AND c.operation NOT IN ('turn.follow_up','turn.steer') AND o.state IN ('claimed','attempting','dispatched')",
     )
     .fetch_one(&mut *db)
     .await?;
@@ -160,7 +162,7 @@ pub(super) async fn full(
     }
     let pending: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM (SELECT 1 FROM ready_dispatch
-        WHERE namespace='mock-local' LIMIT ?)",
+        WHERE namespace IN ('mock-local','codex-native') LIMIT ?)",
     )
     .bind(capacity - used)
     .fetch_one(db)

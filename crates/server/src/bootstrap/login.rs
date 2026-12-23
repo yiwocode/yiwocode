@@ -41,7 +41,7 @@ pub(super) fn flow(db: sqlx::SqliteConnection) -> LoginFlow<Store> {
         boot_restart: None,
         limits: crate::MockLimits::default(),
         samples: Default::default(),
-        store: Store(db, None, None, None),
+        store: Store::new(db, None, None, None),
         clock: Box::new(clock),
         issuer: Arc::new(()),
     }

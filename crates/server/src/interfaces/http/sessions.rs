@@ -20,6 +20,8 @@ struct Input {
     profile_revision: Option<i64>,
     #[serde(default, deserialize_with = "present")]
     overrides: Option<http::OverrideFields>,
+    #[serde(default, deserialize_with = "present")]
+    effort: Option<String>,
     #[serde(default = "default_title")]
     title: String,
 }
@@ -120,7 +122,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
             {
                 return Err(InvalidArgument);
             }
-            Ok(Operation::Create(Create {
+            let create = Create {
                 workspace: WorkspaceId::decode(&input.workspace_id).ok_or(InvalidArgument)?,
                 profile: input.profile_id,
                 model: input.model,
@@ -132,7 +134,19 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
                     .transpose()?,
                 title: input.title,
                 key: key(request)?,
-            }))
+            };
+            if let Some(effort) = input.effort {
+                Ok(Operation::Coding(
+                    crate::application::login::coding::Selection {
+                        input: create,
+                        effort,
+                    },
+                ))
+            } else if matches!(create.profile.as_str(), "codex" | "codex-1" | "codex-2") {
+                Err(InvalidArgument)
+            } else {
+                Ok(Operation::Create(create))
+            }
         }
         (&Method::POST, path) if path.ends_with("/parameters") => {
             #[derive(Deserialize)]

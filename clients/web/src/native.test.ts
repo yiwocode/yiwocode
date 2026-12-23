@@ -32,7 +32,13 @@ test("only current host capabilities enable a saved profile", () => {
   expect(available(native, profile)).toBe(true);
   expect(available(native, { ...profile, model: "unknown" })).toBe(false);
   expect(available(native, { ...profile, effort: "unknown" })).toBe(false);
-  for (const status of ["missing", "signedOut", "unavailable", "unsupported"]) {
+  for (const status of [
+    "missing",
+    "signedOut",
+    "unsupportedLogin",
+    "unavailable",
+    "unsupported",
+  ]) {
     expect(
       available(parseNative({ ...report, status }, workspaceId), profile),
     ).toBe(false);

@@ -102,9 +102,10 @@ pub(super) async fn prepare(
     let expired:Option<String> = sqlx::query_scalar(
         "UPDATE interaction_requests SET state='cancelled'
          WHERE command_id=? AND kind='approval' AND state IN ('pending','accepted')
-         AND EXISTS(SELECT 1 FROM approval_deadlines d WHERE d.command_id=interaction_requests.command_id
-                    AND d.expires_at<=?) RETURNING request_id")
-        .bind(command).bind(now).fetch_optional(&mut *db).await?;
+         AND (EXISTS(SELECT 1 FROM approval_deadlines d WHERE d.command_id=interaction_requests.command_id
+                    AND d.expires_at<=?) OR EXISTS(SELECT 1 FROM coding_approvals ca WHERE ca.request_id=interaction_requests.request_id
+                    AND ca.expires_at<=?)) RETURNING request_id")
+        .bind(command).bind(now).bind(now).fetch_optional(&mut *db).await?;
     if let Some(id) = expired {
         event(db, command, &id, "approval.expired", now).await?;
         return Ok(Action::Cancel);
@@ -158,7 +159,9 @@ pub(super) async fn prepare(
         },
         _ => return Err(Failure::InvalidState.into()),
     };
-    if matches!(reply, Reply::Approval(false)) {
+    if matches!(reply, Reply::Approval(false)) && !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM interaction_requests r JOIN coding_approvals ca USING(request_id) WHERE r.response_id=?)")
+        .bind(&response).fetch_one(&mut *db).await? {
         // Fence new replies until the next tick drains the interrupted stream.
         sqlx::query("UPDATE turns SET state='cancelling' WHERE command_id=?")
             .bind(command)

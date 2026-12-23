@@ -234,16 +234,16 @@ fn parse_version(bytes: &[u8]) -> Result<String, CodexError> {
     Ok(version.to_owned())
 }
 
-pub(super) async fn discover(version: &mut Option<String>) -> Result<Probe, Error> {
-    let Ok(permit) = SLOTS.try_acquire() else {
-        return Ok(blocked(Status::Unavailable, None));
-    };
+async fn verified_host(
+    permit: Permit,
+    version: &mut Option<String>,
+) -> Result<Option<(Permit, Host)>, Error> {
     let (permit, host) = tokio::task::spawn_blocking(move || {
         (permit, Host::find(env::var_os("PATH").unwrap_or_default()))
     })
     .await?;
     let Some(host) = host? else {
-        return Ok(blocked(Status::Missing, None));
+        return Ok(None);
     };
 
     let mut cmd = host.command()?;
@@ -257,15 +257,67 @@ pub(super) async fn discover(version: &mut Option<String>) -> Result<Probe, Erro
     let permit = child.worker.await??;
     *version = Some(parse_version(&output)?);
     if version.as_deref() != Some(VERSION) {
-        return Ok(blocked(Status::Unsupported, version.take()));
+        return Err(CodexError::Unsupported.into());
     }
+    Ok(Some((permit, host)))
+}
 
+pub(super) async fn discover(version: &mut Option<String>) -> Result<Probe, Error> {
+    let Ok(permit) = SLOTS.try_acquire() else {
+        return Ok(blocked(Status::Unavailable, None));
+    };
+    let Some((permit, host)) = verified_host(permit, version).await? else {
+        return Ok(blocked(Status::Missing, None));
+    };
     let mut cmd = host.command()?;
     cmd.args(["app-server", "--stdio"]).stdin(Stdio::piped());
     let child = Owned::launch(cmd, permit).await?;
     let probe = inspect(child.output, child.input.ok_or(CodexError::State)?).await?;
     drop(child.worker.await??);
     Ok(probe)
+}
+
+// A live thread can outlast the request that created it. The supervisor
+// retains its own capacity until it finishes reaping the owned process tree.
+pub(in crate::infrastructure::codex) struct Guard {
+    _live: mpsc::Sender<()>,
+    worker: JoinHandle<Result<Permit, Error>>,
+}
+
+impl Guard {
+    pub(in crate::infrastructure::codex) fn exited(&self) -> bool {
+        self.worker.is_finished()
+    }
+}
+
+pub(in crate::infrastructure::codex) async fn launch_turn()
+-> Result<(ChildStdout, ChildStdin, Guard), Error> {
+    static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let permit = RUNNING.try_acquire().map_err(|_| CodexError::Limit)?;
+    let (permit, host) = verified_host(permit, &mut None)
+        .await?
+        .ok_or(CodexError::Unsupported)?;
+    let mut cmd = host.command()?;
+    cmd.args([
+        "app-server",
+        "--stdio",
+        "--disable",
+        "apps",
+        "--disable",
+        "multi_agent",
+        "-c",
+        "web_search=\"disabled\"",
+    ])
+    .stdin(Stdio::piped());
+    let child = Owned::launch(cmd, permit).await?;
+    Ok((
+        child.output,
+        child.input.ok_or(CodexError::State)?,
+        Guard {
+            _live: child._live,
+            worker: child.worker,
+        },
+    ))
 }
 
 #[cfg(test)]

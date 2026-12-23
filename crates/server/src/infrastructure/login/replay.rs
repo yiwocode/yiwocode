@@ -66,7 +66,7 @@ pub(crate) async fn read(
              json_extract(e.payload,'$.mockOutput') AS output,json_extract(e.payload,'$.mockCumulative') AS cumulative,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
              json_extract(e.payload,'$.name') AS name,json_extract(e.payload,'$.exitCode') AS exit_code,
-             json_extract(e.payload,'$.promptId') AS prompt_id,
+             json_extract(e.payload,'$.promptId') AS prompt_id,coalesce(json_extract(e.payload,'$.allowOnce'),1) AS allow_once,
              json_extract(e.payload,'$.agentId') AS agent_id,json_extract(e.payload,'$.state') AS agent_state,
              c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,original.operation,a.attempt_id
              FROM (
@@ -175,6 +175,7 @@ fn binding_summary(session: &Session, row: &SqliteRow) -> ProjectResult<Option<E
         return Ok(None);
     }
     let provider = match profile.as_str() {
+        id if super::coding::codex(id) => "codex",
         "mock" => "mock",
         id if id.starts_with("mock-") => "mock",
         "rpi-test" | "rpi-probe" | "rpi-history" => "rpi",
@@ -227,7 +228,10 @@ fn body(
             if control.is_none() || (kind.starts_with("approval.") && control != Some(true)) {
                 return Ok(None);
             }
-            activity = Some(Activity::Interaction(row.try_get("prompt_id")?));
+            activity = Some(Activity::Interaction(
+                row.try_get("prompt_id")?,
+                row.try_get("allow_once")?,
+            ));
         }
         "session.updated" | "queue.added" | "queue.updated" | "queue.claimed"
         | "queue.cancelled" | "queue.blocked" | "queue.dispatched" => {
@@ -403,11 +407,11 @@ async fn snapshot(
         .is_some_and(|t| matches!(t.state.as_str(), "waiting_approval" | "waiting_input"))
         && let Some(approve) = responder(db, session, user).await?
     {
-        for row in sqlx::query("SELECT request_id,turn_id,kind FROM live_requests l WHERE session_id=? AND (kind='input' OR ?)
+        for row in sqlx::query("SELECT request_id,turn_id,kind,detail,coalesce(allow_once,1) AS allow_once FROM live_requests l LEFT JOIN coding_approvals ca USING(request_id) WHERE session_id=? AND (kind='input' OR ?) AND (ca.expires_at IS NULL OR ca.expires_at>?)
             AND NOT EXISTS(SELECT 1 FROM approval_deadlines d JOIN interaction_requests a USING(command_id)
             WHERE d.command_id=l.command_id AND a.kind='approval' AND a.state IN ('pending','accepted')
-            AND d.expires_at<=?)").bind(session.id.encode()).bind(approve).bind(now).fetch_all(&mut *db).await?{
-            prompts.push(crate::application::login::replay::Prompt{id:row.try_get("request_id")?,turn:row.try_get("turn_id")?,approval:row.try_get::<&str,_>("kind")?=="approval"});
+            AND d.expires_at<=?)").bind(session.id.encode()).bind(approve).bind(now).bind(now).fetch_all(&mut *db).await?{
+            prompts.push(crate::application::login::replay::Prompt{detail:row.try_get("detail")?,allow:row.try_get("allow_once")?,id:row.try_get("request_id")?,turn:row.try_get("turn_id")?,approval:row.try_get::<&str,_>("kind")?=="approval"});
         }
     }
     let follow_up = if let Some(turn) = active.as_ref()
@@ -454,7 +458,22 @@ async fn snapshot(
             state: HoldState::Unknown(id),
         })
     };
+    let coding = if binding.provider == "codex" && session.shared_revision.is_none() {
+        let (root,model,effort)=sqlx::query_as("SELECT p.root,o.model,o.effort FROM coding_opens o JOIN workspaces w USING(workspace_id)
+            JOIN projects p USING(project_id) WHERE o.session_id=? AND o.owner_id=?")
+            .bind(session.id.encode()).bind(user).fetch_one(&mut *db).await?;
+        Some(Box::new(crate::application::login::replay::CodingTarget {
+            host: crate::infrastructure::roots::inputs::setup::hostname()
+                .map_err(Error::Worktree)?,
+            root,
+            model,
+            effort,
+        }))
+    } else {
+        None
+    };
     Ok(Data::Snapshot {
+        coding,
         handoff: handoff.map(Box::new),
         follow_up: follow_up.map(Box::new),
         prompts,

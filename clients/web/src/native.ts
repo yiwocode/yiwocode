@@ -1,11 +1,5 @@
-import { id, request, text, type Identity } from "./api";
-import { check, rows, sequence } from "./sessions";
-
-function safeText(value: unknown) {
-  const result = text(value);
-  check(!/[\p{Cc}\p{Bidi_Control}]/u.test(result));
-  return result;
-}
+import { id, request, type Identity } from "./api";
+import { check, create, rows, safeText, sequence, snapshot } from "./sessions";
 
 export async function browse(
   user: Identity,
@@ -61,6 +55,7 @@ export function parseNative(
     status === "ready" ||
       status === "missing" ||
       status === "signedOut" ||
+      status === "unsupportedLogin" ||
       status === "unsupported" ||
       status === "unavailable",
   );
@@ -109,6 +104,45 @@ export function parseNative(
 }
 
 export type Native = ReturnType<typeof parseNative>;
+
+export async function createCodex(
+  user: Identity,
+  target: Target,
+  native: Native,
+  profile: Profile,
+  signal: AbortSignal,
+) {
+  check(
+    available(native, profile) &&
+      (profile.slot === 0 ||
+        matching(native, profile)?.revision === profile.revision),
+  );
+  const id = profile.slot ? "codex-" + profile.slot : "codex";
+  const revision = profile.slot ? profile.revision : 1;
+  const { model, effort } = profile;
+  const project = Array.from(target.name).slice(0, 100).join("");
+  const started = new Date().toISOString().slice(0, 19).replace("T", " ");
+  const sid = await create(
+    user,
+    target.workspaceId,
+    { id, model, revision },
+    { effort, title: project + " · " + started + " UTC" },
+    signal,
+  );
+  signal.throwIfAborted();
+  const room = await snapshot(user, sid);
+  check(
+    !room.shared &&
+      !room.archived &&
+      room.profile === id &&
+      room.profileRevision === revision &&
+      room.codex?.model === model &&
+      room.codex.effort === effort &&
+      room.codex.host === native.host &&
+      room.codex.root === native.root,
+  );
+  return room;
+}
 
 export function available(native: Native, profile: Profile) {
   return (

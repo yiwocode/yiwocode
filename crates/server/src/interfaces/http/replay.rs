@@ -97,12 +97,16 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
         }
         if let Some(activity) = &body.activity {
             match activity {
-                Activity::Interaction(id) => {
+                Activity::Interaction(id, allow) => {
                     let approval = body.kind.starts_with("approval.");
                     result["payload"][if approval { "approvalId" } else { "inputId" }] = json!(id);
                     if body.kind.ends_with(".requested") {
                         if approval {
-                            result["payload"]["options"] = json!(["allow", "deny"]);
+                            result["payload"]["options"] = if *allow {
+                                json!(["allow", "deny"])
+                            } else {
+                                json!(["deny"])
+                            };
                         } else {
                             result["payload"]["prompt"] = json!("Mock input");
                         }
@@ -156,6 +160,7 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
         Data::Snapshot {
             follow_up,
             prompts,
+            coding,
             queue,
             archived,
             shared,
@@ -172,6 +177,14 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
             result["revision"] = json!(revision);
             result["state"] = json!(if archived { "archived" } else { "active" });
             result["binding"] = binding(&execution);
+            if let Some(scope) = coding {
+                let b = &mut result["binding"];
+                b["provider"] = json!(execution.provider);
+                b["host"] = json!(scope.host);
+                b["root"] = json!(scope.root);
+                b["model"] = json!(scope.model);
+                b["effort"] = json!(scope.effort);
+            }
             result["dispatches"] = Value::Array(
                 active
                     .as_ref()
@@ -204,10 +217,16 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
             }
             for prompt in prompts {
                 let (field, value) = if prompt.approval {
-                    (
-                        "approvals",
-                        json!({"approvalId":prompt.id,"turnId":prompt.turn,"canRespond":true,"options":["allow","deny"]}),
-                    )
+                    ("approvals", {
+                        let mut value = json!({"approvalId":prompt.id,"turnId":prompt.turn,"canRespond":true,"options":["allow","deny"]});
+                        if let Some(detail) = prompt.detail {
+                            value["detail"] = json!(detail);
+                        }
+                        if !prompt.allow {
+                            value["options"] = json!(["deny"]);
+                        }
+                        value
+                    })
                 } else {
                     (
                         "inputs",

@@ -160,7 +160,10 @@ export function Desk({ links, user, t, busy, expired }: Props) {
     try {
       const next = await load();
       if (ticket !== generation.current) return;
-      if (("room" in next || next.revoked) && location.hash)
+      if ("room" in next && next.room.codex) {
+        const hash = "#session/" + next.room.sid;
+        if (location.hash !== hash) history.pushState(null, "", hash);
+      } else if (("room" in next || next.revoked) && location.hash)
         history.replaceState(null, "", location.pathname);
       setView(next);
       remember(user, "room" in next ? next.room.sid : undefined);
@@ -199,8 +202,13 @@ export function Desk({ links, user, t, busy, expired }: Props) {
   const open = (sid: string) =>
     show(async () => ({ room: await snapshot(user, sid) }), sid);
   function navigate() {
+    const sid = /^#session\/([0-9a-f]{32})$/.exec(location.hash)?.[1];
     const project = /^#project\/([0-9a-f]{32})$/.exec(location.hash)?.[1];
     setView(undefined);
+    if (sid) {
+      void open(sid);
+      return;
+    }
     void show(async () => {
       const fresh = await library(user);
       if (!project) return { catalog: fresh };
@@ -243,7 +251,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
         window.scrollTo(0, 0);
       }
     }
-  }, [pending]);
+  }, [pending, view && "room" in view ? view.room.sid : undefined]);
   // Only a completed authorized listing can retire drafts across sessions.
   useEffect(() => {
     if (!drafts.size || !view || !("catalog" in view)) return;
@@ -343,6 +351,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
               {t("Projects", "项目")}
             </button>
             <button
+              className={view && "room" in view ? "current" : ""}
               onClick={() => {
                 if (view && "catalog" in view && !view.adding)
                   sessions.current?.focus();
@@ -416,11 +425,15 @@ export function Desk({ links, user, t, busy, expired }: Props) {
           {pending && <p role="status">{t("Loading…", "正在加载…")}</p>}
           {view &&
             ("room" in view ? (
-              <article>
-                <button onClick={home}>
-                  {t("Back to projects", "返回项目")}
-                </button>
-                <code data-testid="session-id">{view.room.sid}</code>
+              <article className={view.room.codex ? "conversation" : ""}>
+                {!view.room.codex && (
+                  <>
+                    <button onClick={home}>
+                      {t("Back to projects", "返回项目")}
+                    </button>
+                    <code data-testid="session-id">{view.room.sid}</code>
+                  </>
+                )}
                 <Room
                   key={JSON.stringify([
                     user.serverId,
@@ -430,6 +443,15 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                     view.openedFromAlert,
                   ])}
                   drafts={drafts}
+                  home={home}
+                  add={() => {
+                    if (location.hash)
+                      history.pushState(null, "", location.pathname);
+                    void show(async () => ({
+                      catalog: await library(user),
+                      adding: true,
+                    }));
+                  }}
                   user={user}
                   room={view.room}
                   t={t}
@@ -491,12 +513,14 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                   ) ? (
                     <NativeSetup
                       managing={setManaging}
+                      allowCreate={!view.options}
                       key={target.id}
                       target={target}
                       t={t}
                       user={user}
                       cancel={home}
                       denied={nativeDenied}
+                      opened={(room) => void show(async () => ({ room }))}
                     />
                   ) : (
                     target && (
@@ -678,7 +702,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
         </div>
         <p
           className="origin"
-          hidden={!!view && "catalog" in view && view.adding}
+          hidden={!!view && ("room" in view ? !!view.room.codex : view.adding)}
         >
           {user.serverId}
         </p>

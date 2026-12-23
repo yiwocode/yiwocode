@@ -157,15 +157,30 @@ impl Wire {
         with_usage: bool,
     ) -> Result<Vec<Value>, Error> {
         const WINDOW: u64 = 64;
-        if state.through_seq == 0 {
+        let after = state.through_seq.saturating_sub(WINDOW);
+        self.event_range(token, state, with_usage, after, state.through_seq)
+            .await
+    }
+
+    pub(crate) async fn event_range(
+        &self,
+        token: &str,
+        state: &Snapshot,
+        with_usage: bool,
+        after: u64,
+        through: u64,
+    ) -> Result<Vec<Value>, Error> {
+        if through > state.through_seq || after > through || through - after > 100 {
+            return Err(Error::Protocol);
+        }
+        if after == through {
             return Ok(Vec::new());
         }
-        let after = state.through_seq.saturating_sub(WINDOW);
         let path = format!(
             "sessions/{}/events?epoch={}&afterSeq={after}&limit={}",
             state.session_id.as_str(),
             state.epoch.as_str(),
-            state.through_seq - after
+            through - after
         );
         let raw = if with_usage {
             self.usage_page(&path, token).await?
@@ -180,11 +195,11 @@ impl Wire {
         if page["sessionId"] != state.session_id.as_str()
             || page["serverId"] != state.server_id.as_str()
             || page["epoch"] != state.epoch.as_str()
-            || page["throughSeq"] != state.through_seq
+            || page["throughSeq"] != through
             || page["highSeq"]
                 .as_u64()
                 .is_none_or(|n| n < state.through_seq)
-            || events.len() as u64 != state.through_seq - after
+            || events.len() as u64 != through - after
         {
             return Err(Error::Protocol);
         }

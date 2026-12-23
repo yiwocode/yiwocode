@@ -308,6 +308,20 @@ impl Codex {
         Ok(event)
     }
 
+    // Called only after the supervised writable adapter validates the tool
+    // result. The replay adapter above still accepts only confirmed declines.
+    pub(super) fn close_live_tool(&mut self, value: &Value) -> Result<()> {
+        let item = self
+            .items
+            .remove(id(&value["id"])?)
+            .ok_or(CodexError::Protocol)?;
+        if !matches!(item.kind, Kind::Command | Kind::File) || item.kind != kind(value)? {
+            return Err(CodexError::Protocol);
+        }
+        self.completed[item.position] = Some(fingerprint(value)?);
+        Ok(())
+    }
+
     // Terminal items only corroborate notifications. Never dispatch their
     // text or tool decisions again. A summary can omit intermediate items.
     fn reconcile(&self, turn: &Value) -> Result<()> {

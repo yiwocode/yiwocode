@@ -79,7 +79,7 @@ async fn accounts_concurrent_self_disable_leaves_one_usable_admin() -> sqlx::Res
         boot_restart: None,
         limits: crate::MockLimits::default(),
         samples: Default::default(),
-        store: Store(db, None, None, None),
+        store: Store::new(db, None, None, None),
         clock: Box::new(|| Ok(1000)),
         issuer: Arc::clone(&service.flow.issuer),
     };

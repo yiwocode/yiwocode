@@ -1,12 +1,16 @@
 """Exercise project registration through the local HTTP service."""
 
 from contextlib import closing
+from http.client import HTTPConnection
+import json
 import os
 from pathlib import Path
+import shlex
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import test_http
@@ -1950,6 +1954,236 @@ class ProjectTests(unittest.TestCase):
         token, _ = self.request(self.address, "auth/csrf", 200, browser)
         self.register("web", "browser", 201, {**browser, "X-CSRF-Token": token["csrfToken"]})
         self.assertEqual(len(self.request(self.address, "projects", 200, self.admin)[0]["items"]), 1)
+
+
+@unittest.skipUnless(os.name == "posix", "requires a synthetic POSIX executable")
+class CodexReplayTests(unittest.TestCase):
+    """Exercise the service and its durable state with a scripted stdio receiver."""
+
+    request = ProjectTests.request
+    instance = ProjectTests.instance
+    login = ProjectTests.login
+    register = ProjectTests.register
+    membership = ProjectTests.membership
+    run_mock = True  # Keep the ordinary service defaults.
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=os.environ["TMP"])
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.parent = self.root / "allowed"
+        (self.parent / "repo").mkdir(parents=True)
+        peer = Path(__file__).resolve().with_name("codex_replay.py")
+        binary = self.root / "codex"
+        argv = shlex.join([sys.executable, "-I", "-B", str(peer), str(self.root)])
+        binary.write_text('#!/bin/sh\nexec ' + argv + ' "$@"\n')
+        binary.chmod(0o700)
+        self.service_settings = dict(PATH=str(self.root), CODEX_HOME=str(self.root / "home"))
+        self.address, self.db = self.instance("--project-root", self.parent)
+        self.admin = self.login(self.address, "admin")
+        self.member = self.login(self.address, "member")
+        self.project = self.register("repo", "register")
+        self.membership(self.project, "member", "execute", 1, "grant")
+        self.selection = dict(workspaceId=self.project["workspaceId"], profileId="codex",
+                              profileRevision=1, model="sample", effort="low", title="Private")
+        headers = {**self.member, "Idempotency-Key": "create"}
+        session = self.request(self.address, "sessions", 201, headers, self.selection)[0]
+        self.sid = session["id"]
+        self.path = "sessions/" + self.sid
+        self.assertEqual(self.request(self.address, "sessions", 201, headers, self.selection)[0], session)
+        self.assertEqual(self.received(), ["thread/start"])
+
+    def received(self):
+        return (self.root / "received").read_text().splitlines()
+
+    def snapshot(self):
+        return self.request(self.address, self.path + "/snapshot", 200, self.member)[0]
+
+    def wait_for(self, state):
+        deadline = time.monotonic() + 6
+        while True:
+            snap = self.snapshot()
+            current = (snap["activeTurn"] or {}).get("state")
+            if current == state:
+                return snap
+            self.assertLess(time.monotonic(), deadline, (state, current, self.received()))
+            time.sleep(.03)
+
+    def wait_received(self, event):
+        deadline = time.monotonic() + 6
+        while event not in self.received():
+            self.assertLess(time.monotonic(), deadline, (event, self.received()))
+            time.sleep(.02)
+
+    def command(self, key, kind="turn.start", **payload):
+        return dict(version=1, kind="command", sessionId=self.sid, id=key, type=kind,
+                    expectedRevision=self.snapshot()["revision"],
+                    payload=payload or dict(content=[dict(type="text", text=key)]))
+
+    def submit(self, command, status=202):
+        return self.request(self.address, self.path + "/commands", status, self.member, command)[0]
+
+    def receipt(self, key):
+        return self.request(self.address, self.path + "/commands/" + key, 200, self.member)[0]
+
+    def test_read_only_and_revoked_before_dispatch(self):
+        blocked = self.command("blocked")
+        self.membership(self.project, "member", "view", 2, "view")
+        self.request(self.address, "sessions", 403, {**self.member, "Idempotency-Key": "deny"}, self.selection)
+        self.submit(blocked, 403)
+        self.request(self.address, self.path + "/snapshot", 403, self.member)
+        self.membership(self.project, "member", "execute", 3, "restore")
+        # After restart the next dispatch must resume the thread. Hold its
+        # response until the original execution grant has been revoked.
+        self.address = self.restart()
+        hold = self.root / "hold-resume"
+        hold.touch()
+        self.submit(self.command("queued"))
+        self.wait_received("thread/resume")
+        self.membership(self.project, "member", None, 4, "revoke")
+        self.request(self.address, self.path + "/snapshot", 404, self.member)
+        self.membership(self.project, "member", "execute", 5, "regrant")
+        hold.unlink()
+        self.wait_for(None)
+        self.assertEqual(self.receipt("queued")["state"], "cancelled")
+        self.assertEqual(self.received(), ["thread/start", "thread/resume"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (0,))
+        # Renewed access only permits new work. It cannot revive the old prompt.
+        fresh = self.submit(self.command("fresh"))
+        self.wait_for("waiting_approval")
+        self.submit(self.command("stop", "turn.interrupt", turnId=fresh["turnId"]))
+        self.wait_for(None)
+        self.assertEqual(self.receipt("stop")["state"], "interrupted")
+        self.assertEqual(self.received(), ["thread/start", "thread/resume", "thread/resume",
+                                           "start fresh", "interrupt fresh"])
+
+    def test_revoked_during_work(self):
+        hold = self.root / "hold-stop"
+        hold.touch()
+        self.submit(self.command("running"))
+        approval, = self.wait_for("waiting_approval")["approvals"]
+        answer = self.command("answer", "approval.respond", approvalId=approval["approvalId"], decision="allow")
+        self.membership(self.project, "member", "view", 2, "downgrade")
+        self.submit(answer, 403)
+        self.wait_received("interrupt running")
+        self.membership(self.project, "member", "execute", 3, "regain")
+        self.assertFalse(self.wait_for("cancelling")["approvals"])
+        hold.unlink()
+        self.wait_for(None)
+        self.submit(dict(answer, expectedRevision=self.snapshot()["revision"]), 409)
+        events = self.request(self.address, self.path + "/events?epoch=initial&afterSeq=0", 200, self.member)[0]
+        self.assertEqual(events["items"][-1]["type"], "turn.interrupted")
+        self.assertEqual(self.received(), ["thread/start", "start running", "interrupt running"])
+
+    def test_stale_decision_and_late_interrupt(self):
+        first = self.submit(self.command("first"))
+        approval, = self.wait_for("waiting_approval")["approvals"]
+        allow = self.command("allow", "approval.respond", approvalId=approval["approvalId"], decision="allow")
+        ack = self.submit(allow)
+        self.wait_for(None)
+        self.assertEqual(self.submit(allow), ack)
+        self.submit(self.command("later"))
+        later, = self.wait_for("waiting_approval")["approvals"]
+        self.assertNotEqual(later["approvalId"], approval["approvalId"])
+        # Use a current revision so the server must check each target too.
+        self.submit(self.command("stale", "approval.respond", **allow["payload"]), 409)
+        self.submit(self.command("late", "turn.interrupt", turnId=first["turnId"]), 409)
+        self.assertEqual(self.snapshot()["approvals"], [later])
+        self.submit(self.command("deny", "approval.respond", approvalId=later["approvalId"], decision="deny"))
+        self.wait_for(None)
+        self.assertEqual(self.receipt("deny")["state"], "completed")
+        self.assertEqual(self.received(), ["thread/start", "start first", "accept first",
+                                           "thread/resume", "start later", "decline later"])
+
+    def complete_follow_up(self):
+        self.submit(self.command("fresh"))
+        approval, = self.wait_for("waiting_approval")["approvals"]
+        self.submit(self.command("deny", "approval.respond", approvalId=approval["approvalId"], decision="deny"))
+        self.wait_for(None)
+        self.assertEqual(self.receipt("fresh")["state"], "completed")
+        self.assertEqual(self.received()[-2:], ["start fresh", "decline fresh"])
+
+    def test_withdrawal_during_stop(self):
+        result = self.submit(self.command("race"))
+        self.wait_received("start race")
+        self.wait_for("running")
+        self.submit(self.command("stop", "turn.interrupt", turnId=result["turnId"]))
+        self.wait_for(None)
+        self.assertEqual(self.receipt("stop")["state"], "interrupted")
+        self.assertEqual(self.received(), ["thread/start", "start race", "interrupt race"])
+        self.complete_follow_up()
+
+    def test_blank_prompt_does_not_claim_a_turn(self):
+        before = self.snapshot()
+        content = [dict(type="text", text=text) for text in ("   ", "\t\u3000")]
+        self.submit(self.command("blank", content=content), 400)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.received(), ["thread/start"])
+        self.request(self.address, self.path + "/commands/blank", 404, self.member)
+        self.complete_follow_up()
+
+    def test_unsupported_login_recovery(self):
+        native = "projects/" + self.project["id"] + "/native"
+        marker = self.root / "unsupported"
+        marker.touch()
+        blocked = self.request(self.address, native, 200, self.member)[0]
+        self.assertEqual(blocked["status"], "unsupportedLogin")
+        self.assertEqual(blocked["models"], [])
+        self.request(self.address, "sessions", 409, {**self.member, "Idempotency-Key": "bad"}, self.selection)
+        self.assertEqual(self.received(), ["thread/start"])
+        marker.unlink()
+        self.assertEqual(self.request(self.address, native, 200, self.member)[0]["status"], "ready")
+        self.complete_follow_up()
+
+    def test_message_separators_cannot_stop_the_service(self):
+        # Both individual messages fit, but the combined item includes a paragraph break.
+        other = self.request(self.address, "sessions", 201, {**self.member, "Idempotency-Key": "other"},
+                             dict(workspaceId=self.selection["workspaceId"], profileId="mock"))[0]
+        self.submit(self.command("boundary"))
+        self.wait_for("unknown")
+        self.assertEqual(self.received(), ["thread/start", "start boundary"])
+        with closing(sqlite3.connect(self.db)) as db:
+            size, = db.execute("SELECT length(CAST(body AS BLOB)) FROM items WHERE role='assistant'").fetchone()
+            self.assertEqual(size, 32770)
+        self.sid = other["id"]
+        self.path = "sessions/" + self.sid
+        self.submit(self.command("healthy"))
+        self.wait_for(None)
+        self.assertEqual(self.receipt("healthy")["state"], "completed")
+
+    def test_lost_ack_and_unknown_on_restart(self):
+        start = self.command("once")
+        with closing(HTTPConnection(*self.address, timeout=8)) as conn:
+            conn.request("POST", "/api/v1/" + self.path + "/commands", json.dumps(start),
+                         {"Content-Type": "application/json", **self.member})
+            pending = self.wait_for("waiting_approval")
+            # Drop the connection without reading the acknowledgement.
+        receipt = self.receipt("once")
+        self.assertEqual(receipt["ack"]["turnId"], pending["activeTurn"]["turnId"])
+        self.assertEqual(self.submit(start), receipt["ack"])
+        # Lose the native confirmation too, after the peer received the grant.
+        (self.root / "hold-resolution").touch()
+        grant = self.command("grant", "approval.respond", decision="allow",
+                             approvalId=pending["approvals"][0]["approvalId"])
+        grant_ack = self.submit(grant)
+        self.wait_received("accept once")
+        for _ in range(2):
+            self.address = self.restart()
+            snap = self.snapshot()
+            self.assertEqual(snap["activeTurn"]["state"], "unknown")
+            self.assertEqual(snap["activeTurn"]["turnId"], receipt["ack"]["turnId"])
+            self.assertFalse(snap["approvals"])
+            self.assertEqual(self.receipt("once")["state"], "unknown")
+            self.assertEqual(self.receipt("grant")["state"], "unknown")
+            self.assertEqual(self.submit(start), receipt["ack"])
+            self.assertEqual(self.submit(grant), grant_ack)
+            self.assertEqual(self.submit(self.command("next"), 409)["code"], "SESSION_BUSY")
+            self.submit(self.command("obsolete", "approval.respond", **grant["payload"]), 409)
+        self.assertEqual(self.received(), ["thread/start", "start once", "accept once"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM events WHERE kind='dispatch.unknown'").fetchone(), (1,))
 
 
 if __name__ == "__main__":

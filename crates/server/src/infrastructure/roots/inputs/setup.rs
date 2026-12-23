@@ -13,7 +13,7 @@ use std::{
 
 pub(crate) struct SetupHost(pub Arc<Parent>);
 
-fn hostname() -> io::Result<String> {
+pub(crate) fn hostname() -> io::Result<String> {
     #[cfg(unix)]
     let host = rustix::system::uname()
         .nodename()

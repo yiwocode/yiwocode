@@ -67,6 +67,7 @@ pub(crate) enum Operation {
     Share(Share),
     Transition(Transition),
     Create(Create),
+    Coding(super::coding::Selection),
     Preview(SessionId, Overrides),
     List {
         workspace: Option<WorkspaceId>,
@@ -112,7 +113,9 @@ pub(crate) enum Output {
     Listed(Vec<Session>, Option<SessionId>),
 }
 
-pub(crate) trait SessionStore: ProjectStore + super::holds::HoldStore {
+pub(crate) trait SessionStore:
+    super::coding::CodingStore + ProjectStore + super::holds::HoldStore
+{
     type Reader: super::native::ReadOnlyAdapter;
     async fn native_reader(
         &mut self,

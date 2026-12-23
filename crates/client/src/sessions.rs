@@ -75,6 +75,12 @@ struct Page {
     next_cursor: Option<String>,
 }
 
+pub(crate) struct Selection<'a> {
+    pub model: &'a str,
+    pub revision: u64,
+    pub effort: Option<&'a str>,
+}
+
 impl Wire {
     pub(crate) async fn sessions(
         &self,
@@ -140,7 +146,7 @@ impl Wire {
         token: &str,
         workspace: &str,
         profile: &str,
-        selected: Option<(&str, u64)>,
+        selected: Option<Selection<'_>>,
         title: Option<&str>,
         key: &str,
     ) -> Result<Value, Error> {
@@ -148,9 +154,12 @@ impl Wire {
         if let Some(value) = title {
             body["title"] = json!(value);
         }
-        if let Some((model, revision)) = selected {
-            body["model"] = json!(model);
-            body["profileRevision"] = json!(revision);
+        if let Some(selection) = &selected {
+            body["model"] = json!(selection.model);
+            body["profileRevision"] = json!(selection.revision);
+            if let Some(effort) = selection.effort {
+                body["effort"] = json!(effort);
+            }
         }
         let raw = self
             .exchange(
@@ -163,16 +172,19 @@ impl Wire {
             .await?;
         let item: Summary = yiwocode_protocol::http::decode(1, &raw)?;
         item.check()?;
-        if title.is_some_and(|value| value != item.title)
+        if item.shared
+            || item.state != "active"
+            || title.is_some_and(|value| value != item.title)
             || item.workspace_id != workspace
             || item.profile_id.as_deref() != Some(profile)
         {
             return Err(Error::Protocol);
         }
-        if let Some((model, revision)) = selected
-            && (item.model.as_deref() != Some(model) || item.profile_revision != Some(revision))
+        if let Some(selection) = selected
+            && (item.model.as_deref() != Some(selection.model)
+                || item.profile_revision != Some(selection.revision))
         {
-            return Err(Error::Conflict);
+            return Err(Error::Protocol);
         }
         Ok(serde_json::to_value(item)?)
     }

@@ -4,6 +4,7 @@ pub(crate) enum Status {
     Ready,
     Missing,
     SignedOut,
+    UnsupportedLogin,
     Unsupported,
     Unavailable,
 }

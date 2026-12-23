@@ -900,3 +900,21 @@ async fn native_profiles_upgrade_without_fabricating_bindings() -> sqlx::Result<
     super::check_identity_schema(&mut db).await.unwrap();
     db.close().await
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn coding_upgrade_never_creates_or_dispatches_native_work() -> sqlx::Result<()> {
+    let fixture = Fixture::new("coding-upgrade");
+    fixture.run(&super::PLAN[..39]).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let mut db = fixture.inspect().await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM coding_opens) + (SELECT count(*) FROM coding_turns)
+         + (SELECT count(*) FROM coding_approvals) + (SELECT count(*) FROM dispatch_attempts)",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(count, 0);
+    super::check_identity_schema(&mut db).await.unwrap();
+    db.close().await
+}

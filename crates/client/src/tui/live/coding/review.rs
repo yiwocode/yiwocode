@@ -1,0 +1,354 @@
+//! A decision belongs to the displayed revision and turn. Only a fresh
+//! key after the final page can authorize an operation.
+use super::{Command, Frame, Key, Snapshot, tr, wrap};
+use crate::turns::Control;
+use yiwocode_protocol::events::snapshot::Approval;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kind {
+    Approve,
+    Interrupt,
+}
+
+pub(super) fn request(state: &Snapshot) -> Option<&Approval> {
+    let [request] = state.approvals.as_slice() else {
+        return None;
+    };
+    let turn = state.active_turn.as_ref()?;
+    (request.can_respond
+        && request.turn_id == turn.turn_id
+        && turn.state.as_str() == "waiting_approval"
+        && request
+            .detail
+            .as_ref()
+            .is_some_and(|s| !s.as_str().trim().is_empty())
+        && request
+            .options
+            .as_ref()?
+            .iter()
+            .any(|s| s.as_str() == "deny"))
+    .then_some(request)
+}
+
+pub(super) fn interruptible(state: &Snapshot) -> bool {
+    state.active_turn.as_ref().is_some_and(|turn| {
+        matches!(
+            turn.state.as_str(),
+            "running" | "waiting_approval" | "waiting_input" | "accepted"
+        )
+    })
+}
+
+pub(super) struct Review {
+    kind: Kind,
+    turn: String,
+    revision: u64,
+    prompt: Option<String>,
+    allow: bool,
+    selected: usize,
+    page: usize,
+    size: (usize, usize),
+    pages: usize,
+}
+
+impl Review {
+    pub(super) fn open(state: &Snapshot, kind: Kind) -> Option<Self> {
+        let turn = state.active_turn.as_ref()?;
+        let approval = match kind {
+            Kind::Approve => Some(request(state)?),
+            Kind::Interrupt if interruptible(state) => None,
+            _ => return None,
+        };
+        Some(Self {
+            kind,
+            turn: turn.turn_id.as_str().into(),
+            revision: state.revision,
+            prompt: approval.map(|p| p.approval_id.as_str().into()),
+            allow: approval
+                .and_then(|p| p.options.as_ref())
+                .is_some_and(|v| v.iter().any(|s| s.as_str() == "allow")),
+            selected: 0,
+            page: 0,
+            pages: 0,
+            size: (0, 0),
+        })
+    }
+
+    fn options(&self) -> Vec<&'static str> {
+        match self.kind {
+            Kind::Interrupt => vec![tr("Cancel", "取消"), tr("Interrupt this turn", "中断本轮")],
+            Kind::Approve => {
+                let mut options = vec![tr("Later", "稍后处理")];
+                if self.allow {
+                    options.push(tr("Allow once", "仅允许本次"));
+                }
+                options.push(tr("Deny", "拒绝"));
+                options
+            }
+        }
+    }
+
+    pub(super) fn render(&mut self, frame: &mut Frame, state: &Snapshot) -> bool {
+        let Some(turn) = &state.active_turn else {
+            return false;
+        };
+        let binding = &state.binding;
+        // Only the private coding owner can initiate these turns. Keep the
+        // server's session-local actor reference for cross-device correlation.
+        let requester = match turn.attribution.as_ref().and_then(|a| a.actor.as_ref()) {
+            Some(actor) if !state.shared => {
+                let channel = match actor.client_kind.as_str() {
+                    "cli" => tr("Terminal", "终端"),
+                    "web" => "Web",
+                    _ => tr("Unknown client", "未知客户端"),
+                };
+                ui_format!(
+                    "You (session owner) / {channel} / {}",
+                    "你（会话所有者）/ {channel} / {}",
+                    actor.actor_id.as_str()
+                )
+            }
+            _ => tr("Unavailable", "不可用").into(),
+        };
+        let mut detail = vec![
+            ui_format!("Session   {}", "会话      {}", state.session_id.as_str()),
+            ui_format!("Turn      {}", "轮次      {}", self.turn),
+            ui_format!("Requester {requester}", "发起人    {requester}"),
+        ];
+        // Escape terminal, bidi and zero-width controls in every sensitive preview.
+        let escape = |s: &str| {
+            let mut visible = String::new();
+            for ch in s.chars() {
+                if ch.is_ascii_graphic() || ch == ' ' {
+                    visible.push(ch);
+                } else {
+                    visible.extend(ch.escape_debug());
+                }
+            }
+            visible
+        };
+        if let (Some(host), Some(root)) = (&binding.host, &binding.root) {
+            detail.push(format!(
+                "Codex     {} / {}",
+                escape(host.as_str()),
+                escape(root.as_str())
+            ));
+        }
+        frame.title = match self.kind {
+            Kind::Approve => {
+                let Some(operation) = request(state).and_then(|r| r.detail.as_ref()) else {
+                    return false;
+                };
+                detail.push(tr("Operation and scope", "操作与范围").into());
+                for line in operation.as_str().split('\n') {
+                    detail.push(format!("  {}", escape(line)));
+                }
+                detail.push(
+                    tr(
+                        "! This operation can run tools or change files.",
+                        "! 此操作可能运行工具或改动文件。",
+                    )
+                    .into(),
+                );
+                tr("Native approval", "处理原生审批")
+            }
+            Kind::Interrupt => {
+                detail.push(
+                    tr(
+                        "! Completed changes remain. Queued messages are kept.",
+                        "! 已完成的修改不会撤销。排队消息仍会保留。",
+                    )
+                    .into(),
+                );
+                tr("Review interruption", "核对中断目标")
+            }
+        }
+        .into();
+        let options = self.options();
+        let height = frame.height.saturating_sub(options.len() + 2);
+        if frame.width < 48 || height < 2 {
+            frame.keys = tr(" Enlarge terminal   Esc cancel ", " 请放大终端   Esc 取消 ").into();
+            self.page = 0;
+            self.pages = 0;
+            self.selected = 0;
+            return false;
+        }
+        if std::mem::replace(&mut self.size, (frame.width, frame.height))
+            != (frame.width, frame.height)
+        {
+            self.page = 0;
+            self.selected = 0;
+        }
+        let mut rows = Vec::new();
+        for line in detail {
+            wrap(&mut rows, &line, frame.width);
+        }
+        let total = rows.len().div_ceil(height);
+        self.pages = total;
+        let page = self.page.min(total - 1);
+        frame
+            .rows
+            .extend(rows.into_iter().skip(page * height).take(height));
+        frame.rows.push(if total > 1 {
+            format!("PgUp / PgDn   {} / {total}", page + 1)
+        } else {
+            String::new()
+        });
+        let last = page + 1 == total;
+        if !last {
+            self.selected = 0;
+            frame.keys = tr(
+                " PgDn review next page   Esc cancel ",
+                " PgDn 核对下一页   Esc 取消 ",
+            )
+            .into();
+            return false;
+        }
+        for (i, label) in options.into_iter().enumerate() {
+            let mark = if self.selected == i { "> " } else { "  " };
+            frame.rows.push(format!("{mark}{label}"));
+        }
+        frame.keys = tr(
+            " j/k choose   Enter decide   Esc cancel ",
+            " j/k 选择   Enter 执行所选决定   Esc 取消 ",
+        )
+        .into();
+        true
+    }
+
+    pub(super) fn input(&mut self, key: Key, confirmed: bool, state: &Snapshot) -> Command {
+        match key {
+            Key::Esc => return Command::Back,
+            Key::PageUp => self.page = self.page.saturating_sub(1),
+            Key::PageDown if self.page + 1 < self.pages => self.page += 1,
+            // Only Enter requires an empty input queue after drawing. Dropping
+            // navigation in a burst can turn the second Down (Deny) into Allow.
+            _ if self.page + 1 != self.pages => (),
+            Key::Down | Key::Char('j') => {
+                self.selected = (self.selected + 1).min(self.options().len() - 1)
+            }
+            Key::Up | Key::Char('k') => self.selected = self.selected.saturating_sub(1),
+            Key::Enter if !confirmed => (),
+            Key::Enter if self.selected == 0 => return Command::Back,
+            Key::Enter
+                if state.revision == self.revision
+                    && state
+                        .active_turn
+                        .as_ref()
+                        .is_some_and(|t| t.turn_id.as_str() == self.turn) =>
+            {
+                match &self.prompt {
+                    None if interruptible(state) => return Command::Interrupt(self.turn.clone()),
+                    Some(prompt)
+                        if request(state).is_some_and(|p| p.approval_id.as_str() == prompt) =>
+                    {
+                        return Command::Respond(Control::Approval {
+                            turn: self.turn.clone(),
+                            prompt: prompt.clone(),
+                            allow: self.allow && self.selected == 1,
+                        });
+                    }
+                    _ => (),
+                }
+            }
+            _ => (),
+        }
+        Command::Stay
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pending() -> Snapshot {
+        serde_json::from_value(json!({
+            "serverId":"server", "sessionId":"session","epoch":"epoch","throughSeq":1,
+            "state":"active","revision":1,
+            "binding":{"bindingId":"b","profileId":"codex-2","profileRevision":3,
+                       "provider":"codex","model":"model","effort":"low","host":"host","root":"root"},
+            "activeTurn":{"turnId":"first","state":"waiting_approval"},
+            "approvals":[{"approvalId":"p","turnId":"first","canRespond":true,
+                          "options":["deny"],"detail":"line\n".repeat(24)+"last\u{1b}"}],
+            "handoff":null,"openItems":[],"recentItems":[],"inputs":[],"queue":[],"dispatches":[]
+        })).unwrap()
+    }
+
+    #[test]
+    fn only_a_reviewed_current_option_can_be_submitted() {
+        let state = pending();
+        let mut review = Review::open(&state, Kind::Approve).unwrap();
+        let mut frame = Frame {
+            width: 77,
+            height: 20,
+            rows: vec![],
+            title: String::new(),
+            keys: String::new(),
+        };
+        assert!(!review.render(&mut frame, &state));
+        assert!(matches!(
+            review.input(Key::Down, false, &state),
+            Command::Stay
+        ));
+        assert!(matches!(
+            review.input(Key::Enter, false, &state),
+            Command::Stay
+        ));
+        assert!(matches!(
+            review.input(Key::PageDown, false, &state),
+            Command::Stay
+        ));
+        frame.rows.clear();
+        assert!(review.render(&mut frame, &state));
+        assert!(frame.rows.iter().any(|row| row.contains("last\\u{1b}")));
+        assert_eq!(review.options().len(), 2);
+        assert!(matches!(
+            review.input(Key::Enter, true, &state),
+            Command::Back
+        ));
+        review.input(Key::Down, true, &state);
+        assert!(matches!(
+            review.input(Key::Enter, true, &state),
+            Command::Respond(Control::Approval { allow: false, .. })
+        ));
+    }
+
+    #[test]
+    fn changes_invalidate_open_decisions_and_incomplete_targets_are_read_only() {
+        let state = pending();
+        let mut changed = pending();
+        assert!(super::super::enabled(&state));
+        changed.shared = true;
+        assert!(!super::super::enabled(&changed));
+        changed.shared = false;
+        changed.binding.root = None;
+        assert!(!super::super::enabled(&changed));
+        changed.approvals[0].detail = None;
+        assert!(Review::open(&changed, Kind::Approve).is_none());
+        let mut editor = super::super::Editor::default();
+        editor.review(&state, Kind::Approve);
+        editor.refresh(&state, &changed);
+        assert!(matches!(editor.focus, super::super::Focus::Stale));
+
+        let mut stop = Review::open(&state, Kind::Interrupt).unwrap();
+        let mut frame = Frame {
+            width: 77,
+            height: 20,
+            rows: vec![],
+            title: String::new(),
+            keys: String::new(),
+        };
+        assert!(stop.render(&mut frame, &state));
+        assert!(matches!(
+            stop.input(Key::Enter, true, &state),
+            Command::Back
+        ));
+        stop.input(Key::Down, true, &state);
+        changed.active_turn.as_mut().unwrap().turn_id = String::from("new").try_into().unwrap();
+        assert!(matches!(
+            stop.input(Key::Enter, true, &changed),
+            Command::Stay
+        ));
+    }
+}

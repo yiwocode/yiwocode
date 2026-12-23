@@ -1,6 +1,6 @@
 //! Host-only native discovery. No client-supplied directory, executable,
 //! environment, launch arguments, login material or thread operations.
-mod process;
+pub(super) mod process;
 #[cfg(test)]
 mod tests;
 
@@ -20,12 +20,16 @@ const MAX_FRAMES: usize = 32;
 static SLOTS: Semaphore = Semaphore::const_new(2);
 
 #[derive(thiserror::Error)]
-enum Error {
-    #[error("Codex discovery transport failed")]
+pub(crate) enum Error {
+    #[error("Codex approval has no supported refusal")]
+    NoRefusal,
+    #[error("Codex deadline exceeded")]
+    Timeout(#[from] tokio::time::error::Elapsed),
+    #[error("Codex transport failed")]
     Io(#[from] io::Error),
-    #[error("Codex discovery failed")]
+    #[error("Codex protocol failed")]
     Protocol(#[from] CodexError),
-    #[error("Codex discovery worker failed")]
+    #[error("Codex worker failed")]
     Worker(#[from] tokio::task::JoinError),
 }
 
@@ -105,16 +109,11 @@ async fn inspect(
         let result = &frame["result"];
         match frame["id"].as_u64() {
             Some(2) if !signed_in => {
-                if !result["requiresOpenaiAuth"].is_boolean() {
-                    return Err(CodexError::Protocol.into());
+                let status = login_status(result)?;
+                if status != Status::Ready {
+                    return Ok(blocked(status, Some(VERSION.into())));
                 }
-                match result["account"]["type"].as_str() {
-                    Some("apiKey" | "chatgpt" | "amazonBedrock" | "gcp") => signed_in = true,
-                    None if result["account"].is_null() && result["requiresOpenaiAuth"] == true => {
-                        return Ok(blocked(Status::SignedOut, Some(VERSION.into())));
-                    }
-                    _ => return Err(CodexError::Protocol.into()),
-                }
+                signed_in = true;
             }
             // A signed-out server may reject model/list before account/read
             // completes. Preserve the more useful login recovery in that case.
@@ -130,6 +129,20 @@ async fn inspect(
         }
     }
     Err(CodexError::Limit.into())
+}
+
+pub(super) fn login_status(result: &Value) -> super::Result<Status> {
+    let required = result["requiresOpenaiAuth"]
+        .as_bool()
+        .ok_or(CodexError::Protocol)?;
+    let account = result.get("account").ok_or(CodexError::Protocol)?;
+    match account["type"].as_str() {
+        Some("chatgpt") if required => Ok(Status::Ready),
+        None if account.is_null() && required => Ok(Status::SignedOut),
+        Some("apiKey" | "chatgpt" | "amazonBedrock" | "gcp") => Ok(Status::UnsupportedLogin),
+        None if account.is_null() => Ok(Status::UnsupportedLogin),
+        _ => Err(CodexError::Protocol),
+    }
 }
 
 fn token(value: &Value, valid: fn(&str) -> bool) -> super::Result<&str> {

@@ -448,7 +448,8 @@ impl Desk {
                 | Panel::ReadOnly(_)
                 | Panel::Registration(_)
                 | Panel::Setup(_)
-        ) {
+        ) || matches!(&self.panel,Panel::Room(room) if room.coding())
+        {
             frame.draw_setup()?;
         } else {
             frame.draw()?;
@@ -456,7 +457,7 @@ impl Desk {
         // A key queued during preview generation or page navigation cannot
         // authorize this transfer. Keep processing other keys normally.
         if confirm
-            && (matches!(&self.panel,Panel::Room(room) if room.reviewing_transfer())
+            && (matches!(&self.panel,Panel::Room(room) if room.reviewing_decision())
                 || matches!(
                     self.panel,
                     Panel::Registration(_) | Panel::Setup(_) | Panel::AddSite(_)

@@ -371,7 +371,7 @@ async fn competing_profiles_fence_stale_writers() -> sqlx::Result<()> {
         &sqlx::sqlite::SqliteConnectOptions::new().filename(root.0.join("yiwocode.sqlite3")),
     )
     .await?;
-    let mut rival = Store(db, None, None, Some(Fixture::Ready));
+    let mut rival = Store::new(db, None, None, Some(Fixture::Ready));
     let (first, second) = (SessionId::from(3), SessionId::from(4));
     let (a, b) = tokio::join!(
         service.flow.claim(&actor, first),

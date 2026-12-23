@@ -14,6 +14,7 @@ import { content, sendCommand, type Action } from "./commands";
 import { Reconciliation } from "./Reconciliation";
 import { LiveControls } from "./LiveControls";
 import { InputTools, useFiles } from "./InputTools";
+import { CodexSession } from "./CodexSession";
 
 type Props = {
   drafts: Map<string, string>;
@@ -21,6 +22,8 @@ type Props = {
   room: Snapshot;
   t: Copy;
   denied: (error: unknown) => void;
+  home: () => void;
+  add: () => void;
 };
 function lost(error: unknown) {
   return (
@@ -49,6 +52,8 @@ function BoundRoom({
   room,
   t,
   denied,
+  home,
+  add,
   replace,
   result,
   report,
@@ -167,12 +172,29 @@ function BoundRoom({
   const files = useFiles(configurable && ready);
   const selected = files.items.length > 0;
   const responds =
-    configurable &&
+    (configurable || (!!state.codex && !readOnly)) &&
     !state.archived &&
     !!state.active &&
     !!(state.controls.approval || state.controls.input);
   const live = state.active;
   const reviewReady = ready && hasEvidence(state);
+  function refresh() {
+    online(false);
+    wake((n) => n + 1);
+  }
+  const tools = !state.shared && (
+    <SessionTools
+      t={t}
+      user={user}
+      room={state}
+      busy={managing}
+      key={state.bindingId}
+      lock={lock}
+      disabled={frozen || !connected || pending || state.revision < ack}
+      denied={denied}
+      refresh={refresh}
+    />
+  );
   async function submit(action: Action) {
     const response =
       action.type === "approval.respond" || action.type === "input.respond";
@@ -227,6 +249,27 @@ function BoundRoom({
       }
     }
   }
+  if (state.codex)
+    return (
+      <CodexSession
+        state={state}
+        target={state.codex}
+        user={user}
+        t={t}
+        home={home}
+        add={add}
+        notice={notice}
+        connected={connected}
+        ready={ready}
+        draft={draft}
+        edit={edit}
+        composer={composer}
+        submit={submit}
+        refresh={refresh}
+      >
+        {tools}
+      </CodexSession>
+    );
   return (
     <>
       <h3>
@@ -242,31 +285,9 @@ function BoundRoom({
             ? t("Connected", "已连接")
             : t("Offline or syncing", "离线或同步中")}
         </span>
-        <button
-          onClick={() => {
-            online(false);
-            wake((n) => n + 1);
-          }}
-        >
-          {t("Reconnect", "重新连接")}
-        </button>
+        <button onClick={refresh}>{t("Reconnect", "重新连接")}</button>
       </div>
-      {!state.shared && (
-        <SessionTools
-          t={t}
-          user={user}
-          room={state}
-          busy={managing}
-          lock={lock}
-          key={state.bindingId}
-          disabled={frozen || !connected || pending || state.revision < ack}
-          denied={denied}
-          refresh={() => {
-            online(false);
-            wake((n) => n + 1);
-          }}
-        />
-      )}
+      {tools}
       {result && !readOnly && (
         <p role="status" ref={outcome} tabIndex={-1} className="handoff-result">
           {result.state === "completed"
@@ -395,7 +416,7 @@ function BoundRoom({
           rows={3}
           disabled={readOnly}
           maxLength={8192}
-          value={draft}
+          value={state.shared ? "" : draft}
           onChange={(e) => edit(e.target.value)}
         />
       </label>

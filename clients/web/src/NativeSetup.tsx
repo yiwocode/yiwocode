@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { displayName } from "./administration";
 import type { Copy } from "./Access";
+import type { Snapshot } from "./sessions";
 import { Failure, IdentityChanged, type Identity } from "./api";
 import {
   available,
+  createCodex,
   discover,
   matching,
   type Choice,
@@ -84,7 +86,14 @@ function Models({
 }
 
 type Notice =
-  "verified" | "saved" | "stale" | "uncertain" | "unavailable" | "invalid";
+  | "verified"
+  | "saved"
+  | "stale"
+  | "uncertain"
+  | "unavailable"
+  | "invalid"
+  | "creationUnknown"
+  | "startupFailed";
 
 export function NativeSetup({
   user,
@@ -93,6 +102,8 @@ export function NativeSetup({
   cancel,
   denied,
   managing,
+  opened,
+  allowCreate,
 }: {
   user: Identity;
   target: Target;
@@ -100,6 +111,8 @@ export function NativeSetup({
   cancel: () => void;
   managing: (value: boolean) => void;
   denied: (error: unknown) => void;
+  opened: (room: Snapshot) => void;
+  allowCreate: boolean;
 }) {
   const [native, setNative] = useState<Native>();
   const [profile, setProfile] = useState<Profile>();
@@ -129,6 +142,61 @@ export function NativeSetup({
     setNotice(undefined);
     setProfile(next);
     setEditing(undefined);
+  }
+  async function createSession() {
+    if (busy || !native || !profile || !allowCreate) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    let creating = false;
+    try {
+      const verified =
+        notice === "verified"
+          ? native
+          : await discover(user, target, controller.signal, {
+              action: "select",
+              profile,
+            });
+      if (controller.signal.aborted) return;
+      setNative(verified);
+      if (
+        verified.status !== "ready" ||
+        verified.host !== native.host ||
+        verified.root !== native.root
+      ) {
+        setProfile(undefined);
+        setNotice("stale");
+        return;
+      }
+      creating = true;
+      const room = await createCodex(
+        user,
+        target,
+        verified,
+        profile,
+        controller.signal,
+      );
+      if (!controller.signal.aborted) opened(room);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof Failure && [401, 403, 404].includes(error.status)) {
+        setNative(undefined);
+        denied(error);
+        return;
+      }
+      const status = error instanceof Failure ? error.status : 0;
+      setNotice(
+        status === 409
+          ? "stale"
+          : !creating
+            ? "unavailable"
+            : [400, 422, 429, 502].includes(status)
+              ? "startupFailed"
+              : "creationUnknown",
+      );
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
   }
   async function run(change?: Choice) {
     active.current?.abort();
@@ -213,6 +281,14 @@ export function NativeSetup({
     } else cancel();
   }
   const messages = {
+    creationUnknown: t(
+      "Session creation is unconfirmed. Check Sessions before creating another. No message was sent.",
+      "会话创建结果未知，请先查看会话列表。未发送消息。",
+    ),
+    startupFailed: t(
+      "Could not start Codex. Check the host login and recheck this profile.",
+      "无法启动 Codex。请核对主机登录状态并重新检测配置。",
+    ),
     stale: t(
       "The profile or workspace changed. Recheck and choose the current settings.",
       "配置或工作区已变化，请重新检测后再选择。",
@@ -238,16 +314,22 @@ export function NativeSetup({
       "已核实选择。未创建会话、授予执行权限或发送消息。",
     ),
   };
+  const loginHelp = t(
+    "Run codex login on the execution host as the service account, sign in with ChatGPT, then select Recheck here. Keep credentials on that host.",
+    "请以服务账号在执行主机运行 codex login，选择使用 ChatGPT 登录，然后回到此处点击“重新检测”。凭据留在主机上。",
+  );
   const status = {
     ready: t("Signed in", "已登录"),
     missing: t(
       "Codex is missing. Ask the host administrator to install it for the service account.",
       "未找到 Codex，请主机管理员为服务账号安装。",
     ),
-    signedOut: t(
-      "Run codex login on the execution host as the service account, then recheck here. Keep credentials on that host.",
-      "请以服务账号在执行主机运行 codex login，然后回来重新检测。凭据留在主机上。",
-    ),
+    signedOut: t("Codex is signed out. ", "Codex 尚未登录。") + loginHelp,
+    unsupportedLogin:
+      t(
+        "This Codex login method is unsupported. ",
+        "不支持当前的 Codex 登录方式。",
+      ) + loginHelp,
     unsupported: t(
       "This Codex configuration is unsupported. Ask the host administrator to check the version and launch settings.",
       "此 Codex 配置不受支持。请主机管理员检查版本和启动设置。",
@@ -269,6 +351,10 @@ export function NativeSetup({
   };
   const selected =
     native && profile && available(native, profile) ? profile.slot : undefined;
+  const canChoose =
+    selected !== undefined &&
+    notice !== "creationUnknown" &&
+    notice !== "stale";
   return (
     <section
       className="setup native-setup"
@@ -307,10 +393,12 @@ export function NativeSetup({
       )}
       {busy && (
         <p role="status">
-          {t(
-            "Checking the execution host, Codex login and available models…",
-            "正在核对执行主机、Codex 登录和可用模型…",
-          )}
+          {notice === "verified"
+            ? t("Creating a private session…", "正在创建私有会话…")
+            : t(
+                "Checking the execution host, Codex login and available models…",
+                "正在核对执行主机、Codex 登录和可用模型…",
+              )}
         </p>
       )}
       <fieldset disabled={busy}>
@@ -345,7 +433,7 @@ export function NativeSetup({
               ) : (
                 <div className="line">
                   Codex {native.version}
-                  <span>{status[native.status]}</span>
+                  <span role="status">{status[native.status]}</span>
                 </div>
               )}
               {native.profiles.map((p) => (
@@ -464,6 +552,9 @@ export function NativeSetup({
         )}
         <div className="foot">
           <button onClick={back}>{t("Cancel", "取消")}</button>
+          {notice === "creationUnknown" && (
+            <button onClick={cancel}>{t("Check sessions", "核对会话")}</button>
+          )}
           {native &&
             ready &&
             (editing ? (
@@ -485,20 +576,27 @@ export function NativeSetup({
                 {t("Save Codex profile", "保存 Codex 配置")}
               </button>
             ) : (
-              <button
-                className="primary"
-                disabled={
-                  !profile ||
-                  !available(native, profile) ||
-                  notice === "verified"
-                }
-                onClick={() =>
-                  profile && void run({ action: "select", profile })
-                }
-              >
-                {t("Use profile", "选用配置")}
-              </button>
+              notice !== "verified" && (
+                <button
+                  className={manage || !allowCreate ? "primary" : undefined}
+                  disabled={!canChoose}
+                  onClick={() =>
+                    profile && void run({ action: "select", profile })
+                  }
+                >
+                  {t("Use profile", "选用配置")}
+                </button>
+              )
             ))}
+          {ready && allowCreate && !manage && !editing && (
+            <button
+              className="primary"
+              disabled={!canChoose}
+              onClick={() => void createSession()}
+            >
+              {t("Create private session", "创建私有会话")}
+            </button>
+          )}
         </div>
       </fieldset>
     </section>

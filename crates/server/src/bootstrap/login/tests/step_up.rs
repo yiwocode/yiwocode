@@ -356,7 +356,7 @@ async fn step_up_concurrent_submissions_commit_once_and_invalidate_every_old_log
         boot_restart: None,
         limits: crate::MockLimits::default(),
         samples: Default::default(),
-        store: Store(db, None, None, None),
+        store: Store::new(db, None, None, None),
         issuer: Arc::clone(&service.flow.issuer),
         clock: Box::new(|| Ok(1000)),
     };

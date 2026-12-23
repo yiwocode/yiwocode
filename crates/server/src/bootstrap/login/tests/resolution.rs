@@ -85,7 +85,7 @@ async fn resolution_requires_fencing_confirmation_and_one_winner() -> sqlx::Resu
         &sqlx::sqlite::SqliteConnectOptions::new().filename(root.0.join("yiwocode.sqlite3")),
     )
     .await?;
-    let mut rival = Store(db, None, None, None);
+    let mut rival = Store::new(db, None, None, None);
     let (left, right) = tokio::join!(
         service.flow.submit(&a, &first),
         rival.receipt(

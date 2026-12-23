@@ -158,7 +158,9 @@ export async function choices(user: Identity, projectId: string) {
 export async function create(
   user: Identity,
   workspaceId: string,
-  selected: ReturnType<typeof profile>,
+  selected: Pick<ReturnType<typeof profile>, "id" | "model" | "revision">,
+  native?: { effort: string; title: string },
+  signal?: AbortSignal,
 ) {
   const { id: profileId, model, revision: profileRevision } = selected;
   check(model);
@@ -166,12 +168,15 @@ export async function create(
     await request(
       "sessions",
       user,
-      { workspaceId, profileId, model, profileRevision },
+      { workspaceId, profileId, model, profileRevision, ...native },
       crypto.randomUUID(),
+      undefined,
+      signal,
     ),
   );
   check(
-    result.workspaceId === workspaceId &&
+    !result.shared &&
+      result.workspaceId === workspaceId &&
       result.profileId === profileId &&
       result.model === model &&
       result.profileRevision === profileRevision,
@@ -293,7 +298,12 @@ function resolution(data: Data, active: Data | null, binding: string) {
   return frozen.find((a) => a.child) ?? frozen[0] ?? null;
 }
 
-function controls(data: Data, active: Data | null, binding: string) {
+function controls(
+  data: Data,
+  active: Data | null,
+  binding: string,
+  codex: boolean,
+) {
   const pending = (key: string) => {
     const requests = rows(data[key] === undefined ? [] : data[key]);
     check(requests.length <= 1);
@@ -308,14 +318,23 @@ function controls(data: Data, active: Data | null, binding: string) {
   };
   const approval = pending("approvals");
   const input = pending("inputs");
+  let canAllow = false;
+  let detail: string | null = null;
   if (approval) {
     check(
       approval.canRespond === true &&
         Array.isArray(approval.options) &&
-        approval.options.length === 2 &&
-        approval.options.includes("allow") &&
-        approval.options.includes("deny"),
+        approval.options.includes("deny") &&
+        ((approval.options.length === 2 &&
+          approval.options.includes("allow")) ||
+          (codex && approval.options.length === 1)),
     );
+    if (codex) {
+      check(active?.state === "waiting_approval");
+      detail = text(approval.detail);
+      check(detail.trim());
+    }
+    canAllow = approval.options.includes("allow");
   }
   const queue = rows(data.queue === undefined ? [] : data.queue).map((row) => {
     const state = token(row.state);
@@ -359,9 +378,28 @@ function controls(data: Data, active: Data | null, binding: string) {
     steer: live.includes("turn.steer"),
     followUp: live.includes("turn.follow_up"),
     approval: approval ? token(approval.approvalId) : null,
+    canAllow,
+    detail,
     input: input
       ? { id: token(input.inputId), prompt: text(input.prompt) }
       : null,
+  };
+}
+
+export function safeText(value: unknown) {
+  const result = text(value);
+  check(!/[\p{Cc}\p{Bidi_Control}]/u.test(result));
+  return result;
+}
+
+function codexTarget(binding: Data) {
+  if (!/^codex(?:-[12])?$/.test(text(binding.profileId))) return null;
+  check(binding.provider === "codex" && sequence(binding.profileRevision) > 0);
+  return {
+    host: safeText(binding.host),
+    root: safeText(binding.root),
+    model: safeText(binding.model),
+    effort: safeText(binding.effort),
   };
 }
 
@@ -374,6 +412,8 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
   );
   check(data.shared === undefined || typeof data.shared === "boolean");
   const binding = record(data.binding);
+  // Shared timelines deliberately omit host paths and execution metadata.
+  const codex = data.shared ? null : codexTarget(binding);
   const handoff = data.handoff == null ? null : record(data.handoff);
   if (handoff)
     check(
@@ -398,7 +438,8 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
         }
       : null,
     archived: data.state === "archived",
-    controls: controls(data, active, text(binding.bindingId)),
+    codex,
+    controls: controls(data, active, text(binding.bindingId), !!codex),
     shared: data.shared === true,
     epoch: text(data.epoch),
     profile: text(binding.profileId),
