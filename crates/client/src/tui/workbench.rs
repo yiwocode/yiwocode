@@ -1,0 +1,276 @@
+//! Keyboard navigation above the live editor. No picker action dispatches a turn.
+use super::{
+    Desk, Error, Event, Frame, Key, KeyEventKind, KeyModifiers, Panel, Prompts, Wire,
+    live::Room,
+    navigation,
+    palette::{Action, Palette},
+    review,
+    switcher::{Choice, Switcher},
+    tr,
+};
+use crossterm::event::{self, KeyEvent};
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
+
+pub(super) enum Overlay {
+    Actions(Palette),
+    Sessions(Box<Switcher>),
+}
+
+impl Desk {
+    pub(super) fn overlay(&self, event: &Event) -> Option<Overlay> {
+        let Event::Key(key) = event else { return None };
+        if key.kind != KeyEventKind::Press {
+            return None;
+        }
+        let editor = match &self.panel {
+            Panel::Room(room) if room.coding() && room.editor_active() => Some(room),
+            Panel::Home => None,
+            Panel::Room(room) if room.can_switch() => None,
+            _ => return None,
+        };
+        match (key.code, key.modifiers) {
+            (Key::Char('p'), KeyModifiers::CONTROL) | (Key::F(2), KeyModifiers::NONE)
+                if !matches!(self.panel, Panel::Home) || key.code == Key::Char('p') =>
+            {
+                Some(Overlay::Sessions(Box::default()))
+            }
+            (Key::Tab, KeyModifiers::NONE) if editor.is_some() => {
+                Some(Overlay::Actions(Palette::default()))
+            }
+            (Key::Char('/'), KeyModifiers::NONE) if editor.is_some_and(|r| r.empty_draft()) => {
+                Some(Overlay::Actions(Palette::new(true)))
+            }
+            _ => None,
+        }
+    }
+
+    fn render_overlay(&mut self, overlay: &mut Overlay) -> Result<(), Error> {
+        let mut frame = Frame::new()?;
+        if let Overlay::Actions(menu) = overlay
+            && menu.full_screen()
+            && let Panel::Room(room) = &self.panel
+        {
+            frame.title = tr("Find actions and shortcuts", "查找操作与快捷键").into();
+            menu.render(&mut frame, room.menu_flags());
+            return Ok(frame.draw_setup()?);
+        }
+        let height = frame.height;
+        let mut footer = Vec::new();
+        let mut earlier = Vec::new();
+        if let Panel::Room(room) = &mut self.panel
+            && room.coding()
+        {
+            room.render(&mut frame);
+            if let Overlay::Sessions(list) = overlay {
+                let phase = room
+                    .snapshot()
+                    .active_turn
+                    .as_ref()
+                    .map(|turn| turn.state.as_str());
+                list.sync_current(phase, room.caught_up());
+            }
+            let start = room.editor_start().min(frame.rows.len());
+            if start >= 6 {
+                footer = frame.rows.split_off(start);
+                frame.height = start;
+                for row in &mut footer {
+                    if row.starts_with("> ") {
+                        row.replace_range(..2, "  ");
+                    }
+                }
+            }
+            earlier = std::mem::take(&mut frame.rows);
+        } else {
+            frame.title = tr("Sessions", "会话").into();
+        }
+        match overlay {
+            Overlay::Actions(menu) => {
+                let Panel::Room(room) = &self.panel else {
+                    return Err(Error::Conflict);
+                };
+                menu.render(&mut frame, room.menu_flags());
+            }
+            Overlay::Sessions(list) => list.render(&mut frame),
+        }
+        frame.rows.truncate(frame.height);
+        let space = frame.height.saturating_sub(frame.rows.len());
+        earlier.resize(space, String::new());
+        frame.rows.splice(0..0, earlier);
+        let end = frame.height;
+        frame.rows.extend(footer);
+        frame.height = height;
+        frame.draw_focused(space..end)?;
+        Ok(())
+    }
+
+    async fn refresh_picker(
+        &mut self,
+        list: &mut Switcher,
+        prompts: &mut Prompts,
+    ) -> Result<(), Error> {
+        let wire = Wire::new(self.target()?);
+        let mut session = self.book.session(&wire.server, &wire.user)?;
+        let current = if let Panel::Room(room) = &mut self.panel {
+            room.save(&mut session);
+            room.id()
+        } else {
+            ""
+        };
+        let token = Zeroizing::new(session.token().ok_or(Error::Denied)?.to_owned());
+        let result = list
+            .refresh(&wire, &token, prompts, &mut session, current)
+            .await;
+        // Once a catalog invalidates the current editor it cannot save the
+        // draft again, even if access is restored before the next snapshot.
+        if matches!(result, Err(Error::Missing))
+            || result.is_ok()
+                && matches!(&self.panel, Panel::Room(room) if room.coding())
+                && !list.current_editable()
+        {
+            self.panel = Panel::Home;
+            self.notice = tr(
+                "Session access changed. Choose another session.",
+                "会话权限已变更，请选择其他会话。",
+            )
+            .into();
+            return Err(Error::Missing);
+        }
+        result
+    }
+
+    pub(super) async fn switch_to(&mut self, sid: &str) -> Result<(), Error> {
+        let wire = Wire::new(self.target()?);
+        let mut session = self.book.session(&wire.server, &wire.user)?;
+        let token = session.token().ok_or(Error::Denied)?;
+        let mut next = match Room::open(&wire, token, sid).await {
+            Ok(room) => room,
+            Err(error) => {
+                if matches!(
+                    error,
+                    Error::Denied | Error::Missing | Error::Status(403 | 404)
+                ) {
+                    session.forget_session(sid);
+                }
+                return Err(error);
+            }
+        };
+        let position = session.position(sid).clone();
+        next.resume(&session.view("", sid).draft, position);
+        next.save(&mut session);
+        self.panel = Panel::Room(next);
+        Ok(())
+    }
+
+    async fn new_session(&mut self, prompts: &mut Prompts) -> Result<(), Error> {
+        let wire = Wire::new(self.target()?);
+        let mut session = self.book.session(&wire.server, &wire.user)?;
+        let back = if let Panel::Room(room) = &mut self.panel {
+            room.save(&mut session);
+            Some(room.id().to_owned())
+        } else {
+            None
+        };
+        self.panel = wire
+            .open_panel(
+                navigation::Action::Projects,
+                session.token().ok_or(Error::Denied)?,
+                prompts,
+            )
+            .await?;
+        self.return_to = back;
+        Ok(())
+    }
+
+    pub(super) async fn workbench(
+        &mut self,
+        mut overlay: Overlay,
+        prompts: &mut Prompts,
+    ) -> Result<bool, Error> {
+        let mut next = Instant::now();
+        loop {
+            if let Overlay::Sessions(list) = &mut overlay
+                && Instant::now() >= next
+            {
+                self.refresh_picker(list, prompts).await?;
+                next = Instant::now() + Duration::from_secs(2);
+            }
+            self.render_overlay(&mut overlay)?;
+            loop {
+                prompts.check().await?;
+                if self.due() && self.live(None, false, prompts).await? {
+                    if !matches!(self.panel, Panel::Room(_)) {
+                        return Ok(false);
+                    }
+                    break;
+                }
+                if matches!(overlay, Overlay::Sessions(_)) && Instant::now() >= next {
+                    break;
+                }
+                if !event::poll(Duration::ZERO)? {
+                    tokio::time::sleep(Duration::from_millis(24)).await;
+                    continue;
+                }
+                let event = event::read()?;
+                if let Event::Key(k) = &event
+                    && k.kind == KeyEventKind::Press
+                {
+                    if k.modifiers == KeyModifiers::CONTROL && k.code == Key::Char('c') {
+                        return Ok(true);
+                    }
+                    if k.code == Key::Esc {
+                        return Ok(false);
+                    }
+                }
+                match &mut overlay {
+                    Overlay::Sessions(list) => match list.input(&event) {
+                        Choice::Stay => (),
+                        Choice::Cancel => return Ok(false),
+                        Choice::New => {
+                            self.new_session(prompts).await?;
+                            return Ok(false);
+                        }
+                        Choice::Open(sid) => {
+                            self.switch_to(&sid).await?;
+                            return Ok(false);
+                        }
+                    },
+                    Overlay::Actions(menu) => {
+                        let Panel::Room(room) = &mut self.panel else {
+                            return Err(Error::Conflict);
+                        };
+                        match menu.input(&event, room.menu_flags()) {
+                            None | Some(Action::Help) => (),
+                            Some(Action::Switch) => {
+                                overlay = Overlay::Sessions(Box::default());
+                            }
+                            Some(Action::New) => {
+                                self.new_session(prompts).await?;
+                                return Ok(false);
+                            }
+                            Some(op @ (Action::Files | Action::Diff)) => {
+                                let scope = review::Scope::Session(room.id().to_owned());
+                                let quit = self
+                                    .review_workspace(scope, op == Action::Diff, prompts)
+                                    .await?;
+                                if !quit {
+                                    self.live(None, false, prompts).await?;
+                                }
+                                return Ok(quit);
+                            }
+                            Some(Action::Editor(c)) => {
+                                if c != '/' {
+                                    room.open_menu();
+                                }
+                                let key = KeyEvent::new(Key::Char(c), KeyModifiers::NONE);
+                                self.live(Some(Event::Key(key)), false, prompts).await?;
+                                return Ok(false);
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+}

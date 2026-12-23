@@ -1,0 +1,152 @@
+//! Exercise the same setup input and rendering paths without creating a session.
+use super::*;
+use crossterm::event::{KeyEvent, KeyModifiers};
+use serde_json::json;
+use unicode_width::UnicodeWidthStr;
+
+fn setup(agent: Agent) -> Setup {
+    let data = Catalog::decode(
+        &serde_json::to_vec(&json!({
+            "host":"local", "root":"project", "workspaceId":"ws", "git":true,
+            "canManage":false, "status":"ready", "profiles":[],
+            "models":[{"id":"local/demo-1", "inputs":["text"], "efforts":["off"], "defaultEffort":"off"}]
+        })).unwrap(),
+        "ws",
+        agent,
+    ).unwrap();
+    let choice = data.default_profile(agent);
+    Setup {
+        service: "local".into(),
+        project: serde_json::from_value(json!({
+            "id":"project", "name":"示例", "workspaceId":"ws", "revision":1, "aclRevision":1
+        }))
+        .unwrap(),
+        agent,
+        data,
+        selected: if agent == Agent::Rpi {
+            choice.clone()
+        } else {
+            None
+        },
+        choice,
+        view: View::Session,
+        message: String::new(),
+        title: title::Title::default(),
+    }
+}
+
+fn compact() -> Frame {
+    Frame {
+        width: 77,
+        height: 20,
+        title: String::new(),
+        rows: vec![],
+        keys: String::new(),
+    }
+}
+
+fn press(code: Key) -> Event {
+    Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn session_title_is_optional_and_cancellable() {
+    let target =
+        crate::Target::new("local", "http://127.0.0.1:1", &"a".repeat(32), "admin").unwrap();
+    let wire = Wire::new(&target);
+    for agent in [Agent::Codex, Agent::Rpi] {
+        let mut form = setup(agent);
+        let mut frame = compact();
+        assert!(form.render(&mut frame));
+        assert_eq!(form.verified().is_some(), agent == Agent::Rpi);
+        assert!(frame.rows.iter().any(|row| row.contains("[n]")));
+        assert!(
+            form.title
+                .for_creation(&form.project.name)
+                .starts_with("示例 · ")
+        );
+        assert!(
+            form.title
+                .for_creation(&form.project.name)
+                .ends_with(" UTC")
+        );
+        assert!(
+            form.input(&wire, "", &Event::Paste("n\r".into()), true)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!form.title.editing());
+        for event in [
+            press(Key::Char('n')),
+            press(Key::Char('q')),
+            Event::Paste(" 缓存".into()),
+            Event::Paste("\r\nc".into()),
+            Event::Paste("\u{202e}spoof".into()),
+            press(Key::Enter),
+            press(Key::Char('n')),
+            press(Key::Backspace),
+            press(Key::Esc),
+        ] {
+            let ready = form.render(&mut compact());
+            assert_eq!(ready, !form.title.editing());
+            assert!(
+                form.input(&wire, "", &event, ready)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let mut frame = compact();
+        assert!(form.render(&mut frame));
+        assert_eq!(form.verified().is_some(), agent == Agent::Rpi);
+        assert_eq!(form.title.for_creation(&form.project.name), "q 缓存");
+        assert!(frame.rows.iter().any(|row| row.ends_with("q 缓存")));
+    }
+}
+
+#[test]
+fn long_titles_keep_the_caret_visible_and_reject_excess_input_atomically() {
+    let mut form = setup(Agent::Rpi);
+    form.title.start();
+    let prefix = "界".repeat(126);
+    form.title.input(&Event::Paste(format!("{prefix}e\u{301}")));
+    form.title.input(&Event::Paste("extra".into()));
+    for (width, height) in [(77, 20), (117, 32), (35, 8)] {
+        let mut frame = compact();
+        frame.width = width;
+        frame.height = height;
+        assert!(!form.render(&mut frame));
+        assert!(frame.rows.len() <= height);
+        assert!(frame.rows.iter().all(|line| line.width() <= width));
+        assert!(frame.rows.concat().ends_with("e\u{301}_"));
+    }
+    form.title.input(&press(Key::Backspace));
+    form.title.input(&press(Key::Enter));
+    assert_eq!(form.title.for_creation("demo"), prefix);
+    let mut frame = compact();
+    assert!(form.render(&mut frame));
+    assert!(
+        frame
+            .rows
+            .iter()
+            .any(|line| line.contains("[n]") && line.ends_with('…'))
+    );
+}
+
+#[test]
+fn clearing_an_explicit_title_restores_the_default() {
+    let mut title = title::Title::default();
+    title.start();
+    title.input(&Event::Paste("  新   ".into()));
+    title.input(&press(Key::Enter));
+    assert_eq!(title.for_creation("project"), "新");
+    title.start();
+    title.input(&press(Key::Backspace));
+    title.input(&Event::Paste(" ".into()));
+    title.input(&press(Key::Enter));
+    let automatic = title.for_creation(&"界".repeat(128));
+    assert!(automatic.starts_with(&"界".repeat(100)));
+    assert!(automatic.ends_with(" UTC"));
+    assert!(automatic.chars().count() <= 128);
+}

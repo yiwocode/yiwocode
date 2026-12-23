@@ -8,12 +8,15 @@ mod inbox;
 mod inputs;
 mod live;
 mod navigation;
+mod palette;
 mod readings;
 mod review;
 mod screen;
 mod settings;
 mod setup;
 mod site;
+mod switcher;
+mod workbench;
 
 use crate::presentation;
 use crate::presentation::text as tr;
@@ -85,6 +88,7 @@ struct Desk {
     panel: Panel,
     notice: String,
     has_projects: Option<bool>,
+    return_to: Option<String>,
 }
 
 pub(super) fn run(choice: Option<(&str, &str)>) -> Result<(), Error> {
@@ -146,6 +150,7 @@ fn at(
         },
         notice: String::new(),
         has_projects: None,
+        return_to: None,
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -458,8 +463,8 @@ impl Desk {
                 );
                 }
                 frame.keys = tr(
-                    " a add   / find   p projects   l sessions   s switch   ? help   q disconnect ",
-                    " a 添加   / 搜索   p 项目   l 会话   s 切换   ? 帮助   q 断开 ",
+                    " p projects  Ctrl+P switch session  l sessions  s switch  ? help  q disconnect ",
+                    " p 项目  Ctrl+P 切换会话  l 会话  s 切换  ? 帮助  q 断开 ",
                 )
                 .into();
             }
@@ -474,7 +479,13 @@ impl Desk {
                 frame.keys = tr(" Enter save   Esc discard ", " Enter 保存   Esc 放弃 ").into();
             }
         }
-        if matches!(
+        if let Panel::Room(room) = &self.panel
+            && room.coding()
+            && room.editor_active()
+        {
+            let caret = room.caret_row();
+            frame.draw_focused(caret..caret.saturating_add(1))?;
+        } else if matches!(
             self.panel,
             Panel::Home
                 | Panel::Services
@@ -512,6 +523,7 @@ impl Desk {
         let mut summary = String::new();
         let mut next = std::time::Instant::now();
         let mut verify = None;
+        let mut send_ready = false;
         'drive: loop {
             let active = if matches!(
                 self.panel,
@@ -554,7 +566,22 @@ impl Desk {
             } else {
                 verify = None;
             }
+            if !matches!(
+                self.panel,
+                Panel::Projects(_) | Panel::ReadOnly(..) | Panel::Setup(_) | Panel::Registration(_)
+            ) && let Some(sid) = self.return_to.take()
+                && matches!(self.panel, Panel::Home)
+                && let Err(e) = self.switch_to(&sid).await
+            {
+                self.setup_failure(e)?;
+            }
             let confirm = self.render(&summary)?;
+            // A restored draft can already contain a complete message. After
+            // changing focus or finishing a turn, drain any queued send keys
+            // before accepting a new send. Continue processing normal edits.
+            let editable = matches!(&self.panel, Panel::Room(room)
+                if room.coding() && room.editor_active() && room.snapshot().active_turn.is_none());
+            send_ready = editable && (send_ready || !event::poll(Duration::ZERO)?);
             prompts.check().await?;
             loop {
                 if verify.is_some_and(|due| std::time::Instant::now() >= due)
@@ -593,6 +620,47 @@ impl Desk {
                 {
                     return Ok(());
                 }
+            }
+            if editable
+                && !send_ready
+                && matches!(&event, Event::Key(k)
+                if k.code == Key::Enter || k.code == Key::Char('s') && k.modifiers == KeyModifiers::CONTROL)
+            {
+                continue;
+            }
+            if let Some(overlay) = self.overlay(&event) {
+                send_ready = false;
+                match self.workbench(overlay, prompts).await {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => (),
+                    Err(Error::Missing) if matches!(self.panel, Panel::Home) => (),
+                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
+                        return Err(e.into());
+                    }
+                    Err(
+                        e @ (Error::Missing
+                        | Error::Denied
+                        | Error::Conflict
+                        | Error::Status(400 | 403 | 404 | 409 | 422)),
+                    ) if matches!(self.panel, Panel::Room(_)) => {
+                        // A denied destination need not invalidate the current room.
+                        // Recheck it before showing any earlier content.
+                        self.live(None, false, prompts).await?;
+                        if let Panel::Room(room) = &mut self.panel {
+                            room.navigation_error(e);
+                        }
+                    }
+                    Err(e) => {
+                        self.return_to = None;
+                        self.notice = ui_format!(
+                            "Check your connection and access. {}",
+                            "请核对连接及访问权限。{}",
+                            e.localized()
+                        );
+                        self.panel = Panel::Services;
+                    }
+                }
+                continue;
             }
             if matches!(self.panel, Panel::Home)
                 && matches!(&event,Event::Key(k) if k.kind==KeyEventKind::Press && k.code==Key::Char('m') && k.modifiers.is_empty())

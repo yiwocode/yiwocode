@@ -126,11 +126,23 @@ impl Position {
         search: Option<&str>,
         notice: Option<&str>,
         session: bool,
+        root: Option<&str>,
+        branch: Option<&str>,
     ) -> Result<usize, Error> {
         let mut frame = Frame::new()?;
         let height = frame.height.clamp(1, 128);
         let len = count(page);
         frame.title = self.heading(page);
+        if let Some(root) = root {
+            use crate::tui::screen::visible;
+            let root = visible(root, frame.setup_heading_width() / 4);
+            frame.title = if matches!(page, Page::Diff(_)) {
+                let label = visible(branch.unwrap_or("HEAD"), frame.setup_heading_width() / 4);
+                format!("{root} · {label} / {}", frame.title)
+            } else {
+                format!("{root} / {}", frame.title)
+            };
+        }
         frame.keys = if let Some(query) = search {
             ui_format!(" Search /{query}", " 搜索 /{query}")
         } else if let Some(message) = notice {
@@ -142,26 +154,36 @@ impl Position {
                 anchor.abs_diff(self.index) + 1
             )
         } else {
-            ui_format!(
-                " {}/{} {} / find  g git {} 0 root  Esc close  h/l pan  Backspace back  {}",
-                " {}/{} {} / 搜索  g Git {} 0 根目录  Esc 关闭  h/l 平移  Backspace 返回  {}",
+            let action = if content(page).is_some() {
+                tr("v select", "v 选择")
+            } else {
+                tr("Enter open", "Enter 打开")
+            };
+            let next = if self.next(page).is_some() {
+                tr(" n next", " n 下一页")
+            } else {
+                ""
+            };
+            let evidence = if session {
+                tr(" c evidence", " c 证据")
+            } else {
+                ""
+            };
+            let keys = if frame.width < 95 {
+                tr(
+                    "Esc close / find g git BS back h/l pan",
+                    "Esc 关闭 / 搜索 g Git 退格返回 h/l 平移",
+                )
+            } else {
+                tr(
+                    "Esc close  / find  g git  Backspace back  h/l pan  0 root",
+                    "Esc 关闭  / 搜索  g Git  Backspace 返回  h/l 平移  0 根目录",
+                )
+            };
+            format!(
+                " {action}{next}{evidence} {keys}  {}/{}",
                 (self.index + 1).min(len),
-                len,
-                if self.next(page).is_some() {
-                    tr("n next", "n 下一页")
-                } else {
-                    ""
-                },
-                if session {
-                    tr("c evidence", "c 证据")
-                } else {
-                    ""
-                },
-                if content(page).is_some() {
-                    tr("v select", "v 选择")
-                } else {
-                    tr("Enter open", "Enter 打开")
-                }
+                len
             )
         };
         if len == 0 {
@@ -194,7 +216,7 @@ impl Position {
             frame.rows.push(format!("{prefix}{visible}"));
             marks.push((color, selected));
         }
-        frame.draw_marked(&marks)?;
+        frame.draw_review(&marks)?;
         Ok(height)
     }
 }

@@ -36,17 +36,20 @@ enum Request<'a> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Summary {
-    id: String,
-    workspace_id: String,
-    title: String,
+pub(crate) struct Summary {
+    pub id: String,
+    pub workspace_id: String,
+    pub title: String,
     revision: u64,
-    last_seq: u64,
-    state: String,
+    pub last_seq: u64,
+    pub state: String,
     #[serde(default)]
-    shared: bool,
+    pub shared: bool,
+    // Activity is a navigation hint. Keep the existing CLI JSON contract.
+    #[serde(skip_serializing)]
+    pub activity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    profile_id: Option<String>,
+    pub(crate) profile_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     profile_revision: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -54,6 +57,28 @@ struct Summary {
 }
 
 impl Summary {
+    pub(crate) fn editable(&self) -> bool {
+        !self.shared
+            && self.state == "active"
+            && self
+                .profile_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty() && id != "rpi-history")
+            && self.profile_revision.is_some()
+            && self.model.as_ref().is_some_and(|model| !model.is_empty())
+    }
+
+    fn title_for(self, sid: &str) -> Result<String, Error> {
+        self.check()?;
+        if self.id != sid {
+            return Err(Error::Protocol);
+        }
+        if !self.editable() {
+            return Err(Error::Denied);
+        }
+        Ok(self.title)
+    }
+
     fn check(&self) -> Result<(), Error> {
         if !id(&self.id)
             || !id(&self.workspace_id)
@@ -82,11 +107,31 @@ pub(crate) struct Selection<'a> {
 }
 
 impl Wire {
+    pub(crate) async fn room_title(&self, token: &str, sid: &str) -> Result<String, Error> {
+        if !id(sid) {
+            return Err(Error::Protocol);
+        }
+        let raw = self
+            .request(&format!("sessions/{sid}"), None, Some(token), 200)
+            .await?;
+        let item: Summary = yiwocode_protocol::http::decode(1, &raw)?;
+        item.title_for(sid)
+    }
+
     pub(crate) async fn sessions(
         &self,
         token: &str,
         prompts: &mut crate::prompt::Prompts,
     ) -> Result<Value, Error> {
+        let items = self.session_summaries(token, prompts).await?;
+        Ok(json!({"items":items}))
+    }
+
+    pub(crate) async fn session_summaries(
+        &self,
+        token: &str,
+        prompts: &mut prompt::Prompts,
+    ) -> Result<Vec<Summary>, Error> {
         let mut items = Vec::new();
         let mut path = "sessions?limit=100".to_owned();
         let mut seen = std::collections::HashSet::new();
@@ -112,7 +157,7 @@ impl Wire {
             }
             items.extend(page.items);
             let Some(cursor) = page.next_cursor else {
-                return Ok(json!({"items":items}));
+                return Ok(items);
             };
             path = format!("sessions?limit=100&cursor={cursor}");
         }
@@ -327,6 +372,50 @@ pub(crate) fn output(result: &Value, machine: bool) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switcher_room_title_requires_the_requested_session_and_valid_workspace() {
+        let sid = "1".repeat(32);
+        let item = |workspace: &str| -> Summary {
+            serde_json::from_value(json!({
+                "id": sid, "workspaceId": workspace, "title": "修复缓存",
+                "revision": 4, "lastSeq": 5, "state": "active",
+                "profileId":"rpi","profileRevision":1,"model":"local/fake"
+            }))
+            .unwrap()
+        };
+        let workspace = "2".repeat(32);
+        assert_eq!(item(&workspace).title_for(&sid).unwrap(), "修复缓存");
+        assert!(matches!(
+            item(&workspace).title_for(&"3".repeat(32)),
+            Err(Error::Protocol)
+        ));
+        assert!(matches!(
+            item("invalid").title_for(&sid),
+            Err(Error::Protocol)
+        ));
+    }
+
+    #[test]
+    fn switcher_activity_stays_out_of_the_cli_projection() {
+        let mut row = json!({
+            "id": "1".repeat(32), "workspaceId": "2".repeat(32), "title": "Review",
+            "revision": 1, "lastSeq": 5, "state": "active", "shared":false, "activity":"running"
+        });
+        let summary: Summary = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(summary.activity.as_deref(), Some("running"));
+        row.as_object_mut().unwrap().remove("activity");
+        assert_eq!(serde_json::to_value(summary).unwrap(), row);
+    }
+
+    #[test]
+    fn switcher_rejects_invalid_activity_instead_of_treating_it_as_idle() {
+        let row = json!({
+            "id": "1".repeat(32), "workspaceId": "2".repeat(32), "title": "Review",
+            "revision": 1, "lastSeq": 5, "state": "active", "activity": {"pending":true}
+        });
+        assert!(serde_json::from_value::<Summary>(row).is_err());
+    }
 
     #[test]
     fn session_client_validates_identifiers_before_composing_routes() {

@@ -9,7 +9,8 @@ use crossterm::{
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, Write};
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub(super) struct Screen {
     active: bool,
@@ -78,8 +79,7 @@ impl Drop for Screen {
     }
 }
 
-fn visible(text: &str, width: usize) -> String {
-    let mut remaining = width;
+pub(super) fn clean(text: &str) -> String {
     text.chars()
         .map(|ch| match ch {
             '\u{061c}'
@@ -89,29 +89,37 @@ fn visible(text: &str, width: usize) -> String {
             c if c.is_control() => '�',
             c => c,
         })
-        .take_while(|ch| {
-            if let Some(next) = remaining.checked_sub(ch.width().unwrap_or(1)) {
-                remaining = next;
-                true
-            } else {
-                false
-            }
-        })
         .collect()
+}
+
+pub(super) fn visible(text: &str, width: usize) -> String {
+    let text = clean(text);
+    let mut remaining = width;
+    let mut end = 0;
+    for glyph in text.graphemes(true) {
+        let Some(n) = remaining.checked_sub(glyph.width()) else {
+            break;
+        };
+        remaining = n;
+        end += glyph.len();
+    }
+    let mut text = text;
+    text.truncate(end);
+    text
 }
 
 // Consent views wrap complete labels and escaped data at a minimum width of two cells.
 pub(super) fn wrap(rows: &mut Vec<String>, line: &str, width: usize) {
     let mut remaining = width;
     let mut row = String::new();
-    for c in line.chars() {
-        let n = c.width().unwrap_or(1);
-        if remaining < n {
+    for glyph in clean(line).graphemes(true) {
+        let n = glyph.width();
+        if remaining < n && !row.is_empty() {
             rows.push(std::mem::take(&mut row));
             remaining = width;
         }
-        row.push(c);
-        remaining -= n;
+        row.push_str(glyph);
+        remaining = remaining.saturating_sub(n);
     }
     rows.push(row);
 }
@@ -125,6 +133,10 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    pub(super) fn setup_heading_width(&self) -> usize {
+        self.width.saturating_sub("YiwoCode   /   ".len())
+    }
+
     pub fn new() -> io::Result<Self> {
         let (cols, lines) = terminal::size()?;
         Ok(Self {
@@ -141,14 +153,27 @@ impl Frame {
     }
 
     pub(super) fn draw_marked(self, marks: &[(Option<Color>, bool)]) -> io::Result<()> {
-        self.paint(marks, false)
+        self.paint(marks, false, 0..0)
+    }
+
+    pub(super) fn draw_review(self, marks: &[(Option<Color>, bool)]) -> io::Result<()> {
+        self.paint(marks, true, 0..usize::MAX)
     }
 
     pub(super) fn draw_setup(self) -> io::Result<()> {
-        self.paint(&[], true)
+        self.paint(&[], true, 0..usize::MAX)
     }
 
-    fn paint(self, marks: &[(Option<Color>, bool)], setup: bool) -> io::Result<()> {
+    pub(super) fn draw_focused(self, rows: std::ops::Range<usize>) -> io::Result<()> {
+        self.paint(&[], true, rows)
+    }
+
+    fn paint(
+        self,
+        marks: &[(Option<Color>, bool)],
+        setup: bool,
+        focus_rows: std::ops::Range<usize>,
+    ) -> io::Result<()> {
         let mut out = io::stdout().lock();
         let preferences = current();
         let rgb = |r, g, b| Color::Rgb { r, g, b };
@@ -171,7 +196,7 @@ impl Frame {
         let bar = |text: &str, width: usize| {
             let mut line = visible(text, width);
             if setup {
-                let used: usize = line.chars().map(|ch| ch.width().unwrap_or(1)).sum();
+                let used: usize = line.width();
                 line.push_str(&" ".repeat(width.saturating_sub(used)));
             }
             line
@@ -198,13 +223,7 @@ impl Frame {
             && self.width >= 117
             && self.height >= 32
             && self.rows.len() < self.height
-            && self.rows.iter().all(|line| {
-                line.chars()
-                    .map(|ch| ch.width().unwrap_or(1))
-                    .sum::<usize>()
-                    + 3
-                    <= self.width
-            });
+            && self.rows.iter().all(|line| line.width() + 3 <= self.width);
         for (i, line) in self.rows.iter().take(self.height).enumerate() {
             if setup || i == 0 || i <= marks.len() {
                 colors(&mut out)?;
@@ -229,7 +248,7 @@ impl Frame {
                     queue!(out, SetAttribute(Attribute::Reverse))?;
                 }
             }
-            let focus = setup && line.starts_with("> ");
+            let focus = setup && focus_rows.contains(&i) && line.starts_with("> ");
             if setup && (focus || i == 0 || line.starts_with("! ") || line.starts_with("─  ")) {
                 queue!(out, SetAttribute(Attribute::Bold))?;
                 if palette.is_some() {
@@ -273,4 +292,13 @@ impl Frame {
 #[test]
 fn terminal_clip_controls_and_wide_text() {
     assert_eq!(visible("文\x1b\u{9b}\u{202e}\n本", 7), "文����");
+}
+
+#[test]
+fn terminal_never_splits_an_emoji_sequence() {
+    let emoji = "👩‍💻";
+    assert_eq!(visible(&format!("{emoji}a"), 2), emoji);
+    let mut rows = Vec::new();
+    wrap(&mut rows, &format!("a{emoji}"), 2);
+    assert_eq!(rows, ["a", emoji]);
 }

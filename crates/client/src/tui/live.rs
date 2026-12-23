@@ -24,8 +24,10 @@ use yiwocode_protocol::events::{
 
 pub(super) struct Room {
     replay: Replay,
+    invalidated: bool,
     coding: coding::Editor,
     readings: super::readings::Panel,
+    title: String,
     activity: Activity,
     tools: Option<Settings>,
     editing: bool,
@@ -117,6 +119,15 @@ fn activity(events: &[Value]) -> Result<Activity, Error> {
 }
 
 impl Room {
+    pub(super) fn can_switch(&self) -> bool {
+        !self.editing
+            && !self.readings.open
+            && self.transfer.is_none()
+            && self.inputs.is_none()
+            && self.actions.is_none()
+            && self.tools.is_none()
+    }
+
     pub(super) fn can_review_files(&self) -> bool {
         !self.replay.snapshot().shared
             && (!self.editing || self.coding.menu())
@@ -141,10 +152,67 @@ impl Room {
     pub(super) fn id(&self) -> &str {
         self.replay.snapshot().session_id.as_str()
     }
-    pub(super) fn resume(&mut self, draft: &str, position: Position) {
+    pub(super) fn resume(&mut self, draft: &str, mut position: Position) {
+        if position.scope.as_ref() != Some(&self.scope()) {
+            return;
+        }
+        if self.read_only() {
+            position.restrict();
+            self.position = position;
+            return;
+        }
         self.position = position;
         self.draft = draft.to_owned();
         self.check_submission();
+    }
+
+    fn scope(&self) -> (String, String) {
+        let state = self.snapshot();
+        (
+            state.epoch.as_str().into(),
+            state.binding.binding_id.as_str().into(),
+        )
+    }
+
+    pub(super) fn save(&mut self, session: &mut crate::connections::Session<'_>) {
+        let state = self.snapshot();
+        let through = state.through_seq;
+        self.position.scope = Some(self.scope());
+        if self.read_only() {
+            self.position.restrict();
+            self.draft.clear();
+            session.restrict_session(self.id());
+            session.position(self.id()).clone_from(&self.position);
+            session.observe(self.id(), through);
+            return;
+        }
+        session.view("", self.id()).draft.clone_from(&self.draft);
+        session.position(self.id()).clone_from(&self.position);
+        if let Some(reading) = &self.position.reading {
+            session.observe(self.id(), reading.through);
+        } else if !self.position.expanded {
+            session.observe(self.id(), through);
+        }
+    }
+
+    pub(super) fn navigation_error(&mut self, error: Error) {
+        self.notice = ui_format!(
+            "Cannot open. Check access. {}",
+            "无法打开，请核对权限。{}",
+            error.localized()
+        );
+    }
+
+    pub(super) fn caught_up(&self) -> bool {
+        self.position.reading.is_none() && !self.position.expanded
+    }
+
+    pub(super) fn empty_draft(&self) -> bool {
+        self.draft.is_empty()
+    }
+
+    pub(super) fn review_position(&mut self) -> &mut Option<(crate::review::Query, usize, usize)> {
+        &mut self.position.review
     }
 
     pub(super) async fn open(wire: &Wire, token: &str, id: &str) -> Result<Box<Self>, Error> {
@@ -153,9 +221,15 @@ impl Room {
         readings.replace(view, true);
         let state = replay.snapshot();
         let mut room = Box::new(Self {
+            title: if coding::enabled(state) {
+                wire.room_title(token, id).await?
+            } else {
+                String::new()
+            },
             activity: Self::recent(wire, token, state, Default::default()).await?,
             editing: coding::enabled(state),
             replay,
+            invalidated: false,
             readings,
             tools: None,
             inputs: None,
@@ -202,6 +276,12 @@ impl Room {
         let previous = self.replay.snapshot();
         let (replay, view) = wire.live_snapshot(token, self.id()).await?;
         let state = replay.snapshot();
+        // A command revision conflict alone says nothing about access. Only
+        // invalidate cached content when a fresh snapshot changes its scope.
+        self.invalidated = previous.epoch != state.epoch
+            || previous.binding.binding_id != state.binding.binding_id
+            || previous.shared != state.shared
+            || (self.coding() && !coding::enabled(state));
         if previous.epoch == state.epoch
             && (state.through_seq < previous.through_seq || state.revision < previous.revision)
         {
@@ -271,6 +351,7 @@ impl Room {
                 self.settings = Overrides::default();
             }
         }
+        self.invalidated = false;
         changed |= self.readings.replace(view, switched);
         self.schedule();
         Ok(changed)
@@ -870,7 +951,11 @@ impl Desk {
         let result = match event {
             None => room.refresh(&wire, token, false).await,
             Some(Event::Key(k))
-                if (!room.editing || room.coding() && room.coding.at_editor())
+                if (!room.editing
+                    || room.coding()
+                        && room.coding.at_editor()
+                        && room.position.reading.is_none()
+                        && !room.position.expanded)
                     && !room.readings.open
                     && room.transfer.is_none()
                     && room.inputs.is_none()
@@ -889,8 +974,16 @@ impl Desk {
         if result.is_err() {
             room.position.drafts = None;
         }
-        session.view("", room.id()).draft.clone_from(&room.draft);
-        session.position(room.id()).clone_from(&room.position);
+        if result.is_err() && room.invalidated
+            || matches!(
+                result,
+                Err(Error::Denied | Error::Missing | Error::Status(403 | 404))
+            )
+        {
+            session.forget_session(room.id());
+        } else {
+            room.save(&mut session);
+        }
         match result {
             Ok(redraw) => Ok(redraw),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => Err(e.into()),

@@ -1257,6 +1257,7 @@ class TerminalTests(unittest.TestCase):
     def test_shared_view_revoked(self):
         import test_projects
 
+        self.run_mock = True
         project = self.project()
         self.register("member", self.address, self.db, "member")
         test_projects.ProjectTests.membership(self, project, "member", "execute", 1, "allow")
@@ -1265,6 +1266,14 @@ class TerminalTests(unittest.TestCase):
         path = "sessions/" + sid + "/members/member"
         self.request(self.address, path, 200, {**self.admin, "Idempotency-Key": "show", "If-Match": '"1"'},
                      dict(scope="view", approve=False), method="PUT")
+        command = dict(version=1, kind="command", sessionId=sid, id="read",
+                       type="turn.start", expectedRevision=1,
+                       payload={"content": [{"type": "text", "text": "shared message"}]})
+        self.request(self.address, f"sessions/{sid}/commands", 202, self.admin, command)
+        deadline = time.monotonic() + 8
+        while self.request(self.address, f"sessions/{sid}/snapshot", 200, self.admin)[0]["activeTurn"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
         self.start()
         self.choose(b"j")
         self.assertIn(b"Shared view", self.expect("Enter reopen", b"l"))
@@ -1272,6 +1281,10 @@ class TerminalTests(unittest.TestCase):
             screen = self.expect("Esc home   q disconnect", key)
             self.assertIn(b"Read only", screen)
             self.assertNotIn(b"settings", screen)
+        self.expect("Reading from ", b"\x1b[5~")
+        self.expect("s switch", b"\x1b")
+        self.expect("Enter reopen", b"l")
+        self.expect("Reading from ", b"\r")
         self.request(self.address, path, 204, {**self.admin, "Idempotency-Key": "hide", "If-Match": '"2"'},
                      method="DELETE")
         self.expect("Enter choose")
@@ -2006,13 +2019,16 @@ class TerminalTests(unittest.TestCase):
             with self.subTest(conflict=conflict):
                 self.refresh_failure(conflict)
 
-    def refresh_failure(self, conflict):
+        self.refresh_failure(True, send=True)
+
+    def refresh_failure(self, conflict, send=False):
         from http.server import BaseHTTPRequestHandler, HTTPServer
         import json
         import threading
 
         server, sid = "a" * 32, "b" * 32
         posts, reads = [], []
+        restored = threading.Event()
         snap = dict(serverId=server, sessionId=sid, epoch="e_1", throughSeq=0, revision=1,
                     state="active", activeTurn=None, handoff=None, openItems=[], recentItems=[],
                     approvals=[], inputs=[], queue=[], dispatches=[],
@@ -2036,6 +2052,9 @@ class TerminalTests(unittest.TestCase):
                     return self.reply(200, dict(state="authenticated", clientKind="cli", deviceId="device",
                                                 accessToken="token", refreshToken="refresh", accessExpiresAt=expiry,
                                                 refreshExpiresAt=expiry))
+                if send and self.path.endswith("/commands") and body["type"] == "turn.start":
+                    posts.append(dict(requestId=body["id"]))
+                    return self.reply(409)
                 if self.path.endswith("/commands") and body["type"] == "queue.add":
                     posts.append(dict(version=1, kind="ack", status="accepted", requestId=body["id"],
                                       revision=2, entryId="d" * 32))
@@ -2049,7 +2068,10 @@ class TerminalTests(unittest.TestCase):
                     return self.reply(200, dict(serverId=server, epoch="e_1"))
                 if self.path.endswith("/sessions?limit=100"):
                     return self.reply(200, dict(items=[dict(id=sid, workspaceId="e"*32, title="Review",
-                                                            revision=1, lastSeq=0, state="active")]))
+                                                            revision=1, lastSeq=0, state="active",
+                                                            profileId="mock", profileRevision=1, model="model-a")]))
+                if restored.is_set() and self.path.endswith("/snapshot"):
+                    return self.reply(200, snap)
                 if self.path.endswith("/snapshot"):
                     return self.reply(503) if reads or (conflict and posts) else self.reply(200, snap)
                 if posts and self.path.endswith("/commands/" + posts[-1]["requestId"]):
@@ -2061,21 +2083,40 @@ class TerminalTests(unittest.TestCase):
             loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
             loop.start()
             try:
-                self.env["YIWO_CLIENT_DIR"] = str(self.root / f"loss-{conflict}")
+                self.env["YIWO_CLIENT_DIR"] = str(self.root / f"loss-{conflict}-{send}")
                 subprocess.run([CLI, "connection", "add", "test", "http://%s:%s" % fixture.server_address,
                                 server, "admin"], env=self.env, check=True, capture_output=True, timeout=5)
                 self.start()
                 self.choose()
                 self.expect("Enter reopen", b"l")
                 self.expect("w work controls", b"\r")
-                self.expect("Work controls", b"w")
-                self.expect("Queue text", b"n")
-                self.expect("y confirm queue.add", b"pending\r")
-                notice = self.expect("Enter choose", b"y")
+                if send:
+                    self.expect("Ctrl-S send", b"e")
+                    self.expect("> local-only", b"local-only")
+                    notice = self.expect("Enter choose", b"\x13")
+                else:
+                    self.expect("Work controls", b"w")
+                    self.expect("Queue text", b"n")
+                    self.expect("y confirm queue.add", b"pending\r")
+                    notice = self.expect("Enter choose", b"y")
+                if send:
+                    restored.set()
+                    self.choose(cached=True)
+                    self.expect("Enter reopen", b"l")
+                    self.expect("w work controls", b"\r")
+                    self.expect("> local-only", b"e")
+                    self.expect("w work controls", b"\x1b")
+                    self.expect("s switch", b"\x1b")
+                    snap["binding"]["bindingId"] = "f" * 32
+                    self.expect("Enter reopen", b"l")
+                    self.expect("w work controls", b"\r")
+                    self.assertNotIn(b"local-only", self.expect("Ctrl-S send", b"e"))
+                    self.expect("w work controls", b"\x1b")
                 self.stop()
                 self.assertEqual((len(posts), len(reads)), (1, 0 if conflict else 1))
                 self.assertIn(posts[0]["requestId"].encode(), notice)
-                self.assertIn(b"Conflict" if conflict else b"queue.add verified   queued", notice)
+                if not send:
+                    self.assertIn(b"Conflict" if conflict else b"queue.add verified   queued", notice)
             finally:
                 fixture.shutdown()
                 loop.join(timeout=3)
@@ -2753,6 +2794,8 @@ class TerminalTests(unittest.TestCase):
                             dict(id="first", inputs=["text"], efforts=["high"], defaultEffort="high"),
                             dict(id="second", inputs=["text"], efforts=["low"], defaultEffort="low")
                         ], profiles=[]))
+                if self.path.endswith("/sessions/" + sid):
+                    return self.reply(200, session)
                 if self.path.endswith("/sessions?limit=100"):
                     return self.reply(200, dict(items=[session]))
                 if self.path.endswith("/snapshot"):
@@ -2802,7 +2845,27 @@ class TerminalTests(unittest.TestCase):
                     self.assertIn(b"RPi / " + model.encode(), room)
                     self.assertEqual(posted, [dict(workspaceId=ws, title=session["title"], profileId=agent,
                                                    profileRevision=1, model=model, effort=effort)])
-                    self.expect("> hello", b"hello")
+                    if not refusal:
+                        self.assertIn(b"Example", room)
+                        self.assertIn(b"#" + sid[:6].encode(), room)
+                        self.expect("> helo", b"helo")
+                        self.expect("Switch session  [All 1]", b"\x1b[D\x10")
+                        # Keys already queued at the time of a switch are not new send intents.
+                        self.expect("Enter send", b"\r\r\x13")
+                        self.expect("Switch session  [All 1]", b"\x10")
+                        self.assertEqual(len(posted), 1)
+                        self.expect("[Running 0]", b"\t")
+                        self.expect("[Requests 0]", b"\t")
+                        self.expect("Enter send", b"\x1b")
+                        self.expect("Type or paste", b"\t/help\r")
+                        # Open from help. Git is unavailable here. Keep the authorized editor.
+                        self.expect("Cannot open", b"/diff\r")
+                        self.expect("Insert newline", b"\t/newline")
+                        self.expect("Enter send", b"\r\r")
+                        self.expect("> hell▏o", b"\x7fl")
+                        self.assertEqual(len(posted), 1)
+                    else:
+                        self.expect("> hello", b"hello")
                     if refusal:
                         self.expect("Failed", b"\r")
                         self.expect("RPi did not receive")
@@ -2835,6 +2898,13 @@ class TerminalTests(unittest.TestCase):
                     self.assertIn(b"Answer from host", done)
                     self.assertNotIn(b"Codex", done)
                     self.assertNotIn(b"Ctrl+O", self.expect("Esc home"))
+                    # A different client starts and finishes while we keep typing.
+                    snap.update(activeTurn=dict(turnId=turn, state="running"), revision=snap["revision"] + 1)
+                    self.expect("Running")
+                    self.expect("Draft kept", b"\r")
+                    snap.update(activeTurn=None, revision=snap["revision"] + 1)
+                    self.expect("Completed")
+                    self.assertNotIn(b"Wait for this turn", self.expect("Enter send"))
                     self.assertEqual(posted[1]["payload"], dict(content=[dict(type="text", text="hello")]))
                     self.expect("s switch", b"\x1b")
                     self.expect("Enter reopen", b"l")
@@ -2881,6 +2951,9 @@ class TerminalTests(unittest.TestCase):
                 self.assertEqual(posted[1]["payload"]["content"][0]["text"], "iqv\nfix")
                 self.assertIn(b"Checking tests", self.expect("> next", b"next"))
                 self.expect("Draft kept", b"\r")
+                self.expect("Switch session  [All 1]", b"\x10")
+                self.expect("[Requests 1]", b"\t\t")
+                self.expect("Approval pending", b"\x1b")
                 self.expect("Review approval", b"\t")
                 preview = self.expect("> Later", b"a")
                 for value in [b"You (session owner)", b"Terminal", b"owner", b"host / demo",
@@ -2918,7 +2991,7 @@ class TerminalTests(unittest.TestCase):
                 self.expect("> next", b"\r")
                 self.expect("Recent tools and diff", b"\x0f")
                 self.expect("+return true")
-                self.expect("Enter send", b"\x1b")
+                self.expect("Esc home", b"\x1b")
                 previous, cursor = len(ranges), len(events)
                 self.expect("Running", b"\r")
                 self.assertEqual(posted[3]["payload"]["content"][0]["text"], "next")
