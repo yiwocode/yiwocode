@@ -1,5 +1,7 @@
-//! Select a Codex profile, then explicitly create a private session without a task.
-use super::{Action, Error, Event, Frame, Key, Project, Wire, edit, key, projects, tr, wrap};
+//! Review a host target, then explicitly create a private session without a task.
+use super::{
+    Action, Agent, Error, Event, Frame, Key, Project, Wire, edit, key, projects, tr, wrap,
+};
 use crate::tui::navigation::command_id;
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +28,7 @@ struct Profile {
 enum Status {
     Ready,
     Missing,
+    MissingModel,
     SignedOut,
     UnsupportedLogin,
     Unsupported,
@@ -48,7 +51,7 @@ struct Catalog {
 }
 
 impl Catalog {
-    fn decode(raw: &[u8], workspace: &str) -> Result<Self, Error> {
+    fn decode(raw: &[u8], workspace: &str, agent: Agent) -> Result<Self, Error> {
         let mut data: Self = yiwocode_protocol::http::decode(1, raw)?;
         let label =
             |s: &str| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control);
@@ -87,15 +90,30 @@ impl Catalog {
         if data.profiles.windows(2).any(|p| p[0].slot == p[1].slot) {
             return Err(Error::Protocol);
         }
+        if agent == Agent::Rpi {
+            let valid = match data.models.as_slice() {
+                [] => data.status != Status::Ready,
+                [model] => {
+                    data.status == Status::Ready
+                        && model.inputs == ["text"]
+                        && model.efforts.len() == 1
+                        && crate::tui::valid_rpi_target(&model.id, &model.default_effort)
+                }
+                _ => false,
+            };
+            if !valid || !data.profiles.is_empty() {
+                return Err(Error::Protocol);
+            }
+        }
         Ok(data)
     }
 
-    fn default_profile(&self) -> Option<Profile> {
+    fn default_profile(&self, agent: Agent) -> Option<Profile> {
         let model = self.models.first()?;
         (self.status == Status::Ready).then(|| Profile {
             slot: 0,
             revision: 0,
-            name: "Codex".into(),
+            name: agent.name().into(),
             model: model.id.clone(),
             effort: model.default_effort.clone(),
         })
@@ -113,7 +131,28 @@ impl Catalog {
         self.profiles.iter().find(|p| p.slot == slot)
     }
 
-    fn description(&self) -> &'static str {
+    fn description(&self, agent: Agent) -> &'static str {
+        if agent == Agent::Rpi {
+            return match self.status {
+                Status::Ready => tr("Ready", "就绪"),
+                Status::MissingModel => tr(
+                    "Configure a model in RPi on the host, then press r to recheck.",
+                    "请在执行主机上为 RPi 配置模型，再按 r 重新检测。",
+                ),
+                Status::Missing => tr(
+                    "RPi not found. Install RPi on the host and recheck.",
+                    "未找到 RPi。请在执行主机安装后重新检测。",
+                ),
+                Status::Unsupported => tr(
+                    "Check the host's RPi version and launch settings.",
+                    "请核对主机上的 RPi 版本和启动配置。",
+                ),
+                _ => tr(
+                    "Detection unavailable. Check RPi on the host and retry.",
+                    "无法检测。请检查主机上的 RPi 后重试。",
+                ),
+            };
+        }
         match self.status {
             Status::Ready => tr("Signed in", "已登录"),
             Status::SignedOut => tr(
@@ -132,11 +171,38 @@ impl Catalog {
                 "Check the host's Codex version and launch settings.",
                 "请核对主机上的 Codex 版本和启动配置。",
             ),
-            Status::Unavailable => tr(
+            Status::Unavailable | Status::MissingModel => tr(
                 "Detection unavailable. Check Codex on the host and retry.",
                 "无法检测。请检查主机上的 Codex 后重试。",
             ),
         }
+    }
+}
+
+#[test]
+fn rpi_catalog_requires_one_exact_text_target() {
+    use serde_json::json;
+    let catalog = json!({
+        "host": "test", "root": "sample", "workspaceId": "ws", "git": true,
+        "canManage": false, "status": "ready", "profiles": [],
+        "models": [{"id":"local/demo-1", "inputs":["text"], "efforts":["off"], "defaultEffort":"off"}]
+    });
+    let decode = |value: &serde_json::Value| {
+        Catalog::decode(&serde_json::to_vec(value).unwrap(), "ws", Agent::Rpi)
+    };
+    assert!(decode(&catalog).is_ok());
+    for (field, value) in [
+        ("id", json!("unqualified")),
+        ("id", json!("a/b/c")),
+        ("id", json!("a/-b")),
+        ("id", json!("a/\u{202e}b")),
+        ("inputs", json!(["text", "image"])),
+        ("efforts", json!(["off", "high"])),
+        ("defaultEffort", json!("high")),
+    ] {
+        let mut invalid = catalog.clone();
+        invalid["models"][0][field] = value;
+        assert!(decode(&invalid).is_err());
     }
 }
 
@@ -154,6 +220,7 @@ enum View {
 pub(in crate::tui) struct Setup {
     service: String,
     pub(super) project: Project,
+    pub(super) agent: Agent,
     data: Catalog,
     choice: Option<Profile>,
     selected: Option<Profile>,
@@ -166,23 +233,33 @@ impl Setup {
         wire: &Wire,
         token: &str,
         project: Project,
+        agent: Agent,
     ) -> Result<Self, Error> {
+        let query = match agent {
+            Agent::Codex => "",
+            Agent::Rpi => "?provider=rpi",
+        };
         let raw = wire
             .request(
-                &format!("projects/{}/native", project.id),
+                &format!("projects/{}/native{query}", project.id),
                 None,
                 Some(token),
                 200,
             )
             .await?;
-        let data = Catalog::decode(&raw, &project.workspace_id)?;
-        let choice = data.default_profile();
+        let data = Catalog::decode(&raw, &project.workspace_id, agent)?;
+        let choice = data.default_profile(agent);
         Ok(Self {
             service: wire.address.clone(),
             project,
+            agent,
             data,
+            selected: if agent == Agent::Rpi {
+                choice.clone()
+            } else {
+                None
+            },
             choice,
-            selected: None,
             view: View::Session,
             message: String::new(),
         })
@@ -204,10 +281,11 @@ impl Setup {
 
     async fn create(&mut self, wire: &Wire, token: &str) -> Result<Option<Action>, Error> {
         let row = self.verified().ok_or(Error::Conflict)?;
-        let (profile, revision) = match row.slot {
-            0 => ("codex", 1),
-            1 => ("codex-1", row.revision),
-            2 => ("codex-2", row.revision),
+        let (profile, revision) = match (self.agent, row.slot) {
+            (Agent::Rpi, 0) => ("rpi", 1),
+            (Agent::Codex, 0) => ("codex", 1),
+            (Agent::Codex, 1) => ("codex-1", row.revision),
+            (Agent::Codex, 2) => ("codex-2", row.revision),
             _ => return Err(Error::Protocol),
         };
         let id = command_id()?;
@@ -280,7 +358,7 @@ impl Setup {
                 None,
             )
             .await
-            .and_then(|raw| Catalog::decode(&raw, &self.project.workspace_id));
+            .and_then(|raw| Catalog::decode(&raw, &self.project.workspace_id, Agent::Codex));
         match outcome {
             Ok(data) => {
                 let valid = data.host == self.data.host
@@ -344,7 +422,7 @@ impl Setup {
     }
 
     fn cycle(&mut self, forward: bool) {
-        let Some(mut default) = self.data.default_profile() else {
+        let Some(mut default) = self.data.default_profile(self.agent) else {
             return;
         };
         let Some(current) = self.choice.as_ref() else {
@@ -416,7 +494,7 @@ impl Setup {
             .data
             .saved(slot)
             .cloned()
-            .or_else(|| self.data.default_profile())
+            .or_else(|| self.data.default_profile(self.agent))
         else {
             return;
         };
@@ -470,20 +548,29 @@ impl Setup {
                 self.choice = self
                     .selected
                     .clone()
-                    .or_else(|| self.data.default_profile());
+                    .or_else(|| self.data.default_profile(self.agent));
                 self.view = View::Session;
                 self.message.clear();
             }
             Key::Esc => return Ok(Some(Action::Projects)),
-            Key::Char('r') | Key::Enter
+            Key::Char('p' | 'r') | Key::Enter
                 if !editing
-                    && (pressed == Key::Char('r')
+                    && (pressed != Key::Enter
                         || self.view == View::Stale
                         || self.view != View::Workspace && self.data.status != Status::Ready) =>
             {
-                let mut fresh = Self::open(wire, token, self.project.clone()).await?;
+                let agent = match (pressed, self.agent) {
+                    (Key::Char('p'), Agent::Codex) => Agent::Rpi,
+                    (Key::Char('p'), Agent::Rpi) => Agent::Codex,
+                    _ => self.agent,
+                };
+                let mut fresh = Self::open(wire, token, self.project.clone(), agent).await?;
                 if fresh.data.host != self.data.host || fresh.data.root != self.data.root {
                     return Err(Error::Conflict);
+                }
+                if agent != self.agent || agent == Agent::Rpi {
+                    *self = fresh;
+                    return Ok(None);
                 }
                 fresh.view = View::Profiles;
                 let changed = self.choice.as_ref().is_some_and(|previous| {
@@ -507,11 +594,19 @@ impl Setup {
             Key::Char('f') if !editing => return Ok(Some(Action::Profiles(self.project.clone()))),
             Key::Char('h') if !editing => return Ok(Some(Action::Histories(self.project.clone()))),
             _ if self.view == View::Stale => (),
+            Key::Enter if self.view == View::Workspace => self.view = View::Session,
+            Key::Char('t') if !editing && self.view != View::Reselect => {
+                self.view = View::Workspace
+            }
+            Key::Enter if self.agent == Agent::Rpi && ready => {
+                return self.create(wire, token).await;
+            }
+            // RPi exposes only the host's current model and thinking level.
+            // No profile mutation, selection PUT or parameter overrides apply.
+            _ if self.agent == Agent::Rpi => (),
             Key::Up | Key::Char('k') if !editing => self.cycle(false),
             Key::Down | Key::Char('j') if !editing => self.cycle(true),
             _ if self.view == View::Reselect => (),
-            Key::Enter if self.view == View::Workspace => self.view = View::Session,
-            Key::Char('t') if !editing => self.view = View::Workspace,
             Key::Tab if !editing => {
                 self.view = if self.view == View::Session {
                     View::Profiles
@@ -595,25 +690,27 @@ impl Setup {
         let status = if self.view == View::Stale && data.status == Status::Ready {
             tr("Recheck required", "需要重新检测")
         } else {
-            data.description()
+            data.description(self.agent)
         };
+        let name = self.agent.name();
         wrap(
             &mut frame.rows,
-            &format!("Codex  {version}   {status}"),
+            &format!("{name}  {version}   {status}"),
             width,
         );
+        let switch = match self.agent {
+            Agent::Codex => "p RPi",
+            Agent::Rpi => "p Codex",
+        };
         if !self.message.is_empty() {
             wrap(&mut frame.rows, &self.message, width);
         }
         if self.view == View::Stale || data.status != Status::Ready {
             frame.rows.push(String::new());
-            frame.rows.push(
-                tr(
-                    "> [r] Recheck Codex on this host",
-                    "> [r] 重新检测主机上的 Codex",
-                )
-                .into(),
-            );
+            frame.rows.push(ui_format!(
+                "> [r] Recheck {name} on this host",
+                "> [r] 重新检测主机上的 {name}"
+            ));
             frame.rows.push(
                 tr(
                     "  Native credentials stay on the host. Never paste them here.",
@@ -621,12 +718,52 @@ impl Setup {
                 )
                 .into(),
             );
-            frame.keys = tr(
-                " r recheck   f fixtures   h histories   Esc projects ",
-                " r 重新检测   f 测试环境   h 历史   Esc 项目 ",
-            )
-            .into();
+            frame.keys = ui_format!(
+                " r recheck   {switch}   f fixtures   h histories   Esc projects ",
+                " r 重新检测   {switch}   f 测试环境   h 历史   Esc 项目 ",
+            );
             return false;
+        }
+        if self.agent == Agent::Rpi {
+            let Some(row) = self.verified() else {
+                return false;
+            };
+            frame.rows.push(String::new());
+            frame
+                .rows
+                .push(tr("> RPi   /   Host model", "> RPi   /   主机模型").into());
+            wrap(
+                &mut frame.rows,
+                &ui_format!("  Model      {}", "  模型       {}", row.model),
+                width,
+            );
+            wrap(
+                &mut frame.rows,
+                &ui_format!("  Thinking   {}", "  思考等级   {}", row.effort),
+                width,
+            );
+            frame
+                .rows
+                .push(tr("  Text only · No tools", "  仅文本 · 无工具").into());
+            frame.rows.push(String::new());
+            frame.rows.push(
+                tr(
+                    "  Create starts a private RPi session without sending a task.",
+                    "  创建私有 RPi 会话，不会发送任务。",
+                )
+                .into(),
+            );
+            let fits = frame.rows.len() <= frame.height && frame.width >= 48;
+            frame.keys = if fits {
+                tr(
+                    " Enter create private session   p Codex   r recheck   t workspace   Esc back ",
+                    " Enter 创建私有会话   p Codex   r 重新检测   t 工作树   Esc 返回 ",
+                )
+            } else {
+                tr(" Enlarge terminal   Esc back ", " 请放大终端   Esc 返回 ")
+            }
+            .into();
+            return fits;
         }
         if let View::Name(text) = &self.view {
             wrap(
@@ -665,8 +802,8 @@ impl Setup {
         }
         let Some(row) = &self.choice else {
             frame.keys = tr(
-                " j/k choose again   r recheck   Esc projects ",
-                " j/k 重新选择   r 重新检测   Esc 项目 ",
+                " j/k choose again   p RPi   r recheck   Esc projects ",
+                " j/k 重新选择   p RPi   r 重新检测   Esc 项目 ",
             )
             .into();
             return false;
@@ -737,8 +874,8 @@ impl Setup {
             }
             frame.rows.push(
                 tr(
-                    "  t workspace   f fixtures   h histories",
-                    "  t 工作树   f 测试环境   h 历史",
+                    "  p RPi   t workspace   f fixtures   h histories",
+                    "  p RPi   t 工作树   f 测试环境   h 历史",
                 )
                 .into(),
             );

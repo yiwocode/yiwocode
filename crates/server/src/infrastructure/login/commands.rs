@@ -182,18 +182,18 @@ impl CommandStore for Store {
             let digest = Sha256::digest(body.as_slice());
             let (binding, profile): (String, String) = sqlx::query_as(
                 "SELECT binding_id,profile_id FROM active_bindings
-                WHERE session_id=? AND (namespace='codex-native' OR profile_id IN ('mock','rpi-probe') OR (profile_id GLOB 'mock-*' AND namespace='mock-local'))",
+                WHERE session_id=? AND (namespace IN ('codex-native','rpi-native') OR profile_id IN ('mock','rpi-probe') OR (profile_id GLOB 'mock-*' AND namespace='mock-local'))",
             )
             .bind(&id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(Error::Unsupported)?;
-            let coding = super::coding::codex(&profile);
+            let coding = super::coding::namespace(&profile).is_some();
             if coding && overrides.is_some() {
                 return Err(Error::Unsupported);
             }
             if coding
-                && !super::super::codex::valid_prompt(&super::dispatch::command_text(
+                && !super::super::coding::valid_prompt(&super::dispatch::command_text(
                     body.as_slice(),
                 )?)
             {

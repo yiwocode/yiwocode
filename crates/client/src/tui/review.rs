@@ -98,7 +98,7 @@ impl Access<'_> {
 impl Desk {
     pub(super) fn review_scope(&self) -> Option<Scope> {
         match &self.panel {
-            Panel::ReadOnly(row) => Some(Scope::Project {
+            Panel::ReadOnly(row, _) => Some(Scope::Project {
                 project: row.id.clone(),
                 workspace: row.workspace_id.clone(),
             }),

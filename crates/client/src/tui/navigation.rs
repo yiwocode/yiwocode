@@ -3,7 +3,7 @@
 use super::history::Import;
 use super::live::Room;
 use super::setup::{Projects, Registration, Setup};
-use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire};
+use super::{Agent, Desk, Error, Frame, Key, Panel, Prompts, Wire};
 use crate::presentation::text as tr;
 use crate::{profiles::Edit, projects::Project};
 use serde::Deserialize;
@@ -103,7 +103,7 @@ pub(super) enum Action {
     Histories(Project),
     Preview(Import),
     Import(Import),
-    Workspace(Project),
+    Workspace(Project, Agent),
     Profiles(Project),
     Probe(Project),
     Edit(Change),
@@ -206,7 +206,7 @@ impl Desk {
     pub(super) fn navigation(&mut self, frame: &mut Frame) -> bool {
         match &mut self.panel {
             Panel::Projects(list) => list.render(frame),
-            Panel::ReadOnly(project) => {
+            Panel::ReadOnly(project, _) => {
                 frame.title = tr("Read-only workspace", "只读工作区").into();
                 frame.rows.push(project.name.clone());
                 frame.rows.push(
@@ -380,9 +380,10 @@ impl Wire {
         prompts: &mut Prompts,
     ) -> Result<Panel, Error> {
         let action = match resource {
-            super::Resource::Project(name) => {
-                Action::Workspace(crate::projects::resolve(self, token, prompts, Some(name)).await?)
-            }
+            super::Resource::Project(name) => Action::Workspace(
+                crate::projects::resolve(self, token, prompts, Some(name)).await?,
+                Agent::Codex,
+            ),
             super::Resource::Session(name) => {
                 Action::Attach(self.session_id(name, token, prompts).await?)
             }
@@ -456,13 +457,13 @@ impl Wire {
                     Registration::open(self, token).await?,
                 )));
             }
-            Action::Workspace(project) => {
+            Action::Workspace(project, agent) => {
                 if self.executable(token, &project).await? {
                     return Ok(Panel::Setup(Box::new(
-                        Setup::open(self, token, project).await?,
+                        Setup::open(self, token, project, agent).await?,
                     )));
                 }
-                return Ok(Panel::ReadOnly(project));
+                return Ok(Panel::ReadOnly(project, agent));
             }
             Action::Probe(project) => {
                 let mut menu = Menu::new(
@@ -527,7 +528,7 @@ impl Wire {
                     } else {
                         ""
                     };
-                    let row = if matches!(profile, "codex" | "codex-1" | "codex-2") {
+                    let row = if Agent::for_profile(profile).is_some() {
                         let short = sid.get(..8).ok_or(Error::Protocol)?;
                         format!("{label}{short}   {title}   {profile}")
                     } else {

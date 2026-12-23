@@ -142,7 +142,10 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
                         effort,
                     },
                 ))
-            } else if matches!(create.profile.as_str(), "codex" | "codex-1" | "codex-2") {
+            } else if matches!(
+                create.profile.as_str(),
+                "codex" | "codex-1" | "codex-2" | "rpi"
+            ) {
                 Err(InvalidArgument)
             } else {
                 Ok(Operation::Create(create))

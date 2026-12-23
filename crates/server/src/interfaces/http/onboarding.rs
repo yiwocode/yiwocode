@@ -27,9 +27,11 @@ struct Choice {
 }
 
 pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> Result<Operation> {
-    if request.uri().query().is_some() {
-        return Err(InvalidArgument);
-    }
+    let rpi = match request.uri().query() {
+        None => false,
+        Some("provider=rpi") if request.method() == Method::GET => true,
+        _ => return Err(InvalidArgument),
+    };
     let op = if path == "projects/directories" && request.method() == Method::PUT {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -45,6 +47,7 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> R
             .and_then(ProjectId::decode)
             .ok_or(NotFound)?;
         let intent = match *request.method() {
+            Method::GET if rpi => Intent::InspectRpi,
             Method::GET => Intent::Inspect,
             Method::PUT => {
                 let input: Choice =
@@ -88,6 +91,7 @@ pub(super) fn reply(catalog: Catalog) -> String {
     let status = match probe.status {
         Status::Ready => "ready",
         Status::Missing => "missing",
+        Status::MissingModel => "missingModel",
         Status::SignedOut => "signedOut",
         Status::UnsupportedLogin => "unsupportedLogin",
         Status::Unsupported => "unsupported",

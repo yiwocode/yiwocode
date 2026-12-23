@@ -1,0 +1,230 @@
+//! Version-pinned host discovery and controlled RPC launches. No client can
+//! supply a program, environment, extra argument or arbitrary history path.
+use super::{Error, MAX_FRAME, Result, Rpi, RpiError, Value, session};
+use crate::{
+    domain::native::{Model, Probe, Status, rpi_target},
+    infrastructure::supervisor::{self, Owned, Permit},
+};
+use std::{
+    env, io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    sync::Semaphore,
+    time::timeout,
+};
+use zeroize::Zeroizing;
+
+pub(super) const PREAMBLE: &str =
+    "Respond to the user in plain text. Tools and workspace access are disabled.";
+const VERSION: &str = "0.1.11";
+const NO_MODELS: &[u8] =
+    b"No models available. Use /login to log into a provider via OAuth or API key. See:";
+
+fn commands() -> Result<(Command, Command)> {
+    let search = env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<_> = env::split_paths(&search)
+        .filter(|d| d.is_absolute())
+        .collect();
+    let name = if cfg!(windows) { "rpi.exe" } else { "rpi" };
+    let mut program = None;
+    for dir in &dirs {
+        let candidate = dir.join(name);
+        match candidate.metadata() {
+            Ok(m) if m.is_file() => {
+                program = Some(candidate);
+                break;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let program = program.ok_or(Error::Missing)?;
+    let build = || -> Result<Command> {
+        let mut cmd = Command::new(&program);
+        cmd.current_dir(program.ancestors().last().ok_or(RpiError::State)?)
+            .env_clear()
+            .env("PATH", env::join_paths(&dirs).map_err(io::Error::other)?)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for key in [
+            "HOME",
+            "RPI_CODING_AGENT_DIR",
+            "SystemRoot",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TEMP",
+            "TMP",
+        ] {
+            if let Some(value) = env::var_os(key) {
+                if !Path::new(&value).is_absolute() {
+                    return Err(RpiError::State.into());
+                }
+                cmd.env(key, value);
+            }
+        }
+        Ok(cmd)
+    };
+    Ok((build()?, build()?))
+}
+
+async fn bounded(stream: impl AsyncRead + Unpin, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+    let mut buffer = Zeroizing::default();
+    stream
+        .take(limit as u64 + 1)
+        .read_to_end(&mut buffer)
+        .await?;
+    if buffer.len() > limit {
+        return Err(RpiError::Limit.into());
+    }
+    Ok(buffer)
+}
+
+async fn verified(slots: &'static Semaphore) -> Result<(Command, Permit)> {
+    let permit = slots.try_acquire().map_err(|_| RpiError::Limit)?;
+    let (permit, cmd) = tokio::task::spawn_blocking(move || (permit, commands())).await?;
+    let (mut check, mut cmd) = cmd?;
+    check.arg("--version");
+    let child = Owned::launch(check, permit).await?;
+    let raw = bounded(child.output, 128).await?;
+    let permit = child.guard.wait().await?;
+    if raw.trim_ascii_end() != VERSION.as_bytes() {
+        return Err(Error::Unsupported);
+    }
+    cmd.stdin(Stdio::piped()).args([
+        "--offline",
+        "--mode",
+        "rpc",
+        "--no-approve",
+        "--no-tools",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--system-prompt",
+        PREAMBLE,
+    ]);
+    Ok((cmd, permit))
+}
+
+pub(super) fn target(model: &str, effort: &str) -> Result<Rpi> {
+    let (provider, id) = rpi_target(model, effort).ok_or(RpiError::Model)?;
+    Ok(Rpi::new(NonZeroU64::MIN, provider, id)?)
+}
+
+pub(super) fn inspect(frame: &Value) -> Result<Model> {
+    let data = &frame["data"];
+    let model = &data["model"];
+    let provider = model["provider"].as_str().ok_or(RpiError::Model)?;
+    let id = model["id"].as_str().ok_or(RpiError::Model)?;
+    let effort = data["thinkingLevel"].as_str().ok_or(RpiError::Model)?;
+    let id = format!("{provider}/{id}");
+    let mut rpc = target(&id, effort)?;
+    rpc.probe()?;
+    rpc.accept(frame)?;
+    if !rpc.ready()
+        || !rpc.native_id().is_some_and(session::valid_id)
+        || data["messageCount"] != 0
+        || !data["sessionFile"].is_null()
+        || !model["input"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x == "text"))
+    {
+        return Err(RpiError::Protocol.into());
+    }
+    Ok(Model {
+        id,
+        efforts: vec![effort.to_owned()],
+        default_effort: effort.to_owned(),
+        inputs: vec!["text"],
+    })
+}
+
+async fn discover() -> Result<Model> {
+    static SLOTS: Semaphore = Semaphore::const_new(2);
+    let (mut cmd, permit) = verified(&SLOTS).await?;
+    cmd.arg("--no-session").stderr(Stdio::piped());
+    let child = Owned::launch(cmd, permit).await?;
+    let mut input = child.input.ok_or(RpiError::State)?;
+    let write = input
+        .write_all(b"{\"type\":\"get_state\",\"id\":\"1-1\"}\n")
+        .await;
+    drop(input);
+    let diagnostic = child.diagnostic.ok_or(RpiError::State)?;
+    let (out, err) = tokio::try_join!(bounded(child.output, MAX_FRAME), bounded(diagnostic, 4096))?;
+    match child.guard.wait().await {
+        Err(supervisor::Error::Rejected)
+            if out.is_empty()
+                && err
+                    .split(|b| *b == b'\n')
+                    .next()
+                    .is_some_and(|line| line.trim_ascii_end() == NO_MODELS) =>
+        {
+            return Err(Error::MissingModel);
+        }
+        result => drop(result?),
+    }
+    write?;
+    let line = out.strip_suffix(b"\n").ok_or(RpiError::Protocol)?;
+    inspect(&yiwocode_protocol::checked_json(line).map_err(RpiError::from)?)
+}
+
+/// Report only a bounded text target. This observation proves no login or grant.
+pub(crate) async fn probe() -> Probe {
+    let (status, version, models) = match timeout(Duration::from_millis(3800), discover()).await {
+        Ok(Ok(model)) => (Status::Ready, Some(VERSION.into()), vec![model]),
+        Ok(Err(Error::Missing)) => (Status::Missing, None, vec![]),
+        Ok(Err(Error::Unsupported)) => (Status::Unsupported, None, vec![]),
+        Ok(Err(Error::MissingModel)) => (Status::MissingModel, Some(VERSION.into()), vec![]),
+        _ => (Status::Unavailable, None, vec![]),
+    };
+    Probe {
+        status,
+        version,
+        models,
+    }
+}
+
+pub(super) async fn launch(
+    workspace: &Path,
+    dir: &Path,
+    model: &str,
+    effort: &str,
+    prior: Option<(&str, bool)>,
+) -> Result<(Owned, Option<PathBuf>)> {
+    static RUNNING: Semaphore = Semaphore::const_new(8);
+    let (mut cmd, permit) = verified(&RUNNING).await?;
+    let (cwd, sessions, id) = (
+        workspace.to_owned(),
+        dir.to_owned(),
+        prior.map(|(id, used)| (id.to_owned(), used)),
+    );
+    let (permit, path) = tokio::task::spawn_blocking(move || {
+        let path = session::prepare(
+            &cwd,
+            &sessions,
+            id.as_ref().map(|(id, used)| (id.as_str(), *used)),
+        );
+        (permit, path)
+    })
+    .await?;
+    let path = path?;
+    cmd.current_dir(workspace)
+        .args(["--model", model, "--thinking", effort, "--session-dir"])
+        .arg(dir);
+    if let Some(file) = &path {
+        cmd.arg("--session").arg(file);
+    } else if let Some((id, false)) = prior {
+        cmd.args(["--session-id", id]);
+    }
+    Ok((Owned::launch(cmd, permit).await?, path))
+}

@@ -1,0 +1,199 @@
+//! Synthetic RPC and private temporary session directories only.
+use super::*;
+use crate::infrastructure::data;
+use futures_util::FutureExt;
+use serde_json::json;
+use std::{fs, path::PathBuf};
+use tokio::io::{duplex, split};
+
+const ID: &str = "12345678-1234-7654-8765-123456789012";
+
+fn state() -> Value {
+    json!({"type":"response","command":"get_state","id":"1-1","success":true,
+        "data":{"isStreaming":false,"isCompacting":false,"pendingMessageCount":0,
+        "model":{"provider":"test-local","id":"model-v1.0","input":["text","image"],"baseUrl":"secret"},
+        "thinkingLevel":"max","messageCount":0,"sessionId":ID}})
+}
+
+#[test]
+fn discovery_requires_exact_idle_text_model_and_drops_private_fields() {
+    let model = process::inspect(&state()).unwrap();
+    assert_eq!(model.id, "test-local/model-v1.0");
+    assert_eq!(model.default_effort, "max");
+    assert_eq!(model.efforts, ["max"]);
+    assert_eq!(model.inputs, ["text"]);
+    for (field, value) in [
+        ("/id", json!("old")),
+        ("/data/model/provider", json!("other/provider")),
+        ("/data/model/id", json!("--help")),
+        ("/data/model/input", json!(["image"])),
+        ("/data/thinkingLevel", json!("invalid effort")),
+        ("/data/pendingMessageCount", json!(1)),
+        ("/data/messageCount", json!(1)),
+        ("/data/sessionId", json!("../../invalid")),
+    ] {
+        let mut frame = state();
+        *frame.pointer_mut(field).unwrap() = value;
+        assert!(process::inspect(&frame).is_err(), "{field}");
+    }
+}
+
+struct Fixture(PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn a_dispatched_binding_requires_exactly_one_owned_native_history() {
+    let tmp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/tmp");
+    fs::create_dir_all(&tmp).unwrap();
+    let root = tmp
+        .canonicalize()
+        .unwrap()
+        .join(format!("rpi-session-{}", std::process::id()));
+    data::create_directory(&root).unwrap();
+    let _fixture = Fixture(root.clone());
+    let sessions = root.join("rpi-session");
+    let open = |prior| session::prepare(&root, &sessions, prior);
+    assert!(open(None).is_ok());
+    assert!(open(None).is_err());
+    assert!(open(Some((ID, false))).unwrap().is_none());
+    assert!(open(Some((ID, true))).is_err());
+    assert!(open(Some(("../unexpected", false))).is_err());
+    let path = sessions.join(format!("test_{ID}.jsonl"));
+    let header = json!({"type":"session","version":3,"id":ID,"cwd":root});
+    fs::write(&path, format!("{header}\n")).unwrap();
+    assert!(open(Some((ID, false))).is_err());
+    assert_eq!(open(Some((ID, true))).unwrap(), Some(path.clone()));
+    fs::write(sessions.join("extra.jsonl"), b"").unwrap();
+    assert!(open(Some((ID, true))).is_err());
+    fs::remove_file(sessions.join("extra.jsonl")).unwrap();
+    fs::write(&path, b"{}\n").unwrap();
+    assert!(open(Some((ID, true))).is_err());
+    #[cfg(unix)]
+    {
+        let outside = root.join("outside");
+        fs::rename(&path, &outside).unwrap();
+        fs::write(&outside, format!("{header}\n")).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert!(open(Some((ID, true))).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(outside, &path).unwrap();
+        assert!(open(Some((ID, true))).is_err());
+    }
+}
+
+fn peer() -> (Live, tokio::io::DuplexStream) {
+    let (client, server) = duplex(65536);
+    let (read, write) = split(client);
+    let rpc = process::target("test-local/model-v1.0", "max")
+        .unwrap()
+        .resume(ID)
+        .unwrap();
+    (
+        Live {
+            rpc,
+            read: BufReader::new(Box::new(read)),
+            write: Box::new(write),
+            owner: None,
+            partial: Zeroizing::default(),
+            remaining: MAX_FRAME,
+            native: String::new(),
+            file: PathBuf::new(),
+            effort: "max".into(),
+            turn: String::new(),
+            terminal: None,
+            verify: Zeroizing::default(),
+        },
+        server,
+    )
+}
+
+async fn send(peer: &mut tokio::io::DuplexStream, frame: Value) {
+    peer.write_all(format!("{frame}\n").as_bytes())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn split_frames_and_late_abort_ack_require_final_binding_check() {
+    for drift in [false, true] {
+        timeout(Duration::from_secs(2), verify_interruption(drift))
+            .await
+            .unwrap();
+    }
+}
+
+async fn verify_interruption(drift: bool) {
+    let (mut live, mut peer) = peer();
+    let dir = Path::new("session");
+    let mut initial = state();
+    initial["data"]["sessionFile"] = json!(dir.join(format!("test_{ID}.jsonl")));
+    send(&mut peer, initial.clone()).await;
+    send(&mut peer,json!({"type":"response","id":"1-2","command":"get_messages","success":true,"data":{"messages":[]}})).await;
+    live.initialize(dir, None, &[]).await.unwrap();
+    live.start("synthetic", "turn").await.unwrap();
+    assert!(live.start("duplicate", "turn").await.is_err());
+    for frame in [
+        json!({"type":"response","id":"1-3","command":"prompt","success":true,"data":{"disposition":"started"}}),
+        json!({"type":"agent_start"}),
+        json!({"type":"turn_start"}),
+        json!({"type":"message_start","message":{"role":"assistant","model":"model-v1.0","provider":"test-local"}}),
+        json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"secret"}}),
+    ] {
+        send(&mut peer, frame).await;
+    }
+    assert!(matches!(live.next().await,Ok(Event::Started(id)) if id=="rpi-turn"));
+    peer.write_all(br#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","#)
+        .await
+        .unwrap();
+    assert!(live.next().now_or_never().is_none());
+    peer.write_all(b"\"delta\":\"hello\"}}\n").await.unwrap();
+    assert!(matches!(live.next().await,Ok(Event::Text(text)) if text=="hello"));
+    assert!(live.interrupt("stale-turn").await.is_err());
+    live.interrupt("rpi-turn").await.unwrap();
+    assert!(live.interrupt("rpi-turn").await.is_err());
+    let msg = json!({"role":"assistant","provider":"test-local","model":"model-v1.0",
+        "stopReason":"aborted","content":[{"type":"text","text":"hello"}]});
+    for frame in [
+        json!({"type":"message_end","message":msg}),
+        json!({"type":"turn_end","message":msg,"toolResults":[]}),
+        json!({"type":"agent_end","willRetry":false,"messages":[msg]}),
+        json!({"type":"agent_settled","aborted":true}),
+    ] {
+        send(&mut peer, frame).await;
+    }
+    assert!(live.next().now_or_never().is_none());
+    send(
+        &mut peer,
+        json!({"type":"response","command":"abort","success":true,"id":"1-4"}),
+    )
+    .await;
+    assert!(live.next().now_or_never().is_none());
+    initial["id"] = json!("1-5");
+    initial["data"]["messageCount"] = json!(3);
+    if drift {
+        initial["data"]["sessionId"] = json!("wrong");
+    }
+    send(&mut peer, initial).await;
+    if drift {
+        assert!(live.next().await.is_err());
+    } else {
+        assert!(matches!(live.next().await, Ok(Event::Interrupted)));
+    }
+    assert!(live.start("duplicate", "turn").await.is_err());
+    drop(live);
+    let mut requests = String::new();
+    peer.read_to_string(&mut requests).await.unwrap();
+    let commands: Vec<_> = requests
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["type"].clone())
+        .collect();
+    assert_eq!(
+        commands,
+        ["get_state", "get_messages", "prompt", "abort", "get_state"]
+    );
+}

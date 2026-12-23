@@ -175,10 +175,10 @@ fn binding_summary(session: &Session, row: &SqliteRow) -> ProjectResult<Option<E
         return Ok(None);
     }
     let provider = match profile.as_str() {
-        id if super::coding::codex(id) => "codex",
+        "codex" | "codex-1" | "codex-2" => "codex",
         "mock" => "mock",
         id if id.starts_with("mock-") => "mock",
-        "rpi-test" | "rpi-probe" | "rpi-history" => "rpi",
+        "rpi" | "rpi-test" | "rpi-probe" | "rpi-history" => "rpi",
         _ => return Ok(None),
     };
     Ok(Some(Execution {
@@ -245,8 +245,17 @@ fn body(
             }
             dispatch = Some((row.try_get("attempt_id")?, row.try_get("operation")?));
         }
+        // RPi has no path to the prompt before its immutable attempt.
+        // Do not infer non-delivery from a missing turn.started event.
+        "turn.failed" => {
+            if execution(session, row)?.is_some_and(|e| e.profile == "rpi")
+                && row.try_get::<Option<&str>, _>("attempt_id")?.is_none()
+            {
+                activity = Some(Activity::NotDispatched);
+            }
+        }
         "turn.accepted" | "turn.started" | "turn.completed" | "turn.interrupted"
-        | "turn.failed" | "turn.cancelling" => {}
+        | "turn.cancelling" => {}
         "tool.started" | "tool.delta" | "tool.completed" | "tool.failed" | "agent.spawned"
         | "agent.completed" => {
             if execution(session, row)?.is_none() {
@@ -458,7 +467,9 @@ async fn snapshot(
             state: HoldState::Unknown(id),
         })
     };
-    let coding = if binding.provider == "codex" && session.shared_revision.is_none() {
+    let coding = if super::coding::namespace(&binding.profile).is_some()
+        && session.shared_revision.is_none()
+    {
         let (root,model,effort)=sqlx::query_as("SELECT p.root,o.model,o.effort FROM coding_opens o JOIN workspaces w USING(workspace_id)
             JOIN projects p USING(project_id) WHERE o.session_id=? AND o.owner_id=?")
             .bind(session.id.encode()).bind(user).fetch_one(&mut *db).await?;

@@ -1,0 +1,196 @@
+//! Own each native process group or job until cleanup, including on cancellation.
+#[cfg(windows)]
+use process_wrap::std::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
+#[cfg(unix)]
+use rustix::{
+    io::Errno,
+    process::{Pid, Signal, WaitId, WaitIdOptions as Flags, kill_process_group, waitid},
+};
+use std::io;
+#[cfg(unix)]
+use std::{os::unix::process::CommandExt, process::Child};
+use std::{process::Command, sync::mpsc, time::Duration};
+use tokio::{
+    process::{ChildStderr, ChildStdin, ChildStdout},
+    sync::{SemaphorePermit, oneshot},
+    task::JoinHandle,
+};
+
+pub(crate) type Permit = SemaphorePermit<'static>;
+
+#[derive(thiserror::Error, Debug)]
+pub(crate) enum Error {
+    #[error("native process exited unsuccessfully")]
+    Rejected,
+    #[error("native process pipes unavailable")]
+    Pipes,
+    #[error("native process IO failed")]
+    Io(#[from] io::Error),
+    #[error("native process supervisor failed")]
+    Worker(#[from] tokio::task::JoinError),
+}
+
+impl Guard {
+    pub(crate) fn exited(&self) -> bool {
+        self.worker.is_finished()
+    }
+
+    pub(crate) async fn wait(self) -> Result<Permit, Error> {
+        self.worker.await?
+    }
+}
+
+// The request owns only the pipes and cancellation signal. A worker
+// holds the slot from before spawn until the child has been reaped.
+pub(crate) struct Owned {
+    pub(crate) output: ChildStdout,
+    pub(crate) input: Option<ChildStdin>,
+    pub(crate) diagnostic: Option<ChildStderr>,
+    pub(crate) guard: Guard,
+    #[cfg(all(test, unix))]
+    pub(crate) group: u32,
+}
+
+pub(crate) struct Guard {
+    _live: mpsc::Sender<()>,
+    worker: JoinHandle<Result<Permit, Error>>,
+}
+
+impl Owned {
+    pub(crate) async fn launch(command: Command, permit: Permit) -> Result<Self, Error> {
+        let (live, cancel) = mpsc::channel();
+        let (send, receive) = oneshot::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            if send.is_closed() {
+                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+            }
+            #[cfg(unix)]
+            let mut child = {
+                let mut cmd = command;
+                cmd.process_group(0);
+                cmd.spawn()?
+            };
+            #[cfg(windows)]
+            let mut child = CommandWrap::from(command)
+                .wrap(JobObject)
+                .wrap(KillOnDrop)
+                .spawn()?;
+            #[cfg(unix)]
+            let pipes = (
+                child.stdout.take(),
+                child.stdin.take(),
+                child.stderr.take(),
+                child.id(),
+            );
+            #[cfg(windows)]
+            let pipes = (
+                child.stdout().take(),
+                child.stdin().take(),
+                child.stderr().take(),
+                child.id(),
+            );
+            let _ = send.send(pipes);
+            supervise(child, cancel, permit)
+        });
+        let Ok((out, input, diagnostic, _id)) = receive.await else {
+            drop(worker.await??);
+            return Err(Error::Pipes);
+        };
+        Ok(Self {
+            output: ChildStdout::from_std(out.ok_or(Error::Pipes)?)?,
+            input: input.map(ChildStdin::from_std).transpose()?,
+            diagnostic: diagnostic.map(ChildStderr::from_std).transpose()?,
+            guard: Guard {
+                _live: live,
+                worker,
+            },
+            #[cfg(all(test, unix))]
+            group: _id,
+        })
+    }
+}
+
+fn cancelled(cancel: &mpsc::Receiver<()>) -> bool {
+    !matches!(
+        cancel.recv_timeout(Duration::from_millis(5)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    )
+}
+
+#[cfg(windows)]
+fn supervise(
+    mut child: Box<dyn ChildWrapper>,
+    cancel: mpsc::Receiver<()>,
+    permit: Permit,
+) -> Result<Permit, Error> {
+    // JobObject spawns suspended and only resumes after assignment. Both
+    // try_wait and kill wait for the job, including descendants.
+    let cause = loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(permit),
+            Ok(Some(_)) => return Err(Error::Rejected),
+            Err(e) => break e,
+            Ok(None) => {}
+        }
+        if cancelled(&cancel) {
+            break io::Error::from(io::ErrorKind::Interrupted);
+        }
+    };
+    if let Err(error) = child.kill() {
+        permit.forget();
+        return Err(error.into());
+    }
+    Err(cause.into())
+}
+
+#[cfg(unix)]
+fn supervise(
+    mut child: Child,
+    cancel: mpsc::Receiver<()>,
+    permit: Permit,
+) -> Result<Permit, Error> {
+    let id = Pid::from_child(&child);
+    // Do not reap until the whole group has been signalled. Holding the
+    // leader prevents its numeric process group id from being recycled.
+    let observed = loop {
+        match waitid(
+            WaitId::Pid(id),
+            Flags::EXITED | Flags::NOHANG | Flags::NOWAIT,
+        ) {
+            Ok(Some(_)) => break Ok(()),
+            Err(Errno::INTR) => continue,
+            Err(Errno::CHILD) => {
+                // Another waiter invalidated ownership. Never target a stale PID.
+                permit.forget();
+                return Err(io::Error::from(Errno::CHILD).into());
+            }
+            Err(e) => break Err(io::Error::from(e)),
+            Ok(None) => {}
+        }
+        if cancelled(&cancel) {
+            break Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+    };
+    if let Err(e) = kill_process_group(id, Signal::KILL)
+        && e != Errno::SRCH
+    {
+        // Group state is unknown. Keep this slot closed even if the
+        // direct child can be recovered.
+        permit.forget();
+        let _ = child.kill();
+        child.wait()?;
+        return Err(io::Error::from(e).into());
+    }
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(error) => {
+            permit.forget();
+            return Err(error.into());
+        }
+    };
+    observed?;
+    if !status.success() {
+        return Err(Error::Rejected);
+    }
+    Ok(permit)
+}

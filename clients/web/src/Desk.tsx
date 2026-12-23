@@ -160,7 +160,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
     try {
       const next = await load();
       if (ticket !== generation.current) return;
-      if ("room" in next && next.room.codex) {
+      if ("room" in next && next.room.native) {
         const hash = "#session/" + next.room.sid;
         if (location.hash !== hash) history.pushState(null, "", hash);
       } else if (("room" in next || next.revoked) && location.hash)
@@ -425,8 +425,8 @@ export function Desk({ links, user, t, busy, expired }: Props) {
           {pending && <p role="status">{t("Loading…", "正在加载…")}</p>}
           {view &&
             ("room" in view ? (
-              <article className={view.room.codex ? "conversation" : ""}>
-                {!view.room.codex && (
+              <article className={view.room.native ? "conversation" : ""}>
+                {!view.room.native && (
                   <>
                     <button onClick={home}>
                       {t("Back to projects", "返回项目")}
@@ -519,6 +519,10 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                       t={t}
                       user={user}
                       cancel={home}
+                      checkSessions={() => {
+                        restoreSessions.current = true;
+                        home();
+                      }}
                       denied={nativeDenied}
                       opened={(room) => void show(async () => ({ room }))}
                     />
@@ -702,7 +706,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
         </div>
         <p
           className="origin"
-          hidden={!!view && ("room" in view ? !!view.room.codex : view.adding)}
+          hidden={!!view && ("room" in view ? !!view.room.native : view.adding)}
         >
           {user.serverId}
         </p>

@@ -306,6 +306,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const RPI_SCHEMA: &str = include_str!("database/041_rpi.sql");
 const CODING_SCHEMA: &str = include_str!("database/040_coding.sql");
 const NATIVE_SCHEMA: &str = include_str!("database/039_native_profiles.sql");
 const RENEWAL_SCHEMA: &str = include_str!("database/038_renewal.sql");
@@ -412,6 +413,11 @@ async fn verify_identity_objects(
             ADMINISTRATION_SCHEMA,
             RETENTION_SCHEMA,
             if devices == RENEWAL_SCHEMA {
+                RPI_SCHEMA
+            } else {
+                ""
+            },
+            if devices == RENEWAL_SCHEMA {
                 CODING_SCHEMA
             } else {
                 ""
@@ -427,8 +433,12 @@ async fn verify_identity_objects(
             schema.trim().split("\n\n").filter(move |ddl| {
                 ddl.starts_with("CREATE ")
                     && !(devices == RENEWAL_SCHEMA
-                        && ((schema == HISTORY_SCHEMA
-                            && ddl.starts_with("CREATE TRIGGER session_initial_binding "))
+                        && ((schema == CODING_SCHEMA
+                            && (ddl.starts_with("CREATE TABLE coding_opens ")
+                                || ddl.starts_with("CREATE TRIGGER coding_opens_")
+                                || ddl.starts_with("CREATE TRIGGER session_initial_binding ")))
+                            || (schema == HISTORY_SCHEMA
+                                && ddl.starts_with("CREATE TRIGGER session_initial_binding "))
                             || (schema == INTERACTIONS_SCHEMA
                                 && (ddl.starts_with("CREATE TABLE interaction_requests ")
                                     || ddl.starts_with("CREATE TRIGGER request_")))
@@ -651,6 +661,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 40,
         sql: CODING_SCHEMA,
+    },
+    migrations::Migration {
+        version: 41,
+        sql: RPI_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

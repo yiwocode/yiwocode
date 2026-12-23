@@ -112,6 +112,7 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
                         }
                     }
                 }
+                Activity::NotDispatched => result["payload"]["notDispatched"] = json!(true),
                 Activity::ToolName(name) => result["payload"]["name"] = json!(name),
                 Activity::Exit(code) => result["payload"]["exitCode"] = json!(code),
                 Activity::Child { id, state } => {

@@ -21,22 +21,7 @@ use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, Error>;
 const SETUP: Duration = Duration::from_secs(15);
 
-/// Only validated fields for authorized viewers. Do not log these values.
-pub(crate) enum Event {
-    Started(String),
-    Text(String),
-    Tool(String),
-    Diff(String),
-    Approval {
-        key: u64,
-        detail: String,
-        allow: bool,
-    },
-    Resolved(u64),
-    Completed,
-    Failed,
-    Interrupted,
-}
+pub(crate) use crate::infrastructure::coding::Event;
 
 pub(crate) struct Live {
     read: BufReader<Box<dyn AsyncRead + Send + Sync + Unpin>>,

@@ -12,6 +12,7 @@ use tokio::sync::Semaphore;
 
 pub(crate) enum Intent {
     Inspect,
+    InspectRpi,
     Select(WorkspaceId, Profile),
     Save(WorkspaceId, Profile, String),
 }
@@ -25,7 +26,7 @@ impl Request {
     pub fn validate(&self) -> ProjectResult<()> {
         let ok = match self {
             Self::Browse(path) => path.is_empty() || valid_path(path),
-            Self::Native(_, Intent::Inspect) => true,
+            Self::Native(_, Intent::Inspect | Intent::InspectRpi) => true,
             Self::Native(_, Intent::Select(_, p)) => p.valid(),
             Self::Native(_, Intent::Save(_, p, _)) => p.valid() && p.slot != 0,
         };
@@ -55,7 +56,7 @@ pub(crate) struct Directory {
 
 pub(crate) trait Host: Send + Sync {
     fn inspect(&self, path: &str, identity: Option<&str>) -> io::Result<Directory>;
-    fn probe(&self) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>>;
+    fn probe(&self, rpi: bool) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>>;
 }
 
 pub(crate) struct Plan {
@@ -97,7 +98,13 @@ impl Plan {
     pub async fn inspect(self) -> ProjectResult<Observation> {
         let mut directory = self.directory().await?;
         let probe = if matches!(self.request, Request::Native(..)) {
-            let probe = self.host.probe().await;
+            let probe = self
+                .host
+                .probe(matches!(
+                    self.request,
+                    Request::Native(_, Intent::InspectRpi)
+                ))
+                .await;
             directory = self.directory().await?;
             Some(probe)
         } else {

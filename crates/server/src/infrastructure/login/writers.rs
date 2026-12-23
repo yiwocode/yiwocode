@@ -40,10 +40,10 @@ pub(super) async fn authorize(
         return Err(Error::Forbidden);
     }
     let catalog = workspace.catalog(role, fixture)?;
-    if super::coding::codex(row.try_get("profile_id")?) {
+    if let Some(namespace) = super::coding::namespace(row.try_get("profile_id")?) {
         let bound:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM coding_opens o JOIN active_bindings b USING(session_id,profile_id,profile_revision,model)
-           WHERE o.session_id=? AND o.owner_id=? AND o.workspace_id=? AND b.namespace='codex-native')")
-           .bind(id.encode()).bind(&actor.user).bind(&workspace.id).fetch_one(&mut *db).await?;
+           WHERE o.session_id=? AND o.owner_id=? AND o.workspace_id=? AND b.namespace=?)")
+           .bind(id.encode()).bind(&actor.user).bind(&workspace.id).bind(namespace).fetch_one(&mut *db).await?;
         return if bound {
             Ok(server)
         } else {

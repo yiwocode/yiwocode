@@ -144,6 +144,7 @@ impl Room {
     pub(super) fn resume(&mut self, draft: &str, position: Position) {
         self.position = position;
         self.draft = draft.to_owned();
+        self.check_submission();
     }
 
     pub(super) async fn open(wire: &Wire, token: &str, id: &str) -> Result<Box<Self>, Error> {
@@ -263,6 +264,7 @@ impl Room {
             self.coding.refresh(previous, state);
             self.activity = rows;
             self.replay = replay;
+            self.check_submission();
             if self.read_only() || switched {
                 self.editing = false;
                 self.preview = None;
@@ -884,6 +886,9 @@ impl Desk {
                 .await
                 .map(|_| true),
         };
+        if result.is_err() {
+            room.position.drafts = None;
+        }
         session.view("", room.id()).draft.clone_from(&room.draft);
         session.position(room.id()).clone_from(&room.position);
         match result {

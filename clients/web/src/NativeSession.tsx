@@ -12,19 +12,21 @@ import type { Identity } from "./api";
 import { content, type Action } from "./commands";
 import { FileReview } from "./FileReview";
 import { errorHint } from "./locale";
+import { agentNames } from "./native";
 import type { Activity, Timeline } from "./replay";
 import { library, type Library } from "./sessions";
 import "./conversation.css";
 
 type Props = {
   state: Timeline;
-  target: NonNullable<Timeline["codex"]>;
+  target: NonNullable<Timeline["native"]>;
   t: Copy;
   user: Identity;
   submit: (action: Action) => void;
   ready: boolean;
   connected: boolean;
   draft: string;
+  unsent: string | undefined;
   edit: (value: string) => void;
   composer: RefObject<HTMLTextAreaElement | null>;
   home: () => void;
@@ -66,13 +68,22 @@ function answer(value: string) {
   );
 }
 
-function sessionTitle(title: string, project: string, id: string) {
-  if (title === project) return "Codex · " + id.slice(0, 8);
+function sessionTitle(
+  { title, profileId, id }: Library["sessions"][number],
+  project: string,
+) {
+  const agent =
+    profileId === "rpi"
+      ? "RPi"
+      : profileId?.startsWith("codex")
+        ? "Codex"
+        : printable(profileId ?? "");
+  if (title === project) return agent + " · " + id.slice(0, 8);
   const stamp = title.match(/ · (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC)$/);
-  return stamp?.[1] ?? printable(title);
+  return stamp ? agent + " · " + stamp[1] : printable(title);
 }
 
-function result(event: Activity, t: Copy) {
+function result(event: Activity, t: Copy, agent: string) {
   switch (event.type) {
     case "tool.started":
       return "‹/› " + printable(event.detail);
@@ -83,11 +94,22 @@ function result(event: Activity, t: Copy) {
     case "tool.failed":
       return t("Tool failed", "工具执行失败");
     case "turn.interrupted":
+      if (agent === "RPi") return t("Turn interrupted.", "轮次已中断。");
       return t(
         "Turn interrupted. Check for partial changes.",
         "轮次已中断。请检查已产生的变更。",
       );
     case "turn.failed":
+      if (event.refusedRequest)
+        return t(
+          "Message not sent to RPi. Check the model and session history on the host before sending again.",
+          "消息未发送给 RPi。请在主机上核对模型和会话历史后再发送。",
+        );
+      if (agent === "RPi")
+        return t(
+          "Turn failed. Check the RPi model and access on the host before continuing.",
+          "轮次失败。请核对主机上的 RPi 模型和访问权限后再继续。",
+        );
       return t(
         "Turn failed. Check Codex on the host and inspect any changes.",
         "轮次失败。请检查主机上的 Codex 和已产生的变更。",
@@ -106,8 +128,9 @@ function result(event: Activity, t: Copy) {
 const Messages = memo(function Messages({
   messages,
   activity,
+  agent,
   t,
-}: Pick<Timeline, "messages" | "activity"> & { t: Copy }) {
+}: Pick<Timeline, "messages" | "activity"> & { t: Copy; agent: string }) {
   // Work backwards from the authorized message bodies. A reopened event
   // window may start in the middle of a message, or omit earlier ones.
   const remaining = new Map(messages.map((m) => [m.itemId, m]));
@@ -133,7 +156,7 @@ const Messages = memo(function Messages({
     <div data-testid="messages">
       {entries.map((entry) => {
         if ("event" in entry) {
-          const value = result(entry.event, t);
+          const value = result(entry.event, t, agent);
           if (!value) return null;
           const tool = entry.event.type.startsWith("tool.");
           return (
@@ -155,7 +178,7 @@ const Messages = memo(function Messages({
             data-item={m.itemId}
             className={own ? "user-message" : "answer"}
           >
-            {!own && <strong>‹/› Codex</strong>}
+            {!own && <strong>‹/› {agent}</strong>}
             <div>{own ? printable(m.text) : answer(m.text)}</div>
             {m.source && (
               <details>
@@ -276,16 +299,21 @@ function Interrupt({ state, target, ready, submit, t }: Controls) {
       <dialog ref={modal} aria-labelledby="interrupt-title">
         <h2 id="interrupt-title">{t("Interrupt this turn?", "中断本轮？")}</h2>
         <p>
-          Codex · {target.host} / {target.root}
+          {agentNames[target.provider]} · {target.host} / {target.root}
         </p>
         <code>
           {t("Turn", "轮次")} · {turnId}
         </code>
         <p>
-          {t(
-            "This asks Codex to stop. Changes already made will remain.",
-            "将要求 Codex 停止执行。已产生的修改会保留。",
-          )}
+          {target.provider === "rpi"
+            ? t(
+                "This asks RPi to stop. The reply may be incomplete.",
+                "将要求 RPi 停止，回答可能不完整。",
+              )
+            : t(
+                "This asks Codex to stop. Changes already made will remain.",
+                "将要求 Codex 停止执行。已产生的修改会保留。",
+              )}
         </p>
         <footer>
           <button onClick={() => modal.current?.close()}>
@@ -308,10 +336,10 @@ function Interrupt({ state, target, ready, submit, t }: Controls) {
   );
 }
 
-function phase(state: string, t: Copy) {
+function phase(state: string, t: Copy, agent: string) {
   switch (state) {
     case "cancelling":
-      return t("Waiting for Codex to stop…", "等待 Codex 停止…");
+      return t(`Waiting for ${agent} to stop…`, `等待 ${agent} 停止…`);
     case "waiting_approval":
       return t("Awaiting approval", "等待审批");
     case "accepted":
@@ -328,7 +356,7 @@ function phase(state: string, t: Copy) {
   }
 }
 
-export function CodexSession(props: Props) {
+export function NativeSession(props: Props) {
   const {
     state,
     target,
@@ -343,10 +371,12 @@ export function CodexSession(props: Props) {
     notice,
     children,
     draft,
+    unsent,
     edit,
     submit,
   } = props;
   const { active, shared, archived, sid } = state;
+  const agent = agentNames[target.provider];
   const readOnly = shared || archived;
   const [catalog, setCatalog] = useState<Library>();
   const [collapsed, collapse] = useState(false);
@@ -414,8 +444,8 @@ export function CodexSession(props: Props) {
           {empty
             ? t("New session", "新会话")
             : session
-              ? sessionTitle(session.title, projectName, sid)
-              : "Codex"}
+              ? sessionTitle(session, projectName)
+              : agent}
         </strong>
         <span role="status">
           {connected
@@ -443,9 +473,9 @@ export function CodexSession(props: Props) {
                   title={s.id}
                   aria-current={s.id === sid ? "page" : undefined}
                 >
-                  {sessionTitle(s.title, projectName, s.id)}
+                  {sessionTitle(s, projectName)}
                   {s.id === sid && active && (
-                    <small>{phase(active.state, t)}</small>
+                    <small>{phase(active.state, t, agent)}</small>
                   )}
                 </a>
               ))}
@@ -524,18 +554,23 @@ export function CodexSession(props: Props) {
                   {t("?", " 中完成什么？")}
                 </h2>
                 <p>
-                  Codex · {target.host} / {target.root}
+                  {agent} · {target.host} / {target.root}
                 </p>
               </div>
             ) : (
               <Messages
                 messages={state.messages}
                 activity={state.activity}
+                agent={agent}
                 t={t}
               />
             )}
-            {active && <span role="status">{phase(active.state, t)}</span>}
-            {!readOnly && <Decision key={state.controls.approval} {...props} />}
+            {active && (
+              <span role="status">{phase(active.state, t, agent)}</span>
+            )}
+            {!readOnly && target.provider === "codex" && (
+              <Decision key={state.controls.approval} {...props} />
+            )}
           </div>
           {unread && (
             <button
@@ -563,6 +598,14 @@ export function CodexSession(props: Props) {
               <button onClick={refresh}>{t("Check status", "核对状态")}</button>
             </div>
           )}
+          {!readOnly && unsent && (
+            <div role="alert">
+              <details>
+                <summary>{t("Unsent message", "未发送的消息")}</summary>
+                <pre>{printable(unsent)}</pre>
+              </details>
+            </div>
+          )}
           <div className="composer">
             <textarea
               ref={composer}
@@ -577,7 +620,8 @@ export function CodexSession(props: Props) {
             />
             <footer>
               <small>
-                Codex · {target.model} · {target.effort}
+                {agent} · {target.model} · {target.effort}
+                {target.provider === "rpi" && t(" · Text only", " · 仅文本")}
               </small>
               {readOnly ? (
                 <strong>

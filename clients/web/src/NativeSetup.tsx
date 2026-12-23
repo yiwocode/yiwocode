@@ -4,13 +4,15 @@ import type { Copy } from "./Access";
 import type { Snapshot } from "./sessions";
 import { Failure, IdentityChanged, type Identity } from "./api";
 import {
+  agentNames,
   available,
-  createCodex,
+  createNative,
   discover,
   matching,
   type Choice,
   type Native,
   type Profile,
+  type Provider,
   type Target,
 } from "./native";
 
@@ -20,7 +22,7 @@ function defaults(native: Native): Profile | undefined {
     return {
       slot: 0,
       revision: 0,
-      name: "Codex",
+      name: agentNames[native.provider],
       model: model.id,
       effort: model.defaultEffort,
     };
@@ -100,6 +102,7 @@ export function NativeSetup({
   target,
   t,
   cancel,
+  checkSessions,
   denied,
   managing,
   opened,
@@ -109,16 +112,20 @@ export function NativeSetup({
   target: Target;
   t: Copy;
   cancel: () => void;
+  checkSessions: () => void;
   managing: (value: boolean) => void;
   denied: (error: unknown) => void;
   opened: (room: Snapshot) => void;
   allowCreate: boolean;
 }) {
+  const [provider, setProvider] = useState<Provider>("codex");
+  const rpi = provider === "rpi";
+  const name = agentNames[provider];
   const [native, setNative] = useState<Native>();
   const [profile, setProfile] = useState<Profile>();
   const [editing, setEditing] = useState<Profile>();
   const [notice, setNotice] = useState<Notice>();
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState<false | "create" | "check">("check");
   const active = useRef<AbortController>(null);
   const [manage, setManage] = useState(false);
   useEffect(() => {
@@ -137,6 +144,9 @@ export function NativeSetup({
   }, [manage]);
   const nameInput = useRef<HTMLInputElement>(null);
   const summary = useRef<HTMLParagraphElement>(null);
+  const selectedAgent = useRef<HTMLButtonElement>(null);
+  const recheck = useRef<HTMLButtonElement>(null);
+  const restoreAgent = useRef(false);
 
   function select(next: Profile) {
     setNotice(undefined);
@@ -144,16 +154,16 @@ export function NativeSetup({
     setEditing(undefined);
   }
   async function createSession() {
-    if (busy || !native || !profile || !allowCreate) return;
+    if (busy || !native || !profile || !allowCreate || !canChoose) return;
     const controller = new AbortController();
     active.current = controller;
-    setBusy(true);
+    setBusy("create");
     let creating = false;
     try {
       const verified =
-        notice === "verified"
+        rpi || notice === "verified"
           ? native
-          : await discover(user, target, controller.signal, {
+          : await discover(user, target, controller.signal, provider, {
               action: "select",
               profile,
             });
@@ -169,7 +179,7 @@ export function NativeSetup({
         return;
       }
       creating = true;
-      const room = await createCodex(
+      const room = await createNative(
         user,
         target,
         verified,
@@ -198,17 +208,34 @@ export function NativeSetup({
       if (!controller.signal.aborted) setBusy(false);
     }
   }
-  async function run(change?: Choice) {
+  async function run(change?: Choice, agent = provider) {
     active.current?.abort();
+    restoreAgent.current = !change && (agent !== provider || !!native);
     const controller = new AbortController();
     active.current = controller;
-    setBusy(true);
+    setBusy("check");
     setNotice(undefined);
+    if (agent !== provider) {
+      setProvider(agent);
+      setNative(undefined);
+      setProfile(undefined);
+      setEditing(undefined);
+    }
     try {
-      const next = await discover(user, target, controller.signal, change);
+      const next = await discover(
+        user,
+        target,
+        controller.signal,
+        agent,
+        change,
+      );
       if (controller.signal.aborted) return;
       setNative(next);
       setEditing(undefined);
+      if (agent === "rpi" || agent !== provider) {
+        setProfile(defaults(next));
+        return;
+      }
       if (next.status !== "ready") return;
       if (change) {
         if (!native || next.host !== native.host || next.root !== native.root) {
@@ -272,6 +299,9 @@ export function NativeSetup({
     if (busy) return;
     if (notice) summary.current?.focus();
     else if (editing) nameInput.current?.focus();
+    else if (restoreAgent.current && document.activeElement === document.body)
+      (selectedAgent.current ?? recheck.current)?.focus();
+    restoreAgent.current = false;
   }, [busy, notice, editing?.slot]);
   function back() {
     if (manage) {
@@ -285,10 +315,15 @@ export function NativeSetup({
       "Session creation is unconfirmed. Check Sessions before creating another. No message was sent.",
       "会话创建结果未知，请先查看会话列表。未发送消息。",
     ),
-    startupFailed: t(
-      "Could not start Codex. Check the host login and recheck this profile.",
-      "无法启动 Codex。请核对主机登录状态并重新检测配置。",
-    ),
+    startupFailed: rpi
+      ? t(
+          "Could not start RPi. Check its model and access on the host, then recheck.",
+          "无法启动 RPi。请核对主机上的模型和访问权限后重新检测。",
+        )
+      : t(
+          "Could not start Codex. Check the host login and recheck this profile.",
+          "无法启动 Codex。请核对主机登录状态并重新检测配置。",
+        ),
     stale: t(
       "The profile or workspace changed. Recheck and choose the current settings.",
       "配置或工作区已变化，请重新检测后再选择。",
@@ -319,10 +354,14 @@ export function NativeSetup({
     "请以服务账号在执行主机运行 codex login，选择使用 ChatGPT 登录，然后回到此处点击“重新检测”。凭据留在主机上。",
   );
   const status = {
-    ready: t("Signed in", "已登录"),
+    ready: rpi ? t("Ready", "就绪") : t("Signed in", "已登录"),
+    missingModel: t(
+      "No model available. Configure a model for RPi on the execution host as the service account, then select Recheck.",
+      "没有可用模型。请以服务账号在执行主机上为 RPi 配置模型，然后点击“重新检测”。",
+    ),
     missing: t(
-      "Codex is missing. Ask the host administrator to install it for the service account.",
-      "未找到 Codex，请主机管理员为服务账号安装。",
+      `${name} is missing. Ask the host administrator to install it for the service account.`,
+      `未找到 ${name}，请主机管理员为服务账号安装。`,
     ),
     signedOut: t("Codex is signed out. ", "Codex 尚未登录。") + loginHelp,
     unsupportedLogin:
@@ -331,13 +370,18 @@ export function NativeSetup({
         "不支持当前的 Codex 登录方式。",
       ) + loginHelp,
     unsupported: t(
-      "This Codex configuration is unsupported. Ask the host administrator to check the version and launch settings.",
-      "此 Codex 配置不受支持。请主机管理员检查版本和启动设置。",
+      `This ${name} configuration is unsupported. Ask the host administrator to check the version and launch settings.`,
+      `此 ${name} 配置不受支持。请主机管理员检查版本和启动设置。`,
     ),
-    unavailable: t(
-      "Codex could not report its models. Check the host connection and recheck.",
-      "无法获取 Codex 模型，请检查主机连接后重新检测。",
-    ),
+    unavailable: rpi
+      ? t(
+          "RPi is unavailable. Check the model and host connection, then recheck.",
+          "RPi 不可用，请检查模型和主机连接后重新检测。",
+        )
+      : t(
+          "Codex could not report its models. Check the host connection and recheck.",
+          "无法获取 Codex 模型，请检查主机连接后重新检测。",
+        ),
   };
   const ready = native?.status === "ready";
   const defaultChoice = native && defaults(native);
@@ -393,15 +437,15 @@ export function NativeSetup({
       )}
       {busy && (
         <p role="status">
-          {notice === "verified"
+          {busy === "create"
             ? t("Creating a private session…", "正在创建私有会话…")
             : t(
-                "Checking the execution host, Codex login and available models…",
-                "正在核对执行主机、Codex 登录和可用模型…",
+                `Checking the execution host and available ${name} models…`,
+                `正在核对执行主机和可用的 ${name} 模型…`,
               )}
         </p>
       )}
-      <fieldset disabled={busy}>
+      <fieldset disabled={busy && !!native}>
         {native && (
           <>
             <div className="caption">
@@ -415,48 +459,71 @@ export function NativeSetup({
                   : t("Directory", "普通目录")}
               </small>
             </div>
-            <div className="caption">
-              {t("Agent and profile", "Agent 与配置")}
-            </div>
-            <div className="rows">
-              {defaultChoice ? (
-                <button
-                  aria-pressed={selected === 0}
-                  onClick={() => select(defaultChoice)}
-                >
-                  Codex {native.version}
-                  <span>
-                    {status.ready}
-                    {selected === 0 && <span aria-hidden="true"> ✓</span>}
-                  </span>
-                </button>
-              ) : (
-                <div className="line">
-                  Codex {native.version}
-                  <span role="status">{status[native.status]}</span>
-                </div>
-              )}
-              {native.profiles.map((p) => (
-                <button
-                  disabled={!available(native, p)}
-                  key={p.slot}
-                  aria-pressed={selected === p.slot}
-                  onClick={() => select(p)}
-                >
-                  <bdi>Codex · {p.name}</bdi>{" "}
-                  <span>
-                    {p.model} · {p.effort}
-                    {!available(native, p) && t(" · Unavailable", " · 不可用")}
-                    {selected === p.slot && <span aria-hidden="true"> ✓</span>}
-                  </span>
-                </button>
-              ))}
-            </div>
           </>
         )}
+        <div className="caption">{t("Agent and profile", "Agent 与配置")}</div>
+        <div className="rows">
+          {(["codex", "rpi"] as const).map((agent) => {
+            if (agent !== provider)
+              return (
+                !manage &&
+                allowCreate && (
+                  <button
+                    key={agent}
+                    aria-pressed={false}
+                    onClick={() => void run(undefined, agent)}
+                  >
+                    {agentNames[agent]}
+                    <span>{t("Check models", "检测模型")}</span>
+                  </button>
+                )
+              );
+            return defaultChoice ? (
+              <button
+                key={agent}
+                ref={selectedAgent}
+                aria-pressed={selected === 0}
+                disabled={rpi && !canChoose}
+                onClick={() => select(defaultChoice)}
+              >
+                {agentNames[agent]} {native?.version}
+                <span>
+                  {status.ready}
+                  {selected === 0 && <span aria-hidden="true"> ✓</span>}
+                </span>
+              </button>
+            ) : (
+              <div key={agent} className="line">
+                {agentNames[agent]} {native?.version}
+                {native && <span role="status">{status[native.status]}</span>}
+              </div>
+            );
+          })}
+          {native?.profiles.map((p) => (
+            <button
+              disabled={!available(native, p)}
+              key={p.slot}
+              aria-pressed={selected === p.slot}
+              onClick={() => select(p)}
+            >
+              <bdi>Codex · {p.name}</bdi>{" "}
+              <span>
+                {p.model} · {p.effort}
+                {!available(native, p) && t(" · Unavailable", " · 不可用")}
+                {selected === p.slot && <span aria-hidden="true"> ✓</span>}
+              </span>
+            </button>
+          ))}
+        </div>
         <div className="actions">
-          <button onClick={() => void run()}>{t("Recheck", "重新检测")}</button>
-          {ready && !manage && (
+          <button
+            ref={recheck}
+            disabled={!!busy || (rpi && notice === "creationUnknown")}
+            onClick={() => void run()}
+          >
+            {t("Recheck", "重新检测")}
+          </button>
+          {ready && !rpi && !manage && (
             <button
               ref={trigger}
               onClick={() => {
@@ -520,7 +587,7 @@ export function NativeSetup({
               </>
             ) : (
               profile &&
-              (profile.slot === 0 ? (
+              (profile.slot === 0 && !rpi ? (
                 <Models
                   native={native}
                   profile={profile}
@@ -530,6 +597,7 @@ export function NativeSetup({
               ) : (
                 <div className="notice">
                   {t("Effective model", "生效模型")} · {profile.model} ·{" "}
+                  {rpi && t("Thinking level · ", "思考等级 · ")}
                   {profile.effort}
                 </div>
               ))
@@ -539,24 +607,35 @@ export function NativeSetup({
         {ready && selectedModel && (
           <p className="capabilities">
             <strong>
-              {t("Model inputs", "模型输入")} ·{" "}
-              {selectedModel.inputs
-                .map((i) => inputNames[i])
-                .join(t(", ", "、"))}
+              {rpi
+                ? t("Text only", "仅文本")
+                : t("Model inputs", "模型输入") +
+                  " · " +
+                  selectedModel.inputs
+                    .map((i) => inputNames[i])
+                    .join(t(", ", "、"))}
             </strong>{" "}
-            {t(
-              "Setup sends no message and grants no file or tool access.",
-              "设置不会发送消息，也不会授予文件或工具访问权限。",
-            )}
+            {rpi
+              ? t(
+                  "RPi tools are disabled. Creating a session sends no message.",
+                  "已禁用 RPi 工具。创建会话不会发送消息。",
+                )
+              : t(
+                  "Setup sends no message and grants no file or tool access.",
+                  "设置不会发送消息，也不会授予文件或工具访问权限。",
+                )}
           </p>
         )}
         <div className="foot">
           <button onClick={back}>{t("Cancel", "取消")}</button>
           {notice === "creationUnknown" && (
-            <button onClick={cancel}>{t("Check sessions", "核对会话")}</button>
+            <button onClick={checkSessions}>
+              {t("Check sessions", "核对会话")}
+            </button>
           )}
           {native &&
             ready &&
+            !rpi &&
             (editing ? (
               <button
                 className="primary"

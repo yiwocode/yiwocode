@@ -918,3 +918,44 @@ async fn coding_upgrade_never_creates_or_dispatches_native_work() -> sqlx::Resul
     super::check_identity_schema(&mut db).await.unwrap();
     db.close().await
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn rpi_upgrade_preserves_codex_attempts_and_bindings() -> sqlx::Result<()> {
+    let fixture = Fixture::new("rpi-upgrade");
+    fixture.run(&super::PLAN[..40]).await.unwrap();
+    let data = fixture.0.join("data");
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = options(&fixture.file()).connect().await?;
+        db.execute("INSERT INTO users VALUES ('owner','owner','Admin','$argon2id$fixture',1);
+          INSERT INTO projects(project_id,owner_id,name,parent_identity,root,root_identity,create_key)
+            VALUES(printf('%032d',1),'owner','test','parent','demo','root','request');
+          INSERT INTO workspaces VALUES(printf('%032d',2),printf('%032d',1),1);
+          INSERT INTO coding_opens VALUES(printf('%032d',3),'owner',zeroblob(16),zeroblob(32),printf('%032d',2),'codex',1,'example','low',1,0);
+          INSERT INTO coding_opens VALUES(printf('%032d',4),'owner',zeroblob(16),randomblob(32),printf('%032d',2),'codex-1',2,'other','high',1,0);
+          INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
+            VALUES(printf('%032d',3),'owner',printf('%032d',2),'test','codex',1,'example',0,zeroblob(32));
+          INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
+            VALUES(printf('%032d',5),printf('%032d',3),'codex',1,'example','codex-native','original')").await?;
+        close(db).await.unwrap();
+    }
+    let before = fs::read(fixture.file()).unwrap();
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = super::open(prepare(&data).unwrap()).await.unwrap();
+        let counts:(i64,i64,i64)=sqlx::query_as("SELECT
+            (SELECT count(*) FROM coding_opens o JOIN bindings b USING(session_id,profile_id,profile_revision,model) WHERE o.effort='low' AND b.native_id='original' AND b.namespace='codex-native'),
+            (SELECT count(*) FROM coding_opens o LEFT JOIN bindings b USING(session_id) WHERE b.binding_id IS NULL AND o.profile_id='codex-1' AND o.effort='high'),
+            (SELECT count(*) FROM dispatch_attempts)").fetch_one(&mut db).await?;
+        assert_eq!(counts, (1, 1, 0));
+        assert!(db.execute("DELETE FROM coding_opens").await.is_err());
+        assert!(
+            db.execute("UPDATE coding_opens SET profile_id='rpi'")
+                .await
+                .is_err()
+        );
+        close(db).await.unwrap();
+    }
+    assert!(before == fs::read(data.join("yiwocode.v40.recovery")).unwrap());
+    Ok(())
+}

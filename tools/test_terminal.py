@@ -2608,7 +2608,13 @@ class TerminalTests(unittest.TestCase):
     def test_coding_burst_denial(self):
         self.coding_session_replay(True)
 
-    def coding_session_replay(self, deny):
+    def test_rpi_session_replay(self):
+        self.coding_session_replay(False, rpi=True)
+
+    def test_rpi_refused_draft(self):
+        self.coding_session_replay(False, rpi=True, refusal=True)
+
+    def coding_session_replay(self, deny, rpi=False, refusal=False):
         # Controlled HTTP projections exercise the full-screen client only.
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from urllib.parse import parse_qs, urlsplit
@@ -2625,13 +2631,18 @@ class TerminalTests(unittest.TestCase):
 
         server, sid, project, ws, turn, prompt = (c * 32 for c in "abcdef")
         posted, events, receipts, selections, ranges = [], [], [], [], []
+        release = threading.Event()
         model, effort = ("second", "low") if deny else ("first", "high")
-        binding = dict(bindingId="1" * 32, profileId="codex", profileRevision=1,
-                       provider="codex", host="host", root="demo", model=model, effort=effort)
+        agent = "rpi" if rpi else "codex"
+        probes = []
+        if rpi:
+            model, effort = "local-lab/answer.v1", "off"
+        binding = dict(bindingId="1" * 32, profileId=agent, profileRevision=1,
+                       provider=agent, host="host", root="demo", model=model, effort=effort)
         snap = dict(serverId=server, sessionId=sid, epoch="e_1", throughSeq=0, revision=1,
                     state="active", activeTurn=None, handoff=None, openItems=[], recentItems=[],
                     approvals=[], inputs=[], queue=[], dispatches=[], binding=binding)
-        session = dict(id=sid, workspaceId=ws, title="Example", profileId="codex", profileRevision=1,
+        session = dict(id=sid, workspaceId=ws, title="Example", profileId=agent, profileRevision=1,
                        model=model, revision=1, lastSeq=0, state="active")
 
         def event(kind, **payload):
@@ -2668,9 +2679,20 @@ class TerminalTests(unittest.TestCase):
                 ack = dict(version=1, kind="ack", status="accepted", requestId=body["id"],
                            revision=snap["revision"], turnId=turn)
                 if body["type"] == "turn.start":
+                    if refusal:
+                        snap["activeTurn"] = dict(turnId=turn, state="accepted")
+                        event("turn.accepted")
+                        return self.reply(202, ack)
                     if not events:
                         event("turn.started")
                         event("message.started", role="assistant")
+                        if rpi:
+                            snap["recentItems"] = [dict(turnId=turn, itemId="answer", kind="message",
+                                                        role="assistant", text="Answer from host")]
+                            event("message.delta", text="Answer from host")
+                            event("message.completed")
+                            event("turn.completed")
+                            return self.reply(202, ack)
                         snap["activeTurn"] = dict(turnId=turn, state="waiting_approval",
                             attribution=dict(actor=dict(actorId="owner", clientKind="cli")))
                         snap["approvals"] = [dict(approvalId=prompt, turnId=turn, canRespond=True,
@@ -2714,6 +2736,17 @@ class TerminalTests(unittest.TestCase):
                                                            revision=1, aclRevision=1)]))
                 if self.path.endswith("/workspaces"):
                     return self.reply(200, dict(items=[dict(id=ws, execute=True)]))
+                if rpi and self.path.endswith("/projects/" + project + "/native?provider=rpi"):
+                    probes.append("rpi")
+                    models = [] if len(probes) == 1 else [
+                        dict(id=model, inputs=["text"], efforts=[effort], defaultEffort=effort)]
+                    return self.reply(200, dict(workspaceId=ws, host="host", root="demo", git=True,
+                        canManage=False, status="ready" if models else "missingModel",
+                        models=models, profiles=[]))
+                if rpi and self.path.endswith("/native"):
+                    probes.append("codex")
+                    return self.reply(200, dict(workspaceId=ws, host="host", root="demo", git=True,
+                        canManage=False, status="missing", models=[], profiles=[]))
                 if self.path.endswith("/native"):
                     return self.reply(200, dict(workspaceId=ws, host="host", root="demo", git=True,
                         canManage=True, status="ready", models=[
@@ -2723,6 +2756,11 @@ class TerminalTests(unittest.TestCase):
                 if self.path.endswith("/sessions?limit=100"):
                     return self.reply(200, dict(items=[session]))
                 if self.path.endswith("/snapshot"):
+                    if refusal and snap["activeTurn"] and (len(posted) != 3 or release.is_set()):
+                        snap.update(activeTurn=None, revision=snap["revision"] + 1)
+                        # The last failure has no proof. Older events must not restore it.
+                        event("turn.failed", **({"notDispatched": True} if len(posted) < 4 else {}))
+                        events[-1]["requestId"] = posted[-1]["id"]
                     return self.reply(200, snap)
                 if "/events?" in self.path:
                     params = parse_qs(urlsplit(self.path).query)
@@ -2746,6 +2784,74 @@ class TerminalTests(unittest.TestCase):
                 fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
                 self.expect("\x1b[24;2H")
                 self.expect("Enter project", b"p")
+                if rpi:
+                    self.expect("p RPi")
+                    self.assertIn(b"Configure a model", self.expect("r recheck", b"p"))
+                    self.assertEqual(probes, ["rpi"])
+                    ready = self.expect("Esc back", b"r")
+                    self.assertIn(model.encode(), ready)
+                    self.assertIn(b"Enter create private session", ready)
+                    self.assertIn(b"Codex not found", self.expect("r recheck", b"p"))
+                    setup = self.expect("Enter create private session", b"p")
+                    self.assertIn(model.encode(), setup)
+                    self.assertIn(b"Text only", setup)
+                    self.assertIn(b"off", setup)
+                    self.assertFalse(posted or selections)
+                    room = fresh_enter("Enter send")
+                    self.assertFalse(selections)
+                    self.assertIn(b"RPi / " + model.encode(), room)
+                    self.assertEqual(posted, [dict(workspaceId=ws, title=session["title"], profileId=agent,
+                                                   profileRevision=1, model=model, effort=effort)])
+                    self.expect("> hello", b"hello")
+                    if refusal:
+                        self.expect("Failed", b"\r")
+                        self.expect("RPi did not receive")
+                        self.expect("Check the host model and session history")
+                        self.expect("> hello")
+                        self.expect("> hello again", b" again")
+                        self.expect("Accepted", b"\r")
+                        self.expect("> newer", b"newer")
+                        release.set()
+                        self.expect("Failed")
+                        self.expect("Swap drafts")
+                        self.expect("> newer")
+                        self.expect("s switch", b"\x1b")
+                        self.expect("Enter reopen", b"l")
+                        self.expect("> newer", b"\r")
+                        self.expect("> hello again", b"\td")
+                        self.assertEqual(len(posted), 3)
+                        self.expect("Enter send")
+                        self.expect("Failed", b"\r")
+                        failed = self.expect("Enter send")
+                        self.assertNotIn(b"RPi did not receive", failed)
+                        self.assertNotIn(b"> hello", failed)
+                        self.expect("> newer", b"\td")
+                        self.assertEqual([p["payload"]["content"][0]["text"] for p in posted[1:]],
+                                         ["hello", "hello again", "hello again"])
+                        self.stop(b"\x03")
+                        return
+                    self.expect("Completed", b"\r")
+                    done = self.expect("Enter send")
+                    self.assertIn(b"Answer from host", done)
+                    self.assertNotIn(b"Codex", done)
+                    self.assertNotIn(b"Ctrl+O", self.expect("Esc home"))
+                    self.assertEqual(posted[1]["payload"], dict(content=[dict(type="text", text="hello")]))
+                    self.expect("s switch", b"\x1b")
+                    self.expect("Enter reopen", b"l")
+                    self.expect("Answer from host", b"\r")
+                    self.expect("> next", b"next")
+                    self.expect("Running", b"\r")
+                    self.expect("Review interruption", b"\t")
+                    preview = self.expect("> Cancel", b"s")
+                    self.assertIn(b"RPi", preview)
+                    self.assertNotIn(b"Codex", preview)
+                    self.expect("> Interrupt this turn", b"j")
+                    fresh_enter("Interrupted")
+                    self.assertEqual([p["type"] for p in posted[1:]],
+                                     ["turn.start", "turn.start", "turn.interrupt"])
+                    self.assertEqual(posted[3]["payload"], dict(turnId=turn))
+                    self.stop(b"\x03")
+                    return
                 setup = self.expect("Enter select", b"\r")
                 self.expect("r recheck  Esc")
                 self.assertFalse(posted)

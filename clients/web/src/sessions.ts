@@ -392,15 +392,33 @@ export function safeText(value: unknown) {
   return result;
 }
 
-function codexTarget(binding: Data) {
-  if (!/^codex(?:-[12])?$/.test(text(binding.profileId))) return null;
-  check(binding.provider === "codex" && sequence(binding.profileRevision) > 0);
+export function checkRpiTarget(model: string, effort: string) {
+  const parts = model.split("/");
+  check(
+    model.length <= 128 &&
+      parts.length === 2 &&
+      parts.every((part) => /^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(part)) &&
+      /^[A-Za-z0-9][A-Za-z0-9-]{0,31}$/.test(effort),
+  );
+}
+
+function nativeTarget(binding: Data) {
+  const profile = text(binding.profileId);
+  const rpi = profile === "rpi";
+  if (!rpi && !/^codex(?:-[12])?$/.test(profile)) return null;
+  const provider: "rpi" | "codex" = rpi ? "rpi" : "codex";
+  const revision = sequence(binding.profileRevision);
+  check(binding.provider === provider && (rpi ? revision === 1 : revision > 0));
+  const model = safeText(binding.model);
+  const effort = safeText(binding.effort);
+  if (rpi) checkRpiTarget(model, effort);
   return {
+    provider,
     host: safeText(binding.host),
     root: safeText(binding.root),
-    model: safeText(binding.model),
-    effort: safeText(binding.effort),
-  };
+    model,
+    effort,
+  } as const;
 }
 
 export function parseSnapshot(data: Data, server: string, sid: string) {
@@ -413,7 +431,7 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
   check(data.shared === undefined || typeof data.shared === "boolean");
   const binding = record(data.binding);
   // Shared timelines deliberately omit host paths and execution metadata.
-  const codex = data.shared ? null : codexTarget(binding);
+  const native = data.shared ? null : nativeTarget(binding);
   const handoff = data.handoff == null ? null : record(data.handoff);
   if (handoff)
     check(
@@ -438,8 +456,13 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
         }
       : null,
     archived: data.state === "archived",
-    codex,
-    controls: controls(data, active, text(binding.bindingId), !!codex),
+    native,
+    controls: controls(
+      data,
+      active,
+      text(binding.bindingId),
+      native?.provider === "codex",
+    ),
     shared: data.shared === true,
     epoch: text(data.epoch),
     profile: text(binding.profileId),

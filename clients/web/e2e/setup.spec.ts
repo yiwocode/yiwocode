@@ -354,3 +354,244 @@ test("project access changes only discard drafts for sessions no longer authoriz
     await server.close();
   }
 });
+
+test("RPi recovery creates only the displayed text target and resumes it", async ({
+  page,
+}) => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  const binding = {
+    profileId: "rpi",
+    profileRevision: 1,
+    provider: "rpi",
+    bindingId: "binding",
+    host: "worker",
+    root: "atlas",
+    model: "sample/example-model",
+    effort: "off",
+  };
+  const session = {
+    ...binding,
+    id: "f".repeat(32),
+    workspaceId: project.workspaceId,
+    title: project.name,
+  };
+  const writes: object[] = [];
+  const events: object[] = [];
+  const prompts: string[] = [];
+  const attribution = {
+    actor: { actorId: "1".repeat(32), clientKind: "web" },
+    execution: binding,
+  };
+  let revision = 1;
+  let activeTurn: object | null = null;
+  type Failure = {
+    newer?: string;
+    otherRequest?: boolean;
+    uncertain?: boolean;
+  };
+  let fail: (failure: Failure) => void;
+  let ready = false;
+  const staleModel = "sample/previous-model";
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  try {
+    const address = server.httpServer.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing local preview");
+    await page.route("**/api/v1/**", async (route) => {
+      const req = route.request();
+      const path = req.url().split("api/v1/")[1]!;
+      if (path.endsWith("/commands")) {
+        const { id, payload } = req.postDataJSON();
+        prompts.push(payload.content[0].text);
+        const turnId = "turn-" + prompts.length;
+        const start = {
+          version: 1,
+          kind: "event",
+          sessionId: session.id,
+          timestamp: "2026-12-18T12:00:00Z",
+          seq: events.length + 1,
+          turnId,
+          requestId: id,
+          type: "turn.accepted",
+          attribution,
+          payload: { revision: ++revision },
+        };
+        events.push(start);
+        activeTurn = { turnId, state: "accepted", attribution };
+        fail = ({ otherRequest, uncertain }) => {
+          activeTurn = null;
+          events.push({
+            ...start,
+            seq: events.length + 1,
+            type: "turn.failed",
+            requestId: otherRequest ? "another" : id,
+            payload: {
+              revision: ++revision,
+              notDispatched: uncertain ? undefined : true,
+            },
+          });
+        };
+        return route.fulfill({
+          json: {
+            kind: "ack",
+            version: 1,
+            requestId: id,
+            status: "accepted",
+            turnId,
+            revision,
+          },
+        });
+      }
+      if (req.method() !== "GET") writes.push(req.postDataJSON());
+      if (path === "auth/browser") return route.fulfill({ json: identity });
+      if (path === "projects")
+        return route.fulfill({ json: { ...empty, items: [project] } });
+      if (path.endsWith("/workspaces"))
+        return route.fulfill({
+          json: {
+            ...empty,
+            items: [{ id: project.workspaceId, execute: true }],
+          },
+        });
+      if (path === "sessions") {
+        if (req.method() === "GET")
+          return route.fulfill({
+            json: { ...empty, items: writes.length >= 2 ? [session] : [] },
+          });
+        if (writes.length === 1) return route.fulfill({ status: 409 });
+        if (writes.length === 2)
+          return route.fulfill({ status: 201, json: session });
+        return route.abort();
+      }
+      const rpi = path === "projects/" + project.id + "/native?provider=rpi";
+      if (rpi || path.endsWith("/native"))
+        return route.fulfill({
+          json: {
+            workspaceId: project.workspaceId,
+            host: binding.host,
+            root: binding.root,
+            version: rpi ? "0.1.11" : null,
+            git: false,
+            canManage: false,
+            status: !rpi ? "missing" : ready ? "ready" : "missingModel",
+            profiles: [],
+            models:
+              rpi && ready
+                ? [
+                    {
+                      id: writes.length ? binding.model : staleModel,
+                      inputs: ["text"],
+                      efforts: [binding.effort],
+                      defaultEffort: binding.effort,
+                    },
+                  ]
+                : [],
+          },
+        });
+      if (path.startsWith("sessions/" + session.id + "/"))
+        return route.fulfill({
+          json: {
+            serverId: identity.serverId,
+            sessionId: session.id,
+            epoch: "e",
+            throughSeq: events.length,
+            highSeq: events.length,
+            items: events.slice(
+              Number(new URL(req.url()).searchParams.get("afterSeq")),
+            ),
+            binding,
+            revision,
+            recentItems: [],
+            openItems: [],
+            activeTurn,
+          },
+        });
+      return route.fulfill({ json: empty });
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`http://127.0.0.1:${address.port}`);
+    await page.getByRole("link", { name: /Garden/ }).click();
+    await expect(page.getByText(/Codex is missing/)).toBeVisible();
+    const rpi = page.getByRole("button", { name: /^RPi/ });
+    await rpi.press("Enter");
+    await expect(page.getByText(/No model available/)).toBeVisible();
+    await expect(button("Recheck")).toBeFocused();
+    await expect(button("Create private session")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Codex/ })).toBeEnabled();
+    ready = true;
+    await button("Recheck").press("Enter");
+    await expect(rpi).toBeFocused();
+    await expect(page.getByText(/Effective model/)).toContainText(staleModel);
+    await expect(page.getByText(/Text only/)).toBeVisible();
+    await expect(page.getByRole("combobox")).toHaveCount(0);
+    await expect(button("Use profile")).toHaveCount(0);
+    expect(writes).toHaveLength(0);
+    await button("Create private session").click();
+    await expect(page.getByRole("alert")).toContainText("changed");
+    await expect(button("Create private session")).toBeDisabled();
+    await button("Recheck").click();
+    await expect(page.getByText(/Effective model/)).toContainText(
+      binding.model,
+    );
+    expect(writes).toHaveLength(1);
+    await button("Create private session").click();
+    const composer = page.locator(".composer");
+    await expect(composer).toContainText("RPi · sample/example-model · off");
+    await expect(
+      page.getByRole("textbox", { name: "Message", exact: true }),
+    ).toBeFocused();
+    await page.reload();
+    await expect(composer).toContainText("RPi · sample/example-model · off");
+    await expect(page.getByText(/Codex/)).toHaveCount(0);
+    const message = page.getByRole("textbox", { name: "Message", exact: true });
+    async function refused(text: string, failure: Failure = {}) {
+      await message.fill(text);
+      await button("Send").click();
+      await expect(button("Interrupt")).toBeEnabled();
+      await expect(message).toHaveValue("");
+      if (failure.newer) await message.fill(failure.newer);
+      fail(failure);
+      await expect(button("Send")).toBeVisible();
+    }
+    await refused("Original\nmessage");
+    await expect(message).toHaveValue("Original\nmessage");
+    await expect(page.getByText(/not sent to RPi/i)).toBeVisible();
+    await refused("Edited", { newer: "Next draft" });
+    await expect(message).toHaveValue("Next draft");
+    await page.getByText("Unsent message", { exact: true }).click();
+    await expect(page.getByText("Edited", { exact: true })).toBeVisible();
+    await refused("Different request", { otherRequest: true });
+    await expect(message).toHaveValue("");
+    await refused("Uncertain delivery", { uncertain: true });
+    await expect(message).toHaveValue("");
+    expect(prompts).toEqual([
+      "Original\nmessage",
+      "Edited",
+      "Different request",
+      "Uncertain delivery",
+    ]);
+    await page.goBack();
+    await rpi.click();
+    await button("Create private session").click();
+    await expect(page.getByRole("alert")).toContainText("unconfirmed");
+    await expect(button("Create private session")).toBeDisabled();
+    await button("Check sessions").click();
+    await expect(page.getByRole("heading", { name: "Sessions" })).toBeFocused();
+    const expected = {
+      workspaceId: project.workspaceId,
+      profileId: "rpi",
+      profileRevision: 1,
+      model: binding.model,
+      effort: "off",
+      title: expect.any(String),
+    };
+    expect(writes).toEqual([
+      { ...expected, model: staleModel },
+      expected,
+      expected,
+    ]);
+  } finally {
+    await server.close();
+  }
+});

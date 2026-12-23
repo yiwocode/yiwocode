@@ -38,6 +38,13 @@ impl Parent {
         Ok(path)
     }
 
+    pub(crate) fn rpi_sessions(
+        &self,
+        session: crate::domain::authorization::SessionId,
+    ) -> std::path::PathBuf {
+        self.scratch.join(format!("rpi-{}", session.encode()))
+    }
+
     pub(crate) fn open(path: &Path, data: &Path) -> io::Result<Arc<Self>> {
         let path = fs::canonicalize(path)?;
         let data = fs::canonicalize(data)?;

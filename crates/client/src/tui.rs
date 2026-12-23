@@ -25,13 +25,49 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Copy, PartialEq)]
+enum Agent {
+    Codex,
+    Rpi,
+}
+
+impl Agent {
+    fn for_profile(profile: &str) -> Option<Self> {
+        match profile {
+            "codex" | "codex-1" | "codex-2" => Some(Self::Codex),
+            "rpi" => Some(Self::Rpi),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Rpi => "RPi",
+        }
+    }
+}
+
+fn valid_rpi_target(model: &str, effort: &str) -> bool {
+    let part = |s: &str| crate::sessions::key(s) && !s.starts_with('-');
+    model.len() <= 128
+        && model
+            .split_once('/')
+            .is_some_and(|(provider, id)| part(provider) && part(id))
+        && (1..=32).contains(&effort.len())
+        && !effort.starts_with('-')
+        && effort
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
 enum Panel {
     Services,
     AddSite(Box<site::Add>),
     Confirm,
     Home,
     Projects(setup::Projects),
-    ReadOnly(crate::projects::Project),
+    ReadOnly(crate::projects::Project, Agent),
     Registration(Box<setup::Registration>),
     Setup(Box<setup::Setup>),
     Menu(navigation::Menu),
@@ -328,7 +364,7 @@ impl Desk {
                 .into();
             }
             Panel::Projects(_)
-            | Panel::ReadOnly(_)
+            | Panel::ReadOnly(..)
             | Panel::Registration(_)
             | Panel::Setup(_)
             | Panel::Import(_)
@@ -445,7 +481,7 @@ impl Desk {
                 | Panel::AddSite(_)
                 | Panel::Confirm
                 | Panel::Projects(_)
-                | Panel::ReadOnly(_)
+                | Panel::ReadOnly(..)
                 | Panel::Registration(_)
                 | Panel::Setup(_)
         ) || matches!(&self.panel,Panel::Room(room) if room.coding())
@@ -505,7 +541,7 @@ impl Desk {
             }
             if matches!(
                 self.panel,
-                Panel::Projects(_) | Panel::ReadOnly(_) | Panel::Setup(_) | Panel::Registration(_)
+                Panel::Projects(_) | Panel::ReadOnly(..) | Panel::Setup(_) | Panel::Registration(_)
             ) {
                 if verify.is_some_and(|due| std::time::Instant::now() >= due) {
                     if let Err(error) = self.refresh_setup(prompts).await {
@@ -718,7 +754,7 @@ impl Desk {
             }
             if matches!(
                 self.panel,
-                Panel::Projects(_) | Panel::ReadOnly(_) | Panel::Registration(_) | Panel::Setup(_)
+                Panel::Projects(_) | Panel::ReadOnly(..) | Panel::Registration(_) | Panel::Setup(_)
             ) {
                 match self.setup_input(&event, confirm, prompts).await {
                     Ok(true) => return Ok(()),

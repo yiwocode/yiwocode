@@ -105,6 +105,11 @@ impl<'a> Source<'a> {
                     .is_some_and(|(_, path)| {
                         super::administration::route(req.method(), path).is_some()
                             || super::workspace::route(path).is_some()
+                            || (req.method() == hyper::Method::GET
+                                && path
+                                    .strip_prefix("projects/")
+                                    .and_then(|p| p.strip_suffix("/native"))
+                                    .is_some_and(|id| !id.is_empty() && !id.contains('/')))
                     })
                     || req
                         .uri()

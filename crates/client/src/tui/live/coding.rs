@@ -8,28 +8,38 @@ use super::{
     Control, Error, Event, Frame, Intent, Key, KeyModifiers, Lookup, Prompts, Room, Snapshot, Wire,
     command_id, tr,
 };
+use crate::connections::{SessionDrafts, SubmittedDraft};
 use crate::tui::screen::wrap;
+use crate::tui::{Agent, valid_rpi_target};
 use crate::turns::Readback;
 use crossterm::event::KeyEventKind;
 use review::{Kind, Review};
 
 pub(super) fn profile(state: &Snapshot) -> bool {
-    matches!(
-        state.binding.profile_id.as_str(),
-        "codex" | "codex-1" | "codex-2"
-    )
+    Agent::for_profile(state.binding.profile_id.as_str()).is_some()
+}
+
+fn rpi(state: &Snapshot) -> bool {
+    Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Rpi)
 }
 
 pub(super) fn enabled(state: &Snapshot) -> bool {
     let b = &state.binding;
-    profile(state)
-        && !state.shared
-        && state.state.as_str() == "active"
-        && b.provider.as_ref().is_some_and(|id| id.as_str() == "codex")
-        && b.host.is_some()
-        && b.root.is_some()
-        && b.model.is_some()
-        && b.effort.is_some()
+    let (Some(provider), Some(model), Some(effort)) = (&b.provider, &b.model, &b.effort) else {
+        return false;
+    };
+    if state.shared || state.state.as_str() != "active" || b.host.is_none() || b.root.is_none() {
+        return false;
+    }
+    match Agent::for_profile(b.profile_id.as_str()) {
+        Some(Agent::Codex) => provider.as_str() == "codex",
+        Some(Agent::Rpi) => {
+            provider.as_str() == "rpi"
+                && b.profile_revision == 1
+                && valid_rpi_target(model.as_str(), effort.as_str())
+        }
+        None => false,
+    }
 }
 
 #[derive(Default)]
@@ -89,6 +99,46 @@ impl Editor {
 }
 
 impl Room {
+    fn saved_drafts(&self) -> usize {
+        self.position.drafts.as_ref().map_or(0, |d| d.saved.len())
+    }
+
+    pub(super) fn check_submission(&mut self) {
+        let Some(drafts) = &mut self.position.drafts else {
+            return;
+        };
+        let state = self.replay.snapshot();
+        if !enabled(state)
+            || !rpi(state)
+            || state.epoch.as_str() != drafts.epoch
+            || state.binding.binding_id.as_str() != drafts.binding
+        {
+            self.position.drafts = None;
+            return;
+        }
+        let Some(submitted) = drafts.submitted.take() else {
+            return;
+        };
+        if let Some(active) = &state.active_turn
+            && active.turn_id.as_str() == submitted.turn
+        {
+            if active.state.as_str() == "accepted" {
+                drafts.submitted = Some(submitted);
+            }
+        } else if self.activity.history.refused(&submitted) {
+            if self.draft.is_empty() {
+                self.draft = submitted.text;
+            } else {
+                drafts.saved.push_front(submitted.text);
+            }
+            self.notice = tr(
+                "RPi did not receive your text. Check the host model and session history.",
+                "上一条消息未发送给 RPi。请检查主机上的模型与会话历史。",
+            )
+            .into();
+        }
+    }
+
     fn edit_coding(&mut self, event: Event, confirmed: bool) -> Command {
         let state = self.replay.snapshot();
         let editor = &mut self.coding;
@@ -123,11 +173,22 @@ impl Room {
                 Key::Char('a') => editor.review(state, Kind::Approve),
                 Key::Char('s') => editor.review(state, Kind::Interrupt),
                 Key::Char('r') => return Command::Refresh,
+                Key::Char('d') if rpi(state) => {
+                    if let Some(drafts) = &mut self.position.drafts
+                        && let Some(text) = drafts.saved.pop_front()
+                    {
+                        let previous = std::mem::replace(&mut self.draft, text);
+                        if !previous.is_empty() {
+                            drafts.saved.push_back(previous);
+                        }
+                    }
+                    return Command::Back;
+                }
                 Key::Char('n') => {
                     self.insert("\n");
                     return Command::Back;
                 }
-                Key::Char('o') => {
+                Key::Char('o') if !rpi(state) => {
                     editor.tools = !editor.tools;
                     editor.scroll = 0;
                     return Command::Back;
@@ -139,7 +200,7 @@ impl Room {
                 Key::Char('j') => self.insert("\n"),
                 Key::Char('s') => return Command::Send,
                 Key::Char('r') => return Command::Refresh,
-                Key::Char('o') => {
+                Key::Char('o') if !rpi(state) => {
                     editor.tools = !editor.tools;
                     editor.scroll = 0;
                 }
@@ -186,12 +247,12 @@ impl Room {
         let intent = match &action {
             Command::Stay | Command::Back => return Ok(()),
             Command::Refresh => {
-                self.refresh(wire, token, true).await?;
                 self.notice = tr(
                     "Session refreshed. No requests repeated.",
                     "会话已刷新，未重发请求。",
                 )
                 .into();
+                self.refresh(wire, token, true).await?;
                 return Ok(());
             }
             Command::Send if state.active_turn.is_some() || state.handoff.is_some() => {
@@ -203,6 +264,15 @@ impl Room {
                 return Ok(());
             }
             Command::Send if self.draft.trim().is_empty() => return Ok(()),
+            // Reserve one slot for a refusal, even if another draft is typed meanwhile.
+            Command::Send if self.saved_drafts() >= 16 => {
+                self.notice = tr(
+                    "Drafts full. Clear a draft and press Tab then d to free a slot.",
+                    "草稿已满。请清空一份草稿，然后按 Tab 再按 d 腾出位置。",
+                )
+                .into();
+                return Ok(());
+            }
             Command::Send => Intent::Send(&self.draft, &self.settings),
             Command::Interrupt(turn) => Intent::Interrupt(turn),
             Command::Respond(control) => Intent::Control(control, ""),
@@ -229,8 +299,8 @@ impl Room {
             "请先核对请求 {}，再决定是否重试。",
             lookup.request_id
         ));
-        match wire.submit_turn(token, &lookup, submission).await {
-            Ok(_) => (),
+        let accepted = match wire.submit_turn(token, &lookup, submission).await {
+            Ok(outcome) => outcome,
             Err(Error::Conflict | Error::Status(400 | 422)) => {
                 self.notice = tr(
                     "Request refused or changed. Review the current session.",
@@ -258,11 +328,32 @@ impl Room {
                 if observed.revision != revision + 1 {
                     return Err(Error::Protocol);
                 }
+                observed
             }
         };
         self.notice = match action {
             Command::Send => {
-                self.draft.clear();
+                let state = self.replay.snapshot();
+                if rpi(state)
+                    && matches!(accepted.state, "accepted" | "failed")
+                    && accepted.attempt.is_none()
+                {
+                    let drafts = self.position.drafts.get_or_insert_with(|| {
+                        Box::new(SessionDrafts {
+                            epoch: state.epoch.as_str().into(),
+                            binding: state.binding.binding_id.as_str().into(),
+                            submitted: None,
+                            saved: Default::default(),
+                        })
+                    });
+                    drafts.submitted = Some(SubmittedDraft {
+                        turn: accepted.turn,
+                        request: lookup.request_id,
+                        text: std::mem::take(&mut self.draft),
+                    });
+                } else {
+                    self.draft.clear();
+                }
                 self.coding.scroll = 0;
                 self.coding.tools = false;
                 String::new()
