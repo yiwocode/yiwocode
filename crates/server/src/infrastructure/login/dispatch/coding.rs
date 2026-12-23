@@ -13,7 +13,7 @@ use crate::{
     infrastructure::{
         codex::live::Live as Codex,
         coding::{Delivery, Event, Input, Live},
-        login::{coding::native_error, membership},
+        login::{coding::native_error, locations},
         rpi::live::Live as Rpi,
     },
 };
@@ -31,7 +31,7 @@ type Checked = (Delivery, String);
 type Ready = (Live, Option<Checked>);
 type Task = Pin<Box<dyn Future<Output = ProjectResult<Ready>> + Send>>;
 type Scope = crate::domain::login::Exposure;
-type Root = crate::infrastructure::roots::Parent;
+type Root = std::sync::Arc<crate::infrastructure::roots::Parent>;
 
 #[derive(PartialEq, Eq)]
 struct Target {
@@ -89,7 +89,7 @@ async fn target(
         b.model,b.native_id,b.namespace,x.effort,p.root,p.root_identity,c.turn_id
         FROM commands c JOIN dispatch_grants g USING(command_id)
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
-        JOIN workspaces w ON w.workspace_id=s.workspace_id AND w.is_default=1
+        JOIN workspaces w ON w.workspace_id=s.workspace_id
         JOIN projects p ON p.project_id=w.project_id AND p.removed=0 AND p.parent_identity=?
         JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' ELSE 'codex-native' END
         JOIN coding_opens x ON x.session_id=c.session_id AND x.owner_id=c.user_id AND x.workspace_id=w.workspace_id
@@ -106,14 +106,22 @@ async fn target(
         AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)
         AND NOT EXISTS(SELECT 1 FROM membership_audit a WHERE a.project_id=w.project_id
           AND a.target_id=c.user_id AND a.acl_revision>g.acl_revision
-          AND (a.action='project.revoke' OR a.scope IN ('view','gitWrite')))")
+          AND (a.action='project.revoke' OR a.scope IN ('view','gitWrite') OR (w.is_default=0 AND a.scope='execute')))")
         .bind(&parent.identity).bind(&job.command).bind(job.session.encode()).bind(&job.login).bind(now).bind(now).bind(now)
         .fetch_optional(&mut *db).await? else {return Ok(None)};
     let Some(role) = device_role(db, &row, now, scope).await? else {
         return Ok(None);
     };
     let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
-    let access = match membership::workspace(db, row.try_get("user_id")?, role, project).await {
+    let access = match locations::selected(
+        db,
+        row.try_get("user_id")?,
+        role,
+        project,
+        row.try_get("workspace_id")?,
+    )
+    .await
+    {
         Ok(a) => a,
         Err(Error::Forbidden | Error::Missing) => return Ok(None),
         Err(e) => return Err(e),
@@ -121,8 +129,15 @@ async fn target(
     if access.overlap || !access.execute || access.id != row.try_get::<&str, _>("workspace_id")? {
         return Ok(None);
     }
-    let Ok(directory) = parent.coding_path(row.try_get("root")?, row.try_get("root_identity")?)
-    else {
+    let location = match locations::resolve(db, parent, &access.id).await {
+        Ok(ws) => ws,
+        Err(Error::Missing | Error::Worktree(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if location.verify_checkout().is_err() {
+        return Ok(None);
+    }
+    let Ok(directory) = parent.coding_path(&location.root, &location.identity) else {
         return Ok(None);
     };
     Ok(Some(Target {
@@ -190,7 +205,7 @@ async fn schedule(store: &mut Store, clock: &Clock) -> ProjectResult<bool> {
     let scope = store.exposure();
     let mut tx = store.0.begin().await?;
     let now = clock()?;
-    let target = target(&mut tx, &job, now, scope, store.2.as_deref()).await?;
+    let target = target(&mut tx, &job, now, scope, store.2.as_ref()).await?;
     tx.rollback().await?;
     let Some(target) = target else {
         let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
@@ -271,7 +286,7 @@ impl Preparing {
             return Ok(false);
         };
         let raw = Zeroizing::new(raw);
-        if target(&mut tx, job, now, scope, store.2.as_deref())
+        if target(&mut tx, job, now, scope, store.2.as_ref())
             .await?
             .as_ref()
             != Some(&self.target)
@@ -447,7 +462,7 @@ impl Running {
             WHERE t.command_id=? AND t.turn_id=? AND t.session_id=? AND o.state='attempting' AND n.generation=? AND n.holder=?")
             .bind(&self.job.command).bind(&self.target.turn).bind(self.job.session.encode()).bind(self.lease.generation)
             .bind(self.lease.holder.as_slice()).fetch_one(&mut *tx).await?;
-        let current = target(&mut tx, &self.job, now, scope, store.2.as_deref()).await?;
+        let current = target(&mut tx, &self.job, now, scope, store.2.as_ref()).await?;
         let mut stop = state == "cancelling" || current.as_ref() != Some(&self.target);
         // Observe an already-buffered withdrawal or terminal result before
         // accepting the queued reply. A revocation has priority over both.

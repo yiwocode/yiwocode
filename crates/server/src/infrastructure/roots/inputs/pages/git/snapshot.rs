@@ -41,13 +41,21 @@ fn include(path: &str) -> bool {
         })
 }
 
+#[derive(Clone, Copy)]
+enum Source {
+    Workspace,
+    Common,
+}
+
 impl Snapshot {
     pub(super) fn new(workspace: &Workspace, budget: Budget<'_>) -> io::Result<Self> {
         budget.check()?;
         if !valid_path(&workspace.root) {
             return Err(invalid());
         }
-        if let Err(error) = workspace.open_node(".git", true) {
+        if workspace.managed.is_none()
+            && let Err(error) = workspace.open_node(".git", true)
+        {
             return match error.kind() {
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
                     Err(io::ErrorKind::Unsupported.into())
@@ -68,7 +76,23 @@ impl Snapshot {
             entries: 0,
             remaining: 64 * 1024 * 1024,
         };
-        copy.directory(workspace, "", budget)?;
+        copy.directory(workspace, "", Source::Workspace, budget)?;
+        if let Some(link) = &workspace.managed {
+            let (repository, admin) = link.directories(workspace)?;
+            fs::create_dir(copy.root.join(".git"))?;
+            copy.directory(&repository, "", Source::Common, budget)?;
+            for name in ["HEAD", "index"] {
+                copy.entry()?;
+                copy.file(&admin, name, &format!(".git/{name}"), budget)?;
+            }
+            let head = copy.root.join(".git/HEAD");
+            let expected = format!("ref: refs/heads/{}\n", link.branch);
+            if fs::metadata(&head)?.len() != expected.len() as u64
+                || fs::read(head)? != expected.as_bytes()
+            {
+                return Err(invalid());
+            }
+        }
         if !copy.root.join(".git/HEAD").is_file()
             || !copy.root.join(".git/objects").is_dir()
             || !copy.root.join(".git/refs").is_dir()
@@ -78,49 +102,82 @@ impl Snapshot {
         Ok(copy)
     }
 
-    fn directory(&mut self, ws: &Workspace, relative: &str, budget: Budget<'_>) -> io::Result<()> {
+    fn entry(&mut self) -> io::Result<()> {
+        self.entries += 1;
+        if self.entries > 16384 {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn file(
+        &mut self,
+        ws: &Workspace,
+        path: &str,
+        target: &str,
+        budget: Budget<'_>,
+    ) -> io::Result<()> {
+        ws.checked(path, false, budget, |file, len| {
+            if len > self.remaining {
+                return Err(invalid());
+            }
+            self.remaining -= len;
+            let mut output = fs::File::create_new(self.root.join(target))?;
+            let mut source = (&file.file).take(len + 1);
+            if io::copy(&mut source, &mut output)? != len {
+                return Err(invalid());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if file.file.metadata()?.permissions().mode() & 0o100 != 0 {
+                    output.set_permissions(fs::Permissions::from_mode(0o700))?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn directory(
+        &mut self,
+        ws: &Workspace,
+        relative: &str,
+        source: Source,
+        budget: Budget<'_>,
+    ) -> io::Result<()> {
         ws.checked(relative, true, budget, |node, _| {
             let mut visit = |name: &str, dir: Option<bool>| -> io::Result<()> {
                 budget.check()?;
-                self.entries += 1;
-                if self.entries > 16384 {
-                    return Err(invalid());
-                }
+                self.entry()?;
                 let path = if relative.is_empty() {
                     name.to_owned()
                 } else {
                     format!("{relative}/{name}")
                 };
-                if !include(&path) {
+                // Never copy the .git pointer or the main checkout's HEAD or index.
+                let target = match source {
+                    Source::Workspace if ws.managed.is_some() && path == ".git" => {
+                        return if dir == Some(false) {
+                            Ok(())
+                        } else {
+                            Err(invalid())
+                        };
+                    }
+                    Source::Workspace => path.as_str(),
+                    Source::Common if matches!(path.as_str(), "HEAD" | "index") => return Ok(()),
+                    Source::Common => &format!(".git/{path}"),
+                };
+                if !include(target) {
                     return Ok(());
                 }
-                if !valid_path(&path) || name.eq_ignore_ascii_case(".git") && path != ".git" {
+                if !valid_path(target) || name.eq_ignore_ascii_case(".git") && target != ".git" {
                     return Err(invalid());
                 }
-                let destination = self.root.join(&path);
                 if dir.ok_or_else(invalid)? {
-                    fs::create_dir(destination)?;
-                    self.directory(ws, &path, budget)
+                    fs::create_dir(self.root.join(target))?;
+                    self.directory(ws, &path, source, budget)
                 } else {
-                    ws.checked(&path, false, budget, |file, len| {
-                        if len > self.remaining {
-                            return Err(invalid());
-                        }
-                        self.remaining -= len;
-                        let mut output = fs::File::create_new(&destination)?;
-                        let mut source = (&file.file).take(len + 1);
-                        if io::copy(&mut source, &mut output)? != len {
-                            return Err(invalid());
-                        }
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::PermissionsExt;
-                            if file.file.metadata()?.permissions().mode() & 0o100 != 0 {
-                                output.set_permissions(fs::Permissions::from_mode(0o700))?;
-                            }
-                        }
-                        Ok(())
-                    })
+                    self.file(ws, &path, target, budget)
                 }
             };
             #[cfg(unix)]

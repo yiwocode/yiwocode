@@ -1,5 +1,5 @@
 import { Failure, id, request, text, type Identity } from "./api";
-import { check, rows, sequence } from "./sessions";
+import { check, rows, sequence, workspaces } from "./sessions";
 
 export type Target = { project: string; workspace: string } | { sid: string };
 export type Scope = "staged" | "worktree";
@@ -231,13 +231,9 @@ export async function resolveWorkspace(
     );
     return id(value.workspaceId);
   }
-  const value = await read(
-    user,
-    "projects/" + id(target.project) + "/workspaces",
-    signal,
-  );
+  const spaces = await workspaces(user, target.project, signal);
   const space = id(target.workspace);
-  check(rows(value.items).some((w) => w.id === space && w.default === true));
+  check(spaces.some((w) => w.id === space));
   return space;
 }
 export async function reviewPage(

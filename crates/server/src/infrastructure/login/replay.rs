@@ -132,7 +132,7 @@ pub(crate) async fn read(
          FROM sessions s
          JOIN workspaces w ON w.workspace_id=s.workspace_id
          JOIN membership_audit a ON a.project_id=w.project_id AND a.target_id=s.owner_id
-         WHERE s.session_id=?1 AND (a.action='project.revoke' OR a.scope IN ('view','gitWrite'))",
+         WHERE s.session_id=?1 AND (a.action='project.revoke' OR a.scope IN ('view','gitWrite') OR (w.is_default=0 AND a.scope='execute'))",
     )
     .bind(session.id.encode())
     .fetch_one(&mut **db)
@@ -515,7 +515,7 @@ async fn snapshot(
     let coding = if super::coding::namespace(&binding.profile).is_some()
         && session.shared_revision.is_none()
     {
-        let (root,model,effort)=sqlx::query_as("SELECT p.root,o.model,o.effort FROM coding_opens o JOIN workspaces w USING(workspace_id)
+        let (root,model,effort)=sqlx::query_as("SELECT CASE WHEN w.is_default=1 THEN p.root ELSE 'yiwo-'||w.workspace_id END,o.model,o.effort FROM coding_opens o JOIN workspaces w USING(workspace_id)
             JOIN projects p USING(project_id) WHERE o.session_id=? AND o.owner_id=?")
             .bind(session.id.encode()).bind(user).fetch_one(&mut *db).await?;
         Some(Box::new(crate::application::login::replay::CodingTarget {

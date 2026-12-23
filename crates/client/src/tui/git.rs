@@ -30,6 +30,7 @@ struct Browser {
     selected: BTreeSet<usize>,
     mode: Mode,
     notice: String,
+    completed: Option<String>,
 }
 impl Browser {
     async fn load(git: &Git<'_>, notice: String) -> Result<Self, Error> {
@@ -40,6 +41,7 @@ impl Browser {
             status,
             trees,
             notice,
+            completed: None,
             cursor: 0,
             selected: BTreeSet::new(),
             mode: Mode::Browse,
@@ -125,6 +127,15 @@ impl Browser {
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
         let plan = self.plan(action, input)?;
+        self.preview(git, plan, prompts).await
+    }
+
+    async fn preview(
+        &mut self,
+        git: &Git<'_>,
+        plan: Plan,
+        prompts: &mut Prompts,
+    ) -> Result<(), Error> {
         let (wire, access) = crate::vault::for_read(git.wire, git.token).await?;
         let reader = Git {
             wire: &wire,
@@ -200,6 +211,9 @@ impl Browser {
                 .unwrap_or_default();
             if let Ok(fresh) = Self::load(git, format!("{outcome}  {id}")).await {
                 *self = fresh;
+                if code == 0 {
+                    self.completed = Some(id.to_owned());
+                }
                 return Ok(());
             }
         }
@@ -287,12 +301,20 @@ impl Browser {
         Ok(false)
     }
 }
+pub(super) enum Outcome {
+    Quit,
+    Back,
+    Completed(String),
+    Refused,
+}
+
 impl Desk {
     pub(super) async fn git_controls(
         &mut self,
         target: Target,
         prompts: &mut Prompts,
-    ) -> Result<bool, Error> {
+        plan: Option<Plan>,
+    ) -> Result<Outcome, Error> {
         let wire = Wire::new(self.target()?);
         let session = self.book.session(&wire.server, &wire.user)?;
         let git = Git {
@@ -300,12 +322,34 @@ impl Desk {
             token: session.token().ok_or(Error::Denied)?,
             target,
         };
-        let mut view = Browser::load(&git, String::new()).await?;
+        let single = plan.is_some();
+        let mut view = match Browser::load(&git, String::new()).await {
+            Err(Error::RateLimited) if single => return Ok(Outcome::Refused),
+            other => other?,
+        };
+        if let Some(plan) = plan {
+            match view.preview(&git, plan, prompts).await {
+                Err(
+                    Error::Conflict
+                    | Error::ScriptUsage
+                    | Error::RateLimited
+                    | Error::Status(400 | 410 | 413 | 422),
+                ) => return Ok(Outcome::Refused),
+                other => other?,
+            }
+        }
         let mut next = Instant::now() + Duration::from_secs(1);
         loop {
             prompts.check().await?;
             if matches!(view.mode, Mode::Quit) {
-                return Ok(true);
+                return Ok(Outcome::Quit);
+            }
+            if single && matches!(view.mode, Mode::Browse) {
+                return Ok(match view.completed {
+                    Some(id) => Outcome::Completed(id),
+                    None if view.notice.is_empty() => Outcome::Back,
+                    None => Outcome::Refused,
+                });
             }
             let stopped = matches!(view.mode, Mode::Stopped { .. });
             let ready = view.render()? && !event::poll(Duration::ZERO)?;
@@ -323,18 +367,18 @@ impl Desk {
             let event = event::read()?;
             if matches!(&event,Event::Key(k) if k.code==Key::Char('c')&&k.modifiers.contains(KeyModifiers::CONTROL))
             {
-                return Ok(true);
+                return Ok(Outcome::Quit);
             }
             if stopped {
                 if matches!(&event,Event::Key(k) if k.code==Key::Esc) {
                     self.panel = super::Panel::Services;
                     self.notice.clear();
-                    return Ok(false);
+                    return Ok(Outcome::Back);
                 }
                 continue;
             }
             match view.handle(&git, event, ready, prompts).await {
-                Ok(true) => return Ok(false),
+                Ok(true) => return Ok(Outcome::Back),
                 Ok(false) => (),
                 Err(Error::ScriptUsage) => {
                     view.mode = Mode::Browse;

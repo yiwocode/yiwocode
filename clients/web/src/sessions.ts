@@ -22,8 +22,24 @@ function project(data: Data) {
 }
 function workspace(data: Data) {
   check(typeof data.execute === "boolean");
+  const managed = data.default === false;
+  check(data.default === undefined || typeof data.default === "boolean");
+  check(
+    (!managed && data.busy === undefined) || typeof data.busy === "boolean",
+  );
+  if (managed) {
+    check(
+      typeof data.gitWrite === "boolean" &&
+        typeof data.writableOverlap === "boolean" &&
+        /^[a-f0-9]{40}$/.test(text(data.expectedOid)),
+    );
+  }
   return {
     id: id(data.id),
+    branch: managed ? safeText(data.branch) : null,
+    expectedOid: managed ? text(data.expectedOid) : null,
+    busy: data.busy === true,
+    overlap: data.writableOverlap === true,
     execute: data.execute,
     gitWrite: data.gitWrite === true,
   };
@@ -69,6 +85,7 @@ function card(data: Data) {
   return {
     id: id(data.id),
     workspaceId: id(data.workspaceId),
+    ...(data.projectId === undefined ? {} : { projectId: id(data.projectId) }),
     title: text(data.title),
     lastSeq: sequence(data.lastSeq),
     activity: data.activity === undefined ? undefined : text(data.activity),
@@ -146,8 +163,23 @@ export async function registerProject(
   );
   return { catalog, project: created.id, registered: created.workspaceId };
 }
-export function workspaces(user: Identity, projectId: string) {
-  return list(user, "projects/" + id(projectId) + "/workspaces", workspace);
+export type Workspace = ReturnType<typeof workspace>;
+export async function workspaces(
+  user: Identity,
+  projectId: string,
+  signal?: AbortSignal,
+) {
+  const result = await list(
+    user,
+    "projects/" + id(projectId) + "/workspaces",
+    workspace,
+    signal,
+  );
+  check(
+    result.length <= 33 &&
+      result.every((w, i) => (w.branch === null) === (i === 0)),
+  );
+  return result;
 }
 export async function choices(user: Identity, projectId: string) {
   const path = "projects/" + id(projectId);
@@ -163,6 +195,7 @@ export async function create(
   selected: Pick<ReturnType<typeof profile>, "id" | "model" | "revision">,
   native?: { effort: string; title: string },
   signal?: AbortSignal,
+  managedProject?: string,
 ) {
   const { id: profileId, model, revision: profileRevision } = selected;
   check(model);
@@ -179,6 +212,7 @@ export async function create(
   check(
     !result.shared &&
       result.workspaceId === workspaceId &&
+      result.projectId === managedProject &&
       result.profileId === profileId &&
       result.model === model &&
       result.profileRevision === profileRevision,

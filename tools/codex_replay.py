@@ -35,7 +35,8 @@ def serve():
         print("codex-cli 0.179.0")
         return
     assert sys.argv[2:4] == ["app-server", "--stdio"]
-    cwd = str((root / "allowed" / "repo").resolve())
+    expected = root / "expected-workspace"
+    cwd = str((root / "allowed" / (expected.read_text() if expected.exists() else "repo")).resolve())
     sandbox = dict(type="workspaceWrite", writableRoots=[], networkAccess=False,
                    excludeSlashTmp=True, excludeTmpdirEnvVar=True)
     for line in sys.stdin:

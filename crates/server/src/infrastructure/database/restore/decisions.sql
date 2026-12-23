@@ -61,13 +61,17 @@ SELECT c.command_id,c.session_id,
                 JOIN fence.workspaces w USING(workspace_id)
                 JOIN fence.projects project USING(project_id)
                 WHERE s.session_id=c.session_id AND s.owner_id=c.user_id AND project.removed=0
+                AND (w.is_default=1 OR EXISTS(SELECT 1 FROM fence.managed_worktrees t
+                    WHERE t.workspace_id=w.workspace_id AND t.project_id=w.project_id
+                    AND (project.owner_id=c.user_id OR t.user_id=c.user_id)))
                 AND (project.owner_id=c.user_id OR EXISTS(SELECT 1 FROM fence.project_members m
                     WHERE m.project_id=w.project_id AND m.user_id=c.user_id
-                    AND m.scope IN ('execute','executeAndGitWrite'))))
+                    AND (m.scope='executeAndGitWrite' OR (w.is_default=1 AND m.scope='execute')))))
             OR EXISTS(SELECT 1 FROM fence.membership_audit m JOIN fence.workspaces w USING(project_id)
                 JOIN fence.sessions s USING(workspace_id) WHERE s.session_id=c.session_id
                 AND m.target_id=c.user_id AND m.acl_revision>g.acl_revision
-                AND (m.action='project.revoke' OR m.scope IN ('view','gitWrite'))) THEN 'revoked'
+                AND (m.action='project.revoke' OR m.scope IN ('view','gitWrite')
+                    OR (w.is_default=0 AND m.scope='execute'))) THEN 'revoked'
         WHEN b.binding_id IS NULL OR f.expires_at<=(SELECT recorded_at FROM fence.backup_manifest) THEN 'quarantined'
         ELSE 'blocked'
     END AS decision,

@@ -11,8 +11,8 @@ use std::{future::Future, io, pin::Pin, sync::Arc};
 use tokio::sync::Semaphore;
 
 pub(crate) enum Intent {
-    Inspect,
-    InspectRpi,
+    Inspect(Option<WorkspaceId>),
+    InspectRpi(Option<WorkspaceId>),
     Select(WorkspaceId, Profile),
     Save(WorkspaceId, Profile, String),
 }
@@ -26,7 +26,7 @@ impl Request {
     pub fn validate(&self) -> ProjectResult<()> {
         let ok = match self {
             Self::Browse(path) => path.is_empty() || valid_path(path),
-            Self::Native(_, Intent::Inspect | Intent::InspectRpi) => true,
+            Self::Native(_, Intent::Inspect(_) | Intent::InspectRpi(_)) => true,
             Self::Native(_, Intent::Select(_, p)) => p.valid(),
             Self::Native(_, Intent::Save(_, p, _)) => p.valid() && p.slot != 0,
         };
@@ -102,7 +102,7 @@ impl Plan {
                 .host
                 .probe(matches!(
                     self.request,
-                    Request::Native(_, Intent::InspectRpi)
+                    Request::Native(_, Intent::InspectRpi(_))
                 ))
                 .await;
             directory = self.directory().await?;

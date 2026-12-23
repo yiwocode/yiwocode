@@ -148,13 +148,8 @@ impl Transaction {
         if ws.parent.location.components().next() != ws.parent.scratch.components().next() {
             return Err(invalid());
         }
-        let ws = Workspace {
-            parent: ws.parent.clone(),
-            root: ws.root.clone(),
-            identity: ws.identity.clone(),
-        };
         let mut tx = Self {
-            ws,
+            ws: ws.clone(),
             inventory: obs.inventory,
             edits,
             locks: Vec::new(),
@@ -224,6 +219,7 @@ impl Transaction {
             .ok_or_else(invalid)?
             .to_owned();
         let private = Workspace {
+            managed: None,
             identity: parent.identify(&root)?,
             root,
             parent,

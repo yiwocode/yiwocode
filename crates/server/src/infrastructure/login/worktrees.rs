@@ -117,11 +117,12 @@ async fn check(
     let name = format!("yiwo-{}", id.encode());
     let path = format!("{}/.git/worktrees/{name}", row.try_get::<&str, _>("root")?);
     let busy:bool=sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sessions WHERE workspace_id=?)
+        "SELECT EXISTS(SELECT 1 FROM sessions WHERE workspace_id=?1)
+        OR EXISTS(SELECT 1 FROM coding_opens WHERE workspace_id=?1)
         OR EXISTS(SELECT 1 FROM projects p WHERE p.removed=0 AND
-          (p.root_identity IN (?,?) OR instr(p.root||'/',?||'/')=1 OR instr(p.root||'/',?||'/')=1
-           OR EXISTS (SELECT 1 FROM project_ancestors a WHERE a.project_id=p.project_id AND a.identity IN (?,?))))",
-    ).bind(id.encode()).bind(tree).bind(admin).bind(name).bind(path).bind(tree).bind(admin)
+          (p.root_identity IN (?2,?3) OR instr(p.root||'/',?4||'/')=1 OR instr(p.root||'/',?5||'/')=1
+           OR EXISTS (SELECT 1 FROM project_ancestors a WHERE a.project_id=p.project_id AND a.identity IN (?2,?3))))",
+    ).bind(id.encode()).bind(tree).bind(admin).bind(name).bind(path)
     .fetch_one(&mut *db).await?;
     if busy {
         return Err(Error::Busy);
@@ -193,6 +194,7 @@ pub(super) async fn execute(
 
     let permit = SLOT.try_acquire().map_err(|_| Failure::Busy)?;
     let source = Workspace {
+        managed: None,
         parent: parent.clone(),
         root: original.root.clone(),
         identity: original.identity.clone(),

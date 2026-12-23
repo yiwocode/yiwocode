@@ -35,9 +35,14 @@ impl Reader for Workspace {
             start: Instant::now(),
             cancelled,
         };
-        match query {
+        budget.check()?;
+        self.verify_registration(budget)?;
+        let page = match query {
+            Query::Branches => git::managed::branches(self, budget),
             Query::Git(selection) => git::read(self, selection, budget),
-            Query::Tree { path, after, limit } if (1..=100).contains(&limit) => {
+            Query::Tree { path, after, limit }
+                if (1..=100).contains(&limit) && self.visible(&path) =>
+            {
                 self.checked(&path, true, budget, |node, _| {
                     self.tree(
                         node,
@@ -54,8 +59,9 @@ impl Reader for Workspace {
                 path,
                 offset,
                 limit,
-            } if (4..=65536).contains(&limit) => {
+            } if (4..=65536).contains(&limit) && self.visible(&path) => {
                 self.checked(&path, false, budget, |node, size| {
+                    self.check_file(&path, &node.identity)?;
                     content(&mut node.file, size, offset, limit, budget)
                 })
             }
@@ -64,11 +70,14 @@ impl Reader for Workspace {
                 needle,
                 after,
                 limit,
-            } if (1..=100).contains(&limit) => {
+            } if (1..=100).contains(&limit) && self.visible(&path) => {
                 search::run(self, &path, &needle, after.as_deref(), limit, budget)
             }
             _ => Err(invalid()),
-        }
+        }?;
+        self.verify_registration(budget)?;
+        budget.check()?;
+        Ok(page)
     }
 }
 
@@ -162,7 +171,7 @@ impl Workspace {
             } else {
                 format!("{path}/{name}")
             };
-            if valid_path(&child) {
+            if valid_path(&child) && self.visible(&child) {
                 match self.open_node(&child, directory) {
                     Ok(_) => (),
                     Err(error)

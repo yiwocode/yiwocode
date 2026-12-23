@@ -669,7 +669,7 @@ where
                             .await
                             .map_err(projects::error)?;
                         let created = match plan {
-                            Plan::Existing(existing) => existing,
+                            Plan::Existing(existing) => *existing,
                             Plan::New(target) => {
                                 drop(state);
                                 extended.set(true);

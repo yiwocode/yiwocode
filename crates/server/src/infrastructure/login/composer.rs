@@ -9,7 +9,7 @@ use crate::domain::{
 use crate::infrastructure::{
     codex::{live::fits, probe::probe},
     coding::{Delivery, Input, valid_prompt},
-    roots::{Parent, inputs::Workspace},
+    roots::Parent,
 };
 use data_encoding::HEXLOWER;
 use serde_json::Value;
@@ -32,19 +32,21 @@ pub(super) async fn plan(
     parent: Option<&Arc<Parent>>,
 ) -> ProjectResult<Plan> {
     let parent = parent.ok_or(Error::Forbidden)?;
-    let row=sqlx::query("SELECT b.binding_id,b.model,p.root,p.root_identity,p.revision AS project_revision,
+    let row=sqlx::query("SELECT b.binding_id,b.model,s.workspace_id,p.revision AS project_revision,
        s.revision,x.effort, coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl
        FROM sessions s JOIN active_bindings b USING(session_id)
        JOIN coding_opens x USING(session_id,workspace_id,owner_id)
        JOIN workspaces w USING(workspace_id) JOIN projects p USING(project_id)
-       WHERE s.session_id=? AND w.is_default=1 AND p.parent_identity=? AND p.removed=0
+       WHERE s.session_id=? AND p.parent_identity=? AND p.removed=0
          AND b.namespace='codex-native' AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
          AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)")
-       .bind(session.encode()).bind(&parent.identity).fetch_optional(db).await?.ok_or(Error::Unsupported)?;
+       .bind(session.encode()).bind(&parent.identity).fetch_optional(&mut *db).await?.ok_or(Error::Unsupported)?;
+    let reader =
+        Arc::new(super::locations::resolve(db, parent, row.try_get("workspace_id")?).await?);
     let scope = Scope {
         binding: row.try_get("binding_id")?,
-        root: row.try_get("root")?,
-        identity: row.try_get("root_identity")?,
+        root: reader.root.clone(),
+        identity: reader.identity.clone(),
         project_revision: row.try_get("project_revision")?,
         acl: row.try_get("acl")?,
         revision: row.try_get("revision")?,
@@ -54,11 +56,6 @@ pub(super) async fn plan(
     if scope.binding.is_empty() {
         return Err(Failure::InvalidState.into());
     }
-    let reader = Arc::new(Workspace {
-        parent: parent.clone(),
-        root: scope.root.clone(),
-        identity: scope.identity.clone(),
-    });
     Ok(Plan { scope, reader })
 }
 

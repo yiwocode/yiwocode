@@ -2652,6 +2652,12 @@ class TerminalTests(unittest.TestCase):
     def test_coding_burst_denial(self):
         self.coding_session_replay(True)
 
+    def test_default_worktree_occupancy_replay(self):
+        self.coding_session_replay(False, occupancy=True)
+
+    def test_worktree_status_limit_replay(self):
+        self.coding_session_replay(False, limited=True)
+
     def test_rpi_session_replay(self):
         self.coding_session_replay(False, rpi=True)
 
@@ -2796,7 +2802,7 @@ class TerminalTests(unittest.TestCase):
         self.stop(b"\x03")
 
     def coding_session_replay(self, deny, rpi=False, refusal=False, oversized=False, composer=False, controls=False,
-                              late=None):
+                              late=None, occupancy=False, limited=False):
         # Controlled HTTP projections exercise the full-screen client only.
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from urllib.parse import parse_qs, urlsplit
@@ -2813,6 +2819,9 @@ class TerminalTests(unittest.TestCase):
 
         server, sid, project, ws, turn, prompt = (c * 32 for c in "abcdef")
         posted, events, receipts, selections, ranges = [], [], [], [], []
+        workspace = dict(id=ws, default=True, execute=True, gitWrite=True, writableOverlap=False)
+        if occupancy:
+            workspace["busy"] = True
         release = threading.Event()
         model, effort = ("second", "low") if deny else ("first", "high")
         agent = "rpi" if rpi else "codex"
@@ -2978,7 +2987,24 @@ class TerminalTests(unittest.TestCase):
                     return self.reply(200, dict(items=[dict(id=project, workspaceId=ws, name="Example",
                                                            revision=1, aclRevision=1)]))
                 if self.path.endswith("/workspaces"):
-                    return self.reply(200, dict(items=[dict(id=ws, execute=True)]))
+                    if limited:
+                        tree = dict(workspace, id="7"*32, default=False, branch="linked",
+                                    expectedOid="a"*40, busy=False)
+                        return self.reply(200, dict(items=[workspace, tree]))
+                    return self.reply(200, dict(items=[workspace]))
+                if limited and self.path.endswith("/git/status"):
+                    if not release.is_set():
+                        return self.reply(429)
+                    branch = "main" if ws in self.path else "linked"
+                    return self.reply(200, dict(revision=1, branch=branch, head="a"*40,
+                                                staged=[], changes=[]))
+                if limited and self.path.endswith("/git-write-check"):
+                    return self.reply(200, dict(writableOverlap=False))
+                if limited and self.path.endswith("/worktrees"):
+                    release.clear()  # Contention resumes before the review reads Git status.
+                    return self.reply(200, dict(items=[]))
+                if limited and self.path.endswith("/git/branches"):
+                    return self.reply(429)
                 if rpi and self.path.endswith("/projects/" + project + "/native?provider=rpi"):
                     probes.append("rpi")
                     models = [] if len(probes) == 1 else [
@@ -3009,7 +3035,7 @@ class TerminalTests(unittest.TestCase):
                 if self.path.endswith("/sessions/" + sid):
                     return self.reply(200, session)
                 if self.path.endswith("/sessions?limit=100"):
-                    return self.reply(200, dict(items=[session]))
+                    return self.reply(200, dict(items=[] if occupancy else [session]))
                 if self.path.endswith("/snapshot"):
                     if refusal and snap["activeTurn"] and (len(posted) != 3 or release.is_set()):
                         snap.update(activeTurn=None, revision=snap["revision"] + 1)
@@ -3041,6 +3067,46 @@ class TerminalTests(unittest.TestCase):
                 fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
                 self.expect("\x1b[24;2H")
                 self.expect("Enter project", b"p")
+                if limited:
+                    self.expect("Enter select", b"\r")
+                    self.expect("Git unavailable", b"t")
+                    self.expect("Enter select", b"\x1b")
+                    self.expect("Enter project", b"\x1b")
+                    self.expect("s switch", b"\x1b")
+                    self.expect("Enter reopen", b"l")
+                    self.expect("Enter send", b"\r")
+                    self.expect("> kept", b"kept")
+                    self.expect("Git unavailable", b"\tt")
+                    self.expect("r remove", b"j")
+                    self.expect("Changed or unavailable", b"r")
+                    release.set()
+                    self.expect("Clean", b"f")
+                    self.expect("r remove")
+                    self.expect("Git refused", b"r")
+                    self.expect("Git busy", b"n")
+                    release.clear()
+                    self.expect("Enter open", b"k")
+                    self.expect("> kept", b"\r")
+                    self.assertFalse(posted or selections)
+                    self.stop(b"\x03")
+                    return
+                if occupancy:
+                    # The other writer's private session is absent from the list.
+                    warning = b"Shared directory"
+                    self.assertIn(warning, self.expect("Enter select", b"\r"))
+                    workspace["busy"] = False
+                    self.assertNotIn(warning, self.expect("Enter select"))
+                    workspace["busy"] = True
+                    self.assertIn(warning, self.expect("Enter select", b"r"))
+                    self.assertIn(warning, self.expect("f refresh", b"t"))
+                    workspace["busy"] = False
+                    self.assertNotIn(warning, self.expect("f refresh", b"f"))
+                    workspace["busy"] = True
+                    self.assertIn(warning, self.expect("f refresh", b"f"))
+                    self.assertIn(warning, self.expect("Enter select", b"\r"))
+                    self.assertFalse(posted or selections)
+                    self.stop(b"\x03")
+                    return
                 if rpi:
                     self.expect("p RPi")
                     self.assertIn(b"Configure a model", self.expect("r recheck", b"p"))
@@ -3262,7 +3328,7 @@ class TerminalTests(unittest.TestCase):
                 fixture.shutdown()
                 loop.join(timeout=3)
 
-    def test_native_profile_replay(self):
+    def native_profile_peer(self):
         # A controlled stdio peer proves TUI wiring only. It has no account or credentials.
         binary = self.root / "codex"
         binary.write_text(f"#!{sys.executable}\n" + """
@@ -3271,7 +3337,7 @@ from pathlib import Path
 if sys.argv[1:] == ["--version"]:
     print("codex-cli 0.179.0")
     raise SystemExit
-assert sys.argv[1:] == ["app-server", "--stdio"]
+assert sys.argv[1:3] == ["app-server", "--stdio"]
 def model(name):
     return dict(id=name,model=name,isDefault=name=="first",hidden=False,inputModalities=["text","image"],
                 defaultReasoningEffort="high",
@@ -3286,10 +3352,131 @@ answer("initialized")
 login = Path(__file__).with_name("login")
 account = dict(type=login.read_text()) if login.exists() else None
 answer("account/read",dict(account=account,requiresOpenaiAuth=True))
-answer("model/list",dict(data=[model("first"),model("second")]))
+frame=json.loads(input())
+if frame["method"] == "model/list":
+    assert sys.argv[1:] == ["app-server", "--stdio"]
+    result=dict(data=[model("first"),model("second")])
+else:
+    assert frame["method"] == "thread/start"
+    params=frame["params"]
+    cwd=params["cwd"]
+    assert Path(cwd).is_dir() and "input" not in params
+    sandbox=dict(type="workspaceWrite", writableRoots=[], networkAccess=False,
+                 excludeSlashTmp=True, excludeTmpdirEnvVar=True)
+    thread=dict(id=Path(cwd).name, cwd=cwd, status=dict(type="idle"), ephemeral=False,
+                modelProvider="openai", turns=[])
+    result=dict(thread=thread, cwd=cwd, model=params["model"], modelProvider="openai",
+                approvalPolicy=params["approvalPolicy"], approvalsReviewer="user", sandbox=sandbox)
+    with Path(__file__).with_name("roots").open("a") as out:
+        print(cwd,file=out)
+print(json.dumps(dict(id=frame["id"],result=result)),flush=True)
 """)
         binary.chmod(0o700)
-        self.service_settings = {"PATH": str(self.root)}
+        self.service_settings["PATH"] = str(self.root)
+
+    def test_managed_worktree_conversation(self):
+        import fcntl
+        import struct
+        import termios
+        import test_scripts
+
+        def confirm_git(keys):
+            for _ in range(6):
+                self.expect("Review Git", keys)
+                page = self.expect("Esc cancel")
+                if b"y confirm Git" in page:
+                    return
+                self.assertIn(b"n next page", page)
+                keys = b"n"
+            self.fail("Git preview did not finish")
+
+        self.run_mock = True  # Use the ordinary runtime with a synthetic stdio receiver.
+        self.native_profile_peer()
+        (self.root / "login").write_text("chatgpt")
+        self.service_settings["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
+        project = self.project()
+        repo = self.root / "projects/demo"
+        git = test_scripts.git_fixture(repo)
+        git("branch", "-d", "managed")
+        self.start()
+        self.choose()
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        self.expect("\x1b[24;2H")
+        self.expect("Enter project", b"p")
+        self.expect("Enter select", b"\r")
+        self.expect("Project root", b"t")
+        self.expect("Enter select", b"\x1b")
+        self.expect("Enter send", b"c")
+        self.expect("> original", b"original")
+        self.expect("Shared directory", b"\t/worktree\r")
+        self.expect("> original", b"\x1b")
+        self.expect("n new tree", b"\tt")
+        self.expect("New branch from project HEAD", b"n")
+        self.expect("Enter review branch", b"\r")
+        confirm_git(b"fix/cache\r")
+        self.expect("Branch created", b"y")
+        confirm_git(b"\r")
+        self.expect("Worktree created", b"y")
+        tree, = repo.parent.glob("yiwo-*")
+        self.assertEqual(git("-C", str(tree), "branch", "--show-current"), "fix/cache")
+        self.assertEqual(git("branch", "--show-current"), "main")
+        (tree / "file").write_bytes(b"isolated marker\n")
+        self.expect("Modified", b"f")
+        self.expect("Changed or unavailable", b"r")
+        self.assertEqual((tree / "file").read_bytes(), b"isolated marker\n")
+        self.expect("Enter select", b"\r")
+        self.expect("Enter send", b"c")
+        self.assertEqual((self.root / "roots").read_text().splitlines(), [str(repo.resolve()), str(tree.resolve())])
+        self.assertEqual({s["workspaceId"] for s in self.sessions()},
+                         {project["workspaceId"], tree.name.removeprefix("yiwo-")})
+        self.expect("> next", b"next")
+        self.expect("worktree", b"\t/diff\r")
+        self.expect("+isolated marker", b"\r")
+        self.expect("> next", b"\x1b")
+        self.expect("r remove", b"\tt")
+        self.expect("In use. Keep", b"r")
+        self.expect("Project root", b"k")
+        self.expect("> original", b"\r")
+        self.expect("n new tree", b"\tt")
+        self.expect("r remove", b"j")
+        self.expect("> next", b"\r")
+        self.assertEqual((repo / "file").read_bytes(), b"base\n")
+        git("branch", "cleanup")
+        self.expect("n new tree", b"\tt")
+        self.expect("New branch from project HEAD", b"n")
+        confirm_git(b"j\r")
+        self.expect("Worktree created", b"y")
+        clean, = set(repo.parent.glob("yiwo-*")) - {tree}
+        confirm_git(b"r")
+        self.expect("Worktree removed", b"y")
+        self.assertFalse(clean.exists())
+        self.assertTrue(tree.exists())
+        # Another authorized device retires the selected worktree between
+        # rendering and opening. The stale row cannot open the project root.
+        self.expect("New branch from project HEAD", b"n")
+        confirm_git(b"j\r")
+        self.expect("Worktree created", b"y")
+        stale, = set(repo.parent.glob("yiwo-*")) - {tree}
+        self.request(self.address, "projects/" + project["id"] + "/worktrees", 200,
+                     {**self.admin, "Idempotency-Key": "other-device"},
+                     dict(action="remove", branch="cleanup", expectedOid=git("rev-parse", "HEAD"),
+                          workspaceId=stale.name.removeprefix("yiwo-"), confirm=True))
+        self.expect("Worktree changed or unavailable", b"\r")
+        self.expect("> next")
+        self.assertEqual(len(self.sessions()), 2)
+        self.stop(b"\x03")
+        self.start()
+        self.choose()
+        self.expect("Switch session", b"\x10")
+        self.expect("[All 1]  / fix/cache", b"fix/cache")
+        self.expect(tree.name, b"\r")
+        self.expect("Enter send")
+        self.expect("Workspace files", b"\t/files\r")
+        self.expect("isolated marker", b"\r")
+        self.stop(b"\x03")
+
+    def test_native_profile_replay(self):
+        self.native_profile_peer()
         project = self.project()
         self.start()
         self.choose()

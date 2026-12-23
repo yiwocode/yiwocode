@@ -193,6 +193,7 @@ pub(super) async fn execute(
         .map_err(|e| Failure::Commit(Box::new(e)))?;
 
     let ws = Workspace {
+        managed: None,
         parent: parent.clone(),
         root: original.root.clone(),
         identity: original.identity.clone(),

@@ -244,6 +244,9 @@ pub(crate) fn inspect(
         start: Instant::now(),
         cancelled,
     };
+    if ws.managed.is_some() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let inventory = manifest::witness(ws, budget)?;
     normal_state(ws)?;
     let repository = HEXLOWER.encode(&Sha256::digest(ws.open_node(".git", true)?.identity));

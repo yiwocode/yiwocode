@@ -1,6 +1,7 @@
 //! Transactions cover the complete registration, default workspace and audit.
 //! Filesystem lookups and page reads run outside SQLite. No source writes.
 
+use super::locations;
 use super::{Store, authorization::current_authority, membership, step_up::one};
 use crate::application::login::workspace::{Plan, Scope};
 use crate::application::login::{
@@ -8,7 +9,6 @@ use crate::application::login::{
     projects::{Error, Operation, Output, Project, ProjectResult, ProjectStore},
 };
 use crate::domain::authorization::{ProjectId, WorkspaceId};
-use crate::infrastructure::roots::inputs::Workspace;
 use sqlx::{Connection, Row, sqlite::SqliteRow};
 use tokio::sync::Semaphore;
 
@@ -46,18 +46,20 @@ impl ProjectStore for Store {
             "SELECT p.project_id,p.parent_identity,p.root,p.root_identity,p.revision,
             coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl
             FROM projects p JOIN workspaces w ON w.project_id=p.project_id
-            WHERE w.workspace_id=? AND w.is_default=1 AND p.removed=0",
+            WHERE w.workspace_id=? AND p.removed=0",
         ).bind(workspace.encode()).fetch_optional(&mut *tx).await?.ok_or(Error::Missing)?;
         let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
-        let access = membership::workspace(&mut tx, &actor.user, role, project).await?;
+        let access =
+            locations::selected(&mut tx, &actor.user, role, project, &workspace.encode()).await?;
         let parent = self.2.clone().ok_or(Error::Forbidden)?;
+        let reader = std::sync::Arc::new(locations::resolve(&mut tx, &parent, &access.id).await?);
         let scope = Scope {
             server,
             project,
             workspace,
             parent: row.try_get("parent_identity")?,
-            root: row.try_get("root")?,
-            identity: row.try_get("root_identity")?,
+            root: reader.root.clone(),
+            identity: reader.identity.clone(),
             revision: row.try_get("revision")?,
             acl: row.try_get("acl")?,
         };
@@ -67,11 +69,6 @@ impl ProjectStore for Store {
         tx.commit()
             .await
             .map_err(|e| Failure::Commit(Box::new(e)))?;
-        let reader = std::sync::Arc::new(Workspace {
-            parent,
-            root: scope.root.clone(),
-            identity: scope.identity.clone(),
-        });
         Ok(Plan { scope, reader })
     }
 
@@ -143,7 +140,7 @@ impl ProjectStore for Store {
                 }))
             }
             Operation::Observed(obs) => {
-                let parent = self.2.as_deref().ok_or(Error::Forbidden)?;
+                let parent = self.2.as_ref().ok_or(Error::Forbidden)?;
                 let grant = super::onboarding::grant(
                     &mut tx,
                     actor,
@@ -342,19 +339,24 @@ impl ProjectStore for Store {
                     None => Output::Profiles(catalog, managed, admin),
                 }
             }
-            Operation::Worktrees(id) => {
+            op @ (Operation::Worktrees(id) | Operation::Workspaces(id)) => {
+                let list = matches!(op, Operation::Workspaces(_));
                 let access = membership::workspace(&mut tx, &actor.user, role, id).await?;
-                if !access.git_write {
+                if !access.git_write && !list {
                     return Err(Error::Forbidden);
                 }
                 // Match the removal scope. Registrations cannot attest to current disk state.
                 let rows = sqlx::query(
-                    "SELECT workspace_id,branch,oid FROM managed_worktrees
-                     WHERE project_id=? AND (user_id=? OR ?) ORDER BY workspace_id LIMIT 33",
+                    "SELECT t.workspace_id,branch,oid,
+                     EXISTS(SELECT 1 FROM sessions WHERE workspace_id=t.workspace_id)
+                       OR EXISTS(SELECT 1 FROM coding_opens WHERE workspace_id=t.workspace_id) AS busy
+                     FROM managed_worktrees t
+                     WHERE project_id=? AND (user_id=? OR ?) AND ? ORDER BY workspace_id LIMIT 33",
                 )
                 .bind(id.encode())
                 .bind(&actor.user)
                 .bind(access.owner)
+                .bind(access.git_write)
                 .fetch_all(&mut *tx)
                 .await?;
                 if rows.len() > 32 {
@@ -368,16 +370,30 @@ impl ProjectStore for Store {
                         return Err(Failure::InvalidState.into());
                     }
                     trees.push(crate::application::login::projects::RegisteredWorktree {
+                        busy: row.try_get("busy")?,
                         workspace: WorkspaceId::decode(row.try_get("workspace_id")?)
                             .ok_or(Failure::InvalidState)?,
                         branch,
                         oid,
                     });
                 }
-                Output::Worktrees(trees)
-            }
-            Operation::Workspaces(id) => {
-                Output::Default(membership::workspace(&mut tx, &actor.user, role, id).await?)
+                if list {
+                    // Signal potential contention to executors without listing
+                    // other users, conversations or counts.
+                    let busy = access.execute && sqlx::query_scalar::<_,bool>(
+                        "SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.workspace_id=?1
+                            AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id))
+                        OR EXISTS(SELECT 1 FROM coding_opens o WHERE o.workspace_id=?1
+                            AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.session_id=o.session_id))",
+                    ).bind(&access.id).fetch_one(&mut *tx).await?;
+                    Output::Workspaces {
+                        primary: access,
+                        busy,
+                        trees,
+                    }
+                } else {
+                    Output::Worktrees(trees)
+                }
             }
             Operation::GitWriteCheck(id, workspace) => {
                 let access = membership::workspace(&mut tx, &actor.user, role, id).await?;

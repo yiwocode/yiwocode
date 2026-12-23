@@ -1,18 +1,8 @@
 //! Bounded, bottom-aligned result window above the current draft.
 use super::{Filter, Frame, PAGE_SIZE, Row, Switcher, tr};
-use crate::tui::screen::visible;
+use crate::tui::screen::{column, visible};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-
-fn column(text: &str, width: usize) -> String {
-    let mut result = if text.width() > width && width > 0 {
-        format!("{}…", visible(text, width - 1))
-    } else {
-        visible(text, width)
-    };
-    result.push_str(&" ".repeat(width.saturating_sub(result.width())));
-    result
-}
 
 impl Row {
     fn status(&self) -> String {

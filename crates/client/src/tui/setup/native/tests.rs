@@ -21,6 +21,16 @@ fn setup(agent: Agent) -> Setup {
             "id":"project", "name":"示例", "workspaceId":"ws", "revision":1, "aclRevision":1
         }))
         .unwrap(),
+        workspace: Workspace {
+            id: "ws".into(),
+            default: true,
+            execute: true,
+            git_write: true,
+            writable_overlap: false,
+            busy: None,
+            branch: None,
+            expected_oid: None,
+        },
         agent,
         data,
         selected: if agent == Agent::Rpi {

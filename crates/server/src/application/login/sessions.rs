@@ -86,6 +86,7 @@ pub(crate) enum Operation {
 }
 
 pub(crate) struct Session {
+    pub project: Option<crate::domain::authorization::ProjectId>,
     pub id: SessionId,
     pub workspace: WorkspaceId,
     pub title: String,

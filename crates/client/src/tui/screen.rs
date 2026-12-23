@@ -108,6 +108,16 @@ pub(super) fn visible(text: &str, width: usize) -> String {
     text
 }
 
+pub(super) fn column(text: &str, width: usize) -> String {
+    let mut result = if text.width() > width && width > 0 {
+        format!("{}…", visible(text, width - 1))
+    } else {
+        visible(text, width)
+    };
+    result.push_str(&" ".repeat(width.saturating_sub(result.width())));
+    result
+}
+
 // Consent views wrap complete labels and escaped data at a minimum width of two cells.
 pub(super) fn wrap(rows: &mut Vec<String>, line: &str, width: usize) {
     let mut remaining = width;

@@ -273,6 +273,18 @@ impl Desk {
                             Some(Action::Switch) => {
                                 overlay = Overlay::Sessions(Box::default());
                             }
+                            Some(Action::Worktrees) => match self.worktrees(prompts).await {
+                                Err(Error::Conflict | Error::Missing | Error::Status(404))
+                                    if matches!(self.panel, Panel::Room(_)) =>
+                                {
+                                    self.live(None, false, prompts).await?;
+                                    if let Panel::Room(room) = &mut self.panel {
+                                        room.worktree_changed();
+                                    }
+                                    return Ok(false);
+                                }
+                                outcome => return outcome,
+                            },
                             Some(Action::New) => {
                                 self.new_session(prompts).await?;
                                 return Ok(false);

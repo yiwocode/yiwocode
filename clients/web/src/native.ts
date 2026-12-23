@@ -39,7 +39,12 @@ export async function browse(
 }
 
 export type Directory = Awaited<ReturnType<typeof browse>>;
-export type Target = { id: string; workspaceId: string; name: string };
+export type Target = {
+  id: string;
+  workspaceId: string;
+  name: string;
+  managed?: boolean;
+};
 export type Profile = {
   slot: number;
   revision: number;
@@ -152,6 +157,7 @@ export async function createNative(
     { id, model, revision },
     { effort, title: title.trim() || project + " · " + started + " UTC" },
     signal,
+    target.managed ? target.id : undefined,
   );
   signal.throwIfAborted();
   const room = await snapshot(user, sid);
@@ -196,11 +202,12 @@ export async function discover(
   change?: Choice,
 ) {
   check(!change || provider === "codex");
+  const query = new URLSearchParams();
+  if (target.managed && !change)
+    query.set("workspaceId", id(target.workspaceId));
+  if (provider === "rpi") query.set("provider", provider);
   const path =
-    "projects/" +
-    id(target.id) +
-    "/native" +
-    (provider === "rpi" ? "?provider=rpi" : "");
+    "projects/" + id(target.id) + "/native" + (query.size ? "?" + query : "");
   const data = change
     ? await request(
         path,
@@ -216,6 +223,7 @@ export async function discover(
       )
     : await request(path, user, undefined, undefined, undefined, signal);
   const native = parseNative(data, target.workspaceId, provider);
+  if (target.managed) check(native.root === "yiwo-" + target.workspaceId);
   if (change && native.status === "ready") {
     const { profile, action } = change;
     check(available(native, profile));

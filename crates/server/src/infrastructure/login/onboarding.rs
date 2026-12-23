@@ -20,7 +20,7 @@ pub(super) async fn grant(
     actor: &PasswordSession,
     role: Role,
     server: String,
-    parent: &Parent,
+    parent: &std::sync::Arc<Parent>,
     request: &Request,
 ) -> ProjectResult<Grant> {
     request.validate()?;
@@ -41,24 +41,40 @@ pub(super) async fn grant(
             grant.root.clone_from(path);
         }
         Request::Native(project, intent) => {
-            let access = membership::workspace(db, &actor.user, role, *project).await?;
+            let selected = match intent {
+                Intent::Inspect(id) | Intent::InspectRpi(id) => *id,
+                Intent::Select(id, _) | Intent::Save(id, ..) => Some(*id),
+            };
+            let mut access = membership::workspace(db, &actor.user, role, *project).await?;
             grant.manage = access.owner && role.is_admin();
             if !access.execute || (matches!(intent, Intent::Save(..)) && !grant.manage) {
                 return Err(Error::Forbidden);
             }
-            if let Intent::Select(workspace, _) | Intent::Save(workspace, ..) = intent
-                && workspace.encode() != access.id
-            {
-                return Err(Error::Conflict);
+            if let Some(id) = selected {
+                access = super::locations::select(db, &actor.user, *project, access, &id.encode())
+                    .await
+                    .map_err(|error| match error {
+                        Error::Missing
+                            if matches!(intent, Intent::Select(..) | Intent::Save(..)) =>
+                        {
+                            Error::Conflict
+                        }
+                        other => other,
+                    })?;
             }
-            let row = sqlx::query("SELECT root,root_identity,coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl FROM projects p WHERE project_id=? AND parent_identity=? AND removed=0")
-                .bind(project.encode()).bind(&parent.identity).fetch_optional(db).await?.ok_or(Error::Missing)?;
-            grant.root = row.try_get("root")?;
+            let location = super::locations::resolve(db, parent, &access.id).await?;
+            location.verify_checkout().map_err(Error::Worktree)?;
+            grant.root = location.root;
             if !valid_path(&grant.root) {
                 return Err(Failure::InvalidState.into());
             }
-            grant.identity = Some(row.try_get("root_identity")?);
-            grant.acl = row.try_get("acl")?;
+            grant.identity = Some(location.identity);
+            grant.acl = sqlx::query_scalar(
+                "SELECT coalesce(max(acl_revision),1) FROM membership_audit WHERE project_id=?",
+            )
+            .bind(project.encode())
+            .fetch_one(db)
+            .await?;
             grant.workspace = Some(access.id);
         }
     }
@@ -148,11 +164,11 @@ pub(super) async fn finish(
     };
     if let Request::Native(project, intent) = observation.request {
         let probe = catalog.probe.as_ref().ok_or(Failure::InvalidState)?;
-        if !matches!(intent, Intent::InspectRpi) {
+        if !matches!(intent, Intent::InspectRpi(_)) {
             catalog.profiles = profiles(db, project).await?;
         }
         match intent {
-            Intent::Inspect | Intent::InspectRpi => (),
+            Intent::Inspect(_) | Intent::InspectRpi(_) => (),
             Intent::Select(_, profile) => {
                 if !profile.matches_selection(&catalog.profiles) || !profile.supported(probe) {
                     return Err(Error::Conflict);

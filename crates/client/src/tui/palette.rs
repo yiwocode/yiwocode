@@ -11,6 +11,7 @@ pub(super) enum Action {
     Inbox,
     Switch,
     New,
+    Worktrees,
     Help,
     Files,
     Diff,
@@ -57,6 +58,7 @@ impl Action {
             Self::Editor('p') => "reply question",
             Self::Editor('q') => "queue",
             Self::New => "new",
+            Self::Worktrees => "worktrees",
             Self::Help => "help",
             Self::Files => "files",
             Self::Diff => "diff",
@@ -159,6 +161,7 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
     push(Switch, "Ctrl+P", tr("Switch session", "切换会话"));
     push(Inbox, "b", tr("Notifications and requests", "通知与待办"));
     push(New, "Ctrl+N", tr("New session", "新建会话"));
+    push(Worktrees, "t", tr("Worktrees and branches", "工作树与分支"));
     push(
         Diff,
         "",
@@ -534,7 +537,7 @@ mod tests {
 
     #[test]
     fn composer_actions_are_searchable_by_keyboard() {
-        for term in ["attach", "compact", "reasoning"] {
+        for term in ["attach", "compact", "reasoning", "worktree"] {
             let mut palette = Palette::new(true);
             let flags = Flags {
                 tools: true,
