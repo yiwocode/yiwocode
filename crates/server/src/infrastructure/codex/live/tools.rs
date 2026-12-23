@@ -29,9 +29,19 @@ struct Tool {
 struct Ticket {
     id: Value,
     item: String,
-    allow: bool,
-    sent: Option<bool>,
-    refusal: &'static str,
+    request: Request,
+}
+
+enum Request {
+    Approval {
+        allow: bool,
+        sent: Option<bool>,
+        refusal: &'static str,
+    },
+    Question(questions::Questions),
+    // Closed by a native decline during interruption. The RPC ID may
+    // still receive a resolution, but can never receive a decision.
+    Interrupted,
 }
 
 fn field(value: &Value) -> Result<&str> {
@@ -42,7 +52,7 @@ fn field(value: &Value) -> Result<&str> {
 }
 
 // Display controls literally so they cannot change the apparent operation.
-fn visible(text: &str) -> String {
+pub(super) fn visible(text: &str) -> String {
     let mut value = String::with_capacity(text.len());
     for c in text.chars() {
         if safe_label(c.encode_utf8(&mut [0; 4])) || matches!(c, '\n' | '\t') {
@@ -81,17 +91,41 @@ impl Tools {
         id: &Value,
         p: &Value,
         cwd: &str,
-        adapter: &Codex,
+        adapter: &mut Codex,
     ) -> Result<Event> {
         if !(id.is_i64() || id.as_str().is_some_and(identifier))
-            || !p["startedAtMs"].is_i64()
             || !self.seen.insert(id.to_string())
             || self.seen.len() > 256
         {
             return Err(CodexError::Protocol.into());
         }
         let item = field(&p["itemId"])?;
-        if !identifier(item) {
+        if !identifier(item) || self.pending.values().any(|t| t.item == item) {
+            return Err(CodexError::Protocol.into());
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let key = NEXT.fetch_add(1, Ordering::Relaxed);
+        if method == "item/tool/requestUserInput" {
+            // Native questions have no item/started notification. Reserve
+            // their item ID without inventing a tool or a completed item.
+            if self.items.contains_key(item)
+                || adapter.seen.len() >= 256
+                || !adapter.seen.insert(item.into())
+            {
+                return Err(CodexError::Protocol.into());
+            }
+            let (questions, event) = questions::Questions::parse(key, p)?;
+            self.pending.insert(
+                key,
+                Ticket {
+                    id: id.clone(),
+                    item: item.into(),
+                    request: Request::Question(questions),
+                },
+            );
+            return Ok(event);
+        }
+        if !p["startedAtMs"].is_i64() {
             return Err(CodexError::Protocol.into());
         }
         // A proposed command is not evidence that execution started. Its
@@ -126,9 +160,6 @@ impl Tools {
             }
         }
         let tool = self.items.get(item).ok_or(CodexError::Protocol)?;
-        if self.pending.values().any(|t| t.item == item) {
-            return Err(CodexError::Protocol.into());
-        }
         let choices = p.get("availableDecisions").filter(|v| !v.is_null());
         let accepts = |choice: &str| {
             choices.is_none_or(|v| v.as_array().is_some_and(|a| a.iter().any(|v| v == choice)))
@@ -203,31 +234,46 @@ impl Tools {
         if detail.chars().count() > 16384 {
             return Err(CodexError::Limit.into());
         }
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let key = NEXT.fetch_add(1, Ordering::Relaxed);
         self.pending.insert(
             key,
             Ticket {
                 id: id.clone(),
                 item: item.into(),
-                allow,
-                sent: None,
-                refusal,
+                request: Request::Approval {
+                    allow,
+                    sent: None,
+                    refusal,
+                },
             },
         );
         Ok(Event::Approval { key, detail, allow })
     }
 
     pub(super) fn decision(&mut self, key: u64, allow: bool) -> Result<Zeroizing<Vec<u8>>> {
-        let ticket = self
-            .pending
-            .get_mut(&key)
-            .filter(|t| t.sent.is_none() && (!allow || t.allow))
-            .ok_or(CodexError::State)?;
-        let decision = if allow { "accept" } else { ticket.refusal };
+        let ticket = self.pending.get_mut(&key).ok_or(CodexError::State)?;
+        let Request::Approval {
+            allow: permitted,
+            sent,
+            refusal,
+        } = &mut ticket.request
+        else {
+            return Err(CodexError::State.into());
+        };
+        if sent.is_some() || (allow && !*permitted) {
+            return Err(CodexError::State.into());
+        }
+        let decision = if allow { "accept" } else { *refusal };
         let reply = line(json!({"id":ticket.id,"result":{"decision":decision}}))?;
-        ticket.sent = Some(allow);
+        *sent = Some(allow);
         Ok(reply)
+    }
+
+    pub(super) fn answer(&mut self, key: u64, value: &str) -> Result<Zeroizing<Vec<u8>>> {
+        let ticket = self.pending.get_mut(&key).ok_or(CodexError::State)?;
+        let Request::Question(questions) = &mut ticket.request else {
+            return Err(CodexError::State.into());
+        };
+        questions.answer(&ticket.id, value)
     }
 
     pub(super) fn resolved(&mut self, id: &Value) -> Result<Event> {
@@ -238,11 +284,13 @@ impl Tools {
             .map(|(k, _)| *k)
             .ok_or(CodexError::Protocol)?;
         let ticket = self.pending.remove(&key).ok_or(CodexError::Protocol)?;
-        let tool = self
-            .items
-            .get_mut(&ticket.item)
-            .ok_or(CodexError::Protocol)?;
-        tool.decision = Some(ticket.sent.unwrap_or(false));
+        if let Request::Approval { sent, .. } = ticket.request {
+            let tool = self
+                .items
+                .get_mut(&ticket.item)
+                .ok_or(CodexError::Protocol)?;
+            tool.decision = Some(sent.unwrap_or(false));
+        }
         Ok(Event::Resolved(key))
     }
 
@@ -267,6 +315,7 @@ impl Tools {
         adapter: &mut Codex,
         method: &str,
         p: &Value,
+        interrupting: bool,
     ) -> Result<Option<Event>> {
         if method == "item/commandExecution/outputDelta" {
             let tool = self
@@ -329,10 +378,7 @@ impl Tools {
                 text,
             }));
         }
-        if method != "item/completed"
-            || !p["completedAtMs"].is_i64()
-            || self.pending.values().any(|t| t.item == id)
-        {
+        if method != "item/completed" || !p["completedAtMs"].is_i64() {
             return Err(CodexError::Protocol.into());
         }
         let tool = self.items.remove(id).ok_or(CodexError::Protocol)?;
@@ -347,6 +393,23 @@ impl Tools {
             && (item["command"] != command.as_str() || item["cwd"] != cwd.as_str())
         {
             return Err(CodexError::Protocol.into());
+        }
+        if let Some(ticket) = self.pending.values_mut().find(|t| t.item == id) {
+            // Codex 0.179.0 can end an unanswered command as declined on
+            // interrupt without serverRequest/resolved. Keep its ticket
+            // pending so this alone cannot confirm a successful turn.
+            if !interrupting
+                || !matches!(ticket.request, Request::Approval { sent: None, .. })
+                || tool.command.is_none()
+                || status != "declined"
+                || tool.streamed_newline.is_some()
+                || !item["processId"].is_null()
+                || !item["exitCode"].is_null()
+                || !(item["aggregatedOutput"].is_null() || item["aggregatedOutput"] == "")
+            {
+                return Err(CodexError::Protocol.into());
+            }
+            ticket.request = Request::Interrupted;
         }
         let mut text = String::new();
         let mut exit = None;

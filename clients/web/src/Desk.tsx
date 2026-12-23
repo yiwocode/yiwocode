@@ -46,7 +46,7 @@ type View =
       options?: Catalog;
       action?: "saved" | "probed";
     }
-  | { room: Snapshot; openedFromAlert?: number };
+  | { room: Snapshot; openedFromAlert?: number; request?: boolean };
 
 function slot(user: Identity) {
   return "yiwo.session." + user.serverId + "." + user.deviceId;
@@ -181,7 +181,10 @@ export function Desk({ links, user, t, busy, expired }: Props) {
         const { sid } = next.room;
         active.current = sid;
         const target = "#session/" + sid;
-        if (location.hash !== target && reviewRoute(location.hash)?.sid !== sid)
+        if (
+          location.hash !== target &&
+          (next.openedFromAlert || reviewRoute(location.hash)?.sid !== sid)
+        )
           history.pushState(null, "", target);
         setHash(location.hash);
       } else if (("room" in next || next.revoked) && location.hash)
@@ -402,9 +405,13 @@ export function Desk({ links, user, t, busy, expired }: Props) {
               expired={clearIdentity}
               user={user}
               t={t}
-              open={(room) =>
+              open={(room, request) =>
                 void show(
-                  async () => ({ room, openedFromAlert: generation.current }),
+                  async () => ({
+                    room,
+                    request,
+                    openedFromAlert: generation.current,
+                  }),
                   room.sid,
                 )
               }
@@ -469,6 +476,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                   </>
                 )}
                 <Room
+                  fromAlert={!!view.request}
                   key={JSON.stringify([
                     user.serverId,
                     user.deviceId,

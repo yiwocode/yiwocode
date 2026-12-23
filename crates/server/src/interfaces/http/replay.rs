@@ -97,6 +97,9 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
         }
         if let Some(activity) = &body.activity {
             match activity {
+                Activity::UnsupportedQuestion => {
+                    result["payload"]["unsupportedQuestion"] = json!(true)
+                }
                 Activity::Interaction(id, allow) => {
                     let approval = body.kind.starts_with("approval.");
                     result["payload"][if approval { "approvalId" } else { "inputId" }] = json!(id);
@@ -108,7 +111,16 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
                                 json!(["deny"])
                             };
                         } else {
-                            result["payload"]["prompt"] = json!("Mock input");
+                            let native = body
+                                .origin
+                                .execution
+                                .as_ref()
+                                .is_some_and(|e| e.provider == "codex");
+                            result["payload"]["prompt"] = json!(if native {
+                                "Agent question"
+                            } else {
+                                "Mock input"
+                            });
                         }
                     }
                 }
@@ -183,7 +195,7 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
             result["revision"] = json!(revision);
             result["state"] = json!(if archived { "archived" } else { "active" });
             result["binding"] = binding(&execution);
-            if let Some(scope) = coding {
+            if let Some(scope) = &coding {
                 let b = &mut result["binding"];
                 b["provider"] = json!(execution.provider);
                 b["host"] = json!(scope.host);
@@ -202,6 +214,9 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
             );
             result["activeTurn"] = active.map(|t| {
                 let mut item = json!({"turnId":t.turn,"state":t.state,"attribution":attribution(&t.origin)});
+                if coding.is_some() && !archived && matches!(t.state.as_str(), "accepted" | "running" | "waiting_approval" | "waiting_input") {
+                    item["platformQueue"] = json!(true);
+                }
                 if t.follow_up {
                     item["liveActions"] = if t.steer { json!(["turn.steer","turn.follow_up"]) } else { json!(["turn.follow_up"]) };
                 }
@@ -213,8 +228,12 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                 queue
                     .iter()
                     .map(|q| {
-                        json!({"entryId":q.entry,"bindingId":q.binding,
-                "revision":q.revision,"state":q.state,"attribution":attribution(&q.origin)})
+                        let mut value = json!({"entryId":q.entry,"bindingId":q.binding,
+                "revision":q.revision,"state":q.state,"attribution":attribution(&q.origin)});
+                        if let Some(text) = &q.text {
+                            value["text"] = json!(text.as_str());
+                        }
+                        value
                     })
                     .collect(),
             );
@@ -234,10 +253,12 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                         value
                     })
                 } else {
-                    (
-                        "inputs",
-                        json!({"inputId":prompt.id,"turnId":prompt.turn,"prompt":"Mock input"}),
-                    )
+                    let mut value = json!({"inputId":prompt.id,"turnId":prompt.turn,
+                        "prompt":prompt.detail.as_deref().unwrap_or("Mock input")});
+                    if let Some(count) = prompt.question_count {
+                        value["questionCount"] = json!(count);
+                    }
+                    ("inputs", value)
                 };
                 result[field]
                     .as_array_mut()

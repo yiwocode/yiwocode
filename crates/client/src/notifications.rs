@@ -59,16 +59,19 @@ impl Alert {
     }
 
     pub fn line(&self) -> String {
+        format!("{}   {}", self.summary(), self.id)
+    }
+
+    pub fn summary(&self) -> String {
         let status = if self.read {
             tr("read", "已读")
         } else {
             tr("unread", "未读")
         };
         format!(
-            "{status}   {}   {}   {}",
+            "{status}   {}   {}",
             self.label(),
-            crate::presentation::recorded(self.recorded_at),
-            self.id
+            crate::presentation::recorded(self.recorded_at)
         )
     }
 }

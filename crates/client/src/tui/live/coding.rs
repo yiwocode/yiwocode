@@ -9,11 +9,14 @@ mod recovery;
 mod review;
 mod tool_reader;
 mod view;
+mod work;
 
 use super::{
     Control, Error, Event, Frame, Intent, Key, KeyModifiers, Lookup, Prompts, Room, Snapshot, Wire,
     command_id, tr,
 };
+use crate::connections::Delivery;
+use crate::tui::palette::Flags;
 use crate::tui::screen::wrap;
 use crate::tui::{Agent, valid_rpi_target};
 use crate::turns::Readback;
@@ -56,6 +59,7 @@ enum Focus {
     Review(Review),
     Copy(clipboard::Selection),
     Tool(tool_reader::Reader),
+    Work(work::Panel),
     Stale,
 }
 
@@ -80,9 +84,11 @@ enum Command {
     Reviewed,
     Compact,
     Open(char),
+    ReviewStop,
     Interrupt(String),
     Copy(clipboard::Block),
     Respond(Control),
+    Apply(Control, String),
     Refresh,
 }
 
@@ -94,6 +100,9 @@ impl Editor {
     pub(super) fn menu(&self) -> bool {
         matches!(self.focus, Focus::Menu)
     }
+    pub(super) fn working(&self) -> bool {
+        matches!(self.focus, Focus::Work(_))
+    }
     pub(super) fn reviewing(&self) -> bool {
         matches!(self.focus, Focus::Review(_) | Focus::Copy(_))
     }
@@ -103,6 +112,11 @@ impl Editor {
 
     pub(super) fn refresh(&mut self, before: &Snapshot, after: &Snapshot) {
         self.cached = None;
+        if let Focus::Work(panel) = &self.focus
+            && panel.stale(before, after)
+        {
+            self.focus = Focus::Stale;
+        }
         if after.active_turn.is_none() && after.handoff.is_none() {
             self.waiting_to_send = false;
         }
@@ -135,14 +149,23 @@ impl Room {
         self.position.expanded
     }
 
-    pub(in crate::tui) fn menu_flags(&self) -> (bool, bool, bool, bool) {
+    pub(in crate::tui) fn menu_flags(&self) -> Flags {
         let state = self.snapshot();
-        (
-            review::request(state).is_some(),
-            review::interruptible(state),
-            self.saved_drafts() > 0,
-            !rpi(state),
-        )
+        let turn = state.active_turn.as_ref();
+        let has = |name| turn.is_some_and(|t| t.live_actions.iter().any(|a| a.as_str() == name));
+        Flags {
+            approval: review::request(state).is_some(),
+            question: work::question(state).is_some(),
+            interrupt: review::interruptible(state),
+            swap: self.saved_drafts() > 0,
+            tools: !rpi(state),
+            queue: !state.queue.is_empty(),
+            active: turn.is_some(),
+            platform: turn.is_some_and(|t| t.platform_queue),
+            steer: has("turn.steer"),
+            follow_up: has("turn.follow_up"),
+            changed: self.position.delivery.is_some(),
+        }
     }
 
     pub(in crate::tui) fn caret_row(&self) -> usize {
@@ -216,6 +239,9 @@ impl Room {
         {
             editor.size_hint = None;
         }
+        if let Focus::Work(panel) = &mut editor.focus {
+            return panel.input(event, confirmed, state, &mut self.position);
+        }
         let key = match event {
             Event::Paste(text) if matches!(editor.focus, Focus::Draft) => {
                 self.insert_coding(&text);
@@ -226,17 +252,11 @@ impl Room {
         };
         let press = key.kind == KeyEventKind::Press;
         let ordinary = key.modifiers.is_empty();
-        if let Focus::Review(r) = &mut editor.focus
-            && ordinary
-            && matches!(key.code, Key::Up | Key::Down | Key::Char('j' | 'k'))
-        {
-            return r.input(key.code, false, state);
-        }
         if !matches!(editor.focus, Focus::Draft) && !(ordinary && press) {
             return Command::Stay;
         }
         match &mut editor.focus {
-            Focus::Composer(_) => return Command::Stay,
+            Focus::Composer(_) | Focus::Work(_) => return Command::Stay,
             Focus::Review(r) => return r.input(key.code, confirmed, state),
             Focus::Copy(s) => return s.input(key.code, confirmed),
             Focus::Tool(reader) => return reader.input(key.code, &self.activity.history),
@@ -254,6 +274,13 @@ impl Room {
                 Key::Char('y') => self.copy_preview(),
                 Key::Char('a') => editor.review(state, Kind::Approve),
                 Key::Char('s') => editor.review(state, Kind::Interrupt),
+                Key::Char('q') => self.open_queue(),
+                Key::Char('p') => self.open_question(),
+                Key::Char('i') if state.active_turn.is_none() => {
+                    self.position.delivery = None;
+                    self.notice.clear();
+                    return Command::Back;
+                }
                 Key::Char('r') => return Command::Refresh,
                 Key::Char(c @ ('m' | '@' | 'h' | 'f')) => return Command::Open(c),
                 Key::Char('c') => return Command::Compact,
@@ -261,6 +288,7 @@ impl Room {
                     if let Some(drafts) = &mut self.position.drafts
                         && let Some((text, context)) = drafts.saved.pop_front()
                     {
+                        self.position.delivery = None;
                         let previous = std::mem::replace(&mut self.draft, text);
                         self.position.caret = None;
                         let prior = std::mem::replace(&mut self.position.context, context);
@@ -376,10 +404,24 @@ impl Room {
         if matches!(action, Command::Stay) {
             return Ok(());
         }
-        self.coding.focus = Focus::Draft;
+        if !matches!(action, Command::Apply(..)) {
+            self.coding.focus = Focus::Draft;
+        }
+        let action = if matches!(action, Command::Send) && self.position.delivery.is_some() {
+            let Some(command) = self.delivery_command() else {
+                return Ok(());
+            };
+            command
+        } else {
+            action
+        };
         let state = self.snapshot();
         let intent = match &action {
             Command::Stay | Command::Back | Command::Reviewed => return Ok(()),
+            Command::ReviewStop => {
+                self.coding.review(self.replay.snapshot(), Kind::Interrupt);
+                return Ok(());
+            }
             Command::Open(key) => {
                 // If opening fails, keep receiving picker keystrokes here.
                 // A queued path or Enter must never reach the message editor.
@@ -426,7 +468,13 @@ impl Room {
                 self.refresh(wire, token, true).await?;
                 return Ok(());
             }
-            Command::Compact | Command::Send if self.position.uncertain.is_some() => {
+            Command::Compact
+            | Command::Send
+            | Command::Apply(..)
+            | Command::Respond(_)
+            | Command::Interrupt(_)
+                if self.position.uncertain.is_some() =>
+            {
                 self.notice = tr(
                     "Receipt unknown. Ctrl+R to check. Nothing resent.",
                     "回执未知，Ctrl+R 核对。没有重发。",
@@ -485,6 +533,7 @@ impl Room {
             Command::Send => Intent::Send(&self.draft, &self.settings),
             Command::Interrupt(turn) => Intent::Interrupt(turn),
             Command::Respond(control) => Intent::Control(control, ""),
+            Command::Apply(control, value) => Intent::Control(control, value),
         };
         let lookup = Lookup {
             session_id: self.id().into(),
@@ -534,28 +583,37 @@ impl Room {
                 return self.refresh_after_write(wire, token).await;
             }
             Err(e @ (Error::Denied | Error::Status(404))) => return Err(e),
-            Err(error) => {
-                // A lost reply is never a reason for a second POST. Read only
-                // the original command, with the same session and request ID.
-                let observed = match wire.receipt(token, &lookup).await {
-                    Ok(Readback::Turn(o))
-                        if matches!(&action,Command::Send|Command::Compact if o.operation=="turn.start" && o.revision==revision+1 && o.state!="unknown")
-                            || matches!(&action,Command::Interrupt(turn) if o.operation=="turn.interrupt" && o.turn==*turn) =>
-                    {
-                        o
-                    }
-                    Ok(Readback::Control(o, _)) if matches!(&action,Command::Respond(Control::Approval{turn,..}) if o.operation=="approval.respond" && o.turn==*turn) => {
-                        o
-                    }
+            Err(_) => {
+                // A lost reply is never a reason for a second POST.
+                let control = match &action {
+                    Command::Interrupt(t) => Some(("turn.interrupt", Some(t.clone()))),
+                    Command::Apply(c, _) | Command::Respond(c) => Some((c.operation(), c.target())),
+                    _ => None,
+                };
+                let pending = crate::connections::UncertainTurn {
+                    control,
+                    request: lookup.request_id.clone(),
+                    revision,
+                    message: matches!(
+                        action,
+                        Command::Send
+                            | Command::Apply(
+                                Control::Add(_) | Control::Steer(_) | Control::FollowUp(_),
+                                _
+                            )
+                    )
+                    .then(|| (self.draft.clone(), self.position.context.clone())),
+                };
+                match wire
+                    .receipt(token, &lookup)
+                    .await
+                    .and_then(|receipt| pending.observed(receipt))
+                {
+                    Ok(Some(o)) => o,
                     Err(Error::Denied) => return Err(Error::Denied),
-                    _ if matches!(action, Command::Send | Command::Compact) => {
-                        self.position.uncertain =
-                            Some(Box::new(crate::connections::UncertainTurn {
-                                request: lookup.request_id,
-                                revision,
-                                message: matches!(action, Command::Send)
-                                    .then(|| (self.draft.clone(), self.position.context.clone())),
-                            }));
+                    _ => {
+                        self.position.uncertain = Some(Box::new(pending));
+                        self.coding.focus = Focus::Draft;
                         self.notice = tr(
                             "Receipt unknown. Ctrl+R to check. Nothing resent.",
                             "回执未知，Ctrl+R 核对。没有重发。",
@@ -563,12 +621,7 @@ impl Room {
                         .into();
                         return Ok(());
                     }
-                    _ => return Err(error),
-                };
-                if observed.revision != revision + 1 {
-                    return Err(Error::Protocol);
                 }
-                observed
             }
         };
         match action {
@@ -583,6 +636,23 @@ impl Room {
             // The refreshed lifecycle shows Stopping, Interrupted or the
             // actual terminal outcome. An acknowledgement cannot tell us which.
             Command::Interrupt(_) => self.notice.clear(),
+            Command::Respond(_) | Command::Apply(..)
+                if matches!(accepted.state, "failed" | "interrupted") =>
+            {
+                self.coding.focus = Focus::Draft;
+                if let Command::Apply(Control::Add(_) | Control::Steer(_) | Control::FollowUp(_), _) =
+                    action
+                    && let Some((_, mode)) = &mut self.position.delivery
+                {
+                    *mode = Delivery::Changed;
+                }
+                self.notice = tr(
+                    "Request failed or was cancelled. Check history.",
+                    "请求已失败或取消，请核对历史。",
+                )
+                .into();
+            }
+            Command::Apply(control, _) => self.applied(control),
             Command::Compact => {
                 self.notice = tr(
                     "Service accepted /compact. Check the Codex result.",
@@ -610,7 +680,11 @@ mod tests {
     use yiwocode_protocol::events::{Replay, Stream};
 
     pub(super) fn room(through: u64, reply: &str) -> Room {
-        let state = json!({
+        room_with(through, reply, |_| {})
+    }
+
+    fn room_with(through: u64, reply: &str, edit: impl FnOnce(&mut serde_json::Value)) -> Room {
+        let mut state = json!({
             "serverId":"server","sessionId":"session","epoch":"epoch","throughSeq":through,
             "state":"active","revision":1,
             "binding":{"bindingId":"b","profileId":"codex","profileRevision":1,
@@ -619,6 +693,7 @@ mod tests {
             "recentItems":[{"turnId":"turn","itemId":"answer","kind":"message","role":"assistant","text":reply}],
             "inputs":[],"queue":[],"dispatches":[]
         });
+        edit(&mut state);
         let stream = Stream {
             server_id: "server",
             session_id: "session",
@@ -661,6 +736,100 @@ mod tests {
     fn key(room: &mut Room, key: Key) {
         let input = Event::Key(KeyEvent::new(key, KeyModifiers::NONE));
         assert!(matches!(room.edit_coding(input, false), Command::Stay));
+    }
+
+    #[test]
+    fn explicit_delivery_binds_to_the_same_turn_and_never_falls_back() {
+        let active = |id: &str, offered: bool| {
+            room_with(2, "", |state| {
+                state["activeTurn"] = json!({"turnId":id,"state":"running","platformQueue":true,
+                "liveActions":if offered { vec!["turn.steer","turn.follow_up"] } else {vec![]}});
+            })
+        };
+        for (mode, operation, target) in [
+            (Delivery::Queue, "queue.add", "b"),
+            (Delivery::Steer, "turn.steer", "first"),
+            (Delivery::FollowUp, "turn.follow_up", "first"),
+        ] {
+            let mut original = active("first", true);
+            original.position.scope = Some(original.scope());
+            original.insert_coding("next");
+            original.choose_delivery(mode);
+            assert!(
+                matches!(original.delivery_command(),Some(Command::Apply(control,value)) if control.operation()==operation && control.reference()==target && value=="next")
+            );
+            original.position.context.reasoning = Some("low".into());
+            assert!(original.delivery_command().is_none());
+            original.position.context.reasoning = None;
+            for mut changed in [active("second", true), room(3, "done")] {
+                changed.resume(&original.draft, original.position.clone());
+                assert!(changed.delivery_command().is_none());
+                assert_eq!(changed.draft, "next");
+                assert_eq!(changed.position.delivery.unwrap().1, Delivery::Changed);
+            }
+            if mode != Delivery::Queue {
+                let mut unavailable = active("first", false);
+                unavailable.resume(&original.draft, original.position.clone());
+                assert!(unavailable.delivery_command().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_replaced_question_discards_the_pending_reply_and_blocks_buffered_keys() {
+        let question = |id: &str| {
+            room_with(2, "", |state| {
+                state["activeTurn"] = json!({"turnId":"turn","state":"waiting_input"});
+                state["inputs"] = json!([{"turnId":"turn","inputId":id,"questionCount":2,"prompt":"Which? Why?"}]);
+            })
+        };
+        let mut room = question("prompt");
+        room.insert_coding("ordinary");
+        room.open_question();
+        room.edit_coding(Event::Paste("first".into()), true);
+        let enter = Event::Key(KeyEvent::new(Key::Enter, KeyModifiers::NONE));
+        let mut frame = Frame {
+            width: 77,
+            height: 20,
+            title: String::new(),
+            rows: Vec::new(),
+            keys: String::new(),
+        };
+        assert!(room.render_coding(&mut frame));
+        assert!(matches!(
+            room.edit_coding(enter.clone(), true),
+            Command::Stay
+        ));
+        room.edit_coding(
+            Event::Paste(
+                "
+second"
+                    .into(),
+            ),
+            true,
+        );
+        assert!(matches!(
+            room.edit_coding(enter.clone(), false),
+            Command::Stay
+        ));
+        let repeated = Event::Key(KeyEvent::new_with_kind(
+            Key::Enter,
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        ));
+        assert!(matches!(room.edit_coding(repeated, true), Command::Stay));
+        assert!(
+            matches!(room.edit_coding(enter.clone(),true),Command::Apply(Control::Input{prompt,..},reply) if prompt=="prompt" && reply=="first
+second")
+        );
+        let next = question("new");
+        room.coding.refresh(room.replay.snapshot(), next.snapshot());
+        room.replay = next.replay;
+        room.check_work();
+        assert!(room.position.answer.is_none());
+        assert!(matches!(room.coding.focus, Focus::Stale));
+        assert!(matches!(room.edit_coding(enter, true), Command::Stay));
+        assert_eq!(room.draft, "ordinary");
     }
 
     #[test]

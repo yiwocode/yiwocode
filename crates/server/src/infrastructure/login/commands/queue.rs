@@ -57,10 +57,13 @@ pub(super) async fn change(
     actor: &PasswordSession,
     server: &str,
     input: &Submission,
-    action: &Queue,
     now: i64,
     exposure: crate::domain::login::Exposure,
+    parent: Option<&crate::infrastructure::roots::Parent>,
 ) -> ProjectResult<Receipt> {
+    let super::Intent::Queue(action) = &input.intent else {
+        return Err(Error::Invalid);
+    };
     let id = input.session.encode();
     let revision: i64 = sqlx::query_scalar(
         "UPDATE sessions SET revision=revision+1
@@ -71,17 +74,39 @@ pub(super) async fn change(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(Error::Conflict)?;
-    let mut binding: String = sqlx::query_scalar(
-        "SELECT binding_id FROM active_bindings WHERE session_id=? AND namespace='mock-local'
-        AND (profile_id='mock' OR profile_id GLOB 'mock-*')",
+    let (mut binding, native): (String, bool) = sqlx::query_as(
+        "SELECT binding_id,namespace<>'mock-local' FROM active_bindings WHERE session_id=?
+        AND (namespace IN ('codex-native','rpi-native') OR (namespace='mock-local'
+        AND (profile_id='mock' OR profile_id GLOB 'mock-*')))",
     )
     .bind(&id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(Error::Unsupported)?;
+    if native && !matches!(action, Queue::Cancel { .. }) {
+        let command: serde_json::Value =
+            serde_json::from_slice(&input.canonical).map_err(|_| Error::Invalid)?;
+        let parts = command["payload"]["content"]
+            .as_array()
+            .ok_or(Error::Invalid)?;
+        let [part] = parts.as_slice() else {
+            return Err(Error::Invalid);
+        };
+        let text = part["text"].as_str().ok_or(Error::Invalid)?;
+        if part["type"] != "text"
+            || text.len() > 4096
+            || !crate::infrastructure::coding::valid_prompt(text)
+            || text.trim() == "/compact"
+        {
+            return Err(Error::Invalid);
+        }
+    }
     let (entry, operation, kind) = match action {
         Queue::Add { binding: target } => {
-            if *target != binding {
+            if *target != binding || (native && !sqlx::query_scalar::<_,bool>(
+                "SELECT EXISTS(SELECT 1 FROM turns t JOIN commands c USING(command_id,session_id)
+                  WHERE t.session_id=? AND c.binding_id=? AND t.state IN ('accepted','running','waiting_input','waiting_approval'))")
+                .bind(&id).bind(&binding).fetch_one(&mut **tx).await?) {
                 return Err(Error::Conflict);
             }
             let full:bool=sqlx::query_scalar("SELECT count(*)>=64 OR EXISTS(SELECT 1 FROM turns WHERE session_id=?1 AND state='unknown')
@@ -114,8 +139,16 @@ pub(super) async fn change(
             if update {
                 // A new device may author a replacement, but cannot revive a
                 // pending command after its original grant has been revoked.
-                super::super::dispatch::revalidate_edit(tx, input.session, &prior, now, exposure)
-                    .await?;
+                super::super::dispatch::revalidate_edit(
+                    tx,
+                    input.session,
+                    &prior,
+                    now,
+                    exposure,
+                    parent,
+                    native,
+                )
+                .await?;
             }
             withdraw(tx, &prior, &state).await?;
             if update {
@@ -135,8 +168,10 @@ pub(super) async fn change(
     let state = if matches!(action, Queue::Cancel { .. }) {
         "cancelled"
     } else {
-        let (settings, _) = parameters::resolve(tx, &id, Default::default()).await?;
-        parameters::snapshot(tx, &command, settings).await?;
+        if !native {
+            let (settings, _) = parameters::resolve(tx, &id, Default::default()).await?;
+            parameters::snapshot(tx, &command, settings).await?;
+        }
         sqlx::query("INSERT INTO outbox(command_id,state) VALUES(?,'queued')")
             .bind(&command)
             .execute(&mut **tx)

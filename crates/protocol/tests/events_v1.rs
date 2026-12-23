@@ -367,3 +367,27 @@ fn native_session_recovery_rejects_malformed_scope_and_decision_details() {
         assert!(decode(&bad).is_err(), "invalid snapshot field {pointer}");
     }
 }
+
+#[test]
+fn running_controls_reject_stale_and_shared_projections() {
+    let mut snap = fixtures()["snapshot"].clone();
+    let parse = |v: &Value| Replay::from_snapshot(1, SOURCE, &bytes(v), 8192);
+    snap["activeTurn"]["platformQueue"] = json!(true);
+    assert!(parse(&snap).is_ok());
+    snap["shared"] = json!(true);
+    assert!(parse(&snap).is_err());
+    snap["shared"] = json!(false);
+    snap["activeTurn"]["state"] = json!("cancelling");
+    assert!(parse(&snap).is_err());
+    snap["activeTurn"]["state"] = json!("waiting_input");
+    snap["inputs"] = json!([{"inputId":"question","turnId":snap["activeTurn"]["turnId"],"prompt":"Choose","questionCount":1}]);
+    snap["queue"] = json!([{"entryId":"entry","bindingId":snap["binding"]["bindingId"],"revision":4,"state":"queued","text":"draft"}]);
+    assert!(parse(&snap).is_ok());
+    snap["inputs"][0]["questionCount"] = json!(9);
+    assert!(parse(&snap).is_err());
+    snap["inputs"] = json!([]);
+    for text in [" ", "/compact", &"a".repeat(4097)] {
+        snap["queue"][0]["text"] = json!(text);
+        assert!(parse(&snap).is_err());
+    }
+}

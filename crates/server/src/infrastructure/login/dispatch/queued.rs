@@ -13,23 +13,7 @@ pub(super) async fn transition(
 ) -> ProjectResult<bool> {
     if matches!(step, Step::Unknown) {
         // Never release older work automatically after an uncertain attempt.
-        let waiting: Vec<String> = sqlx::query_scalar(
-            "SELECT q.command_id FROM queue_entries q JOIN outbox o USING(command_id)
-             WHERE q.session_id=? AND o.state='queued' ORDER BY q.position",
-        )
-        .bind(job.session.encode())
-        .fetch_all(&mut **tx)
-        .await?;
-        for command in waiting {
-            one(sqlx::query(
-                "UPDATE outbox SET state='blocked' WHERE command_id=? AND state='queued'",
-            )
-            .bind(&command)
-            .execute(&mut **tx)
-            .await?
-            .rows_affected())?;
-            event(tx, &command, "queue.blocked", now, true).await?;
-        }
+        block(tx, job, now).await?;
         return Ok(false);
     }
     let queued: bool =
@@ -71,4 +55,29 @@ pub(super) async fn transition(
         .execute(&mut **tx)
         .await?;
     Ok(true)
+}
+
+pub(super) async fn block(
+    tx: &mut Transaction<'_, Sqlite>,
+    job: &Job,
+    now: i64,
+) -> ProjectResult<()> {
+    let waiting: Vec<String> = sqlx::query_scalar(
+        "SELECT q.command_id FROM queue_entries q JOIN outbox o USING(command_id)
+             WHERE q.session_id=? AND o.state='queued' ORDER BY q.position",
+    )
+    .bind(job.session.encode())
+    .fetch_all(&mut **tx)
+    .await?;
+    for command in waiting {
+        one(sqlx::query(
+            "UPDATE outbox SET state='blocked' WHERE command_id=? AND state='queued'",
+        )
+        .bind(&command)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected())?;
+        event(tx, &command, "queue.blocked", now, true).await?;
+    }
+    Ok(())
 }

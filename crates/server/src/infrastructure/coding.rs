@@ -20,6 +20,13 @@ pub(crate) enum Event {
         detail: String,
         allow: bool,
     },
+    Question {
+        key: u64,
+        detail: String,
+        count: u8,
+        timeout: std::time::Duration,
+    },
+    UnsupportedQuestion,
     Resolved(u64),
     Completed(Option<NativeTotals>),
     Failed,
@@ -38,6 +45,16 @@ use super::{codex, rpi};
 
 pub(super) fn valid_prompt(text: &str) -> bool {
     text.len() <= 65536 && !text.trim().is_empty()
+}
+
+/// One nonempty answer per native question, in the order displayed.
+pub(super) fn valid_answers(value: &str, count: u8) -> bool {
+    (1..=8).contains(&count)
+        && value.len() <= 4096
+        && value.lines().count() == usize::from(count)
+        && value
+            .lines()
+            .all(|s| !s.trim().is_empty() && !s.contains(['\r', '\0']))
 }
 
 pub(crate) enum Live {
@@ -88,6 +105,14 @@ impl Live {
     pub(crate) async fn decide(&mut self, key: u64, allow: bool) -> Result<(), Error> {
         match self {
             Self::Codex(live) => live.decide(key, allow).await?,
+            Self::Rpi(_) => return Err(Error::Unsupported),
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn answer(&mut self, key: u64, value: &str) -> Result<(), Error> {
+        match self {
+            Self::Codex(live) => live.answer(key, value).await?,
             Self::Rpi(_) => return Err(Error::Unsupported),
         }
         Ok(())

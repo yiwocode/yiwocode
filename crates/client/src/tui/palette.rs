@@ -1,9 +1,14 @@
 //! Search only operations that the current room can actually open.
 use super::{Event, Frame, Key, KeyEventKind, KeyModifiers, screen::clean, tr};
+use crate::connections::Delivery;
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Action {
+    Choose(Delivery),
+    All,
+    Delivery,
+    Inbox,
     Switch,
     New,
     Help,
@@ -12,8 +17,25 @@ pub(super) enum Action {
     Editor(char),
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Flags {
+    pub approval: bool,
+    pub interrupt: bool,
+    pub swap: bool,
+    pub tools: bool,
+    pub question: bool,
+    pub queue: bool,
+    pub active: bool,
+    pub platform: bool,
+    pub steer: bool,
+    pub follow_up: bool,
+    pub changed: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Palette {
+    delivery: bool,
+    stale: bool,
     filter: String,
     search: bool,
     index: usize,
@@ -30,6 +52,10 @@ impl Action {
     fn keyword(self) -> &'static str {
         match self {
             Self::Switch => "sessions",
+            Self::Delivery => "delivery",
+            Self::Inbox => "notifications inbox",
+            Self::Editor('p') => "reply question",
+            Self::Editor('q') => "queue",
             Self::New => "new",
             Self::Help => "help",
             Self::Files => "files",
@@ -52,7 +78,14 @@ impl Action {
     }
 }
 
-fn actions((approval, interrupt, swap, tools): (bool, bool, bool, bool)) -> Vec<Item> {
+fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
+    let Flags {
+        approval,
+        interrupt,
+        swap,
+        tools,
+        ..
+    } = flags;
     use Action::*;
     let mut items = Vec::new();
     let mut push = |action, shortcut, label| {
@@ -62,13 +95,69 @@ fn actions((approval, interrupt, swap, tools): (bool, bool, bool, bool)) -> Vec<
             label,
         })
     };
+    if delivery {
+        use crate::connections::Delivery as Mode;
+        if flags.platform {
+            push(
+                Choose(Mode::Queue),
+                "",
+                tr(
+                    "Queue       Platform sends after this turn",
+                    "排队       本轮结束后由平台发送",
+                ),
+            );
+        }
+        if flags.steer {
+            push(
+                Choose(Mode::Steer),
+                "",
+                tr(
+                    "Steer       Guide the agent during this turn",
+                    "引导       Steer     在允许的执行间隙补充要求",
+                ),
+            );
+        }
+        if flags.follow_up {
+            push(
+                Choose(Mode::FollowUp),
+                "",
+                tr(
+                    "Follow-up   Agent handles after its current work",
+                    "后续输入   Follow-up 当前任务结束后由 Agent 处理",
+                ),
+            );
+        }
+    } else if flags.active {
+        push(Delivery, "", tr("Choose delivery", "选择发送方式"));
+    } else if flags.changed {
+        push(
+            Editor('i'),
+            "i",
+            tr("Use Enter to send as a new turn", "改用 Enter 发送新一轮"),
+        );
+    }
+    if flags.question {
+        push(Editor('p'), "p", tr("Reply to question", "回复问题"));
+    }
     if approval {
         push(Editor('a'), "a", tr("Review approval", "处理原生审批"));
+    }
+    if flags.queue {
+        push(
+            Editor('q'),
+            "q",
+            tr("Review queue · Edit or cancel", "查看队列 · 编辑或撤回"),
+        );
     }
     if interrupt {
         push(Editor('s'), "s", tr("Review interruption", "核对中断目标"));
     }
+    if delivery {
+        push(All, "Tab", tr("All actions", "全部操作"));
+        return items;
+    }
     push(Switch, "Ctrl+P", tr("Switch session", "切换会话"));
+    push(Inbox, "b", tr("Notifications and requests", "通知与待办"));
     push(New, "Ctrl+N", tr("New session", "新建会话"));
     push(
         Diff,
@@ -127,6 +216,17 @@ fn actions((approval, interrupt, swap, tools): (bool, bool, bool, bool)) -> Vec<
 }
 
 impl Palette {
+    pub(super) fn for_turn(active: bool) -> Self {
+        Self {
+            delivery: active,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.stale = true;
+    }
+
     pub(super) fn new(search: bool) -> Self {
         Self {
             search,
@@ -138,9 +238,9 @@ impl Palette {
         self.help
     }
 
-    fn choices(&self, flags: (bool, bool, bool, bool)) -> Vec<Item> {
+    fn choices(&self, flags: Flags) -> Vec<Item> {
         let filter = self.filter.to_lowercase();
-        actions(flags)
+        actions(flags, self.delivery)
             .into_iter()
             .filter(|item| !self.help || item.action != Action::Help)
             .filter(|item| {
@@ -150,7 +250,67 @@ impl Palette {
             .collect()
     }
 
-    pub(super) fn render(&self, frame: &mut Frame, flags: (bool, bool, bool, bool)) {
+    pub(super) fn render(&self, frame: &mut Frame, flags: Flags) {
+        if self.stale {
+            frame.rows.push(
+                tr(
+                    "! Turn or actions changed. Draft kept. Esc then Tab to choose again.",
+                    "! 轮次或操作已变更。草稿已保留，Esc 后按 Tab 重新选择。",
+                )
+                .into(),
+            );
+            frame.keys = tr(" Esc draft ", " Esc 返回草稿 ").into();
+            return;
+        }
+        if self.delivery {
+            frame.rows.push(
+                tr(
+                    "─  Delivery · Choose and return to the draft",
+                    "─  这条消息的去向 · 选用后回到草稿",
+                )
+                .into(),
+            );
+            if !flags.platform {
+                frame.rows.push(
+                    tr(
+                        "  Platform queue unavailable for this turn",
+                        "  本轮暂不支持平台排队",
+                    )
+                    .into(),
+                );
+            }
+            if !flags.steer || !flags.follow_up {
+                frame.rows.push(
+                    match (flags.steer, flags.follow_up) {
+                        (false, false) => tr(
+                            "  Agent does not offer Steer or Follow-up on this turn",
+                            "  本轮 Agent 未提供 Steer 或 Follow-up",
+                        ),
+                        (true, _) => tr(
+                            "  Agent does not offer Follow-up on this turn",
+                            "  本轮 Agent 未提供 Follow-up",
+                        ),
+                        _ => tr(
+                            "  Agent does not offer Steer on this turn",
+                            "  本轮 Agent 未提供 Steer",
+                        ),
+                    }
+                    .into(),
+                );
+            }
+            for (i, item) in self.choices(flags).iter().enumerate() {
+                let mark = if i == self.index { ">" } else { " " };
+                frame
+                    .rows
+                    .push(format!("{mark} {:<4} {}", item.shortcut, item.label));
+            }
+            frame.keys = tr(
+                " ↑↓ select   Enter choose   Tab all actions   Esc draft ",
+                " ↑↓ 选择   Enter 选用   Tab 全部操作   Esc 返回草稿 ",
+            )
+            .into();
+            return;
+        }
         if self.help {
             frame.rows.extend(
                 [
@@ -186,7 +346,7 @@ impl Palette {
                 ]
                 .map(String::from),
             );
-            if flags.3 {
+            if flags.tools {
                 frame.rows.push(
                     tr(
                         "  Ctrl+O           Tool output",
@@ -252,13 +412,9 @@ impl Palette {
         .into();
     }
 
-    pub(super) fn input(
-        &mut self,
-        event: &Event,
-        flags: (bool, bool, bool, bool),
-    ) -> Option<Action> {
+    pub(super) fn input(&mut self, event: &Event, flags: Flags) -> Option<Action> {
         let Event::Key(key) = event else { return None };
-        if key.kind != KeyEventKind::Press {
+        if self.stale || key.kind != KeyEventKind::Press {
             return None;
         }
         if key.modifiers == KeyModifiers::CONTROL {
@@ -267,12 +423,29 @@ impl Palette {
                 Key::Char('n') => Some(Action::New),
                 Key::Char('r') => Some(Action::Editor('r')),
                 Key::Char('y') => Some(Action::Editor('y')),
-                Key::Char('o') if flags.3 => Some(Action::Editor('o')),
+                Key::Char('o') if flags.tools => Some(Action::Editor('o')),
                 _ => None,
             };
         }
         if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
             return None;
+        }
+        if self.delivery {
+            match key.code {
+                Key::Tab => {
+                    *self = Self::default();
+                    return None;
+                }
+                Key::Char(c)
+                    if !self
+                        .choices(flags)
+                        .iter()
+                        .any(|item| item.shortcut.len() == 1 && item.shortcut.starts_with(c)) =>
+                {
+                    *self = Self::default()
+                }
+                _ => (),
+            }
         }
         let items = self.choices(flags);
         let action = match key.code {
@@ -320,6 +493,10 @@ impl Palette {
             }
             _ => return None,
         };
+        if matches!(action, Action::Delivery | Action::All) {
+            *self = Self::for_turn(action == Action::Delivery);
+            return None;
+        }
         if action == Action::Help {
             self.help = true;
             self.search = true;
@@ -341,7 +518,13 @@ mod tests {
     #[test]
     fn keyboard_help_can_open_actions_without_inserting_search_text() {
         let mut palette = Palette::default();
-        let flags = (true, true, true, true);
+        let flags = Flags {
+            approval: true,
+            interrupt: true,
+            swap: true,
+            tools: true,
+            ..Default::default()
+        };
         for c in "?/sessions".chars() {
             assert_eq!(palette.input(&key(Key::Char(c)), flags), None);
         }
@@ -353,7 +536,10 @@ mod tests {
     fn composer_actions_are_searchable_by_keyboard() {
         for term in ["attach", "compact", "reasoning"] {
             let mut palette = Palette::new(true);
-            let flags = (false, false, false, true);
+            let flags = Flags {
+                tools: true,
+                ..Default::default()
+            };
             for c in term.chars() {
                 assert_eq!(palette.input(&key(Key::Char(c)), flags), None);
             }
@@ -371,7 +557,10 @@ mod tests {
             rows: vec![],
             keys: String::new(),
         };
-        let flags = (false, false, false, true);
+        let flags = Flags {
+            tools: true,
+            ..Default::default()
+        };
         let total = palette.choices(flags).len();
         for index in 0..total {
             frame.rows.clear();
@@ -392,11 +581,44 @@ mod tests {
     #[test]
     fn searching_never_submits_or_approves() {
         let mut palette = Palette::new(true);
-        let all = (true, true, true, true);
+        let all = Flags {
+            approval: true,
+            interrupt: true,
+            swap: true,
+            tools: true,
+            ..Default::default()
+        };
         assert_eq!(palette.input(&Event::Paste("a\r".into()), all), None);
         for c in "diff".chars() {
             assert_eq!(palette.input(&key(Key::Char(c)), all), None);
         }
         assert_eq!(palette.input(&key(Key::Enter), all), Some(Action::Diff));
     }
+}
+
+#[test]
+fn running_actions_explain_unavailable_delivery_options() {
+    let mut frame = Frame {
+        width: 77,
+        height: 16,
+        rows: vec![],
+        title: String::new(),
+        keys: String::new(),
+    };
+    Palette::for_turn(true).render(
+        &mut frame,
+        Flags {
+            active: true,
+            approval: true,
+            interrupt: true,
+            tools: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        frame
+            .rows
+            .iter()
+            .any(|s| s.contains("Steer") && s.contains("Follow-up"))
+    );
 }

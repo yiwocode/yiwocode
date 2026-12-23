@@ -42,6 +42,8 @@ pub(crate) struct Position {
     pub display: DisplayLayout,
     pub anchor: Option<String>,
     pub selected: Option<String>,
+    pub delivery: Option<(String, Delivery)>,
+    pub answer: Option<DeferredReply>,
     pub drafts: Option<Box<SessionDrafts>>,
     pub context: crate::inputs::composer::Context,
     pub uncertain: Option<Box<UncertainTurn>>,
@@ -87,9 +89,25 @@ impl Position {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct DeferredReply {
+    pub turn: String,
+    pub prompt: String,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Delivery {
+    Queue,
+    Steer,
+    FollowUp,
+    Changed,
+}
+
 // A lost response is reconciled by reading this command, never by posting again.
 #[derive(Clone)]
 pub(crate) struct UncertainTurn {
+    pub control: Option<(&'static str, Option<String>)>,
     pub request: String,
     pub revision: u64,
     pub message: Option<(String, crate::inputs::composer::Context)>,

@@ -22,6 +22,7 @@ export function useReading(
   const log = useRef<HTMLDivElement>(null);
   const [unread, setUnread] = useState(false);
   const restore = useRef<() => void>(undefined);
+  const request = useRef<HTMLElement | null>(null);
   const through = useRef(state.through);
   useLayoutEffect(() => {
     const el = log.current;
@@ -45,7 +46,9 @@ export function useReading(
           preventScroll: true,
         });
       }
-      if (reading) {
+      const pending =
+        request.current?.isConnected && el.contains(request.current);
+      if (reading && !pending) {
         // History can arrive after the snapshot, splitting one answer into
         // sections around tool output. Keep the original anchor until then.
         let node: HTMLElement | undefined;
@@ -65,7 +68,7 @@ export function useReading(
           : reading.top;
       } else el.scrollTop = el.scrollHeight;
       placed = el.scrollTop;
-      setUnread(!!reading && through.current > reading.through);
+      setUnread(!pending && !!reading && through.current > reading.through);
     }
     // Opening a long tool result may increase the scroll range without
     // firing a scroll event. Pin its heading before the next live update.
@@ -97,6 +100,7 @@ export function useReading(
       )
         return;
       placed = el.scrollTop;
+      request.current = null;
       if (el.scrollHeight - placed - height < 16) {
         saved.save({ reading: null });
         setUnread(false);
@@ -165,11 +169,23 @@ export function useReading(
   useLayoutEffect(() => {
     through.current = state.through;
     restore.current?.();
-  }, [state.through, state.activity, state.controls.approval]);
+  }, [
+    state.through,
+    state.activity,
+    state.controls.approval,
+    state.controls.input?.id,
+  ]);
+  function focusRequest() {
+    const card = log.current?.querySelector<HTMLElement>(".codex-decision");
+    if (!card) return;
+    request.current = card;
+    restore.current?.();
+    card.focus({ preventScroll: true });
+  }
   function latest() {
     saved.save({ reading: null });
     restore.current?.();
     log.current?.focus({ preventScroll: true });
   }
-  return { log, unread, latest };
+  return { log, unread, latest, focusRequest };
 }

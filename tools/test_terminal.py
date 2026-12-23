@@ -2655,6 +2655,12 @@ class TerminalTests(unittest.TestCase):
     def test_rpi_session_replay(self):
         self.coding_session_replay(False, rpi=True)
 
+    def test_late_interrupt_completed(self):
+        self.coding_session_replay(False, rpi=True, late="completed")
+
+    def test_late_interrupt_failed(self):
+        self.coding_session_replay(False, rpi=True, late="failed")
+
     def test_rpi_refused_draft(self):
         self.coding_session_replay(False, rpi=True, refusal=True)
 
@@ -2730,7 +2736,67 @@ class TerminalTests(unittest.TestCase):
     def test_coding_selected_context(self):
         self.coding_session_replay(False, composer=True)
 
-    def coding_session_replay(self, deny, rpi=False, refusal=False, oversized=False, composer=False):
+    def test_coding_running_controls(self):
+        self.coding_session_replay(False, controls=True)
+
+    def exercise_running_controls(self, snap, posted, turn, prompt, fresh_enter):
+        self.expect("Approval pending", b"Start\r")
+        self.expect("> queued", b"queued")
+        self.expect("Platform sends after this turn", b"\t")
+        self.expect("Enter queue", b"\r\r")
+        self.expect("Tab delivery")
+        self.assertEqual(len(posted), 2)
+        fresh_enter("Platform queue accepted")
+        self.assertEqual(posted[-1]["payload"], dict(bindingId=snap["binding"]["bindingId"],
+                                                    content=[dict(type="text", text="queued")]))
+        self.expect("> draft", b"draft")
+        self.expect("Selected message", b"\tq")
+        self.expect("> queued", b"e")
+        self.expect("> queued!", b"!")
+        fresh_enter("Queue updated")
+        self.assertEqual(posted[-1]["payload"], dict(entryId="3"*32, content=[dict(type="text", text="queued!")]))
+        self.expect("Selected message", b"\tq")
+        self.expect("queued!")
+        time.sleep(0.05)
+        self.expect("Queue entry cancelled", b"x")
+        self.assertEqual(posted[-1]["payload"], dict(entryId="3"*32))
+        self.expect("> draft")
+        self.expect("Notifications", b"\tb")
+        self.expect("Approval needed")
+        self.expect("Enter open")
+        self.expect("> Later", b"\r")
+        snap.update(activeTurn=dict(turnId=turn, state="waiting_input", platformQueue=True), approvals=[],
+                    inputs=[dict(inputId=prompt, turnId=turn, prompt="Which file?", questionCount=1)],
+                    revision=snap["revision"] + 1)
+        self.expect("Turn or request changed")
+        self.expect("Tab → p", b"\x1b")
+        self.expect("Which file?", b"\tp")
+        self.expect("> first.rs", b"first.rs")
+        self.expect("> draft", b"\x1b")
+        self.expect("> first.rs", b"\tp")
+        fresh_enter("Reply accepted")
+        self.assertEqual(posted[-1]["payload"], dict(inputId=prompt, value="first.rs"))
+        self.expect("> draft")
+        self.expect("Platform sends after this turn", b"\t")
+        fresh_enter("Enter queue")
+        snap.update(activeTurn=None, revision=snap["revision"] + 1)
+        self.expect("Delivery changed")
+        fresh_enter("Delivery changed")
+        self.expect("> draft")
+        snap.update(activeTurn=dict(turnId="7"*32, state="running", platformQueue=True), revision=snap["revision"] + 1)
+        self.expect("Running")
+        self.expect("Platform sends after this turn", b"\t")
+        snap.update(activeTurn=None,revision=snap["revision"] + 1)
+        self.expect("Turn or actions changed")
+        fresh_enter("Turn or actions changed")
+        self.expect("> draft", b"\x1b")
+        self.assertEqual([p["type"] for p in posted[1:]], [
+            "turn.start", "queue.add", "queue.update", "queue.cancel", "input.respond"])
+        self.assertEqual([p["expectedRevision"] for p in posted[1:]], [1, 2, 3, 4, 6])
+        self.stop(b"\x03")
+
+    def coding_session_replay(self, deny, rpi=False, refusal=False, oversized=False, composer=False, controls=False,
+                              late=None):
         # Controlled HTTP projections exercise the full-screen client only.
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from urllib.parse import parse_qs, urlsplit
@@ -2820,6 +2886,21 @@ class TerminalTests(unittest.TestCase):
                            revision=snap["revision"], turnId=turn)
                 if composer:
                     return self.reply(202, ack)
+                if controls and body["type"].startswith("queue."):
+                    ack.pop("turnId")
+                    ack["entryId"] = "3"*32
+                    if body["type"] == "queue.cancel":
+                        snap["queue"] = []
+                    else:
+                        snap["queue"] = [dict(entryId=ack["entryId"], bindingId=binding["bindingId"],
+                            state="queued", revision=snap["revision"], text=body["payload"]["content"][0]["text"])]
+                        if body["type"] == "queue.add":
+                            receipts.append(dict(ack=ack, operation="queue.add", state="queued"))
+                            return  # Read back a lost acknowledgement without posting twice.
+                    return self.reply(202, ack)
+                if controls and body["type"] == "input.respond":
+                    snap.update(inputs=[], activeTurn=dict(turnId=turn, state="running", platformQueue=True))
+                    return self.reply(202, ack)
                 if body["type"] == "turn.start":
                     if refusal:
                         snap["activeTurn"] = dict(turnId=turn, state="accepted")
@@ -2835,8 +2916,10 @@ class TerminalTests(unittest.TestCase):
                             event("message.completed")
                             event("turn.completed")
                             return self.reply(202, ack)
-                        snap["activeTurn"] = dict(turnId=turn, state="waiting_approval",
+                        snap["activeTurn"] = dict(turnId=turn, state="waiting_approval", platformQueue=controls,
                             attribution=dict(actor=dict(actorId="owner", clientKind="cli")))
+                        if controls:
+                            event("approval.requested", approvalId=prompt, revision=snap["revision"])
                         snap["approvals"] = [dict(approvalId=prompt, turnId=turn, canRespond=True,
                             options=["allow", "deny"], detail="Run tests\npython test.py\nMay write cache")]
                         snap["openItems"] = [dict(turnId=turn, itemId="answer", kind="message",
@@ -2867,6 +2950,10 @@ class TerminalTests(unittest.TestCase):
                     event("turn.completed")
                 elif body["type"] == "turn.interrupt":
                     snap["activeTurn"] = None
+                    if late:
+                        event("turn." + late)
+                        receipts.append(dict(ack=ack, operation="turn.interrupt", state=late))
+                        return  # Lose both acceptance and the initial lookup.
                     event("turn.interrupted")
                 self.reply(202, ack)
 
@@ -2882,7 +2969,11 @@ class TerminalTests(unittest.TestCase):
                 if self.path.endswith("/server"):
                     return self.reply(200, dict(serverId=server, epoch="e_1"))
                 if self.path.endswith("/notifications"):
-                    return self.reply(200, dict(items=[], nextCursor=None))
+                    items = []
+                    if controls and snap["approvals"]:
+                        items.append(dict(kind="approval", id="9"*32, sessionId=sid, revision=2,
+                                          recordedAt=1704067200, seq=3, read=False))
+                    return self.reply(200, dict(items=items, nextCursor=None))
                 if "/projects?limit=" in self.path:
                     return self.reply(200, dict(items=[dict(id=project, workspaceId=ws, name="Example",
                                                            revision=1, aclRevision=1)]))
@@ -2934,6 +3025,8 @@ class TerminalTests(unittest.TestCase):
                     return self.reply(200, dict(serverId=server, sessionId=sid, epoch="e_1",
                         throughSeq=after+len(page), highSeq=len(events), items=page))
                 if receipts and self.path.endswith("/commands/" + receipts[0]["ack"]["requestId"]):
+                    if late and not release.is_set():
+                        return self.reply(503)
                     return self.reply(200, receipts.pop())
                 self.reply(400)
 
@@ -2966,7 +3059,7 @@ class TerminalTests(unittest.TestCase):
                     self.assertIn(b"RPi / " + model.encode(), room)
                     self.assertEqual(posted, [dict(workspaceId=ws, title=session["title"], profileId=agent,
                                                    profileRevision=1, model=model, effort=effort)])
-                    if not refusal:
+                    if not refusal and not late:
                         self.assertIn(b"Example", room)
                         self.assertIn(b"#" + sid[:6].encode(), room)
                         self.expect("> helo", b"helo")
@@ -3014,7 +3107,7 @@ class TerminalTests(unittest.TestCase):
                                          ["hello", "hello again", "hello again"])
                         self.stop(b"\x03")
                         return
-                    self.expect("Completed", b"\r")
+                    fresh_enter("Completed")
                     done = self.expect("Enter send")
                     self.assertIn(b"Answer from host", done)
                     self.assertNotIn(b"Codex", done)
@@ -3037,6 +3130,19 @@ class TerminalTests(unittest.TestCase):
                     self.assertIn(b"RPi", preview)
                     self.assertNotIn(b"Codex", preview)
                     self.expect("> Interrupt this turn", b"j")
+                    if late:
+                        fresh_enter("Ctrl+R to check")
+                        release.set()
+                        outcome = self.expect("Original request found", b"\x12")
+                        self.assertIn(late.title().encode(), outcome)
+                        self.expect("> continue", b"continue")
+                        self.expect("Running", b"\r")
+                        self.assertFalse(receipts)
+                        self.assertEqual([p["type"] for p in posted[1:]],
+                                         ["turn.start", "turn.start", "turn.interrupt", "turn.start"])
+                        self.assertEqual(posted[4]["payload"]["content"][0]["text"], "continue")
+                        self.stop(b"\x03")
+                        return
                     fresh_enter("Interrupted")
                     self.assertEqual([p["type"] for p in posted[1:]],
                                      ["turn.start", "turn.start", "turn.interrupt"])
@@ -3064,6 +3170,8 @@ class TerminalTests(unittest.TestCase):
                 self.assertRegex(session["title"], r"^Example · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$")
                 self.assertEqual(posted, [dict(workspaceId=ws, title=session["title"], profileId="codex",
                                                profileRevision=1, model=model, effort=effort)])
+                if controls:
+                    return self.exercise_running_controls(snap, posted, turn, prompt, fresh_enter)
                 if composer:
                     return self.exercise_selected_context(acl, version, uploaded, removed, posted)
                 self.expect("> iqv", b"iqv")

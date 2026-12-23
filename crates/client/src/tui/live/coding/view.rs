@@ -1,6 +1,6 @@
 //! Keep the active target, latest output and draft on the same screen.
 use super::{
-    Focus, Frame, Key, Room, Snapshot, composer,
+    Delivery, Focus, Frame, Key, Room, Snapshot, composer,
     history::{self, Entry},
     markdown, review, rpi, tr, wrap,
 };
@@ -41,7 +41,7 @@ fn clipped(label: &str, width: usize) -> String {
     }
 }
 
-fn rule(label: &str, width: usize) -> String {
+pub(super) fn rule(label: &str, width: usize) -> String {
     let mut line = format!("─  {label}  ");
     line.push_str(&"─".repeat(width.saturating_sub(line.width())));
     line
@@ -254,12 +254,13 @@ impl Room {
         if !self.notice.is_empty() && !self.composer_open() {
             wrap(&mut footer, &self.notice, width);
         }
+        let mode = self.position.delivery.as_ref().map(|(_, mode)| *mode);
         if self.coding.waiting_to_send {
             wrap(
                 &mut footer,
                 tr(
-                    "Draft kept. Wait for this turn to finish.",
-                    "草稿已保留。请等待本轮结束。",
+                    "Draft kept. Tab to choose delivery or wait for this turn.",
+                    "草稿已保留。按 Tab 选择发送方式，或等待本轮结束。",
                 ),
                 width,
             );
@@ -272,6 +273,14 @@ impl Room {
                 tr(
                     "! Approval pending   Tab → a to review",
                     "! 待审批   Tab → a 核对操作",
+                )
+                .into(),
+            );
+        } else if super::work::question(state).is_some() {
+            footer.push(
+                tr(
+                    "! Question pending   Tab → p to reply",
+                    "! 待回复问题   Tab → p 回复",
                 )
                 .into(),
             );
@@ -319,10 +328,34 @@ impl Room {
                 .into(),
             );
         }
-        let title = if active {
-            tr("Draft only", "仅编辑草稿")
-        } else {
-            tr("Message", "输入消息")
+        if !state.queue.is_empty() {
+            footer.push(ui_format!(
+                "  Queue {}   Tab → q to review",
+                "  队列 {}   Tab → q 查看",
+                state.queue.len()
+            ));
+        }
+        let title = match mode {
+            Some(Delivery::Queue) => tr(
+                "Enter queue · Platform sends after this turn",
+                "Enter 排队 · 本轮结束后由平台发送",
+            ),
+            Some(Delivery::Steer) => {
+                tr("Enter Steer · Guide this turn", "Enter Steer · 引导当前轮")
+            }
+            Some(Delivery::FollowUp) => tr(
+                "Enter Follow-up · Agent handles after current work",
+                "Enter Follow-up · 当前任务结束后由 Agent 处理",
+            ),
+            Some(Delivery::Changed) => tr(
+                "Delivery changed · Draft kept · Tab to choose again",
+                "发送方式已失效 · 草稿已保留 · Tab 重新选择",
+            ),
+            None if active => tr(
+                "Draft only · Tab to choose delivery",
+                "仅编辑草稿 · Tab 选择发送方式",
+            ),
+            None => tr("Message", "输入消息"),
         };
         let expanded = self.position.expanded;
         if expanded {
@@ -368,10 +401,29 @@ impl Room {
         };
         frame.keys = shortcuts(
             frame.width,
-            active,
+            active || mode.is_some(),
             !rpi(state),
             reading.is_some() || expanded,
         );
+        if active || mode.is_some() {
+            let action = match mode {
+                Some(Delivery::Queue) => tr("Enter queue", "Enter 排队"),
+                Some(Delivery::Steer) => "Enter Steer",
+                Some(Delivery::FollowUp) => "Enter Follow-up",
+                _ => "",
+            };
+            frame.keys = ui_format!(
+                " {action}  Tab delivery   Ctrl+P switch   PgUp read   Ctrl+J newline",
+                " {action}  Tab 发送方式   Ctrl+P 会话   PgUp 回看   Ctrl+J 换行"
+            );
+            if !active {
+                frame.keys = tr(
+                    " Tab choose how to send   Ctrl+P switch ",
+                    " Tab 选择发送方式   Ctrl+P 会话 ",
+                )
+                .into();
+            }
+        }
         let ctx = &self.position.context;
         if ctx.active() && !self.composer_open() {
             let rows = composer::view::preview(ctx, state, width);
@@ -389,7 +441,7 @@ impl Room {
                     ctx.items.len()
                 ));
             }
-            if !active {
+            if !active && mode.is_none() {
                 let label = if self.coding.context_visible {
                     composer::view::send_label(ctx)
                 } else {
@@ -496,6 +548,9 @@ impl Room {
                 .take(available)
                 .map(|line| line.text.clone()),
         );
+        if let Focus::Work(panel) = &mut editor.focus {
+            return panel.render(frame, state, &self.notice, &profile);
+        }
         frame.rows.resize(available, String::new());
         frame.rows.extend(footer);
         if let Focus::Composer(panel) = &mut editor.focus {
@@ -748,6 +803,17 @@ fn timeline(
         }
         if last || !m.user {
             m.body(rows, state, log, width, expanded);
+        }
+        if last {
+            for entry in &log.entries {
+                if let Entry::Interaction { turn, seq, label } = entry
+                    && turn == m.turn
+                {
+                    let mut detail = Line::new(&format!("interaction:{seq}"), 0);
+                    detail.tone = Tone::Detail;
+                    markdown::append(rows, detail, label, width);
+                }
+            }
         }
         if last
             && let Some(Entry::Outcome { kind, usage, .. }) = log

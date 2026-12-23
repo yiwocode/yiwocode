@@ -579,7 +579,7 @@ impl Desk {
             // changing focus or finishing a turn, drain any queued send keys
             // before accepting a new send. Continue processing normal edits.
             let editable = matches!(&self.panel, Panel::Room(room)
-                if room.coding() && room.editor_active() && room.snapshot().active_turn.is_none());
+                if room.coding() && room.can_submit_draft());
             send_ready = editable && (send_ready || !event::poll(Duration::ZERO)?);
             prompts.check().await?;
             loop {

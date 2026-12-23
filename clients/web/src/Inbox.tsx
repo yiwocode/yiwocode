@@ -9,13 +9,14 @@ import {
   type Alert,
   type InboxPage,
 } from "./notifications";
-import type { Snapshot } from "./sessions";
+import { library, type Snapshot } from "./sessions";
+import { navigation, type Entry } from "./navigation";
 
 type Props = {
   expired: () => void;
   user: Identity;
   t: Copy;
-  open: (room: Snapshot) => void;
+  open: (room: Snapshot, request: boolean) => void;
 };
 type Delivery = "off" | "asking" | "on" | "blocked";
 type Message = "stale" | "failed" | "unknown" | "unavailable";
@@ -70,6 +71,7 @@ export function Inbox({ user, t, open, expired }: Props) {
   const [visible, show] = useState(false);
   const [cursor, page] = useState<string | null>(null);
   const [data, publish] = useState<InboxPage>();
+  const [targets, describe] = useState<Entry[]>([]);
   const [delivery, enable] = useState<Delivery>("off");
   const [message, report] = useState<Message>();
   const [busy, wait] = useState(false);
@@ -85,6 +87,7 @@ export function Inbox({ user, t, open, expired }: Props) {
     popup.current = null;
   }
   function latest() {
+    describe([]);
     page(null);
     publish(undefined);
     report(undefined);
@@ -137,6 +140,11 @@ export function Inbox({ user, t, open, expired }: Props) {
       try {
         const result = await list(user, cursor, signal);
         if (signal.aborted) return;
+        if (visible && result.items.some((item) => item.target)) {
+          const catalog = await library(user, signal).catch(() => undefined);
+          if (signal.aborted) return;
+          describe(catalog ? navigation(catalog, new Map()) : []);
+        }
         publish(result);
         report((old) => (old === "failed" ? undefined : old));
         if (!cursor && delivery === "on") {
@@ -223,7 +231,7 @@ export function Inbox({ user, t, open, expired }: Props) {
         if (!room) report("stale");
         else {
           dialog.current?.close();
-          open(room);
+          open(room, item.kind === "approval" || item.kind === "input");
         }
       }
     } catch (error) {
@@ -314,25 +322,49 @@ export function Inbox({ user, t, open, expired }: Props) {
             <p>{t("No notifications", "暂无通知")}</p>
           )}
           <ul>
-            {data?.items.map((item) => (
-              <li key={item.id}>
-                <strong>{copy[item.kind][0]}</strong>
-                <span>
-                  {item.read ? t("Read", "已读") : t("Unread", "未读")} ·{" "}
-                  {localTime(item.at, t)}
-                </span>
-                {item.target && (
-                  <button onClick={() => void act(item, false)}>
-                    {copy[item.kind][1]}
-                  </button>
-                )}
-                {!item.read && (
-                  <button onClick={() => void act(item, true)}>
-                    {t("Mark read", "标为已读")}
-                  </button>
-                )}
-              </li>
-            ))}
+            {data?.items.map((item) => {
+              const entry = targets.find(
+                (e) => e.session.id === item.target?.sid,
+              );
+              return (
+                <li
+                  key={item.id}
+                  data-request={
+                    item.kind === "approval" || item.kind === "input"
+                  }
+                >
+                  <div>
+                    <strong>
+                      {entry ? (
+                        <>
+                          <bdi>{entry.title}</bdi> ·{" "}
+                        </>
+                      ) : null}
+                      {copy[item.kind][0]}
+                    </strong>
+                    <span>
+                      {entry?.projectName && (
+                        <>
+                          <bdi>{entry.projectName}</bdi> ·{" "}
+                        </>
+                      )}
+                      {item.read ? t("Read", "已读") : t("Unread", "未读")} ·{" "}
+                      {localTime(item.at, t)}
+                    </span>
+                  </div>
+                  {item.target && (
+                    <button onClick={() => void act(item, false)}>
+                      {copy[item.kind][1]}
+                    </button>
+                  )}
+                  {!item.read && (
+                    <button onClick={() => void act(item, true)}>
+                      {t("Mark read", "标为已读")}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
           {data?.next && (
             <button

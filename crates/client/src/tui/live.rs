@@ -138,7 +138,10 @@ impl Room {
             && self.actions.as_ref().is_none_or(Actions::reviewing_unknown)
     }
     pub(super) fn reviewing_decision(&self) -> bool {
-        self.transfer.is_some() || self.coding.reviewing() || self.composer_open()
+        self.transfer.is_some()
+            || self.coding.reviewing()
+            || self.coding.working()
+            || self.composer_open()
     }
 
     pub(super) fn coding(&self) -> bool {
@@ -164,6 +167,7 @@ impl Room {
         self.position = position;
         self.draft = draft.to_owned();
         self.check_submission();
+        self.check_work();
     }
 
     fn scope(&self) -> RoomScope {
@@ -356,6 +360,7 @@ impl Room {
             self.activity = rows;
             self.replay = replay;
             self.check_submission();
+            self.check_work();
             if self.read_only() || switched {
                 self.editing = false;
                 self.preview = None;

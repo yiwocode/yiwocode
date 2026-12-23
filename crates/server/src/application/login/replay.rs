@@ -33,6 +33,7 @@ pub(crate) struct Event {
 pub(crate) enum Activity {
     NotDispatched { start_request: String },
     Interaction(String, bool),
+    UnsupportedQuestion,
     ToolName(String),
     Exit(i32),
     Child { id: String, state: Option<String> },
@@ -70,6 +71,7 @@ pub(crate) struct Active {
 }
 
 pub(crate) struct Queued {
+    pub text: Option<zeroize::Zeroizing<String>>,
     pub entry: String,
     pub binding: String,
     pub revision: i64,
@@ -78,6 +80,7 @@ pub(crate) struct Queued {
 }
 
 pub(crate) struct Prompt {
+    pub question_count: Option<u8>,
     pub id: String,
     pub turn: String,
     pub approval: bool,

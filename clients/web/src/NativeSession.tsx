@@ -12,7 +12,7 @@ import {
 } from "react";
 import type { Copy } from "./Access";
 import type { Identity } from "./api";
-import type { Action } from "./commands";
+import { fitsCommand, validAnswer, type Action } from "./commands";
 import { NativeComposer } from "./NativeComposer";
 import { createPortal } from "react-dom";
 import { Navigator, sessionTitle } from "./Navigator";
@@ -27,6 +27,7 @@ import { library, type Library } from "./sessions";
 import "./conversation.css";
 
 type Props = {
+  fromAlert: boolean;
   state: Timeline;
   display: Display | undefined;
   loadEarlier: (n: number) => void;
@@ -53,9 +54,13 @@ type Props = {
   home: () => void;
   add: () => void;
   refresh: () => void;
+  checkReceipt: (kind: "draft" | "status") => void;
+  dismiss: () => void;
   notice: {
     code: string;
     command: string;
+    request?: string;
+    recovered?: boolean;
     conflict: boolean;
     refused?: boolean;
   } | null;
@@ -87,7 +92,8 @@ function Decision({
 }: Controls) {
   const [later, defer] = useState(false);
   const { approval, detail, canAllow } = state.controls;
-  if (!approval || !detail || !state.active) return null;
+  if (!approval || !detail || state.active?.state !== "waiting_approval")
+    return null;
   const [actor, client] = state.active.source.split(" · ")[0]!.split("/");
   function decide(decision: "allow" | "deny") {
     if (!approval || !ready) return;
@@ -104,7 +110,7 @@ function Decision({
       </button>
     );
   return (
-    <section className="codex-decision">
+    <section tabIndex={-1} className="codex-decision">
       <strong>
         {t("Decision needed · This request only", "等待你决定 · 仅此请求")}
       </strong>
@@ -154,6 +160,85 @@ function Decision({
   );
 }
 
+function Question({
+  state,
+  t,
+  saved,
+  composer,
+  ready,
+  submit,
+}: Controls & Pick<Props, "saved">) {
+  const input = state.controls.input!;
+  const turnId = state.active!.turnId;
+  const [open, show] = useState(false);
+  const [value, edit] = useState(() =>
+    saved.answer?.id === input.id && saved.answer.turnId === turnId
+      ? saved.answer.value
+      : "",
+  );
+  const action = {
+    type: "input.respond",
+    payload: { inputId: input.id, value },
+  } as const;
+  const valid =
+    validAnswer(value, input.questionCount) && fitsCommand(state, action);
+  function later() {
+    show(false);
+    queueMicrotask(() => composer.current?.focus({ preventScroll: true }));
+  }
+  return (
+    <section tabIndex={-1} className="codex-decision question">
+      <strong>
+        {t("Codex is waiting for an answer", "Codex 正在等待回答")}
+      </strong>
+      <pre>{printable(input.prompt)}</pre>
+      {open ? (
+        <>
+          <label>
+            {t("Your answer", "本轮回答")}
+            <textarea
+              autoFocus
+              autoComplete="off"
+              value={value}
+              rows={Math.min(input.questionCount, 4)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !e.nativeEvent.isComposing) later();
+              }}
+              onChange={(e) => {
+                edit(e.target.value);
+                saved.answer = { id: input.id, turnId, value: e.target.value };
+              }}
+            />
+          </label>
+          <small>
+            {t(
+              `One nonblank line per question (${input.questionCount}), 4096 bytes total. Do not enter credentials.`,
+              `每题一行非空回答（共 ${input.questionCount} 题），合计最多 4096 字节。请勿输入凭证。`,
+            )}
+          </small>
+          <footer>
+            <button onClick={later}>{t("Answer later", "稍后回答")}</button>
+            <button
+              className="primary"
+              disabled={!ready || !valid}
+              onClick={() => {
+                submit(action);
+                later();
+              }}
+            >
+              {t("Reply to question", "回复问题")}
+            </button>
+          </footer>
+        </>
+      ) : (
+        <button onClick={() => show(true)}>
+          {t("Answer question", "回答问题")}
+        </button>
+      )}
+    </section>
+  );
+}
+
 function Interrupt({ state, target, ready, submit, t }: Controls) {
   const modal = useRef<HTMLDialogElement>(null);
   const live = state.active;
@@ -193,6 +278,11 @@ function Interrupt({ state, target, ready, submit, t }: Controls) {
                 "将要求 Codex 停止执行。已产生的修改会保留。",
               )}
         </p>
+        {state.controls.queue.length > 0 && (
+          <p>
+            {t("Queued messages will remain in the queue.", "排队消息将保留。")}
+          </p>
+        )}
         <footer>
           <button onClick={() => modal.current?.close()}>
             {t("Cancel", "取消")}
@@ -220,6 +310,8 @@ function phase(state: string, t: Copy, agent: string) {
       return t(`Waiting for ${agent} to stop…`, `等待 ${agent} 停止…`);
     case "waiting_approval":
       return t("Awaiting approval", "等待审批");
+    case "waiting_input":
+      return t("Awaiting input", "等待回答");
     case "accepted":
       return t("Accepted", "已受理");
     case "running":
@@ -269,7 +361,23 @@ export function NativeSession(props: Props) {
     trigger.current?.focus({ preventScroll: true });
   }, []);
   const details = useRef<HTMLDialogElement>(null);
-  const { log, unread, latest } = useReading(state, props.saved, composer);
+  const { log, unread, latest, focusRequest } = useReading(
+    state,
+    props.saved,
+    composer,
+  );
+  useEffect(() => {
+    if (props.fromAlert) focusRequest();
+  }, []);
+  useEffect(() => {
+    const answer = props.saved.answer;
+    if (
+      answer &&
+      (answer.id !== state.controls.input?.id ||
+        answer.turnId !== active?.turnId)
+    )
+      delete props.saved.answer;
+  }, [props.saved, state.controls.input?.id, active?.turnId]);
   const tabs = useReviewTabs(sid, hash, user, state.bindingId);
   const mode = !shared && reviewRoute(hash)?.mode;
   const chat = "#session/" + sid;
@@ -306,6 +414,50 @@ export function NativeSession(props: Props) {
     (item) => item.workspaceId === session?.workspaceId,
   );
   const projectName = project ? printable(project.name) : target.root;
+  const warning = notice && (
+    <div role="alert">
+      {errorHint(notice.code, t)}{" "}
+      {notice.recovered
+        ? t(
+            "Message not sent. Your draft was kept.",
+            "消息未发送，已保留草稿。",
+          )
+        : notice.refused && !notice.conflict
+          ? t("Request refused.", "请求被拒绝。")
+          : notice.conflict && notice.request
+            ? notice.request === state.controls.approval ||
+              notice.request === state.controls.input?.id
+              ? t(
+                  "The session changed. Review the current request.",
+                  "会话已变化。请核对当前请求。",
+                )
+              : t(
+                  "Already handled or expired. Check the current turn.",
+                  "请求已处理或过期，请核对当前轮次。",
+                )
+            : notice.conflict
+              ? t(
+                  "Request expired. Check the current turn.",
+                  "请求已过期，请核对当前轮次。",
+                )
+              : t(
+                  "Result unconfirmed. Check activity before retrying.",
+                  "结果未确认。重试前请核对活动。",
+                )}
+      {notice.refused || notice.conflict ? (
+        <button onClick={props.dismiss}>{t("Dismiss", "关闭提示")}</button>
+      ) : (
+        unconfirmed?.command !== notice.command && (
+          <>
+            <code>{notice.command}</code>
+            <button onClick={() => props.checkReceipt("status")}>
+              {t("Check status", "核对状态")}
+            </button>
+          </>
+        )
+      )}
+    </div>
+  );
   const empty =
     !active && !state.through && !state.messages.length && !readOnly;
   return (
@@ -511,32 +663,43 @@ export function NativeSession(props: Props) {
               <span role="status">{phase(active.state, t, agent)}</span>
             )}
             {!readOnly && target.provider === "codex" && (
-              <Decision key={state.controls.approval} {...props} />
+              <Decision
+                key={JSON.stringify([
+                  "approval",
+                  active?.turnId,
+                  state.controls.approval,
+                ])}
+                {...props}
+              />
             )}
+            {!readOnly &&
+              target.provider === "codex" &&
+              active?.state === "waiting_input" &&
+              state.controls.input && (
+                <Question
+                  key={JSON.stringify([
+                    "input",
+                    active.turnId,
+                    state.controls.input.id,
+                  ])}
+                  {...props}
+                />
+              )}
           </div>
+          {state.controls.input && (
+            <div className="answer-hint">
+              {t(
+                "Your ordinary draft is saved separately.",
+                "普通草稿已保留，等待本轮回答。",
+              )}
+            </div>
+          )}
           {unread && (
             <button onClick={latest}>
               {t("Latest activity ↓", "最新活动 ↓")}
             </button>
           )}
-          {notice && (
-            <div role="alert">
-              {errorHint(notice.code, t)}{" "}
-              {notice.refused && !notice.conflict
-                ? t("Request refused.", "请求被拒绝。")
-                : notice.conflict
-                  ? t(
-                      "Request expired. Check the current turn.",
-                      "请求已过期，请核对当前轮次。",
-                    )
-                  : t(
-                      "Result unconfirmed. Check activity before retrying.",
-                      "结果未确认。重试前请核对活动。",
-                    )}
-              <code>{notice.command}</code>
-              <button onClick={refresh}>{t("Check status", "核对状态")}</button>
-            </div>
-          )}
+          {warning}
           {!readOnly && unconfirmed && (
             <div role="alert">
               <details>
@@ -557,7 +720,7 @@ export function NativeSession(props: Props) {
                   {t("Discard local copy", "删除本地副本")}
                 </button>
               </details>
-              <button onClick={refresh}>
+              <button onClick={() => props.checkReceipt("draft")}>
                 {t("Check receipt", "核对回执")}
               </button>
             </div>
@@ -570,7 +733,7 @@ export function NativeSession(props: Props) {
                   <pre>
                     {printable(typeof copy === "string" ? copy : copy.value)}
                   </pre>
-                  {typeof copy !== "string" && (
+                  {typeof copy !== "string" && copy.inputs && (
                     <div>
                       {copy.inputs.items
                         .map((p) => ("path" in p ? p.path : p.name))
@@ -599,6 +762,8 @@ export function NativeSession(props: Props) {
           <NativeComposer
             {...props}
             project={project}
+            title={session ? sessionTitle(session, projectName) : projectName}
+            queueNotice={warning}
             workState={{ busy, wait }}
           >
             {active && <Interrupt key={active.turnId} {...props} />}

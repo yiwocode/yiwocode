@@ -172,9 +172,10 @@ impl Receipt {
         result.state = match (self.operation.as_str(), self.state.as_str()) {
             ("turn.start", "queued" | "accepted" | "claimed" | "attempting" | "dispatched")
             | ("turn.interrupt", "cancelling") => "accepted",
-            ("turn.start", "completed") => "completed",
+            // Completion can win the race with an accepted interruption.
+            ("turn.start" | "turn.interrupt", "completed") => "completed",
             ("turn.start", "cancelled") | ("turn.interrupt", "interrupted") => "interrupted",
-            ("turn.start", "failed" | "blocked") => "failed",
+            ("turn.start" | "turn.interrupt", "failed") | ("turn.start", "blocked") => "failed",
             ("turn.start", "unknown" | "closed") | ("turn.interrupt", "unknown" | "closed") => {
                 "unknown"
             }
@@ -258,7 +259,13 @@ impl Wire {
         let receipt = http::decode::<Receipt>(VERSION, &raw)?;
         if matches!(
             receipt.operation.as_str(),
-            "queue.update" | "queue.cancel" | "approval.respond"
+            "queue.add"
+                | "queue.update"
+                | "queue.cancel"
+                | "approval.respond"
+                | "input.respond"
+                | "turn.steer"
+                | "turn.follow_up"
         ) {
             let (ack, state) = receipt.checked_control(lookup, None)?;
             return Ok(Readback::Control(ack, state));

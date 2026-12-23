@@ -281,6 +281,49 @@ class AuthorityTests(Restore, unittest.TestCase):
             self.assertEqual(db.execute("SELECT decision,verified_attempt FROM restore_decisions").fetchall(),
                              [("quarantined", None)])
 
+    def test_restore_rpi_queue_authority(self):
+        _, _, project = self.stream()
+        test_server.ServerTests.stop(self, self.server_process)
+        # Model the durable boundary before claim, with no provider process.
+        sid, binding = "a" * 32, "b" * 32
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,"
+                       "profile_revision,model,created_at,create_key,revision,last_seq) "
+                       "VALUES(?,?,?,'Pending','rpi',1,'local/test',unixepoch(),randomblob(32),3,2)",
+                       (sid, self.member_id, project["workspaceId"]))
+            db.execute("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,"
+                       "namespace,native_id) VALUES(?,?,'rpi',1,'local/test','rpi-native','local')", (binding, sid))
+            self.assertIsNone(db.execute("SELECT 1 FROM current_responders WHERE session_id=?", (sid,)).fetchone())
+            for seq, operation in enumerate(("queue.add", "queue.update"), 1):
+                db.execute("INSERT INTO commands SELECT lower(hex(randomblob(16))),server_id,user_id,?,?,"
+                           "device_id,0,client,login_id,?,?,randomblob(32),x'7b7d',?,lower(hex(randomblob(16))),"
+                           "unixepoch() FROM device_families WHERE user_id=? AND revoked_at IS NULL LIMIT 1",
+                           (sid, operation, binding, operation, seq+1, self.member_id))
+                db.execute("INSERT INTO outbox(command_id,state) SELECT command_id,'queued' FROM commands "
+                           "WHERE request_id=?", (operation,))
+                db.execute("INSERT INTO queue_entries(entry_id,session_id,command_id) SELECT turn_id,session_id,"
+                           "command_id FROM commands WHERE request_id=?", (operation,))
+                kind = "queue.added" if seq == 1 else "queue.updated"
+                db.execute("INSERT INTO queue_events SELECT session_id,?,command_id,recorded_at,?,revision "
+                           "FROM commands WHERE request_id=?", (seq, kind, operation))
+        first = self.backup()
+        for revoked in (None, "execute", "device"):
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute("UPDATE project_members SET scope=? WHERE project_id=? AND user_id=?",
+                           ("view" if revoked == "execute" else "execute", project["id"], self.member_id))
+                if revoked == "device":
+                    db.execute("UPDATE device_families SET revoked_at=unixepoch() WHERE user_id=?", (self.member_id,))
+            _, result = self.restore(*first, fenced=self.backup())
+            with closing(sqlite3.connect(result)) as check:
+                expected = ("revoked", "cancelled") if revoked else ("blocked", "blocked")
+                self.assertEqual(check.execute("SELECT decision,state FROM restore_decisions "
+                                               "JOIN outbox USING(command_id)").fetchall(), [expected, expected])
+                self.assertFalse(check.execute("SELECT 1 FROM ready_dispatch").fetchall())
+                self.assertFalse(check.execute("SELECT 1 FROM dispatch_attempts").fetchall())
+                with self.assertRaises(sqlite3.IntegrityError):
+                    check.execute("UPDATE outbox SET state='queued'")
+
     def test_restore_authority(self):
         self.address = self.restart("--project-root", self.parent, "--mock-runtime", "interactive")
         self.member = self.login(self.address, "member")

@@ -123,6 +123,8 @@ pub(super) async fn revalidate_edit(
     command: &str,
     now: i64,
     exposure: Exposure,
+    parent: Option<&crate::infrastructure::roots::Parent>,
+    native: bool,
 ) -> ProjectResult<()> {
     let login = sqlx::query_scalar("SELECT login_id FROM commands WHERE command_id=?")
         .bind(command)
@@ -133,6 +135,9 @@ pub(super) async fn revalidate_edit(
         session,
         login,
     };
+    if native {
+        return coding::check_edit(db, &job, now, exposure, parent).await;
+    }
     authorized(db, &job, now, exposure, None)
         .await?
         .ok_or(Error::Forbidden)?;

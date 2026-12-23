@@ -29,6 +29,7 @@ export type Timeline = Snapshot & {
     length: number;
     source: string;
     fragment: string;
+    unsupportedQuestion?: boolean;
     toolBytes?: number;
     omitted?: boolean;
   })[];
@@ -130,6 +131,7 @@ function frame(item: Data, sid: string) {
       break;
     case "input.requested":
     case "input.resolved":
+    case "input.expired":
     case "input.invalidated":
       text(payload.inputId);
       if (type === "input.requested") text(payload.prompt);
@@ -401,6 +403,11 @@ export function applyPage(
           toolBytes: new TextEncoder().encode(entry.detail).length,
         }),
         fragment,
+        ...(next.native.provider === "codex" &&
+          entry.type === "turn.cancelling" &&
+          event.payload.unsupportedQuestion === true && {
+            unsupportedQuestion: true,
+          }),
         ...("usage" in event && event.usage?.length && { usage: event.usage }),
         ...(entry.type.startsWith("agent.") && {
           agentId: text(event.payload.agentId),

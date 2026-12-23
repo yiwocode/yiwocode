@@ -77,7 +77,8 @@ export function login(value: unknown): Login {
   throw new Failure(0);
 }
 
-// Hints never change status handling or authorize a retry.
+// Only a bounded protocol envelope can supply a failure code. A failure
+// code never authorizes retrying a write.
 async function failureCode(reply: Response, expected: string | null) {
   const size = Number(reply.headers.get("content-length"));
   if (!(size > 0 && size <= 4096) || reply.headers.has("content-encoding"))
@@ -92,7 +93,8 @@ async function failureCode(reply: Response, expected: string | null) {
       !data.requestId ||
       data.requestId.length > 128 ||
       (expected !== null && data.requestId !== expected) ||
-      (data.code === "OUTCOME_UNKNOWN" && data.retryable) ||
+      ((data.code === "OUTCOME_UNKNOWN" || data.code === "NOT_FOUND") &&
+        data.retryable) ||
       ("retryAfterMs" in data &&
         (typeof data.retryAfterMs !== "number" ||
           !Number.isSafeInteger(data.retryAfterMs) ||
@@ -106,6 +108,7 @@ async function failureCode(reply: Response, expected: string | null) {
       400: ["INVALID_ARGUMENT"],
       401: ["AUTH_REQUIRED", "DEVICE_REVOKED"],
       403: ["FORBIDDEN"],
+      404: ["NOT_FOUND"],
       409: [
         "CONFLICT",
         "SESSION_BUSY",
@@ -231,7 +234,10 @@ export async function request(
       typeof body.id === "string"
         ? body.id
         : null;
-    const hint = write && (path.startsWith("auth/") || command !== null);
+    const hint = write
+      ? path.startsWith("auth/") || command !== null
+      : reply.status === 404 &&
+        /^sessions\/[a-f0-9]{32}\/commands\/[a-f0-9-]{36}$/.test(path);
     throw new Failure(
       reply.status,
       hint ? await failureCode(reply, command) : "",

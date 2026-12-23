@@ -48,7 +48,7 @@ impl Control {
         }
     }
 
-    pub(super) fn target(&self) -> Option<String> {
+    pub(crate) fn target(&self) -> Option<String> {
         match self {
             Self::Resolve(f) => Some(f.turn.clone()),
             Self::Add(_) => None,

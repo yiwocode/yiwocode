@@ -70,6 +70,7 @@ pub(crate) async fn read(
              CASE WHEN e.kind='turn.completed' THEN EXISTS(
                  SELECT 1 FROM active_bindings current WHERE current.session_id=e.session_id
                  AND current.binding_id=c.binding_id) END AS current_binding,
+             coalesce(json_extract(e.payload,'$.unsupportedQuestion')=1,0) AS unsupported_question,
              json_extract(e.payload,'$.nativeUsage') AS native_usage,
              json_extract(e.payload,'$.mockOutput') AS output,json_extract(e.payload,'$.mockCumulative') AS cumulative,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
@@ -239,6 +240,7 @@ fn body(
         | "approval.resolved"
         | "input.resolved"
         | "approval.expired"
+        | "input.expired"
         | "approval.invalidated"
         | "input.invalidated" => {
             if control.is_none() || (kind.starts_with("approval.") && control != Some(true)) {
@@ -274,7 +276,15 @@ fn body(
                 activity = Some(Activity::NotDispatched { start_request });
             }
         }
-        "turn.accepted" | "turn.started" | "turn.completed" | "turn.cancelling" => {}
+        "turn.cancelling" => {
+            if control.is_some()
+                && row.try_get::<bool, _>("unsupported_question")?
+                && execution(session, row)?.is_some_and(|e| e.provider == "codex")
+            {
+                activity = Some(Activity::UnsupportedQuestion);
+            }
+        }
+        "turn.accepted" | "turn.started" | "turn.completed" => {}
         "tool.started" | "tool.delta" | "tool.completed" | "tool.failed" | "agent.spawned"
         | "agent.completed" => {
             if execution(session, row)?.is_none() {
@@ -415,19 +425,24 @@ async fn snapshot(
     }
     let mut queue = Vec::new();
     if session.shared_revision.is_none() {
-        let entries=sqlx::query("SELECT q.entry_id,c.binding_id,c.user_id,c.client,c.revision,b.profile_id,b.profile_revision,o.state
+        let entries=sqlx::query("SELECT q.entry_id,c.binding_id,c.user_id,c.client,c.revision,b.profile_id,b.profile_revision,o.state,
+             CASE WHEN b.namespace IN ('rpi-native','codex-native') AND c.binding_id=? AND c.user_id=? THEN c.canonical END AS message
              FROM queue_entries q JOIN commands c USING(session_id,command_id)
              JOIN bindings b ON b.session_id=q.session_id AND b.binding_id=c.binding_id
              JOIN outbox o USING(command_id)
              WHERE q.session_id=? AND (o.state IN ('queued','claimed','blocked','attempting')
                 OR (o.state='unknown' AND EXISTS(SELECT 1 FROM turns t WHERE t.command_id=c.command_id AND t.state='unknown')))
              ORDER BY q.position LIMIT 65")
-            .bind(session.id.encode()).fetch_all(&mut *db).await?;
+            .bind(&binding.binding).bind(user).bind(session.id.encode()).fetch_all(&mut *db).await?;
         if entries.len() > 64 {
             return Err(Failure::Busy.into());
         }
         for row in entries {
             queue.push(Queued {
+                text: row
+                    .try_get::<Option<&[u8]>, _>("message")?
+                    .map(super::dispatch::command_text)
+                    .transpose()?,
                 entry: row.try_get("entry_id")?,
                 binding: row.try_get("binding_id")?,
                 revision: row.try_get("revision")?,
@@ -442,11 +457,15 @@ async fn snapshot(
         .is_some_and(|t| matches!(t.state.as_str(), "waiting_approval" | "waiting_input"))
         && let Some(approve) = responder(db, session, user).await?
     {
-        for row in sqlx::query("SELECT request_id,turn_id,kind,detail,coalesce(allow_once,1) AS allow_once FROM live_requests l LEFT JOIN coding_approvals ca USING(request_id) WHERE session_id=? AND (kind='input' OR ?) AND (ca.expires_at IS NULL OR ca.expires_at>?)
+        for row in sqlx::query("SELECT request_id,turn_id,kind,coalesce(ca.detail,ci.detail) AS detail,ci.question_count,
+            coalesce(allow_once,1) AS allow_once FROM live_requests l
+            LEFT JOIN coding_approvals ca USING(request_id) LEFT JOIN coding_inputs ci USING(request_id)
+            WHERE session_id=? AND (kind='input' OR ?) AND (ca.expires_at IS NULL OR ca.expires_at>?)
+            AND (ci.expires_at IS NULL OR ci.expires_at>?)
             AND NOT EXISTS(SELECT 1 FROM approval_deadlines d JOIN interaction_requests a USING(command_id)
             WHERE d.command_id=l.command_id AND a.kind='approval' AND a.state IN ('pending','accepted')
-            AND d.expires_at<=?)").bind(session.id.encode()).bind(approve).bind(now).bind(now).fetch_all(&mut *db).await?{
-            prompts.push(crate::application::login::replay::Prompt{detail:row.try_get("detail")?,allow:row.try_get("allow_once")?,id:row.try_get("request_id")?,turn:row.try_get("turn_id")?,approval:row.try_get::<&str,_>("kind")?=="approval"});
+            AND d.expires_at<=?)").bind(session.id.encode()).bind(approve).bind(now).bind(now).bind(now).fetch_all(&mut *db).await?{
+            prompts.push(crate::application::login::replay::Prompt{question_count:row.try_get("question_count")?,detail:row.try_get("detail")?,allow:row.try_get("allow_once")?,id:row.try_get("request_id")?,turn:row.try_get("turn_id")?,approval:row.try_get::<&str,_>("kind")?=="approval"});
         }
     }
     let follow_up = if let Some(turn) = active.as_ref()
