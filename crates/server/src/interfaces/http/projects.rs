@@ -401,10 +401,13 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
             "nextCursor":next.map(ProjectId::encode)})
             .to_string(),
         ),
-        Output::Default(ws) => (
-            StatusCode::OK,
-            json!({"items":[{"id":ws.id,"default":true,"writableOverlap":ws.overlap,"execute":ws.execute,"gitWrite":ws.git_write}],"nextCursor":null}).to_string(),
-        ),
+        Output::Workspaces {primary:ws,busy,trees} => {
+            let mut items=vec![json!({"id":ws.id,"default":true,"busy":busy,"writableOverlap":ws.overlap,"execute":ws.execute,"gitWrite":ws.git_write})];
+            items.extend(trees.into_iter().map(|tree|json!({"id":tree.workspace.encode(),"default":false,
+                "branch":tree.branch,"expectedOid":tree.oid,"busy":tree.busy,
+                "writableOverlap":ws.overlap,"execute":ws.execute,"gitWrite":ws.git_write})));
+            (StatusCode::OK,json!({"items":items,"nextCursor":null}).to_string())
+        },
         Output::Granted(revision) => (StatusCode::OK,json!({"aclRevision":revision}).to_string()),
         Output::WriteCheck(overlap) => (StatusCode::OK,json!({"writableOverlap":overlap}).to_string()),
         Output::Removed | Output::Revoked => (StatusCode::NO_CONTENT, String::new()),

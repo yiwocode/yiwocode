@@ -251,6 +251,9 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
 
 fn view(item: Session) -> Value {
     let mut value = json!({"id":item.id.encode(),"workspaceId":item.workspace.encode(),"title":item.title,"revision":item.revision,"lastSeq":item.last_seq});
+    if let Some(project) = item.project {
+        value["projectId"] = json!(project.encode());
+    }
     value["state"] = json!(if item.archived { "archived" } else { "active" });
     if item.shared_revision.is_some() {
         value["shared"] = json!(true);

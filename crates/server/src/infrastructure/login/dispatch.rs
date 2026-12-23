@@ -123,7 +123,7 @@ pub(super) async fn revalidate_edit(
     command: &str,
     now: i64,
     exposure: Exposure,
-    parent: Option<&crate::infrastructure::roots::Parent>,
+    parent: Option<&std::sync::Arc<crate::infrastructure::roots::Parent>>,
     native: bool,
 ) -> ProjectResult<()> {
     let login = sqlx::query_scalar("SELECT login_id FROM commands WHERE command_id=?")

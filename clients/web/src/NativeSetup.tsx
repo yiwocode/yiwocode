@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { displayName } from "./administration";
 import type { Copy } from "./Access";
 import type { Snapshot } from "./sessions";
+import { WriterWarning } from "./Worktrees";
 import { Failure, IdentityChanged, type Identity } from "./api";
 import {
   agentNames,
@@ -107,7 +108,11 @@ export function NativeSetup({
   managing,
   opened,
   allowCreate,
+  branch,
+  overlap,
 }: {
+  branch: string | null;
+  overlap: boolean;
   user: Identity;
   target: Target;
   t: Copy;
@@ -456,11 +461,27 @@ export function NativeSetup({
             <div className="line">
               <bdi>{native.host}</bdi> / <code>{native.root}</code>
               <small>
-                {native.git
-                  ? t("Git repository", "Git 仓库")
-                  : t("Directory", "普通目录")}
+                {branch ??
+                  (native.git
+                    ? t("Git repository", "Git 仓库")
+                    : t("Directory", "普通目录"))}
               </small>
+              {allowCreate && !manage && (native.git || branch) && (
+                <button
+                  onClick={() => {
+                    location.hash =
+                      "#project/" +
+                      target.id +
+                      "/worktrees/" +
+                      target.workspaceId;
+                  }}
+                >
+                  {t("Choose worktree", "选择工作树")}{" "}
+                  <span aria-hidden="true">▾</span>
+                </button>
+              )}
             </div>
+            {overlap && !manage && <WriterWarning t={t} />}
           </>
         )}
         <div className="caption">{t("Agent and profile", "Agent 与配置")}</div>

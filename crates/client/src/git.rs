@@ -61,12 +61,12 @@ pub(crate) enum Plan {
     },
 }
 
-fn hash(s: &str, n: usize) -> bool {
+pub(crate) fn hash(s: &str, n: usize) -> bool {
     s.len() == n
         && s.bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
-fn branch(s: &str) -> bool {
+pub(crate) fn branch(s: &str) -> bool {
     s.len() <= 128
         && review::valid(s)
         && s != "HEAD"

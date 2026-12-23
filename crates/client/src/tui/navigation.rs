@@ -15,10 +15,42 @@ struct Page<T> {
     next_cursor: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Workspace {
-    id: String,
-    execute: bool,
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Workspace {
+    pub id: String,
+    pub default: bool,
+    pub execute: bool,
+    pub git_write: bool,
+    pub writable_overlap: bool,
+    pub branch: Option<String>,
+    pub expected_oid: Option<String>,
+    pub busy: Option<bool>,
+}
+
+impl Workspace {
+    fn validate(page: Page<Self>, project: &Project) -> Result<Vec<Self>, Error> {
+        let items = page.items;
+        if page.next_cursor.is_some()
+            || !(1..=33).contains(&items.len())
+            || items[0].id != project.workspace_id
+            || items.iter().enumerate().any(|(i, w)| {
+                !crate::sessions::id(&w.id)
+                    || w.default != (i == 0)
+                    || items[..i].iter().any(|other| other.id == w.id)
+                    || !w.default
+                        && (w.busy.is_none()
+                            || !w.branch.as_deref().is_some_and(crate::git::branch)
+                            || !w
+                                .expected_oid
+                                .as_deref()
+                                .is_some_and(|v| crate::git::hash(v, 40)))
+            })
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(items)
+    }
 }
 
 pub(super) struct Change {
@@ -104,6 +136,7 @@ pub(super) enum Action {
     Preview(Import),
     Import(Import),
     Workspace(Project, Agent),
+    Worktrees,
     Profiles(Project),
     Probe(Project),
     Edit(Change),
@@ -339,17 +372,28 @@ impl Wire {
         Ok(yiwocode_protocol::http::decode(1, &bytes)?)
     }
 
-    pub(super) async fn executable(&self, token: &str, project: &Project) -> Result<bool, Error> {
-        let page: Page<Workspace> = self
+    pub(super) async fn workspaces(
+        &self,
+        token: &str,
+        project: &Project,
+    ) -> Result<Vec<Workspace>, Error> {
+        let page = self
             .menu_data(token, &format!("projects/{}/workspaces", project.id))
             .await?;
-        let [ws] = page.items.as_slice() else {
-            return Err(Error::Protocol);
-        };
-        if page.next_cursor.is_some() || ws.id != project.workspace_id {
-            return Err(Error::Protocol);
-        }
-        Ok(ws.execute)
+        Workspace::validate(page, project)
+    }
+
+    pub(super) async fn workspace(
+        &self,
+        token: &str,
+        project: &Project,
+        id: &str,
+    ) -> Result<Workspace, Error> {
+        self.workspaces(token, project)
+            .await?
+            .into_iter()
+            .find(|w| w.id == id)
+            .ok_or(Error::Missing)
     }
 
     async fn profile_menu(&self, token: &str, project: Project) -> Result<Menu, Error> {
@@ -494,9 +538,12 @@ impl Wire {
                 )));
             }
             Action::Workspace(project, agent) => {
-                if self.executable(token, &project).await? {
+                let workspace = self
+                    .workspace(token, &project, &project.workspace_id)
+                    .await?;
+                if workspace.execute {
                     return Ok(Panel::Setup(Box::new(
-                        Setup::open(self, token, project, agent).await?,
+                        Setup::open(self, token, project, workspace, agent).await?,
                     )));
                 }
                 return Ok(Panel::ReadOnly(project, agent));
@@ -546,7 +593,7 @@ impl Wire {
             Action::Attach(session) => {
                 return Ok(Panel::Room(Room::open(self, token, &session).await?));
             }
-            Action::Disabled => return Err(Error::Denied),
+            Action::Disabled | Action::Worktrees => return Err(Error::Denied),
         };
         Ok(Panel::Menu(menu))
     }

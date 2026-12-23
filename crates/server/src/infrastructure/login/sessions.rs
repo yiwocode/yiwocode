@@ -389,7 +389,9 @@ impl Access<'_> {
                 // It grants no catalog or execution access.
                 let visible = row.try_get::<Option<i64>, _>("shared_revision")?.is_some()
                     || Workspace::allowed_profiles(
-                        scope.can_execute(self.role),
+                        scope.can_execute(self.role)
+                            && (row.try_get::<bool, _>("is_default")?
+                                || scope.can_write_git(self.role)),
                         owner,
                         self.role,
                         self.fixture,
@@ -405,6 +407,12 @@ impl Access<'_> {
                                 && revision == Profile::REVISION)
                     });
                 let mut session = project_row(row, visible)?;
+                if !row.try_get::<bool, _>("is_default")? {
+                    session.project = Some(
+                        ProjectId::decode(row.try_get("project_id")?)
+                            .ok_or(Failure::InvalidState)?,
+                    );
+                }
                 if visible && session.shared_revision.is_none() {
                     session.activity = row.try_get("activity")?;
                 }
@@ -424,7 +432,7 @@ impl Access<'_> {
                 .push_bind(&self.actor.user);
         }
         query.push(")
-            SELECT s.session_id,s.workspace_id,s.title,b.profile_id,b.profile_revision,
+            SELECT w.project_id,w.is_default,s.session_id,s.workspace_id,s.title,b.profile_id,b.profile_revision,
              b.model,s.revision,s.last_seq,p.owner_id AS creator,m.scope,permitted.shared_revision,
              (SELECT state FROM turns t WHERE t.session_id=s.session_id
                 AND state NOT IN ('completed','interrupted','failed','closed')) AS activity,
@@ -455,6 +463,7 @@ impl Access<'_> {
 
 pub(super) fn project_row(row: &SqliteRow, visible: bool) -> ProjectResult<Session> {
     Ok(Session {
+        project: None,
         id: SessionId::decode(row.try_get("session_id")?).ok_or(Failure::InvalidState)?,
         workspace: WorkspaceId::decode(row.try_get("workspace_id")?)
             .ok_or(Failure::InvalidState)?,

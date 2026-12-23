@@ -59,7 +59,7 @@ pub(super) async fn change(
     input: &Submission,
     now: i64,
     exposure: crate::domain::login::Exposure,
-    parent: Option<&crate::infrastructure::roots::Parent>,
+    parent: Option<&std::sync::Arc<crate::infrastructure::roots::Parent>>,
 ) -> ProjectResult<Receipt> {
     let super::Intent::Queue(action) = &input.intent else {
         return Err(Error::Invalid);

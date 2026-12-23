@@ -49,6 +49,7 @@ impl Host for SetupHost {
             return Err(invalid());
         }
         let workspace = Workspace {
+            managed: None,
             parent: self.0.clone(),
             root: path.into(),
             identity,

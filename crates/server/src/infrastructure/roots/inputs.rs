@@ -14,10 +14,12 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+#[derive(Clone)]
 pub(crate) struct Workspace {
     pub parent: Arc<Parent>,
     pub root: String,
     pub identity: String,
+    pub managed: Option<managed::Link>,
 }
 
 fn invalid() -> io::Error {
@@ -26,7 +28,10 @@ fn invalid() -> io::Error {
 
 impl WorkspaceReader for Workspace {
     fn read(&self, path: &str) -> io::Result<ProjectFile> {
-        self.open(path)?.read_input()
+        self.verify_managed()?;
+        let file = self.open(path)?.read_input()?;
+        self.verify_managed()?;
+        Ok(file)
     }
 }
 
@@ -40,11 +45,30 @@ struct OpenFile<'a> {
 }
 
 impl Workspace {
+    fn visible(&self, path: &str) -> bool {
+        self.managed.is_none()
+            || !path
+                .split('/')
+                .any(|part| part.eq_ignore_ascii_case(".git"))
+    }
+
+    // Case folding and short names can give the pointer a second spelling.
+    fn check_file(&self, path: &str, identity: &str) -> io::Result<()> {
+        if self.managed.is_some()
+            && !path.contains('/')
+            && self.open_node(".git", false)?.identity == identity
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     fn open<'a>(&'a self, path: &'a str) -> io::Result<OpenFile<'a>> {
-        if !valid_path(&self.root) || !valid_path(path) {
+        if !valid_path(&self.root) || !valid_path(path) || !self.visible(path) {
             return Err(invalid());
         }
         let (file, identity) = self.open_relative(path)?;
+        self.check_file(path, &identity)?;
         Ok(OpenFile {
             workspace: self,
             path,
@@ -290,6 +314,7 @@ mod tests {
             fixture,
             Workspace {
                 parent,
+                managed: None,
                 root: "project".into(),
                 identity,
             },

@@ -207,6 +207,14 @@ impl Room {
         }
     }
 
+    pub(super) fn worktree_changed(&mut self) {
+        self.notice = tr(
+            "Worktree changed or unavailable. Open Tab → Worktrees to choose again.",
+            "工作树已变更或不可用。请从 Tab → 工作树重新选择。",
+        )
+        .into();
+    }
+
     pub(super) fn navigation_error(&mut self, error: Error) {
         self.notice = ui_format!(
             "Cannot open. Check access. {}",
@@ -234,7 +242,12 @@ impl Room {
         let state = replay.snapshot();
         let mut room = Box::new(Self {
             title: if coding::enabled(state) {
-                wire.room_title(token, id).await?
+                wire.room_title(
+                    token,
+                    id,
+                    state.binding.root.as_ref().map(|root| root.as_str()),
+                )
+                .await?
             } else {
                 String::new()
             },

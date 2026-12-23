@@ -1000,3 +1000,24 @@ async fn input_upgrade_preserves_recovery_without_granting_access() -> sqlx::Res
     assert!(before == fs::read(fixture.0.join("data/yiwocode.v42.recovery")).unwrap());
     db.close().await
 }
+
+#[tokio::test]
+async fn managed_upgrade_preserves_recovery_without_granting_access() -> sqlx::Result<()> {
+    let fixture = Fixture::new("managed-upgrade");
+    fixture.run(&super::PLAN[..43]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let mut db = fixture.inspect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM current_session_views)
+        + (SELECT count(*) FROM dispatch_attempts) + (SELECT count(*) FROM current_responders)
+        + (SELECT count(*) FROM managed_worktrees)",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(count, 0);
+    assert!(before == fs::read(fixture.0.join("data/yiwocode.v43.recovery")).unwrap());
+    db.close().await
+}

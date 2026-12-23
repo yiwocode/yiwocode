@@ -113,10 +113,18 @@ impl Switcher {
         let (wire, token) = crate::vault::for_read(wire, token).await?;
         let projects = projects::list(&wire, &token, prompts).await?;
         let mut summaries = wire.session_summaries(&token, prompts).await?;
-        let names: HashMap<_, _> = projects
-            .into_iter()
-            .map(|p| (p.workspace_id, clean(&p.name)))
+        let mut names: HashMap<_, _> = projects
+            .iter()
+            .map(|p| (p.workspace_id.clone(), clean(&p.name)))
             .collect();
+        let by_id: HashMap<_, _> = projects.iter().map(|p| (&p.id, &p.name)).collect();
+        for item in &summaries {
+            if let Some(project) = item.project_id.as_ref()
+                && let Some(name) = by_id.get(project)
+            {
+                names.insert(item.workspace_id.clone(), clean(name));
+            }
+        }
         let workspaces: HashSet<_> = summaries
             .iter()
             .map(|s| s.workspace_id.as_str())

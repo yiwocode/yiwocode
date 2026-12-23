@@ -6,7 +6,7 @@ mod title;
 use super::{
     Action, Agent, Error, Event, Frame, Key, Project, Wire, edit, key, projects, tr, wrap,
 };
-use crate::tui::navigation::command_id;
+use crate::tui::navigation::{Workspace, command_id};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -214,7 +214,6 @@ fn rpi_catalog_requires_one_exact_text_target() {
 enum View {
     Session,
     Profiles,
-    Workspace,
     Edit,
     Name(String),
     Stale,
@@ -223,8 +222,9 @@ enum View {
 
 pub(in crate::tui) struct Setup {
     service: String,
-    pub(super) project: Project,
-    pub(super) agent: Agent,
+    pub(in crate::tui) project: Project,
+    pub(in crate::tui) workspace: Workspace,
+    pub(in crate::tui) agent: Agent,
     data: Catalog,
     choice: Option<Profile>,
     selected: Option<Profile>,
@@ -238,12 +238,24 @@ impl Setup {
         wire: &Wire,
         token: &str,
         project: Project,
+        workspace: Workspace,
         agent: Agent,
     ) -> Result<Self, Error> {
-        let query = match agent {
-            Agent::Codex => "",
-            Agent::Rpi => "?provider=rpi",
+        if !workspace.execute {
+            return Err(Error::Denied);
+        }
+        let mut query = if workspace.default {
+            String::new()
+        } else {
+            format!("?workspaceId={}", workspace.id)
         };
+        if agent == Agent::Rpi {
+            query.push_str(if workspace.default {
+                "?provider=rpi"
+            } else {
+                "&provider=rpi"
+            });
+        }
         let raw = wire
             .request(
                 &format!("projects/{}/native{query}", project.id),
@@ -252,11 +264,15 @@ impl Setup {
                 200,
             )
             .await?;
-        let data = Catalog::decode(&raw, &project.workspace_id, agent)?;
+        let data = Catalog::decode(&raw, &workspace.id, agent)?;
+        if !workspace.default && (!data.git || data.root != format!("yiwo-{}", workspace.id)) {
+            return Err(Error::Conflict);
+        }
         let choice = data.default_profile(agent);
         Ok(Self {
             service: wire.address.clone(),
             project,
+            workspace,
             agent,
             data,
             selected: if agent == Agent::Rpi {
@@ -269,6 +285,27 @@ impl Setup {
             message: String::new(),
             title: title::Title::default(),
         })
+    }
+
+    pub(super) async fn refresh_workspace(
+        &self,
+        wire: &Wire,
+        token: &str,
+    ) -> Result<Workspace, Error> {
+        let mut current = wire
+            .workspace(token, &self.project, &self.workspace.id)
+            .await?;
+        if current.branch != self.workspace.branch || !current.default && !current.execute {
+            return Err(Error::Missing);
+        }
+        // Older services omit occupancy for the default directory. Preserve
+        // the visible-session hint only when the service supplied no update.
+        current.busy = current.busy.or(self.workspace.busy);
+        Ok(current)
+    }
+
+    pub(in crate::tui) fn keep_title(&mut self, old: &mut Self) {
+        self.title = std::mem::take(&mut old.title);
     }
 
     fn stale(&mut self, message: &str) {
@@ -355,7 +392,7 @@ impl Setup {
                 None,
             )
             .await
-            .and_then(|raw| Catalog::decode(&raw, &self.project.workspace_id, Agent::Codex));
+            .and_then(|raw| Catalog::decode(&raw, &self.workspace.id, Agent::Codex));
         match outcome {
             Ok(data) => {
                 let valid = data.host == self.data.host
@@ -552,7 +589,7 @@ impl Setup {
         match pressed {
             Key::Char('q') => return Ok(Some(Action::Quit)),
             Key::Char('n') if self.can_name_session() => self.title.start(),
-            Key::Esc if matches!(self.view, View::Profiles | View::Edit | View::Workspace) => {
+            Key::Esc if matches!(self.view, View::Profiles | View::Edit) => {
                 self.choice = self
                     .selected
                     .clone()
@@ -565,14 +602,21 @@ impl Setup {
                 if !editing
                     && (pressed != Key::Enter
                         || self.view == View::Stale
-                        || self.view != View::Workspace && self.data.status != Status::Ready) =>
+                        || self.data.status != Status::Ready) =>
             {
                 let agent = match (pressed, self.agent) {
                     (Key::Char('p'), Agent::Codex) => Agent::Rpi,
                     (Key::Char('p'), Agent::Rpi) => Agent::Codex,
                     _ => self.agent,
                 };
-                let mut fresh = Self::open(wire, token, self.project.clone(), agent).await?;
+                let mut fresh = Self::open(
+                    wire,
+                    token,
+                    self.project.clone(),
+                    self.refresh_workspace(wire, token).await?,
+                    agent,
+                )
+                .await?;
                 if fresh.data.host != self.data.host || fresh.data.root != self.data.root {
                     return Err(Error::Conflict);
                 }
@@ -600,12 +644,15 @@ impl Setup {
                 }
                 *self = fresh;
             }
-            Key::Char('f') if !editing => return Ok(Some(Action::Profiles(self.project.clone()))),
-            Key::Char('h') if !editing => return Ok(Some(Action::Histories(self.project.clone()))),
+            Key::Char('f') if !editing && self.workspace.default => {
+                return Ok(Some(Action::Profiles(self.project.clone())));
+            }
+            Key::Char('h') if !editing && self.workspace.default => {
+                return Ok(Some(Action::Histories(self.project.clone())));
+            }
             _ if self.view == View::Stale => (),
-            Key::Enter if self.view == View::Workspace => self.view = View::Session,
             Key::Char('t') if !editing && self.view != View::Reselect => {
-                self.view = View::Workspace
+                return Ok(Some(Action::Worktrees));
             }
             Key::Enter if self.agent == Agent::Rpi && ready => {
                 return self.create(wire, token).await;
@@ -623,7 +670,7 @@ impl Setup {
                     View::Session
                 }
             }
-            _ if self.data.status != Status::Ready || self.view == View::Workspace => (),
+            _ if self.data.status != Status::Ready => (),
             Key::Char('1' | '2') if !editing => {
                 self.start_edit(if pressed == Key::Char('1') { 1 } else { 2 })
             }
@@ -654,7 +701,6 @@ impl Setup {
         let width = frame.width.max(2);
         let title = match self.view {
             View::Session => tr("New session   [Private]", "新建会话   [私有]"),
-            View::Workspace => tr("Workspace", "工作树"),
             View::Edit | View::Name(_) => tr("Edit project profile", "编辑项目配置"),
             _ => tr("Agent and model", "Agent 与模型"),
         };
@@ -674,15 +720,29 @@ impl Setup {
             &ui_format!("  Host        {}", "  执行主机    {}", data.host),
             width,
         );
-        wrap(
-            &mut frame.rows,
-            &ui_format!(
-                "  Workspace   project root / {}   ({kind})",
-                "  工作树      项目根目录 / {}   ({kind})",
+        let location = match self.workspace.branch.as_deref() {
+            Some(branch) => format!("{branch}   /   {}", data.root),
+            None => ui_format!(
+                "project root / {}   ({kind})",
+                "项目根目录 / {}   ({kind})",
                 data.root
             ),
+        };
+        wrap(
+            &mut frame.rows,
+            &ui_format!("  Workspace   {location}", "  工作树      {location}"),
             width,
         );
+        if self.workspace.writable_overlap || self.workspace.busy == Some(true) {
+            wrap(
+                &mut frame.rows,
+                tr(
+                    "! Shared directory · Concurrent writes may conflict.",
+                    "! 共用目录，同时写入可能冲突。",
+                ),
+                width,
+            );
+        }
         if self.can_name_session() {
             self.title.render(frame);
             if self.title.editing() {
@@ -690,17 +750,6 @@ impl Setup {
             }
         } else {
             frame.rows.push(String::new());
-        }
-        if self.view == View::Workspace {
-            frame.rows.push(
-                tr(
-                    "> Default workspace · use this directory",
-                    "> 默认工作区 · 使用此目录",
-                )
-                .into(),
-            );
-            frame.keys = tr(" Enter use   Esc back ", " Enter 选用   Esc 返回 ").into();
-            return false;
         }
         let version = data.version.as_deref().unwrap_or_default();
         let status = if self.view == View::Stale && data.status == Status::Ready {
@@ -734,10 +783,17 @@ impl Setup {
                 )
                 .into(),
             );
-            frame.keys = ui_format!(
-                " r recheck   {switch}   f fixtures   h histories   Esc projects ",
-                " r 重新检测   {switch}   f 测试环境   h 历史   Esc 项目 ",
-            );
+            frame.keys = if self.workspace.default {
+                ui_format!(
+                    " r recheck   {switch}   f fixtures   h histories   Esc projects ",
+                    " r 重新检测   {switch}   f 测试环境   h 历史   Esc 项目 "
+                )
+            } else {
+                ui_format!(
+                    " r recheck   {switch}   t workspace   Esc back ",
+                    " r 重新检测   {switch}   t 工作树   Esc 返回 "
+                )
+            };
             return false;
         }
         if self.agent == Agent::Rpi {
@@ -889,10 +945,14 @@ impl Setup {
                 );
             }
             frame.rows.push(
-                tr(
-                    "  p RPi   t workspace   f fixtures   h histories",
-                    "  p RPi   t 工作树   f 测试环境   h 历史",
-                )
+                if self.workspace.default {
+                    tr(
+                        "  p RPi   t workspace   f fixtures   h histories",
+                        "  p RPi   t 工作树   f 测试环境   h 历史",
+                    )
+                } else {
+                    tr("  p RPi   t workspace", "  p RPi   t 工作树")
+                }
                 .into(),
             );
             if self.message.is_empty() {
@@ -936,15 +996,16 @@ pub(in crate::tui) async fn capabilities(
     workspace: &str,
     prompts: &mut super::Prompts,
 ) -> Result<Model, Error> {
-    let mut projects = projects::list(room.wire, room.token, prompts)
-        .await?
-        .into_iter()
-        .filter(|p| p.workspace_id == workspace);
-    let project = projects.next().ok_or(Error::Conflict)?;
-    if projects.next().is_some() {
+    let session = room
+        .wire
+        .session_summary(room.token, room.state.session_id.as_str())
+        .await?;
+    if session.workspace_id != workspace || !session.editable() {
         return Err(Error::Conflict);
     }
-    let setup = Setup::open(room.wire, room.token, project, Agent::Codex).await?;
+    let project = projects::for_session(room.wire, room.token, prompts, &session).await?;
+    let ws = room.wire.workspace(room.token, &project, workspace).await?;
+    let setup = Setup::open(room.wire, room.token, project, ws, Agent::Codex).await?;
     let b = &room.state.binding;
     if b.host.as_ref().map(|s| s.as_str()) != Some(setup.data.host.as_str())
         || b.root.as_ref().map(|s| s.as_str()) != Some(setup.data.root.as_str())

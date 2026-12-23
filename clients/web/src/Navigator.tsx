@@ -195,7 +195,13 @@ function Sidebar({
           {current?.project && (
             <a
               rel="noopener"
-              href={"#project/" + current.project.id}
+              href={
+                "#project/" +
+                current.project.id +
+                (current.session.projectId
+                  ? "/new/" + current.session.workspaceId
+                  : "")
+              }
               aria-label={t("New session", "新建会话")}
               onClick={dismiss}
             >
@@ -204,7 +210,11 @@ function Sidebar({
           )}
         </div>
         {entries
-          .filter((e) => e.session.workspaceId === current?.session.workspaceId)
+          .filter((e) =>
+            current?.project
+              ? e.project?.id === current.project.id
+              : e.session.workspaceId === current?.session.workspaceId,
+          )
           .map((entry) => (
             <a
               key={entry.session.id}
@@ -342,6 +352,19 @@ function Palette({
         ]
       : []),
     { id: "switch", label: switchTitle, action: () => show("sessions") },
+    ...(current?.project && !state.shared
+      ? [
+          {
+            id: "worktrees",
+            label: t("Switch worktrees", "切换工作树"),
+            href:
+              "#project/" +
+              current.project.id +
+              "/worktrees/" +
+              current.session.workspaceId,
+          },
+        ]
+      : []),
     {
       id: "projects",
       label: t("All projects", "全部项目"),
@@ -652,7 +675,7 @@ export function Navigator({
     return list;
   }, [catalog, seen, sid, unread, state.active?.state]);
   const current = entries.find((x) => x.session.id === sid);
-  const active = current?.project?.workspaceId ?? "";
+  const active = current?.project ? current.session.workspaceId : "";
   const scope = useMemo(
     () =>
       page === "sessions"

@@ -14,6 +14,7 @@ mod git;
 mod history;
 mod holds;
 mod imports;
+mod locations;
 mod membership;
 pub(crate) mod mfa;
 mod notifications;

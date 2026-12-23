@@ -74,8 +74,28 @@ export async function access(t: Target, signal: AbortSignal) {
   check(typeof reply.writableOverlap === "boolean");
   return reply.writableOverlap;
 }
-export async function status(t: Target, signal: AbortSignal) {
+export async function branches(t: Target, signal: AbortSignal) {
+  const reply = await get(t, base(t) + "branches", signal);
+  const result = rows(reply.items).map((item) => {
+    check(typeof item.busy === "boolean");
+    return {
+      branch: branch(item.branch),
+      expectedOid: oid(item.expectedOid),
+      busy: item.busy,
+    };
+  });
+  check(
+    result.length <= 256 &&
+      new Set(result.map((row) => row.branch)).size === result.length,
+  );
+  return result;
+}
+export async function treeStatus(t: Target, signal: AbortSignal) {
   const data = await get(t, base(t) + "status", signal);
+  return { ...changes(data), revision: sequence(data.revision) };
+}
+export async function status(t: Target, signal: AbortSignal) {
+  const data = await treeStatus(t, signal);
   const list = rows((await get(t, trees(t), signal)).items).map((row) => ({
     branch: branch(row.branch),
     expectedOid: oid(row.expectedOid),
@@ -85,7 +105,7 @@ export async function status(t: Target, signal: AbortSignal) {
     list.length <= 32 &&
       new Set(list.map((r) => r.workspaceId)).size === list.length,
   );
-  return { ...changes(data), revision: sequence(data.revision), list };
+  return { ...data, list };
 }
 export type Status = Awaited<ReturnType<typeof status>>;
 function sameFiles(a: Changes, b: Changes) {

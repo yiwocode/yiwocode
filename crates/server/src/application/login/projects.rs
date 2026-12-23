@@ -31,6 +31,7 @@ pub(crate) struct Worktree {
 }
 
 pub(crate) struct RegisteredWorktree {
+    pub busy: bool,
     pub workspace: WorkspaceId,
     pub branch: String,
     pub oid: String,
@@ -166,7 +167,11 @@ pub(crate) enum Output {
     Removed,
     Listed(Vec<Project>, Option<ProjectId>),
     Histories(Vec<crate::domain::history::Metadata>),
-    Default(Workspace),
+    Workspaces {
+        primary: Workspace,
+        busy: bool,
+        trees: Vec<RegisteredWorktree>,
+    },
     WriteCheck(bool),
     Granted(i64),
     Revoked,

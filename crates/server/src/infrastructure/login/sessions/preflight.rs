@@ -1,10 +1,10 @@
 //! Rebuild the same authorized plan before and after local I/O.
+use super::super::locations;
 use super::{
     Clock, Error, Failure, PasswordSession, ProjectId, ProjectResult, Store, attachments,
     current_authority, membership, parameters, writers,
 };
 use crate::application::login::preflight::{Plan, Query, Source, Target, WorkspaceReader};
-use crate::infrastructure::roots::inputs::Workspace;
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, Row};
 use std::sync::Arc;
@@ -117,11 +117,9 @@ pub(super) async fn load(
                 {
                     return Err(Error::Forbidden);
                 }
-                reader = Some(Arc::new(Workspace {
-                    parent,
-                    root: row.try_get("root")?,
-                    identity: row.try_get("root_identity")?,
-                }));
+                reader = Some(Arc::new(
+                    locations::resolve(&mut *tx, &parent, row.try_get("workspace_id")?).await?,
+                ));
             }
             Source::Project(_) => {}
         }

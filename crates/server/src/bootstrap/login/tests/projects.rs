@@ -63,7 +63,7 @@ async fn project_audit_failure_rolls_back_registration_and_removal() -> sqlx::Re
             .await?;
     assert_eq!(state, (0, 1, None));
     assert!(
-        matches!(service.flow.project(&actor,Operation::Workspaces(project.id)).await,Ok(Output::Default(id)) if id.id==project.workspace)
+        matches!(service.flow.project(&actor,Operation::Workspaces(project.id)).await,Ok(Output::Workspaces {primary:id,..}) if id.id==project.workspace)
     );
     service.db().execute("DROP TRIGGER fail_project").await?;
     assert!(matches!(
@@ -167,7 +167,7 @@ async fn membership_rollback_and_viewer_limits() -> sqlx::Result<()> {
         Err(Error::Login(Failure::Storage(_)))
     ));
     assert!(
-        matches!(service.flow.project(reader,read()).await,Ok(Output::Default(ws)) if !ws.execute && !ws.git_write)
+        matches!(service.flow.project(reader,read()).await,Ok(Output::Workspaces {primary:ws,..}) if !ws.execute && !ws.git_write)
     );
     assert!(matches!(
         service

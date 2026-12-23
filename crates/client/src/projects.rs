@@ -80,6 +80,25 @@ pub(super) async fn list(
     Err(Error::Protocol)
 }
 
+pub(super) async fn for_session(
+    wire: &Wire,
+    token: &str,
+    prompts: &mut Prompts,
+    session: &crate::sessions::Summary,
+) -> Result<Project, Error> {
+    let mut matches = list(wire, token, prompts).await?.into_iter().filter(|p| {
+        match session.project_id.as_ref() {
+            Some(id) => p.id == *id,
+            None => p.workspace_id == session.workspace_id,
+        }
+    });
+    let project = matches.next().ok_or(Error::Missing)?;
+    if matches.next().is_some() {
+        return Err(Error::Conflict);
+    }
+    Ok(project)
+}
+
 pub(super) async fn resolve(
     wire: &Wire,
     token: &str,

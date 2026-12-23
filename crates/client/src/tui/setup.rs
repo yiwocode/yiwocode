@@ -302,7 +302,11 @@ impl Desk {
             Panel::Registration(form) => form.input(&wire, token, event, ready).await?,
             Panel::Setup(setup) => match setup.input(&wire, token, event, ready).await {
                 Err(Error::Denied | Error::Status(404))
-                    if !wire.executable(token, &setup.project).await? =>
+                    if setup.workspace.default
+                        && !wire
+                            .workspace(token, &setup.project, &setup.workspace.id)
+                            .await?
+                            .execute =>
                 {
                     self.panel = Panel::ReadOnly(setup.project.clone(), setup.agent);
                     return Ok(false);
@@ -313,6 +317,12 @@ impl Desk {
         };
         match action {
             Some(Action::Quit) => return Ok(true),
+            Some(Action::Worktrees) => return self.worktrees(prompts).await,
+            Some(Action::Projects)
+                if self.return_to.is_some() && matches!(self.panel, Panel::Setup(_)) =>
+            {
+                self.panel = Panel::Home
+            }
             Some(action) => self.panel = wire.open_panel(action, token, prompts).await?,
             None => (),
         }
@@ -326,11 +336,15 @@ impl Desk {
         match &mut self.panel {
             Panel::Projects(list) => list.refresh(&wire, token, prompts).await?,
             Panel::ReadOnly(project, _) => {
-                wire.executable(token, project).await?;
+                wire.workspace(token, project, &project.workspace_id)
+                    .await?;
             }
             Panel::Setup(setup) => {
-                if !wire.executable(token, &setup.project).await? {
+                let current = setup.refresh_workspace(&wire, token).await?;
+                if !current.execute {
                     self.panel = Panel::ReadOnly(setup.project.clone(), setup.agent);
+                } else {
+                    setup.workspace = current;
                 }
             }
             Panel::Registration(form) => form.verify_access(&wire, token).await?,

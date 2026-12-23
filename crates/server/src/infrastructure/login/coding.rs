@@ -1,6 +1,6 @@
 //! Each key can start at most one thread. The durable attempt precedes the
 //! native write. A lost response cannot create an executable binding.
-use super::{Store, authorization::current_authority, membership, step_up::one};
+use super::{Store, authorization::current_authority, locations, step_up::one};
 use crate::{
     application::login::{
         Clock, Failure, PasswordSession,
@@ -25,6 +25,7 @@ use std::{path::PathBuf, time::Instant};
 #[derive(PartialEq, Eq)]
 pub(crate) struct Target {
     server: String,
+    project: Option<ProjectId>,
     path: PathBuf,
     identity: String,
     model: String,
@@ -73,7 +74,7 @@ pub(super) fn namespace(profile: &str) -> Option<&'static str> {
 
 async fn target(
     db: &mut SqliteConnection,
-    parent: &Parent,
+    parent: &std::sync::Arc<Parent>,
     actor: &PasswordSession,
     selection: &Selection,
     now: i64,
@@ -84,12 +85,13 @@ async fn target(
     let row=sqlx::query("SELECT w.project_id,p.root,p.root_identity,
         coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id AND target_id=?),1) AS acl
         FROM workspaces w JOIN projects p USING(project_id)
-        WHERE w.workspace_id=? AND w.is_default=1 AND p.parent_identity=? AND p.removed=0")
+        WHERE w.workspace_id=? AND p.parent_identity=? AND p.removed=0")
         .bind(&actor.user).bind(input.workspace.encode()).bind(&parent.identity)
         .fetch_optional(&mut *db).await?.ok_or(Error::Missing)?;
     let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
-    let grant = membership::workspace(db, &actor.user, role, project).await?;
-    if !grant.execute || grant.id != input.workspace.encode() {
+    let grant =
+        locations::selected(db, &actor.user, role, project, &input.workspace.encode()).await?;
+    if !grant.execute || grant.overlap || grant.id != input.workspace.encode() {
         return Err(Error::Forbidden);
     }
     let model = input.model.as_deref().ok_or(Error::Invalid)?;
@@ -115,12 +117,15 @@ async fn target(
             return Err(Error::Conflict);
         }
     }
-    let identity: String = row.try_get("root_identity")?;
+    let location = locations::resolve(db, parent, &grant.id).await?;
+    location.verify_checkout().map_err(Error::Worktree)?;
+    let identity = location.identity;
     let path = parent
-        .coding_path(row.try_get("root")?, &identity)
+        .coding_path(&location.root, &identity)
         .map_err(Error::Worktree)?;
     Ok(Target {
         server,
+        project: location.managed.map(|_| project),
         path,
         identity,
         model: model.into(),
@@ -148,7 +153,7 @@ impl CodingStore for Store {
         let key = Sha256::digest(input.key.as_bytes());
         let expected = target(
             &mut tx,
-            self.2.as_deref().ok_or(Error::Missing)?,
+            self.2.as_ref().ok_or(Error::Missing)?,
             actor,
             selection,
             now,
@@ -164,7 +169,7 @@ impl CodingStore for Store {
                row.try_get::<&str,_>("model")?!=expected.model || row.try_get::<Option<&str>,_>("effort")?!=Some(&expected.effort) {
                 return Err(Error::Key);
             }
-            return Ok(Plan::Existing(super::sessions::project_row(&row,true)?));
+            let mut session=super::sessions::project_row(&row,true)?; session.project=expected.project;return Ok(Plan::Existing(Box::new(session)));
         }
         if sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM coding_opens WHERE owner_id=? AND create_key=?)",
@@ -216,7 +221,7 @@ impl CodingStore for Store {
         let now = clock()?;
         if target(
             &mut tx,
-            self.2.as_deref().ok_or(Error::Missing)?,
+            self.2.as_ref().ok_or(Error::Missing)?,
             actor,
             selection,
             now,
@@ -245,7 +250,7 @@ impl CodingStore for Store {
                 .open(&expected.path, &expected.model, None)
                 .await
                 .map_err(native_error)?,
-            Prepared::Rpi(dir) => *dir = self.2.as_deref().ok_or(Error::Missing)?.rpi_sessions(id),
+            Prepared::Rpi(dir) => *dir = self.2.as_ref().ok_or(Error::Missing)?.rpi_sessions(id),
         }
         Ok(Opening {
             id,
@@ -289,7 +294,7 @@ impl CodingStore for Store {
         let now = clock()?;
         if target(
             &mut tx,
-            self.2.as_deref().ok_or(Error::Missing)?,
+            self.2.as_ref().ok_or(Error::Missing)?,
             actor,
             &selection,
             now,
@@ -305,7 +310,8 @@ impl CodingStore for Store {
             FROM coding_opens WHERE session_id=? AND owner_id=? AND device_id=?
             RETURNING session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq,0 AS archived,NULL AS shared_revision")
             .bind(&selection.input.title).bind(now).bind(id.encode()).bind(&actor.user).bind(actor.binding.device.as_slice()).fetch_one(&mut *tx).await?;
-        let session = super::sessions::project_row(&row, true)?;
+        let mut session = super::sessions::project_row(&row, true)?;
+        session.project = expected.project;
         one(sqlx::query("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
             SELECT lower(hex(randomblob(16))),session_id,profile_id,profile_revision,model,?,?
             FROM sessions WHERE session_id=?").bind(namespace(&selection.input.profile).ok_or(Error::Invalid)?).bind(thread).bind(id.encode()).execute(&mut *tx).await?.rows_affected())?;

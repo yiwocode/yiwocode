@@ -1,4 +1,5 @@
 import { createPortal } from "react-dom";
+import { Worktrees } from "./Worktrees";
 import { NativeSetup } from "./NativeSetup";
 import { Projects } from "./Projects";
 import { displayName } from "./administration";
@@ -42,6 +43,8 @@ type View =
       returnTo?: string | undefined;
       revoked?: boolean;
       project?: string;
+      selected?: string;
+      picking?: boolean;
       entries?: Histories;
       options?: Catalog;
       action?: "saved" | "probed";
@@ -83,7 +86,9 @@ function NewSession({
   const [space, setSpace] = useState("");
   const [profile, setProfile] = useState("");
   const selected = options.profiles.find((p) => p.id === profile);
-  if (!options.spaces.some((s) => s.execute))
+  // Offline sessions and synthetic history imports are default-only.
+  const fixtureSpaces = options.spaces.filter((s) => !s.branch);
+  if (!fixtureSpaces.some((s) => s.execute))
     return <p>{t("Read-only project", "项目仅可读取")}</p>;
   return (
     <>
@@ -91,7 +96,7 @@ function NewSession({
         {t("Workspace", "工作区")}
         <select value={space} onChange={(e) => setSpace(e.target.value)}>
           <option value="">{t("Choose a workspace", "选择工作区")}</option>
-          {options.spaces.map((w) => (
+          {fixtureSpaces.map((w) => (
             <option value={w.id} key={w.id} disabled={!w.execute}>
               {w.id}
               {!w.execute && t(" · read only", " · 只读")}
@@ -227,7 +232,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
   }
   const open = (sid: string) =>
     show(async () => ({ room: await snapshot(user, sid) }), sid);
-  function navigate() {
+  function navigate(event?: HashChangeEvent) {
     const sid =
       /^#session\/([0-9a-f]{32})$/.exec(location.hash)?.[1] ??
       reviewRoute(location.hash)?.sid;
@@ -236,7 +241,12 @@ export function Desk({ links, user, t, busy, expired }: Props) {
       setHash(location.hash);
       return;
     }
-    const project = /^#project\/([0-9a-f]{32})$/.exec(location.hash)?.[1];
+    const route =
+      /^#project\/([0-9a-f]{32})(?:\/(new|worktrees)\/([0-9a-f]{32}))?$/.exec(
+        location.hash,
+      );
+    const project = route?.[1];
+    const previous = event && new URL(event.oldURL).hash;
     setView(undefined);
     if (sid) {
       void open(sid);
@@ -250,6 +260,11 @@ export function Desk({ links, user, t, busy, expired }: Props) {
       return {
         catalog: fresh,
         project,
+        ...(route?.[3] && {
+          selected: route[3],
+          picking: route[2] === "worktrees",
+          returnTo: previous?.startsWith("#session/") ? previous : undefined,
+        }),
         spaces: await workspaces(user, project),
       };
     });
@@ -266,7 +281,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
   }, [user.deviceId]);
   useEffect(() => {
     if (!pending) {
-      if (view && "room" in view && view.room.native) return;
+      if (view && ("room" in view ? view.room.native : view.picking)) return;
       if (restoreSessions.current && sessions.current) {
         restoreSessions.current = false;
         sessions.current.focus();
@@ -314,7 +329,10 @@ export function Desk({ links, user, t, busy, expired }: Props) {
               JSON.stringify(spaces) !==
               JSON.stringify(view.spaces ?? view.options?.spaces)
             ) {
-              setView({ catalog: fresh, project: current, spaces });
+              const updated = { ...view, catalog: fresh, spaces };
+              delete updated.options;
+              delete updated.entries;
+              setView(updated);
               return;
             }
           }
@@ -343,6 +361,10 @@ export function Desk({ links, user, t, busy, expired }: Props) {
     view && "catalog" in view
       ? (view.spaces ?? view.options?.spaces)
       : undefined;
+  const selected = view && "catalog" in view ? view.selected : undefined;
+  const chosen = spaces?.find(
+    (space) => space.id === (selected ?? target?.workspaceId),
+  );
   const denied = (error: unknown) => void show(() => Promise.reject(error));
   function nativeDenied(error: unknown) {
     if (
@@ -360,9 +382,16 @@ export function Desk({ links, user, t, busy, expired }: Props) {
       const catalog = await library(user);
       if (catalog.projects.some((item) => item.id === target.id)) {
         const spaces = await workspaces(user, target.id);
-        const space = spaces.find((item) => item.id === target.workspaceId);
-        if (space && !space.execute)
-          return { catalog, project: target.id, spaces };
+        const space = spaces.find(
+          (item) => item.id === (selected ?? target.workspaceId),
+        );
+        if (!space || !space.execute)
+          return {
+            catalog,
+            project: target.id,
+            spaces,
+            ...(selected && { selected }),
+          };
       }
       return { catalog, revoked: true };
     });
@@ -390,7 +419,12 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                   document
                     .querySelector<HTMLButtonElement>("#session-switch button")
                     ?.click();
-                else if (view && "catalog" in view && !view.adding)
+                else if (
+                  view &&
+                  "catalog" in view &&
+                  !view.adding &&
+                  !view.picking
+                )
                   sessions.current?.focus();
                 else {
                   home();
@@ -427,9 +461,11 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                 <button onClick={home}>{t("Projects", "项目")}</button> ›{" "}
                 <bdi>{displayName(target.name)}</bdi> ›{" "}
                 <strong>
-                  {managing
-                    ? t("Agent and model", "Agent 与模型")
-                    : t("New session", "新建会话")}
+                  {view.picking
+                    ? t("Worktrees and branches", "工作树与分支")
+                    : managing
+                      ? t("Agent and model", "Agent 与模型")
+                      : t("New session", "新建会话")}
                 </strong>
               </>
             ) : (
@@ -574,18 +610,71 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                       </details>
                     </div>
                   )}
-                  {target &&
-                  spaces?.some(
-                    (space) => space.id === target.workspaceId && space.execute,
-                  ) ? (
+                  {target && spaces && view.picking && selected ? (
+                    <Worktrees
+                      key={target.id}
+                      user={user}
+                      project={target}
+                      sessions={view.catalog.sessions}
+                      spaces={spaces}
+                      initial={selected}
+                      t={t}
+                      cancel={() => {
+                        if (view.returnTo) history.back();
+                        else location.hash = "#project/" + target.id;
+                      }}
+                      refresh={() =>
+                        void show(async () => ({
+                          ...view,
+                          catalog: await library(user),
+                          spaces: await workspaces(user, target.id),
+                        }))
+                      }
+                    />
+                  ) : target && selected && !chosen ? (
+                    <section className="setup">
+                      <h2>{t("Worktree unavailable", "工作树不可用")}</h2>
+                      <p role="alert">
+                        {t(
+                          "This worktree was removed or access changed. Choose an available worktree.",
+                          "工作树已移除或权限已变更。请选择可用工作树。",
+                        )}
+                      </p>
+                      <button
+                        onClick={() => {
+                          location.hash =
+                            "#project/" + target.id + "/worktrees/" + selected;
+                        }}
+                      >
+                        {t("Choose worktree", "选择工作树")}
+                      </button>
+                    </section>
+                  ) : target && chosen?.execute ? (
                     <NativeSetup
                       managing={setManaging}
                       allowCreate={!view.options}
-                      key={target.id}
-                      target={target}
+                      key={chosen.id}
+                      target={{
+                        ...target,
+                        workspaceId: chosen.id,
+                        managed: !!chosen.branch,
+                      }}
+                      branch={chosen.branch}
+                      overlap={
+                        chosen.overlap ||
+                        chosen.busy ||
+                        view.catalog.sessions.some(
+                          (s) => s.workspaceId === chosen.id && !s.shared,
+                        )
+                      }
                       t={t}
                       user={user}
-                      cancel={home}
+                      cancel={() => {
+                        if (selected)
+                          location.hash =
+                            "#project/" + target.id + "/worktrees/" + selected;
+                        else home();
+                      }}
                       checkSessions={() => {
                         restoreSessions.current = true;
                         home();
@@ -607,7 +696,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                           <button onClick={home}>
                             {t("Back to projects", "返回项目")}
                           </button>
-                          <button onClick={navigate}>
+                          <button onClick={() => navigate()}>
                             {t("Check access", "核对权限")}
                           </button>
                         </div>
@@ -631,7 +720,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                     />
                   )}
                 </div>
-                <div className="catalog">
+                <div className="catalog" hidden={view.picking}>
                   <div>
                     {target && spaces?.some((space) => space.execute) && (
                       <button onClick={home}>
@@ -640,6 +729,8 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                     )}
                     {target && <h3>{displayName(target.name)}</h3>}
                     {target &&
+                      chosen &&
+                      !chosen.branch &&
                       !view.options &&
                       spaces?.some((s) => s.execute) && (
                         <button
@@ -654,30 +745,40 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                           {t("Offline fixtures", "离线测试样例")}
                         </button>
                       )}
-                    {view.project &&
-                      spaces?.map((space) => (
+                    {target && chosen && (
+                      <>
+                        {chosen.branch && (
+                          <p>
+                            {t("Worktree", "工作树")} ·{" "}
+                            <bdi>{chosen.branch}</bdi>
+                          </p>
+                        )}
                         <FileReview
-                          key={space.id}
+                          key={chosen.id}
                           user={user}
-                          target={{
-                            project: view.project!,
-                            workspace: space.id,
-                          }}
+                          target={{ project: target.id, workspace: chosen.id }}
                           t={t}
                         />
-                      ))}
-                    {view.project &&
-                      spaces
-                        ?.filter((space) => space.gitWrite)
-                        .map((space) => (
-                          <GitControls
-                            key={space.id}
-                            user={user}
-                            project={view.project!}
-                            workspace={space.id}
-                            t={t}
-                          />
-                        ))}
+                        {chosen.branch ? (
+                          <small>
+                            {t(
+                              "Git status and diffs are available. Branch, staging and commit actions are unavailable here.",
+                              "可查看 Git 状态与差异。此处暂不支持切换分支、暂存和提交。",
+                            )}
+                          </small>
+                        ) : (
+                          chosen.gitWrite && (
+                            <GitControls
+                              key={chosen.id}
+                              user={user}
+                              project={target.id}
+                              workspace={chosen.id}
+                              t={t}
+                            />
+                          )
+                        )}
+                      </>
+                    )}
                     {view.options && view.project && (
                       <NewSession
                         key={
@@ -723,7 +824,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                       key={"histories-" + view.project}
                       t={t}
                       entries={view.entries}
-                      spaces={view.options.spaces}
+                      spaces={view.options.spaces.filter((s) => !s.branch)}
                       discover={() => {
                         const project = view.project;
                         if (!project) return;
@@ -773,13 +874,16 @@ export function Desk({ links, user, t, busy, expired }: Props) {
         </div>
         <p
           className="origin"
-          hidden={!!view && ("room" in view ? !!view.room.native : view.adding)}
+          hidden={
+            !!view &&
+            ("room" in view ? !!view.room.native : view.adding || view.picking)
+          }
         >
           {user.serverId}
         </p>
         <div
           className="scratch"
-          hidden={!!view && ("room" in view || view.adding)}
+          hidden={!!view && ("room" in view || view.adding || view.picking)}
         >
           <label>
             {t("Draft", "草稿")}

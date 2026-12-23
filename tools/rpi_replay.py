@@ -69,7 +69,8 @@ def serve(args):
         state(json.loads(sys.stdin.readline()))
         return
 
-    assert Path.cwd() == root / "allowed" / "repo"
+    expected = root / "expected-workspace"
+    assert Path.cwd() == root / "allowed" / (expected.read_text() if expected.exists() else "repo")
     assert args[args.index("--model") + 1] == "local/sample"
     assert args[args.index("--thinking") + 1] == "low"
     index = args.index("--session-dir") + 1

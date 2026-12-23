@@ -1476,3 +1476,45 @@ main > [role="alert"] {
     visibility: visible;
   }
 }
+
+.catalog[hidden] {
+  display: none;
+}
+.tree-picker .rows > button {
+  min-height: 72px;
+  flex-wrap: nowrap;
+}
+.tree-picker .rows svg {
+  flex-shrink: 0;
+}
+.tree-picker .rows span:first-of-type {
+  min-width: 0;
+}
+.tree-picker .rows small {
+  display: block;
+  word-break: break-all;
+  margin-top: 3px;
+  font-weight: 400;
+}
+.tree-picker .rows span:last-child {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 42%;
+  flex-shrink: 0;
+}
+.tree-picker .rows b {
+  font-size: 13px;
+  font-weight: 500;
+  padding: 4px 7px;
+  border-radius: 6px;
+  color: var(--action);
+  background: var(--tint);
+}
+.tree-picker .foot > button:first-child {
+  margin-right: auto;
+}
+.tree-picker select {
+  width: 100%;
+}

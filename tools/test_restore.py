@@ -283,6 +283,21 @@ class AuthorityTests(Restore, unittest.TestCase):
 
     def test_restore_rpi_queue_authority(self):
         _, _, project = self.stream()
+        self.check_rpi_authority(project, project["workspaceId"], "execute")
+
+    def test_restore_managed_queue_authority(self):
+        import test_scripts
+
+        _, _, project = self.stream()
+        git = test_scripts.git_fixture(self.parent / "shared")
+        self.membership(project, self.member_id, "executeAndGitWrite", 2, "upgrade")
+        tree = self.request(self.address, "projects/" + project["id"] + "/worktrees", 200,
+                            {**self.member, "Idempotency-Key": "create-tree"},
+                            dict(action="create", branch="managed", expectedOid=git("rev-parse", "HEAD"),
+                                 confirm=True))[0]
+        self.check_rpi_authority(project, tree["workspaceId"], "executeAndGitWrite")
+
+    def check_rpi_authority(self, project, workspace, original):
         test_server.ServerTests.stop(self, self.server_process)
         # Model the durable boundary before claim, with no provider process.
         sid, binding = "a" * 32, "b" * 32
@@ -291,7 +306,7 @@ class AuthorityTests(Restore, unittest.TestCase):
             db.execute("INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,"
                        "profile_revision,model,created_at,create_key,revision,last_seq) "
                        "VALUES(?,?,?,'Pending','rpi',1,'local/test',unixepoch(),randomblob(32),3,2)",
-                       (sid, self.member_id, project["workspaceId"]))
+                       (sid, self.member_id, workspace))
             db.execute("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,"
                        "namespace,native_id) VALUES(?,?,'rpi',1,'local/test','rpi-native','local')", (binding, sid))
             self.assertIsNone(db.execute("SELECT 1 FROM current_responders WHERE session_id=?", (sid,)).fetchone())
@@ -308,10 +323,13 @@ class AuthorityTests(Restore, unittest.TestCase):
                 db.execute("INSERT INTO queue_events SELECT session_id,?,command_id,recorded_at,?,revision "
                            "FROM commands WHERE request_id=?", (seq, kind, operation))
         first = self.backup()
-        for revoked in (None, "execute", "device"):
+        cases = [(None, original), ("execute", "view"), ("device", original)]
+        if workspace != project["workspaceId"]:
+            cases.insert(1, ("git", "execute"))
+        for revoked, scope in cases:
             with closing(sqlite3.connect(self.db)) as db, db:
                 db.execute("UPDATE project_members SET scope=? WHERE project_id=? AND user_id=?",
-                           ("view" if revoked == "execute" else "execute", project["id"], self.member_id))
+                           (scope, project["id"], self.member_id))
                 if revoked == "device":
                     db.execute("UPDATE device_families SET revoked_at=unixepoch() WHERE user_id=?", (self.member_id,))
             _, result = self.restore(*first, fenced=self.backup())

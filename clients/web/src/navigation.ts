@@ -51,9 +51,12 @@ export function navigation(
   seen: ReadonlyMap<string, number>,
 ) {
   const projects = new Map(library.projects.map((p) => [p.workspaceId, p]));
+  const byId = new Map(library.projects.map((p) => [p.id, p]));
   const duplicates = new Map<string, number>();
   const entries = library.sessions.map((session) => {
-    const project = projects.get(session.workspaceId);
+    const project = session.projectId
+      ? byId.get(session.projectId)
+      : projects.get(session.workspaceId);
     const title = sessionTitle(session, project?.name ?? "");
     duplicates.set(title, (duplicates.get(title) ?? 0) + 1);
     return {

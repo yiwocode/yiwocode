@@ -39,6 +39,8 @@ enum Request<'a> {
 pub(crate) struct Summary {
     pub id: String,
     pub workspace_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub title: String,
     revision: u64,
     pub last_seq: u64,
@@ -68,9 +70,12 @@ impl Summary {
             && self.model.as_ref().is_some_and(|model| !model.is_empty())
     }
 
-    fn title_for(self, sid: &str) -> Result<String, Error> {
+    fn title_for(self, sid: &str, root: Option<&str>) -> Result<String, Error> {
         self.check()?;
-        if self.id != sid {
+        if self.id != sid
+            || self.project_id.is_some()
+                && root.is_none_or(|value| value != format!("yiwo-{}", self.workspace_id))
+        {
             return Err(Error::Protocol);
         }
         if !self.editable() {
@@ -82,6 +87,7 @@ impl Summary {
     fn check(&self) -> Result<(), Error> {
         if !id(&self.id)
             || !id(&self.workspace_id)
+            || self.project_id.as_deref().is_some_and(|v| !id(v))
             || !matches!(self.state.as_str(), "archived" | "active")
             || self.title.chars().count() > 256
             || self.revision > 9_007_199_254_740_991
@@ -107,8 +113,13 @@ pub(crate) struct Selection<'a> {
 }
 
 impl Wire {
-    pub(crate) async fn room_title(&self, token: &str, sid: &str) -> Result<String, Error> {
-        self.session_summary(token, sid).await?.title_for(sid)
+    pub(crate) async fn room_title(
+        &self,
+        token: &str,
+        sid: &str,
+        root: Option<&str>,
+    ) -> Result<String, Error> {
+        self.session_summary(token, sid).await?.title_for(sid, root)
     }
 
     pub(crate) async fn session_summary(&self, token: &str, sid: &str) -> Result<Summary, Error> {
@@ -393,13 +404,24 @@ mod tests {
             .unwrap()
         };
         let workspace = "2".repeat(32);
-        assert_eq!(item(&workspace).title_for(&sid).unwrap(), "修复缓存");
+        assert_eq!(item(&workspace).title_for(&sid, None).unwrap(), "修复缓存");
+        let managed = || {
+            let mut summary = item(&workspace);
+            summary.project_id = Some("3".repeat(32));
+            summary
+        };
+        assert!(managed().title_for(&sid, Some("demo")).is_err());
+        assert!(
+            managed()
+                .title_for(&sid, Some(&format!("yiwo-{workspace}")))
+                .is_ok()
+        );
         assert!(matches!(
-            item(&workspace).title_for(&"3".repeat(32)),
+            item(&workspace).title_for(&"3".repeat(32), None),
             Err(Error::Protocol)
         ));
         assert!(matches!(
-            item("invalid").title_for(&sid),
+            item("invalid").title_for(&sid, None),
             Err(Error::Protocol)
         ));
     }

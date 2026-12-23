@@ -17,6 +17,7 @@ mod setup;
 mod site;
 mod switcher;
 mod workbench;
+mod worktrees;
 
 use crate::presentation;
 use crate::presentation::text as tr;
@@ -776,11 +777,12 @@ impl Desk {
                             workspace_id,
                         },
                         prompts,
+                        None,
                     )
                     .await
                 {
-                    Ok(true) => return Ok(()),
-                    Ok(false) => (),
+                    Ok(git::Outcome::Quit) => return Ok(()),
+                    Ok(_) => (),
                     Err(Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
                         return Err(e.into());
                     }

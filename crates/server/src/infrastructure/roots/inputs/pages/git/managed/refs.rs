@@ -3,7 +3,12 @@
 use super::{Budget, Workspace, invalid, io, manifest};
 use std::io::Read;
 
-fn small(ws: &Workspace, path: &str, limit: u64, budget: Budget<'_>) -> io::Result<String> {
+pub(super) fn small(
+    ws: &Workspace,
+    path: &str,
+    limit: u64,
+    budget: Budget<'_>,
+) -> io::Result<String> {
     ws.checked(path, false, budget, |file, size| {
         if size > limit {
             return Err(invalid());
@@ -17,7 +22,12 @@ fn small(ws: &Workspace, path: &str, limit: u64, budget: Budget<'_>) -> io::Resu
     })
 }
 
-fn head(ws: &Workspace, path: &str, target: &str, budget: Budget<'_>) -> io::Result<bool> {
+fn head_branch(
+    ws: &Workspace,
+    prefix: &str,
+    path: &str,
+    budget: Budget<'_>,
+) -> io::Result<Option<String>> {
     let raw = small(ws, path, 512, budget)?;
     let value = raw.trim_end();
     if let Some(reference) = value.strip_prefix("ref: refs/heads/") {
@@ -26,19 +36,24 @@ fn head(ws: &Workspace, path: &str, target: &str, budget: Budget<'_>) -> io::Res
         }
         // A linked HEAD may name a symbolic alias of the requested branch.
         // A missing loose file is normal for packed and unborn branches.
-        match small(ws, &format!(".git/refs/heads/{reference}"), 128, budget) {
+        match small(ws, &format!("{prefix}refs/heads/{reference}"), 128, budget) {
             Ok(raw)
                 if raw.trim_end().len() == 40
                     && raw.trim_end().bytes().all(|c| c.is_ascii_hexdigit()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             _ => return Err(invalid()),
         }
-        return Ok(reference.eq_ignore_ascii_case(target));
+        return Ok(Some(reference.to_owned()));
     }
     if value.len() != 40 || !value.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(invalid());
     }
-    Ok(false)
+    Ok(None)
+}
+
+fn head(ws: &Workspace, path: &str, target: &str, budget: Budget<'_>) -> io::Result<bool> {
+    Ok(head_branch(ws, ".git/", path, budget)?
+        .is_some_and(|name| name.eq_ignore_ascii_case(target)))
 }
 
 fn idle(ws: &Workspace, base: &str) -> io::Result<()> {
@@ -80,11 +95,23 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn tip(
     oid: &str,
     budget: Budget<'_>,
 ) -> io::Result<()> {
+    if read_tip(ws, ".git/", branch, budget)? != oid {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(super) fn read_tip(
+    ws: &Workspace,
+    prefix: &str,
+    branch: &str,
+    budget: Budget<'_>,
+) -> io::Result<String> {
     let reference = format!("refs/heads/{branch}");
-    let tip = match small(ws, &format!(".git/{reference}"), 128, budget) {
+    let tip = match small(ws, &format!("{prefix}{reference}"), 128, budget) {
         Ok(value) => value.trim_end().to_owned(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let packed = small(ws, ".git/packed-refs", 1 << 20, budget)?;
+            let packed = small(ws, &format!("{prefix}packed-refs"), 1 << 20, budget)?;
             let mut lines = packed
                 .lines()
                 .filter_map(|line| line.split_once(' '))
@@ -97,10 +124,7 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn tip(
         }
         Err(e) => return Err(e),
     };
-    if tip != oid {
-        return Err(invalid());
-    }
-    Ok(())
+    Ok(tip)
 }
 
 pub(in crate::infrastructure::roots::inputs::pages::git) fn vacant(
@@ -141,4 +165,31 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn linked(
         }
     }
     Ok(())
+}
+
+pub(super) fn occupied(
+    repo: &Workspace,
+    budget: Budget<'_>,
+) -> io::Result<std::collections::BTreeSet<String>> {
+    let mut branches = std::collections::BTreeSet::new();
+    let mut inspect = |path: &str| -> io::Result<()> {
+        if let Some(name) = head_branch(repo, "", path, budget)? {
+            branches.insert(name.to_ascii_lowercase());
+        }
+        Ok(())
+    };
+    inspect("HEAD")?;
+    match manifest::entries(repo, "worktrees", 256, budget) {
+        Ok(list) => {
+            for (name, dir) in list {
+                if !dir {
+                    return Err(invalid());
+                }
+                inspect(&format!("worktrees/{name}/HEAD"))?;
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    Ok(branches)
 }

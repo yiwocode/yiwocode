@@ -35,7 +35,9 @@ pub(super) async fn authorize(
     .await?
     .ok_or(Error::Missing)?;
     let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
-    let workspace = membership::workspace(db, &actor.user, role, project).await?;
+    let workspace =
+        super::locations::selected(db, &actor.user, role, project, row.try_get("workspace_id")?)
+            .await?;
     if workspace.id != row.try_get::<&str, _>("workspace_id")? {
         return Err(Error::Forbidden);
     }

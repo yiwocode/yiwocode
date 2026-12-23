@@ -10,7 +10,7 @@ mod resolve;
 use super::{Store, parameters, projections, step_up::client, writers};
 use crate::application::login::{
     Clock, PasswordSession,
-    commands::{CommandStore, Intent, Receipt, Submission},
+    commands::{CommandStore, Intent, Queue, Receipt, Submission},
     projects::{Error, ProjectResult},
 };
 use crate::domain::authorization::SessionId;
@@ -193,6 +193,15 @@ impl CommandStore for Store {
                 tx.commit().await.map_err(super::commit_failure)?;
                 return Ok(receipt);
             }
+            if matches!(
+                input.intent,
+                Intent::Queue(Queue::Add { .. })
+                    | Intent::TextStart(_)
+                    | Intent::Composed(_)
+                    | Intent::NativeEffort
+            ) {
+                super::locations::verify_session(&mut tx, self.2.as_ref(), &id).await?;
+            }
             if matches!(input.intent, Intent::Queue(_)) {
                 let receipt = queue::change(
                     &mut tx,
@@ -201,7 +210,7 @@ impl CommandStore for Store {
                     input,
                     clock()?,
                     exposure,
-                    self.2.as_deref(),
+                    self.2.as_ref(),
                 )
                 .await?;
                 tx.commit().await.map_err(super::commit_failure)?;

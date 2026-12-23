@@ -306,6 +306,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const MANAGED_SCHEMA: &str = include_str!("database/044_managed_access.sql");
 const INPUT_SCHEMA: &str = include_str!("database/043_coding_inputs.sql");
 const COMPOSER_SCHEMA: &str = include_str!("database/042_composer.sql");
 const RPI_SCHEMA: &str = include_str!("database/041_rpi.sql");
@@ -407,7 +408,7 @@ async fn verify_identity_objects(
                 ""
             },
             if devices == RENEWAL_SCHEMA {
-                COMPOSER_SCHEMA
+                MANAGED_SCHEMA
             } else {
                 ""
             },
@@ -450,6 +451,7 @@ async fn verify_identity_objects(
                             || (schema == CODING_SCHEMA
                                 && (ddl.starts_with("CREATE TABLE coding_opens ")
                                     || ddl.starts_with("CREATE VIEW live_requests ")
+                                    || ddl.starts_with("CREATE VIEW current_responders ")
                                     || ddl.starts_with("CREATE TRIGGER coding_opens_")
                                     || ddl
                                         .starts_with("CREATE TRIGGER session_initial_binding ")))
@@ -689,6 +691,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 43,
         sql: INPUT_SCHEMA,
+    },
+    migrations::Migration {
+        version: 44,
+        sql: MANAGED_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

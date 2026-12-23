@@ -44,7 +44,7 @@ impl Selection {
 }
 
 pub(crate) enum Plan<T> {
-    Existing(Session),
+    Existing(Box<Session>),
     New(T),
 }
 

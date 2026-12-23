@@ -1599,6 +1599,24 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM git_attempts").fetchone()[0], 1)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def test_default_workspace_warns_other_executors_without_session_details(self):
+        (self.parent / "plain").mkdir()
+        project = self.register("plain", "plain")
+        self.membership(project, "member", "execute", 1, "grant")
+        path = "projects/" + project["id"] + "/workspaces"
+
+        def current():
+            return self.request(self.address, path, 200, self.member)[0]["items"]
+
+        before = current()
+        self.assertFalse(before[0].get("busy", False))
+        self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "private"},
+                     dict(workspaceId=project["workspaceId"], title="Private title", profileId="mock"))
+        self.assertEqual(current(), [dict(before[0], busy=True)])
+        self.assertEqual(self.request(self.address, "sessions", 200, self.member)[0]["items"], [])
+        self.membership(project, "member", "view", 2, "read")
+        self.assertFalse(current()[0]["busy"])
+
     def test_managed_worktrees(self):
         repo = self.parent / "source"
         repo.mkdir()
@@ -1664,6 +1682,17 @@ class ProjectTests(unittest.TestCase):
             return self.request(self.address, route, 200, user)[0]
 
         self.assertEqual(registered(self.admin), {"items": [dict(result, branch="topic", expectedOid=oid)]})
+        spaces = f"projects/{project['id']}/workspaces"
+        options = self.request(self.address, spaces, 200, self.admin)[0]["items"]
+        self.assertEqual([item["id"] for item in options], [project["workspaceId"], wid])
+        self.assertTrue(options[1]["execute"] and options[1]["gitWrite"])
+        self.assertFalse(options[1]["default"] or options[1]["busy"])
+        self.assertEqual(options[1]["branch"], "topic")
+        branches = self.request(self.address, f"workspaces/{project['workspaceId']}/git/branches",
+                                200, self.admin)[0]["items"]
+        self.assertIn(dict(branch="topic", expectedOid=oid, busy=True), branches)
+        status = self.request(self.address, f"workspaces/{wid}/git/status", 200, self.admin)[0]
+        self.assertEqual((status["branch"], status["changes"]), ("topic", []))
         self.request(self.address, route, 403, self.member)
         tree = self.parent / ("yiwo-" + wid)
         self.assertEqual(git("branch", "--show-current", cwd=tree), b"topic")
@@ -1677,6 +1706,7 @@ class ProjectTests(unittest.TestCase):
         send(remove, "viewer", 403, self.member)
         self.membership(project, "member", "gitWrite", 2, "writer")
         self.assertEqual(registered(self.member), {"items": []})
+        self.request(self.address, f"workspaces/{wid}/tree", 404, self.member)
         send(remove, "non-owner", 404, self.member)
         for path in ("new", "ignored", "file"):
             target = tree / path
@@ -1700,6 +1730,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(send(remove, "remove"), result)
         self.assertEqual(send(remove, "remove"), result)
         self.assertFalse(tree.exists())
+        self.request(self.address, f"workspaces/{wid}/git/status", 404, self.admin)
         self.assertNotIn(os.fsencode(tree), git("worktree", "list", "--porcelain"))
         self.assertIn(os.fsencode(foreign), git("worktree", "list", "--porcelain"))
         self.assertEqual((foreign / "sentinel").read_bytes(), b"foreign")
@@ -1844,7 +1875,7 @@ class ProjectTests(unittest.TestCase):
         workspaces = path + "/workspaces"
         ws, _ = self.request(self.address, workspaces, 200, self.admin)
         self.assertEqual(ws["items"], [{"id": project["workspaceId"], "default": True,
-                                        "gitWrite": True, "execute": True, "writableOverlap": False}])
+                                        "gitWrite": True, "execute": True, "writableOverlap": False, "busy": False}])
         self.request(self.address, workspaces, 404, self.member)
         self.assertEqual(self.request(self.address, "projects", 200, self.member)[0]["items"], [])
         self.assertEqual(len(self.request(self.address, "projects", 200, self.admin)[0]["items"]), 2)
@@ -2003,6 +2034,29 @@ class NativeReplayTests(unittest.TestCase):
         self.path = "sessions/" + self.sid
         self.assertEqual(self.request(self.address, "sessions", 201, headers, self.selection)[0], session)
 
+    def create_managed_session(self):
+        source = self.parent / "repo"
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=source, check=True, timeout=8,
+                                  capture_output=True).stdout.strip().decode()
+
+        git("init", "-q", "--template=", "--initial-branch=main")
+        (source / "file").write_text("initial")
+        git("add", "file")
+        git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+        git("branch", "test")
+        self.membership(self.project, "member", "executeAndGitWrite", 2, "upgrade")
+        base = "projects/" + self.project["id"]
+        plan = dict(action="create", branch="test", expectedOid=git("rev-parse", "HEAD"), confirm=True)
+        ws = self.request(self.address, base + "/worktrees", 200,
+                          {**self.member, "Idempotency-Key": "tree"}, plan)[0]["workspaceId"]
+        tree = self.parent / ("yiwo-" + ws)
+        (self.root / "expected-workspace").write_text(tree.name)
+        self.selection["workspaceId"] = ws
+        self.create_session()
+        return tree, ws
+
     def received(self):
         return (self.root / "received").read_text().splitlines()
 
@@ -2035,6 +2089,40 @@ class NativeReplayTests(unittest.TestCase):
 
     def receipt(self, key):
         return self.request(self.address, self.path + "/commands/" + key, 200, self.member)[0]
+
+
+class ManagedCodexReplayTests(NativeReplayTests):
+    provider = "codex"
+    home_variable = "CODEX_HOME"
+    model = "sample"
+
+    def test_git_downgrade_invalidates_approval_queue_and_share(self):
+        self.create_managed_session()
+        self.request(self.address, self.path + "/members/first", 200,
+                     {**self.member, "If-Match": '"1"', "Idempotency-Key": "share"},
+                     dict(scope="view", approve=False), method="PUT")
+        self.request(self.address, self.path + "/snapshot", 200, self.admin)
+        hold = self.root / "hold-stop"
+        hold.touch()
+        self.submit(self.command("running"))
+        pending = self.wait_for("waiting_approval")
+        self.submit(self.command("later", "queue.add", bindingId=pending["binding"]["bindingId"],
+                                 content=[dict(type="text", text="later")]))
+        approval, = pending["approvals"]
+        answer = self.command("answer", "approval.respond", approvalId=approval["approvalId"], decision="allow")
+        self.membership(self.project, "member", "execute", 3, "downgrade")
+        self.submit(answer, 403)
+        self.request(self.address, self.path + "/snapshot", 404, self.admin)
+        self.wait_received("interrupt running")
+        self.membership(self.project, "member", "executeAndGitWrite", 4, "restore")
+        self.request(self.address, self.path + "/snapshot", 404, self.admin)
+        hold.unlink()
+        self.wait_for(None)
+        deadline = time.monotonic() + 6
+        while self.receipt("later")["state"] != "cancelled":
+            self.assertLess(time.monotonic(), deadline, self.received())
+            time.sleep(.03)
+        self.assertEqual(self.received(), ["thread/start", "start running", "interrupt running"])
 
 
 class CodexReplayTests(NativeReplayTests):
@@ -2225,6 +2313,40 @@ class RpiReplayTests(NativeReplayTests):
         self.assertEqual(self.receipt(key)["state"], state)
         self.assertEqual(self.submit(command), ack)
         return snap
+
+    def test_managed_session_rechecks_checkout_and_grants(self):
+        base = "projects/" + self.project["id"]
+        tree, ws = self.create_managed_session()
+        self.assertEqual(self.snapshot()["binding"]["root"], tree.name)
+        self.assertTrue(self.request(self.address, base + "/workspaces", 200, self.member)[0]["items"][1]["busy"])
+        command = self.command("retry")
+        saved = tree.rename(self.parent / "moved")
+        tree.mkdir()
+        self.submit(command, 409)
+        self.request(self.address, base + "/native?provider=rpi&workspaceId=" + ws, 409, self.member)
+        self.check_attempts(0)
+        tree.rmdir()
+        saved.rename(tree)
+        self.finish("retry")
+        self.check_attempts(1)
+        self.address = self.restart()
+        hold = self.root / "hold-history"
+        hold.touch()
+        self.submit(self.command("pending"))
+        self.wait_received("hold-history")
+        self.membership(self.project, "member", "execute", 3, "downgrade")
+        self.request(self.address, self.path + "/snapshot", 403, self.member)
+        self.membership(self.project, "member", "executeAndGitWrite", 4, "restore")
+        hold.unlink()
+        self.wait_for(None)
+        self.assertEqual(self.receipt("pending")["state"], "cancelled")
+        self.assertNotIn("prompt pending", self.received())
+        blocked = self.command("revoked")
+        self.membership(self.project, "member", "execute", 5, "drop-git")
+        self.submit(blocked, 404)
+        self.request(self.address, self.path + "/snapshot", 403, self.member)
+        self.request(self.address, f"workspaces/{ws}/git/status", 404, self.member)
+        self.check_attempts(1)
 
     def test_selection_refuses_missing_and_changed_model(self):
         native = "projects/" + self.project["id"] + "/native?provider=rpi"

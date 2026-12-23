@@ -72,3 +72,28 @@ test("only unseen background activity is unread and revoked sessions disappear",
     ),
   ).toBe(false);
 });
+
+test("managed sessions resolve only the authorized project and their own branch", () => {
+  const managed = {
+    ...first,
+    workspaceId: "c".repeat(32),
+    projectId: project.id,
+  };
+  const [entry] = navigation(
+    { projects: [project], sessions: [managed] },
+    new Map(),
+  );
+  expect(entry?.project?.id).toBe(project.id);
+  expect(entry?.session.workspaceId).toBe(managed.workspaceId);
+  expect(matches(entry!, "fix/cache", "all", branches)).toBe(false);
+  const foreign = {
+    ...managed,
+    projectId: "e".repeat(32),
+    workspaceId: project.workspaceId,
+  };
+  const [invalid] = navigation(
+    { projects: [project], sessions: [foreign] },
+    new Map(),
+  );
+  expect(invalid?.project).toBeUndefined();
+});

@@ -112,6 +112,13 @@ pub(super) async fn workspace(
         "SELECT w.workspace_id,p.owner_id,m.scope,
         EXISTS(SELECT 1 FROM projects other WHERE other.removed=0 AND other.project_id<>p.project_id AND
          (other.parent_identity<>p.parent_identity OR
+          EXISTS(SELECT 1 FROM managed_worktrees t
+            WHERE t.project_id IN (p.project_id,other.project_id) AND
+             (t.tree_identity IN (p.root_identity,other.root_identity) OR
+              instr(other.root||'/', 'yiwo-'||t.workspace_id||'/')=1 OR
+              instr(p.root||'/', 'yiwo-'||t.workspace_id||'/')=1 OR
+              EXISTS(SELECT 1 FROM project_ancestors a WHERE a.project_id IN (p.project_id,other.project_id)
+                     AND a.identity=t.tree_identity))) OR
           instr(other.root||'/',p.root||'/')=1 OR instr(p.root||'/',other.root||'/')=1 OR
           EXISTS(SELECT 1 FROM project_ancestors WHERE project_id=other.project_id AND identity=p.root_identity) OR
           EXISTS(SELECT 1 FROM project_ancestors WHERE project_id=p.project_id AND identity=other.root_identity) OR

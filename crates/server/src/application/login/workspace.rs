@@ -35,6 +35,7 @@ pub(crate) struct GitSelection {
 }
 
 pub(crate) enum Query {
+    Branches,
     Git(Option<GitSelection>),
     Search {
         path: String,
@@ -55,6 +56,7 @@ pub(crate) enum Query {
 }
 
 pub(crate) enum Page {
+    Branches(Vec<(String, String, bool)>),
     GitStatus {
         revision: u64,
         head: Option<String>,

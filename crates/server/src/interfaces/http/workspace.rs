@@ -12,7 +12,7 @@ pub(super) fn route(path: &str) -> Option<(WorkspaceId, &str)> {
     let (id, resource) = path.strip_prefix("workspaces/")?.split_once('/')?;
     matches!(
         resource,
-        "tree" | "file" | "search" | "git/status" | "git/diff"
+        "tree" | "file" | "search" | "git/status" | "git/diff" | "git/branches"
     )
     .then_some((WorkspaceId::decode(id)?, resource))
 }
@@ -39,6 +39,12 @@ fn form(value: &str) -> Result<String> {
 }
 
 pub(super) fn decode(resource: &str, query: Option<&str>) -> Result<Query> {
+    if resource == "git/branches" {
+        return query
+            .is_none()
+            .then_some(Query::Branches)
+            .ok_or(InvalidArgument);
+    }
     if resource == "git/status" {
         return query
             .is_none()
@@ -138,6 +144,13 @@ pub(super) fn changes(list: Vec<GitChange>) -> Vec<serde_json::Value> {
 
 pub(super) fn reply(page: Page) -> Reply {
     let data = match page {
+        Page::Branches(branches) => {
+            let items = branches
+                .into_iter()
+                .map(|(branch, oid, busy)| json!({"branch":branch,"expectedOid":oid,"busy":busy}))
+                .collect::<Vec<_>>();
+            json!({"items":items})
+        }
         Page::GitStatus {
             revision,
             head,

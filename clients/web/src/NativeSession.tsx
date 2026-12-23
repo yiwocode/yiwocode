@@ -410,10 +410,26 @@ export function NativeSession(props: Props) {
     };
   }, [user, retain]);
   const session = catalog?.sessions.find((item) => item.id === sid);
-  const project = catalog?.projects.find(
-    (item) => item.workspaceId === session?.workspaceId,
-  );
+  const project =
+    session &&
+    catalog?.projects.find((item) =>
+      session.projectId
+        ? item.id === session.projectId
+        : item.workspaceId === session.workspaceId,
+    );
   const projectName = project ? printable(project.name) : target.root;
+  if (session?.projectId && target.root !== "yiwo-" + session.workspaceId)
+    return (
+      <section className="setup">
+        <p role="alert">
+          {t(
+            "The session directory does not match its worktree. Reopen the session after checking access.",
+            "会话目录与工作树不匹配。请核对权限后重新打开会话。",
+          )}
+        </p>
+        <button onClick={home}>{t("Back to projects", "返回项目")}</button>
+      </section>
+    );
   const warning = notice && (
     <div role="alert">
       {errorHint(notice.code, t)}{" "}
@@ -495,7 +511,14 @@ export function NativeSession(props: Props) {
         </button>
         <button onClick={home}>{t("Projects", "项目")}</button> ›
         {project ? (
-          <a href={"#project/" + project.id} rel="noopener">
+          <a
+            href={
+              "#project/" +
+              project.id +
+              (session?.projectId ? "/new/" + session.workspaceId : "")
+            }
+            rel="noopener"
+          >
             {projectName}
           </a>
         ) : (
@@ -510,7 +533,18 @@ export function NativeSession(props: Props) {
               : agent}
         </strong>
         <div id="session-switch" />
-        {branch && session && <bdi className="branch">{printable(branch)}</bdi>}
+        {branch && session && project && (
+          <a
+            className="branch"
+            rel="noopener"
+            href={
+              "#project/" + project.id + "/worktrees/" + session.workspaceId
+            }
+            title={t("Choose worktree", "选择工作树")}
+          >
+            <bdi>{printable(branch)}</bdi>
+          </a>
+        )}
         <span role="status" data-connected={connected}>
           <i aria-hidden="true">{connected ? "●" : "◌"}</i>
           <span>
@@ -761,7 +795,15 @@ export function NativeSession(props: Props) {
           )}
           <NativeComposer
             {...props}
-            project={project}
+            project={
+              session?.projectId && project
+                ? {
+                    ...project,
+                    managed: true,
+                    workspaceId: session.workspaceId,
+                  }
+                : project
+            }
             title={session ? sessionTitle(session, projectName) : projectName}
             queueNotice={warning}
             workState={{ busy, wait }}
