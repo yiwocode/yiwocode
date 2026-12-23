@@ -1,4 +1,8 @@
 //! Review a host target, then explicitly create a private session without a task.
+#[cfg(test)]
+mod tests;
+mod title;
+
 use super::{
     Action, Agent, Error, Event, Frame, Key, Project, Wire, edit, key, projects, tr, wrap,
 };
@@ -226,6 +230,7 @@ pub(in crate::tui) struct Setup {
     selected: Option<Profile>,
     view: View,
     message: String,
+    title: title::Title,
 }
 
 impl Setup {
@@ -262,6 +267,7 @@ impl Setup {
             choice,
             view: View::Session,
             message: String::new(),
+            title: title::Title::default(),
         })
     }
 
@@ -274,6 +280,7 @@ impl Setup {
     fn verified(&self) -> Option<&Profile> {
         self.selected.as_ref().filter(|row| {
             self.view == View::Session
+                && !self.title.editing()
                 && self.choice.as_ref() == Some(row)
                 && self.data.supports(row)
         })
@@ -294,17 +301,7 @@ impl Setup {
             revision,
             effort: Some(&row.effort),
         };
-        // Leave room for the timestamp under the server's 128-character limit.
-        // Do not put any part of a later prompt into session metadata.
-        let project: String = self.project.name.chars().take(100).collect();
-        let now = time::OffsetDateTime::now_utc();
-        let title = format!(
-            "{project} · {} {:02}:{:02}:{:02} UTC",
-            now.date(),
-            now.hour(),
-            now.minute(),
-            now.second()
-        );
+        let title = self.title.for_creation(&self.project.name);
         match wire
             .create(
                 token,
@@ -515,6 +512,12 @@ impl Setup {
         self.message.clear();
     }
 
+    fn can_name_session(&self) -> bool {
+        matches!(self.view, View::Session | View::Profiles)
+            && self.data.status == Status::Ready
+            && self.choice.is_some()
+    }
+
     pub(super) async fn input(
         &mut self,
         wire: &Wire,
@@ -522,6 +525,10 @@ impl Setup {
         event: &Event,
         ready: bool,
     ) -> Result<Option<Action>, Error> {
+        if self.title.editing() {
+            self.title.input(event);
+            return Ok(None);
+        }
         if let View::Name(name) = &mut self.view {
             if edit(name, event, 512) {
                 return Ok(None);
@@ -544,6 +551,7 @@ impl Setup {
         let editing = self.view == View::Edit;
         match pressed {
             Key::Char('q') => return Ok(Some(Action::Quit)),
+            Key::Char('n') if self.can_name_session() => self.title.start(),
             Key::Esc if matches!(self.view, View::Profiles | View::Edit | View::Workspace) => {
                 self.choice = self
                     .selected
@@ -568,6 +576,7 @@ impl Setup {
                 if fresh.data.host != self.data.host || fresh.data.root != self.data.root {
                     return Err(Error::Conflict);
                 }
+                fresh.title = std::mem::take(&mut self.title);
                 if agent != self.agent || agent == Agent::Rpi {
                     *self = fresh;
                     return Ok(None);
@@ -674,7 +683,14 @@ impl Setup {
             ),
             width,
         );
-        frame.rows.push(String::new());
+        if self.can_name_session() {
+            self.title.render(frame);
+            if self.title.editing() {
+                return false;
+            }
+        } else {
+            frame.rows.push(String::new());
+        }
         if self.view == View::Workspace {
             frame.rows.push(
                 tr(

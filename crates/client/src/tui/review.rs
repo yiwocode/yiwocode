@@ -116,6 +116,14 @@ impl Desk {
         scope: Scope,
         prompts: &mut Prompts,
     ) -> Result<bool, Error> {
+        self.review_workspace(scope, false, prompts).await
+    }
+    pub(super) async fn review_workspace(
+        &mut self,
+        scope: Scope,
+        diff: bool,
+        prompts: &mut Prompts,
+    ) -> Result<bool, Error> {
         let wire = Wire::new(self.target()?);
         let session = self.book.session(&wire.server, &wire.user)?;
         let token = session.token().ok_or(Error::Denied)?;
@@ -126,9 +134,44 @@ impl Desk {
             scope,
             workspace,
         };
-        let mut position = Position::new(Query::root());
+        let mut position = Position::new(if diff {
+            Query::Status {}
+        } else {
+            Query::root()
+        });
         let mut page = access.load(&position.query).await?;
         let mut history = Vec::new();
+        let root = match &self.panel {
+            Panel::Room(room) => room
+                .snapshot()
+                .binding
+                .root
+                .as_ref()
+                .map(|root| root.as_str().to_owned()),
+            _ => None,
+        };
+        let mut branch = match &page {
+            Page::Status(status) => status.branch.clone(),
+            _ => None,
+        };
+        if diff
+            && let Panel::Room(room) = &mut self.panel
+            && let Some((query, index, column)) = room.review_position().take()
+            && let (Page::Status(status), Query::Diff { revision, .. }) = (&page, &query)
+            && status.revision == *revision
+        {
+            match access.load(&query).await {
+                Ok(restored) => {
+                    history.push(position);
+                    position = Position::new(query);
+                    position.index = index.min(count(&restored).saturating_sub(1));
+                    position.column = column;
+                    page = restored;
+                }
+                Err(Error::Conflict | Error::Status(400 | 422)) => access.verify().await?,
+                Err(e) => return Err(e),
+            }
+        }
         let mut search = None;
         let mut next = Instant::now() + Duration::from_secs(1);
         let mut notice = None;
@@ -139,6 +182,8 @@ impl Desk {
                 search.as_deref(),
                 notice,
                 matches!(access.scope, Scope::Session(_)),
+                root.as_deref(),
+                branch.as_deref(),
             )?;
             loop {
                 prompts.check().await?;
@@ -197,7 +242,15 @@ impl Desk {
                 }
             } else {
                 match key {
-                    Key::Esc => return Ok(false),
+                    Key::Esc => {
+                        if let Panel::Room(room) = &mut self.panel
+                            && matches!(position.query, Query::Diff { .. })
+                        {
+                            *room.review_position() =
+                                Some((position.query, position.index, position.column));
+                        }
+                        return Ok(false);
+                    }
                     Key::Char('q') => return Ok(true),
                     Key::Char('/') => {
                         search = Some(String::new());
@@ -235,6 +288,9 @@ impl Desk {
                         }
                         history.push(position);
                         position = Position::new(request);
+                    }
+                    if let Page::Status(status) = &loaded {
+                        branch.clone_from(&status.branch);
                     }
                     page = loaded;
                     position.index = position.index.min(count(&page).saturating_sub(1));

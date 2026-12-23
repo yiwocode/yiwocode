@@ -1,0 +1,309 @@
+//! Search only operations that the current room can actually open.
+use super::{Event, Frame, Key, KeyEventKind, KeyModifiers, screen::clean, tr};
+use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Action {
+    Switch,
+    New,
+    Help,
+    Files,
+    Diff,
+    Editor(char),
+}
+
+#[derive(Default)]
+pub(super) struct Palette {
+    filter: String,
+    search: bool,
+    index: usize,
+    help: bool,
+}
+
+struct Item {
+    action: Action,
+    label: &'static str,
+    shortcut: &'static str,
+}
+
+impl Action {
+    fn keyword(self) -> &'static str {
+        match self {
+            Self::Switch => "sessions",
+            Self::New => "new",
+            Self::Help => "help",
+            Self::Files => "files",
+            Self::Diff => "diff",
+            Self::Editor('n') => "newline",
+            Self::Editor('a') => "approval",
+            Self::Editor('s') => "interrupt",
+            Self::Editor('o') => "tools",
+            Self::Editor('r') => "refresh",
+            Self::Editor('d') => "drafts",
+            _ => "",
+        }
+    }
+}
+
+fn actions((approval, interrupt, swap, tools): (bool, bool, bool, bool)) -> Vec<Item> {
+    use Action::*;
+    let mut items = Vec::new();
+    let mut push = |action, shortcut, label| {
+        items.push(Item {
+            action,
+            shortcut,
+            label,
+        })
+    };
+    if approval {
+        push(Editor('a'), "a", tr("Review approval", "处理原生审批"));
+    }
+    if interrupt {
+        push(Editor('s'), "s", tr("Review interruption", "核对中断目标"));
+    }
+    push(Switch, "Ctrl+P", tr("Switch session", "切换会话"));
+    push(New, "Ctrl+N", tr("New session", "新建会话"));
+    push(
+        Diff,
+        "",
+        tr("Review changes · Git diff", "审阅变更 · Git 差异"),
+    );
+    push(Files, "v", tr("Review files", "审阅文件"));
+    push(Editor('n'), "", tr("Insert newline", "插入换行"));
+    if swap {
+        push(Editor('d'), "d", tr("Swap drafts", "切换草稿"));
+    }
+    if tools {
+        push(
+            Editor('o'),
+            "Ctrl+O",
+            tr("Tool output and diff", "工具输出与差异"),
+        );
+    }
+    push(Editor('r'), "Ctrl+R", tr("Refresh session", "核对会话状态"));
+    push(Help, "?", tr("Keyboard help", "键盘帮助"));
+    items
+}
+
+impl Palette {
+    pub(super) fn new(search: bool) -> Self {
+        Self {
+            search,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn full_screen(&self) -> bool {
+        self.help
+    }
+
+    fn choices(&self, flags: (bool, bool, bool, bool)) -> Vec<Item> {
+        let filter = self.filter.to_lowercase();
+        actions(flags)
+            .into_iter()
+            .filter(|item| !self.help || item.action != Action::Help)
+            .filter(|item| {
+                item.label.to_lowercase().contains(&filter)
+                    || item.action.keyword().contains(&filter)
+            })
+            .collect()
+    }
+
+    pub(super) fn render(&self, frame: &mut Frame, flags: (bool, bool, bool, bool)) {
+        if self.help {
+            frame.rows.extend(
+                [
+                    tr("─  Keyboard help", "─  键盘帮助"),
+                    tr(
+                        "  Type or paste    Edit the draft, including q and i",
+                        "  输入或粘贴    编辑草稿，q 和 i 也是正文",
+                    ),
+                    tr(
+                        "  Enter / Ctrl+S   Send when idle",
+                        "  Enter / Ctrl+S   空闲时发送",
+                    ),
+                    tr(
+                        "  Ctrl+J           Newline, also in Tab actions",
+                        "  Ctrl+J           换行，也可在 Tab 操作中选择",
+                    ),
+                    tr(
+                        "  ← →  Home End    Move in draft",
+                        "  ← →  Home End    移动光标",
+                    ),
+                    tr(
+                        "  PgUp PgDn        Read older output · End latest · Esc draft",
+                        "  PgUp PgDn        回看 · End 最新 · Esc 返回草稿",
+                    ),
+                    tr(
+                        "  Ctrl+P / F2      Switch session · Tab filters",
+                        "  Ctrl+P / F2      切换会话 · Tab 筛选",
+                    ),
+                    tr(
+                        "  Tab              Actions · / search · // literal slash",
+                        "  Tab              操作 · / 搜索 · // 输入斜杠",
+                    ),
+                ]
+                .map(String::from),
+            );
+            if flags.3 {
+                frame.rows.push(
+                    tr(
+                        "  Ctrl+O           Tool output",
+                        "  Ctrl+O           工具输出",
+                    )
+                    .into(),
+                );
+            }
+            frame.rows.truncate(frame.height.saturating_sub(3));
+            if frame.rows.len() + 4 < frame.height {
+                frame.rows.push(String::new());
+            }
+        }
+        let choices = self.choices(flags);
+        let capacity = frame.height.saturating_sub(frame.rows.len() + 1);
+        let start = (self.index + 1).saturating_sub(capacity);
+        frame.rows.push(ui_format!(
+            "─  Session actions   / {}▏",
+            "─  会话操作   / {}▏",
+            self.filter
+        ));
+        for (i, item) in choices.iter().enumerate().skip(start).take(capacity) {
+            let mark = if i == self.index { ">" } else { " " };
+            let label = if self.help {
+                format!(
+                    "{mark} /{:<10} {:<8} {}",
+                    item.action.keyword(),
+                    item.shortcut,
+                    item.label
+                )
+            } else {
+                format!("{mark} {:<8} {}", item.shortcut, item.label)
+            };
+            frame.rows.push(label);
+        }
+        if choices.is_empty() {
+            frame
+                .rows
+                .push(tr("  No matching action", "  未找到操作").into())
+        }
+        frame.keys = if self.help {
+            tr(
+                " / search   ↑↓ select   Enter open   Esc draft ",
+                " / 搜索   ↑↓ 选择   Enter 打开   Esc 返回草稿 ",
+            )
+        } else {
+            tr(
+                " / search   ↑↓ select   Enter open   ? help   Esc draft ",
+                " / 搜索   ↑↓ 选择   Enter 打开   ? 帮助   Esc 返回草稿 ",
+            )
+        }
+        .into();
+    }
+
+    pub(super) fn input(
+        &mut self,
+        event: &Event,
+        flags: (bool, bool, bool, bool),
+    ) -> Option<Action> {
+        let Event::Key(key) = event else { return None };
+        if key.kind != KeyEventKind::Press {
+            return None;
+        }
+        if key.modifiers == KeyModifiers::CONTROL {
+            return match key.code {
+                Key::Char('p') => Some(Action::Switch),
+                Key::Char('n') => Some(Action::New),
+                Key::Char('r') => Some(Action::Editor('r')),
+                Key::Char('o') if flags.3 => Some(Action::Editor('o')),
+                _ => None,
+            };
+        }
+        if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
+            return None;
+        }
+        let items = self.choices(flags);
+        let action = match key.code {
+            Key::Up => {
+                self.index = self.index.saturating_sub(1);
+                return None;
+            }
+            Key::Down | Key::Tab => {
+                self.index = (self.index + 1).min(items.len().saturating_sub(1));
+                return None;
+            }
+            Key::Backspace => {
+                if let Some((start, _)) = self.filter.grapheme_indices(true).next_back() {
+                    self.filter.truncate(start);
+                }
+                self.index = 0;
+                return None;
+            }
+            Key::Enter => items.get(self.index)?.action,
+            Key::Char('?') => Action::Help,
+            Key::Char('/') if self.help => {
+                self.filter.clear();
+                self.index = 0;
+                return None;
+            }
+            Key::Char('/') if self.filter.is_empty() => {
+                if self.search {
+                    return Some(Action::Editor('/'));
+                }
+                self.search = true;
+                return None;
+            }
+            Key::Char(c) if !c.is_control() && self.filter.len() < 128 => {
+                if !self.search
+                    && let Some(item) = items
+                        .iter()
+                        .find(|i| i.shortcut.len() == 1 && i.shortcut.starts_with(c))
+                {
+                    return Some(item.action);
+                }
+                self.search = true;
+                self.index = 0;
+                self.filter.push_str(&clean(&c.to_string()));
+                return None;
+            }
+            _ => return None,
+        };
+        if action == Action::Help {
+            self.help = true;
+            self.search = true;
+            self.index = 0;
+            self.filter.clear();
+            None
+        } else {
+            Some(action)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn key(code: Key) -> Event {
+        Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::NONE))
+    }
+    #[test]
+    fn keyboard_help_can_open_actions_without_inserting_search_text() {
+        let mut palette = Palette::default();
+        let flags = (true, true, true, true);
+        for c in "?/sessions".chars() {
+            assert_eq!(palette.input(&key(Key::Char(c)), flags), None);
+        }
+        assert!(palette.full_screen());
+        assert_eq!(palette.input(&key(Key::Enter), flags), Some(Action::Switch));
+    }
+
+    #[test]
+    fn searching_never_submits_or_approves() {
+        let mut palette = Palette::new(true);
+        let all = (true, true, true, true);
+        assert_eq!(palette.input(&Event::Paste("a\r".into()), all), None);
+        for c in "diff".chars() {
+            assert_eq!(palette.input(&key(Key::Char(c)), all), None);
+        }
+        assert_eq!(palette.input(&key(Key::Enter), all), Some(Action::Diff));
+    }
+}

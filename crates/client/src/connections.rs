@@ -27,6 +27,7 @@ struct SessionState {
     token: Option<Zeroizing<String>>,
     views: BTreeMap<(String, String), View>,
     positions: BTreeMap<String, Position>,
+    seen: BTreeMap<String, u64>,
 }
 
 // Transient preferences only, never the readings or the raw item IDs.
@@ -42,6 +43,31 @@ pub(crate) struct Position {
     pub anchor: Option<String>,
     pub selected: Option<String>,
     pub drafts: Option<Box<SessionDrafts>>,
+    pub review: Option<(crate::review::Query, usize, usize)>,
+    pub caret: Option<usize>,
+    pub expanded: bool,
+    pub reading: Option<Reading>,
+    pub tools_reading: Option<Reading>,
+    pub scope: Option<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Reading {
+    pub item: String,
+    pub row: usize,
+    pub through: u64,
+    pub offset: usize,
+}
+
+impl Position {
+    pub(crate) fn restrict(&mut self) {
+        *self = Self {
+            display: std::mem::take(&mut self.display),
+            anchor: self.anchor.take(),
+            scope: self.scope.take(),
+            ..Self::default()
+        };
+    }
 }
 
 // Only in the authenticated connection's memory, including while away from a room.
@@ -215,6 +241,46 @@ impl Session<'_> {
             .positions
             .entry(session.to_owned())
             .or_default()
+    }
+
+    pub(crate) fn has_draft(&self, sid: &str) -> bool {
+        self.0
+            .state
+            .views
+            .get(&(String::new(), sid.to_owned()))
+            .is_some_and(|view| !view.draft.is_empty())
+    }
+
+    pub(crate) fn seen(&self, sid: &str) -> Option<u64> {
+        self.0.state.seen.get(sid).copied()
+    }
+
+    pub(crate) fn restrict_session(&mut self, sid: &str) {
+        self.0.state.views.remove(&(String::new(), sid.to_owned()));
+        if let Some(position) = self.0.state.positions.get_mut(sid) {
+            position.restrict();
+        }
+    }
+
+    pub(crate) fn forget_session(&mut self, sid: &str) {
+        self.0.state.positions.remove(sid);
+        self.0.state.views.remove(&(String::new(), sid.to_owned()));
+        self.0.state.seen.remove(sid);
+    }
+
+    pub(crate) fn observe(&mut self, sid: &str, through: u64) {
+        self.0.state.seen.insert(sid.to_owned(), through);
+    }
+
+    pub(crate) fn retain_sessions(&mut self, visible: &std::collections::HashSet<&str>) {
+        let state = &mut self.0.state;
+        state.seen.retain(|sid, _| visible.contains(sid.as_str()));
+        state
+            .positions
+            .retain(|sid, _| visible.contains(sid.as_str()));
+        state
+            .views
+            .retain(|(_, sid), _| sid.is_empty() || visible.contains(sid.as_str()));
     }
 
     pub(crate) fn keep_managed(&mut self, token: Zeroizing<String>) {

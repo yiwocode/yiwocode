@@ -110,7 +110,6 @@ pub(super) enum Action {
     Save(Change),
     Check(Choice),
     Create(Choice),
-    Sessions,
     Attach(String),
     Disabled,
 }
@@ -246,7 +245,43 @@ impl Desk {
             (Panel::Home, Key::Char('/')) => Action::Search,
             (Panel::Home, Key::Char('a') | Key::Enter) => Action::Register,
             (Panel::Home, Key::Char('?')) => Action::Help,
-            (Panel::Home, Key::Char('l')) => Action::Sessions,
+            (Panel::Home, Key::Char('l')) => {
+                let wire = Wire::new(self.target()?);
+                let mut session = self.book.session(&wire.server, &wire.user)?;
+                let token = session.token().ok_or(Error::Denied)?;
+                let mut menu = Menu::new(
+                    tr("Sessions", "会话"),
+                    tr("reopen", "重新打开"),
+                    tr(
+                        "No sessions. Press Esc then p to create.",
+                        "暂无会话。按 Esc 再按 p 创建。",
+                    ),
+                );
+                let rows = wire.session_summaries(token, prompts).await?;
+                super::switcher::reconcile(&mut session, &rows);
+                for item in rows {
+                    let sid = item.id;
+                    let profile = item.profile_id.as_deref().unwrap_or("restricted");
+                    let title = item.title;
+                    let label = if item.shared {
+                        tr("Shared view   ", "共享查看   ")
+                    } else if item.state == "archived" {
+                        tr("Archived   ", "已归档   ")
+                    } else {
+                        ""
+                    };
+                    let row = if Agent::for_profile(profile).is_some() {
+                        let short = sid.get(..8).ok_or(Error::Protocol)?;
+                        format!("{label}{short}   {title}   {profile}")
+                    } else {
+                        format!("{label}{sid}   {profile}   {title}")
+                    };
+                    menu.entries.push((row, Action::Attach(sid)));
+                }
+                self.panel = Panel::Menu(menu);
+                return Ok(());
+            }
+
             (_, Key::Esc) => {
                 self.panel = Panel::Home;
                 return Ok(());
@@ -282,6 +317,7 @@ impl Desk {
         if let Panel::Room(room) = &mut self.panel {
             let position = session.position(room.id()).clone();
             room.resume(&session.view("", room.id()).draft, position);
+            room.save(&mut session);
         }
         Ok(())
     }
@@ -506,37 +542,6 @@ impl Wire {
                     .await?;
                 let session = result["id"].as_str().ok_or(Error::Protocol)?;
                 return Ok(Panel::Room(Room::open(self, token, session).await?));
-            }
-            Action::Sessions => {
-                let mut menu = Menu::new(
-                    tr("Sessions", "会话"),
-                    tr("reopen", "重新打开"),
-                    tr(
-                        "No sessions. Press Esc then p to create.",
-                        "暂无会话。按 Esc 再按 p 创建。",
-                    ),
-                );
-                let page = self.sessions(token, prompts).await?;
-                for row in page["items"].as_array().ok_or(Error::Protocol)? {
-                    let sid = row["id"].as_str().ok_or(Error::Protocol)?;
-                    let profile = row["profileId"].as_str().unwrap_or("restricted");
-                    let title = row["title"].as_str().ok_or(Error::Protocol)?;
-                    let label = if row["shared"] == true {
-                        tr("Shared view   ", "共享查看   ")
-                    } else if row["state"] == "archived" {
-                        tr("Archived   ", "已归档   ")
-                    } else {
-                        ""
-                    };
-                    let row = if Agent::for_profile(profile).is_some() {
-                        let short = sid.get(..8).ok_or(Error::Protocol)?;
-                        format!("{label}{short}   {title}   {profile}")
-                    } else {
-                        format!("{label}{sid}   {profile}   {title}")
-                    };
-                    menu.entries.push((row, Action::Attach(sid.into())));
-                }
-                menu
             }
             Action::Attach(session) => {
                 return Ok(Panel::Room(Room::open(self, token, &session).await?));
