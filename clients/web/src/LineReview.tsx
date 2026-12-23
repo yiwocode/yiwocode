@@ -401,11 +401,13 @@ export function ReplyChanges({
 }
 
 export function TurnReports({
+  stage,
   requested,
   worktree,
   actions,
   children,
 }: {
+  stage: ((report: import("./reviewedIndex").Report) => void) | undefined;
   requested: string | undefined;
   worktree: string[];
   actions: ReviewActions;
@@ -511,6 +513,11 @@ export function TurnReports({
           </div>
           {show && (
             <>
+              {stage && section && (
+                <button onClick={() => stage(selected)}>
+                  {t("Stage this turn", "暂存本轮")}
+                </button>
+              )}
               <div className="pane-title">
                 {t("Reported by Codex", "Codex 报告")} · {selected.files.length}
                 {others.length > 0 ? (

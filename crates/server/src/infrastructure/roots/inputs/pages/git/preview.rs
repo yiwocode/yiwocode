@@ -114,9 +114,11 @@ fn normal_state(ws: &Workspace) -> io::Result<()> {
         (".git/rebase-apply", true),
         (".git/rebase-merge", true),
         (".git/sequencer", true),
+        (".git/BISECT_START", false),
         (".git/index.lock", false),
     ] {
-        match ws.open_node(path, dir) {
+        let (location, path) = super::layout::target(ws, path)?;
+        match location.open_node(path, dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
             Ok(_) => return Err(invalid()),
@@ -133,7 +135,8 @@ pub(super) fn author(
     // Parse only local identity values, with include expansion disabled.
     // This private file is never installed as the snapshot's Git config.
     let file = repo.root.join(".git/preview-author");
-    ws.checked(".git/config", false, budget, |node, size| {
+    let (common, config) = super::layout::target(ws, ".git/config")?;
+    common.checked(config, false, budget, |node, size| {
         if size > 65536 {
             return Err(invalid());
         }
@@ -244,12 +247,17 @@ pub(crate) fn inspect(
         start: Instant::now(),
         cancelled,
     };
-    if ws.managed.is_some() {
+    if ws.managed.is_some() && matches!(plan.action, Action::Create { .. } | Action::Switch(_)) {
         return Err(io::ErrorKind::Unsupported.into());
     }
     let inventory = manifest::witness(ws, budget)?;
     normal_state(ws)?;
-    let repository = HEXLOWER.encode(&Sha256::digest(ws.open_node(".git", true)?.identity));
+    let identity = if let Some(link) = &ws.managed {
+        link.repository.clone()
+    } else {
+        ws.open_node(".git", true)?.identity
+    };
+    let repository = HEXLOWER.encode(&Sha256::digest(identity));
     let copy = Snapshot::new(ws, budget)?;
     let index = match fs::read(copy.root.join(".git/index")) {
         Ok(bytes) => HEXLOWER.encode(&Sha256::digest(bytes)),

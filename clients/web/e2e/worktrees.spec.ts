@@ -263,6 +263,9 @@ test("choose a managed worktree, keep the original draft and never substitute a 
     await button("Use this worktree").click();
     dirty = true;
     await expect(page.locator(".native-setup")).toContainText(managed.root);
+    await expect(
+      page.getByText(/Open Changes in a session on this worktree/),
+    ).toBeVisible();
     await page.getByRole("button", { name: /RPi/ }).click();
     await expect(page.locator(".native-setup")).toContainText("test/example");
     await page.getByRole("button", { name: /Codex/ }).click();

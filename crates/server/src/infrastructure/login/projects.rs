@@ -396,10 +396,8 @@ impl ProjectStore for Store {
                 }
             }
             Operation::GitWriteCheck(id, workspace) => {
-                let access = membership::workspace(&mut tx, &actor.user, role, id).await?;
-                if access.id != workspace {
-                    return Err(Error::Missing);
-                }
+                let access =
+                    locations::selected(&mut tx, &actor.user, role, id, &workspace).await?;
                 if !access.git_write {
                     return Err(Error::Forbidden);
                 }

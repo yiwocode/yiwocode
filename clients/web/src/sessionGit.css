@@ -1,0 +1,110 @@
+.session-git {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100dvh;
+  max-height: none;
+  max-width: none;
+  background: var(--base);
+  color: var(--ink);
+  padding: 0;
+  border: none;
+  overflow: auto;
+}
+.session-git article {
+  width: min(742px, 100% - 30px);
+  margin: clamp(24px, 8vh, 80px) auto;
+  overflow-wrap: anywhere;
+}
+.session-git h2 {
+  font-size: clamp(22px, 3vw, 29px);
+  margin: 14px 0;
+}
+.session-git svg {
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--tint);
+  color: var(--action);
+}
+.session-git .git-target,
+.session-git small {
+  color: var(--muted);
+}
+.session-git .index-list {
+  border-radius: 9px;
+  background: var(--panel);
+  margin: 18px 0;
+}
+.session-git .index-list > div,
+.session-git .index-list p {
+  border: 1px solid var(--line);
+  padding: 10px 14px;
+  margin: 0;
+}
+.session-git .index-list > div + div {
+  border-top: none;
+}
+.session-git .index-list label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-weight: normal;
+  margin: 0;
+}
+.session-git .index-list input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--action);
+  margin: 0;
+}
+.session-git .index-list small {
+  margin-left: auto;
+}
+.session-git details {
+  margin-top: 8px;
+}
+.session-git summary {
+  color: var(--action);
+  cursor: pointer;
+}
+.session-git pre {
+  overflow: auto;
+  padding: 12px;
+  background: var(--soft);
+  white-space: pre;
+}
+.session-git textarea {
+  width: 100%;
+  min-height: 52px;
+  display: block;
+}
+.session-git .git-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin: 18px 0;
+}
+.session-git .git-hint,
+.session-git [role="status"],
+.session-git [role="alert"] {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--soft);
+}
+.session-git [role="alert"] {
+  background: var(--tint);
+  color: var(--action);
+}
+@media (max-width: 600px) {
+  .session-git article {
+    margin: 24px auto;
+  }
+  .session-git .git-buttons button {
+    font-size: 14px;
+    padding: 9px;
+  }
+}

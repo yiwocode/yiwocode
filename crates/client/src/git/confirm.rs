@@ -85,7 +85,7 @@ impl Git<'_> {
         ))?);
         Ok(HEXLOWER.encode(&mac.finalize().into_bytes()))
     }
-    pub(super) async fn receipt(
+    pub(crate) async fn receipt(
         &self,
         key: &str,
         plan: Option<&Plan>,

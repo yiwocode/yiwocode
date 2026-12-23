@@ -1,4 +1,4 @@
-//! Modal, read-only file review. The underlying menu or session keeps its focus.
+//! Modal review with a separate Git confirmation screen. The underlying menu or session keeps its focus.
 mod overview;
 mod quote;
 mod view;
@@ -362,6 +362,45 @@ impl Desk {
                         Query::root()
                     }
                     Key::Char('w') if position.can_quote => Query::Status {},
+                    Key::Char('g') if diff && matches!(access.scope, Scope::Session(_)) => {
+                        let Scope::Session(sid) = &access.scope else {
+                            return Err(Error::Denied);
+                        };
+                        let Panel::Room(room) = &mut self.panel else {
+                            return Err(Error::Denied);
+                        };
+                        let result = super::git::open(
+                            &wire,
+                            token,
+                            sid,
+                            &access.workspace,
+                            prompts,
+                            &mut room.commit,
+                        )
+                        .await;
+                        match result {
+                            Ok(true) => return Ok(true),
+                            Ok(false) => {}
+                            Err(
+                                Error::Denied | Error::Status(403 | 404 | 422) | Error::RateLimited,
+                            ) => {
+                                access.verify().await?;
+                                notice = Some(super::tr(
+                                    "Git write unavailable. Check access and retry.",
+                                    "Git 写入不可用，请核对权限后重试。",
+                                ));
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                        access.verify().await?;
+                        back = true;
+                        if matches!(position.query, Query::Diff { .. }) {
+                            position = Position::new(Query::Status {});
+                            history.clear();
+                        }
+                        position.query.clone()
+                    }
                     Key::Char('g') => Query::Status {},
                     Key::Char('c') if matches!(access.scope, Scope::Session(_)) => {
                         Query::Changes { cursor: None }

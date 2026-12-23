@@ -53,7 +53,8 @@ pub(super) fn object(
     if !copy.root.join(&path).try_exists()? {
         return Ok(());
     }
-    match ws.open_node(&path, false) {
+    let (common, object) = super::layout::target(ws, &path)?;
+    match common.open_node(object, false) {
         Ok(_) => checks.push(Edit::new(copy, &path, None)?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let data = fs::read(copy.root.join(&path))?;
@@ -144,6 +145,7 @@ pub(super) fn prepare(
     let tx = Transaction::new(ws, obs, edits)?;
     Ok(Box::new(move |attempt, allowed| {
         tx.publish(attempt, allowed, &|ws, budget, _| {
+            ws.verify_registration(budget)?;
             if let Some((branch, id)) = &active {
                 refs::tip(ws, branch, id, budget)?;
             }

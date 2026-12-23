@@ -957,6 +957,10 @@ class TerminalTests(unittest.TestCase):
         import test_scripts
         import threading
 
+        self.run_mock = True
+        self.native_profile_peer()
+        (self.root / "login").write_text("chatgpt")
+        self.service_settings["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
         self.project()
         repo = self.root / "projects/demo"
         git = test_scripts.git_fixture(repo)
@@ -964,6 +968,7 @@ class TerminalTests(unittest.TestCase):
         writes = []
         blocked = threading.Event()
         release = threading.Event()
+        preflight = []
 
         class Outage(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -974,7 +979,12 @@ class TerminalTests(unittest.TestCase):
                     self.send_response(403)
                     self.end_headers()
                     return
-                if writes and not (mode == "denied" and self.path.endswith("/git-write-check")):
+                if mode == "commit" and self.path.endswith("/git-write-check"):
+                    if (preflight and preflight.pop()) or (writes and not release.is_set()):
+                        self.send_response(403)
+                        self.end_headers()
+                        return
+                if writes and mode != "commit" and not (mode == "denied" and self.path.endswith("/git-write-check")):
                     self.close_connection = True
                     return
                 if mode == "interrupt" and "/git/diff?" in self.path:
@@ -990,6 +1000,11 @@ class TerminalTests(unittest.TestCase):
                     data = response.read()
                     if self.path.endswith("/git/actions"):
                         writes.append(self.headers["idempotency-key"])
+                        if mode == "commit":
+                            # Publication succeeded, then readback authorization failed.
+                            self.send_response(403)
+                            self.end_headers()
+                            return
                         if mode in ("drop", "denied"):
                             self.close_connection = True
                             return
@@ -997,13 +1012,13 @@ class TerminalTests(unittest.TestCase):
                     self.end_headers()
                     self.wfile.write(data)
 
-            do_POST = do_GET
+            do_PUT = do_POST = do_GET
 
         with HTTPServer(("127.0.0.1", 0), Outage) as fixture:
             loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
             loop.start()
             try:
-                for mode in ("drop", "denied", "refresh", "interrupt"):
+                for mode in ("drop", "denied", "refresh", "commit", "interrupt"):
                     writes.clear()
                     self.env["YIWO_CLIENT_DIR"] = str(self.root / mode)
                     self.register("proxy", fixture.server_address, self.db)
@@ -1011,11 +1026,49 @@ class TerminalTests(unittest.TestCase):
                     self.start()
                     self.choose()
                     self.expect("Enter project", b"p")
+                    if mode == "commit":
+                        # A previously staged file and a later edit to the same file.
+                        parent = git("rev-parse", "HEAD")
+                        self.expect("Enter select", b"\r")
+                        self.expect("Enter send", b"c")
+                        self.expect("g commit", b"\t/diff\r")
+                        self.expect("Locked", b"g")
+                        self.expect("Partial")
+                        self.expect("Protected", b"j ")
+                        self.expect("Full index selected", b"a")
+                        self.expect("Enter keep message", b"e")
+                        self.expect("Review worktree commit", b"Commit reviewed index\r")
+                        self.expect("Local commit · Example / main", b"c")
+                        self.expect("y confirm Git")
+                        # Reject the grant check immediately before dispatch.
+                        preflight.extend([True, False])
+                        self.expect("Git write unavailable", b"y")
+                        self.assertFalse(writes)
+                        self.expect("Locked", b"g")
+                        self.expect("Full index selected", b"a")
+                        self.expect("y confirm Git", b"c")
+                        self.expect("Git result unknown", b"y")
+                        notice = self.expect("Esc return")
+                        self.assertIn(writes[0].encode(), notice)
+                        self.assertNotIn(b"Commit reviewed index", notice)
+                        self.assertNotIn(b"Example", notice)
+                        self.expect("Git result unknown", b"r")
+                        release.set()
+                        self.expect("Review worktree commit", b"cysr")
+                        self.expect("Local commit " + git("rev-parse", "HEAD"))
+                        self.assertEqual(len(writes), 1)
+                        self.assertEqual(git("rev-parse", "HEAD^"), parent)
+                        self.assertEqual(git("show", "HEAD:file"), "refresh")
+                        self.assertEqual(git("diff", "--cached", "--name-only"), "")
+                        self.assertEqual((repo / "file").read_text(), "commit\n")
+                        self.stop(b"\x03")
+                        release.clear()
+                        continue
                     self.expect("Git controls", b"g")
                     if mode == "interrupt":
                         (repo / "second").write_bytes(b"second\n")
                         self.expect("Refreshed", b"f")
-                        os.write(self.master, b"j j s")
+                        os.write(self.master, b" j s")
                         import select
                         end = time.monotonic() + 6
                         while not blocked.is_set():
@@ -1043,6 +1096,39 @@ class TerminalTests(unittest.TestCase):
                 release.set()
                 fixture.shutdown()
                 loop.join(timeout=3)
+
+    def test_session_git_checkout(self):
+        import test_scripts
+
+        self.run_mock = True
+        self.native_profile_peer()
+        (self.root / "login").write_text("chatgpt")
+        self.service_settings["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
+        self.project()
+        repo = self.root / "projects/demo"
+        git = test_scripts.git_fixture(repo)
+        (repo / "file").write_text("same change\n")
+        (repo / "binary.dat").write_bytes(b"binary\0")
+        self.start()
+        self.choose()
+        self.expect("Enter project", b"p")
+        self.expect("Enter select", b"\r")
+        self.expect("Enter send", b"c")
+        self.expect("g commit", b"\t/diff\r")
+        self.expect("Review worktree commit", b"g")
+        self.expect("Cannot verify this file", b"j ")
+        self.expect("y confirm Git", b"k s")
+        self.expect("[x] Staged", b"y")
+        self.assertEqual(git("diff", "--cached", "--name-only"), "file")
+        self.expect("g commit", b"\x1b")
+        # Another writer stages exactly the same bytes on a different branch.
+        git("restore", "--staged", "--", "file")
+        git("switch", "managed")
+        git("add", "file")
+        self.expect("[ ] Locked", b"g")
+        self.expect("Protected", b"r ")
+        self.assertEqual(git("show", ":file"), "same change")
+        self.stop(b"\x03")
 
     def test_shared_terminal_git(self):
         import test_scripts
@@ -2976,6 +3062,8 @@ class TerminalTests(unittest.TestCase):
                 self.do_GET()
 
             def do_GET(self):
+                if quote and self.path.endswith("/git-write-check"):
+                    return self.reply(200, dict(writableOverlap=False))
                 if quote and self.path.endswith("/git/status"):
                     return self.reply(200, dict(revision=1, branch="main", head="a"*40,
                                                 staged=[], changes=[]))
@@ -3090,6 +3178,12 @@ class TerminalTests(unittest.TestCase):
                     self.expect("Enter send", b"\r")
                     self.expect("> Explain", b"Explain")
                     self.expect("n next file", b"\t/diff\r")
+                    self.expect("Review worktree commit", b"g")
+                    self.expect("Commit message", b"e")
+                    self.expect("Keep this", b"Keep this")
+                    self.expect("No push", b"\r")
+                    self.expect("Keep this")
+                    self.expect("n next file", b"\x1b")
                     self.expect("Esc 7/7", b"\r")
                     self.expect("Esc 1/7", b"kkkkkk")
                     self.expect("> Explain", b"\x1b")

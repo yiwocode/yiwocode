@@ -151,6 +151,7 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn locked(
     budget: Budget<'_>,
     excluded: &[String],
 ) -> io::Result<[u8; 32]> {
+    let locks;
     let mut inv = Inventory {
         hash: Sha256::new(),
         remaining: 16384 + excluded.len(),
@@ -158,6 +159,21 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn locked(
         bytes: 64 * 1024 * 1024,
         identities: true,
     };
-    inv.scan(ws, "", budget)?;
+    if let Some(link) = &ws.managed {
+        ws.verify_registration(budget)?;
+        inv.excluded = &[];
+        inv.scan(ws, "", budget)?;
+        inv.hash.update([2]);
+        let (common, _) = link.directories(ws)?;
+        locks = excluded
+            .iter()
+            .map(|path| super::super::layout::common_lock(ws, path))
+            .collect::<io::Result<Vec<_>>>()?;
+        inv.excluded = &locks;
+        inv.scan(&common, "", budget)?;
+        ws.verify_registration(budget)?;
+    } else {
+        inv.scan(ws, "", budget)?;
+    }
     Ok(inv.hash.finalize().into())
 }

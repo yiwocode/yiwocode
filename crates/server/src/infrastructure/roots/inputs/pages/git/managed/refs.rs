@@ -56,7 +56,7 @@ fn head(ws: &Workspace, path: &str, target: &str, budget: Budget<'_>) -> io::Res
         .is_some_and(|name| name.eq_ignore_ascii_case(target)))
 }
 
-fn idle(ws: &Workspace, base: &str) -> io::Result<()> {
+fn idle(ws: &Workspace, base: &str, own_head_lock: bool) -> io::Result<()> {
     // A rebase or bisect can temporarily detach HEAD while retaining a branch.
     for (name, directory) in [
         ("rebase-merge", true),
@@ -64,6 +64,9 @@ fn idle(ws: &Workspace, base: &str) -> io::Result<()> {
         ("BISECT_START", false),
         ("HEAD.lock", false),
     ] {
+        if own_head_lock && name == "HEAD.lock" {
+            continue;
+        }
         let path = format!("{base}/{name}");
         if !super::valid_path(&path) {
             return Err(invalid());
@@ -84,7 +87,7 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn check(
     owned: Option<&str>,
     budget: Budget<'_>,
 ) -> io::Result<()> {
-    idle(ws, ".git")?;
+    idle(ws, ".git", false)?;
     tip(ws, branch, oid, budget)?;
     vacant(ws, branch, owned, budget)
 }
@@ -95,7 +98,13 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn tip(
     oid: &str,
     budget: Budget<'_>,
 ) -> io::Result<()> {
-    if read_tip(ws, ".git/", branch, budget)? != oid {
+    let actual = if let Some(link) = &ws.managed {
+        let (common, _) = link.directories(ws)?;
+        read_tip(&common, "", branch, budget)?
+    } else {
+        read_tip(ws, ".git/", branch, budget)?
+    };
+    if actual != oid {
         return Err(invalid());
     }
     Ok(())
@@ -145,6 +154,39 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn linked(
     owned: Option<&str>,
     budget: Budget<'_>,
 ) -> io::Result<()> {
+    registrations(ws, branch, owned, budget, false)
+}
+
+pub(in crate::infrastructure::roots::inputs::pages::git) fn committing(
+    ws: &Workspace,
+    branch: &str,
+    budget: Budget<'_>,
+    locked: bool,
+) -> io::Result<()> {
+    let Some(link) = &ws.managed else {
+        return linked(ws, branch, None, budget);
+    };
+    ws.verify_registration(budget)?;
+    let primary = Workspace {
+        parent: ws.parent.clone(),
+        root: link.root.clone(),
+        identity: link.identity.clone(),
+        managed: None,
+    };
+    idle(&primary, ".git", false)?;
+    if branch != link.branch || head(&primary, ".git/HEAD", branch, budget)? {
+        return Err(invalid());
+    }
+    registrations(&primary, branch, Some(&ws.root), budget, locked)
+}
+
+fn registrations(
+    ws: &Workspace,
+    branch: &str,
+    owned: Option<&str>,
+    budget: Budget<'_>,
+    locked: bool,
+) -> io::Result<()> {
     let list = match manifest::entries(ws, ".git/worktrees", 256, budget) {
         Ok(list) => list,
         Err(e) if e.kind() == io::ErrorKind::NotFound && owned.is_none() => return Ok(()),
@@ -156,7 +198,11 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn linked(
     }
     for (name, dir) in list {
         budget.check()?;
-        idle(ws, &format!(".git/worktrees/{name}"))?;
+        idle(
+            ws,
+            &format!(".git/worktrees/{name}"),
+            locked && owned == Some(name.as_str()),
+        )?;
         if !dir
             || head(ws, &format!(".git/worktrees/{name}/HEAD"), branch, budget)?
                 != (Some(name.as_str()) == owned)

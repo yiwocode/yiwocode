@@ -10,6 +10,7 @@ use serde_json::Value;
 
 pub(super) struct Pages {
     pub consent: Consent,
+    target: Option<String>,
     lines: Vec<String>,
     rows: Vec<String>,
     size: (usize, usize),
@@ -83,12 +84,168 @@ impl Pages {
         }
         Ok(Self {
             consent: review.consent,
+            target: None,
             lines,
             rows: vec![],
             size: (0, 0),
             page: 0,
         })
     }
+    pub(super) fn worktree(
+        git: &Git<'_>,
+        review: Review,
+        outside: &[String],
+        project: &str,
+    ) -> Result<Self, Error> {
+        let data = review.value;
+        let escaped = |v: &Value| ascii(&v.to_string());
+        let details = &data["details"];
+        let plan = &data["plan"];
+        let branch = details["branch"].as_str().unwrap_or("HEAD");
+        let (verb, destination) = match &review.consent.draft.plan {
+            super::Plan::Commit { .. } => (tr("Local commit", "本地提交"), branch),
+            super::Plan::Stage { .. } => (tr("Stage", "暂存"), branch),
+            super::Plan::Unstage { .. } => (tr("Unstage", "取消暂存"), branch),
+            super::Plan::BranchCreate { branch, .. } => {
+                (tr("Create branch", "创建分支"), branch.as_str())
+            }
+            super::Plan::BranchSwitch { branch, .. } => {
+                (tr("Switch branch", "切换分支"), branch.as_str())
+            }
+            _ => return Err(Error::Protocol),
+        };
+        let target = format!("{verb} · {} / {}", ascii(project), ascii(destination));
+        let action = match &review.consent.draft.plan {
+            super::Plan::Stage { .. } => tr("Stage whole files", "暂存完整文件").to_owned(),
+            super::Plan::Unstage { .. } => {
+                tr("Unstage selected files", "取消所选文件的暂存").to_owned()
+            }
+            super::Plan::Commit { .. } => ui_format!(
+                "Local commit  {}",
+                "本地提交  {}",
+                escaped(&plan["message"])
+            ),
+            super::Plan::BranchCreate { .. } => ui_format!(
+                "Create branch {} from {}",
+                "创建分支 {}，起点 {}",
+                escaped(&plan["branch"]),
+                escaped(&plan["startPoint"])
+            ),
+            super::Plan::BranchSwitch { .. } => ui_format!(
+                "Switch to branch {}",
+                "切换分支 {}",
+                escaped(&plan["branch"])
+            ),
+            _ => return Err(Error::Protocol),
+        };
+        let mut lines = vec![
+            action,
+            ascii(&format!("  {} / {}", git.wire.address, git.wire.user)),
+            format!("  {} / {}", git.target.project_id, git.target.workspace_id),
+            ui_format!(
+                "  Branch {}   Parent {}",
+                "  分支 {}   父提交 {}",
+                escaped(&details["branch"]),
+                details["head"]
+            ),
+        ];
+        if matches!(
+            review.consent.draft.plan,
+            super::Plan::BranchCreate { .. } | super::Plan::BranchSwitch { .. }
+        ) {
+            let target = &details["targetOid"];
+            lines.push(ui_format!(
+                "  Target commit {target}",
+                "  目标提交 {target}"
+            ));
+        }
+        if let Some(tree) = details.get("treeId") {
+            lines.push(ui_format!(
+                "  Tree {tree}   Author {} <{}>",
+                "  结果树 {tree}   作者 {} <{}>",
+                escaped(&details["author"]["name"]),
+                escaped(&details["author"]["email"])
+            ));
+            lines.push(
+                tr(
+                    "  Entire index · Local commit only · No push",
+                    "  完整暂存区 · 仅本地提交 · 不推送",
+                )
+                .into(),
+            );
+            for path in outside {
+                let path = escaped(&Value::String(path.clone()));
+                lines.push(ui_format!("  Unstaged  {path}", "  保留未暂存  {path}"));
+            }
+        }
+        for file in details["staged"].as_array().ok_or(Error::Protocol)? {
+            lines.push(ui_format!(
+                "  Staged  {}",
+                "  已暂存  {}",
+                escaped(&file["path"])
+            ));
+        }
+        for file in details["changes"].as_array().ok_or(Error::Protocol)? {
+            let path = escaped(&file["path"]);
+            let kind = file["change"].as_str().ok_or(Error::Protocol)?;
+            if let Some(old) = file.get("originalPath") {
+                lines.push(format!("  {kind}  {} -> {path}", escaped(old)));
+            } else {
+                lines.push(format!("  {kind}  {path}"));
+            }
+        }
+        for patch in data["patches"].as_array().ok_or(Error::Protocol)? {
+            let path = escaped(&patch["path"]);
+            lines.push(ui_format!("  Diff  {path}", "  差异  {path}"));
+            if patch["binary"] == true {
+                let entry = details["changes"]
+                    .as_array()
+                    .ok_or(Error::Protocol)?
+                    .iter()
+                    .find(|e| e["path"] == patch["path"])
+                    .ok_or(Error::Protocol)?;
+                lines.push(ui_format!(
+                    "Binary file  {}",
+                    "二进制文件  {}",
+                    entry["digest"]
+                ))
+            } else {
+                lines.extend(
+                    patch["patch"]
+                        .as_str()
+                        .ok_or(Error::Protocol)?
+                        .split('\n')
+                        .map(|line| serde_json::to_string(line).map(|s| ascii(&s)))
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
+        }
+        if data["writableOverlap"] == true {
+            lines.push(tr("Writable projects may overlap.", "可写项目可能重叠。").into());
+        }
+        lines.push(
+            tr(
+                "External writers can invalidate this preview. Hooks disabled.",
+                "外部写入可能使预览失效。钩子已禁用。",
+            )
+            .into(),
+        );
+        let expiry =
+            crate::presentation::event_time(details["expiresAt"].as_str().ok_or(Error::Protocol)?)?;
+        lines.push(ui_format!(
+            "Local expiry  {expiry}",
+            "本地到期时间  {expiry}"
+        ));
+        Ok(Self {
+            consent: review.consent,
+            target: Some(target),
+            lines,
+            rows: vec![],
+            size: (0, 0),
+            page: 0,
+        })
+    }
+
     pub fn next(&mut self) {
         if (self.page + 1) * self.size.1 < self.rows.len() {
             self.page += 1
@@ -97,7 +254,7 @@ impl Pages {
     pub fn previous(&mut self) {
         self.page = self.page.saturating_sub(1)
     }
-    fn render(&mut self, frame: &mut Frame) -> bool {
+    pub(super) fn render(&mut self, frame: &mut Frame) -> bool {
         let size = (frame.width, frame.height);
         if self.size != size {
             self.page = 0;
@@ -115,6 +272,10 @@ impl Pages {
         }
         let count = self.rows.len().div_ceil(frame.height);
         frame.title = ui_format!("Review Git  {}/{}", "复核 Git  {}/{}", self.page + 1, count);
+        if let Some(target) = &self.target {
+            frame.title.push_str(" · ");
+            frame.title.push_str(target);
+        }
         frame.rows.extend(
             self.rows
                 .iter()

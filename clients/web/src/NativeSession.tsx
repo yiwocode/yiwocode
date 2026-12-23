@@ -837,6 +837,26 @@ export function NativeSession(props: Props) {
         </div>
         {!shared && (
           <ReviewPane
+            git={
+              project &&
+              session &&
+              !readOnly &&
+              !active &&
+              !busy &&
+              props.ready &&
+              !props.blocked
+                ? {
+                    user,
+                    sid,
+                    workspace: session.workspaceId,
+                    project: project.id,
+                    managed: !!session.projectId,
+                    name: projectName,
+                    root: target.root,
+                    binding: state.bindingId,
+                  }
+                : undefined
+            }
             revision={state.revision}
             user={user}
             t={t}

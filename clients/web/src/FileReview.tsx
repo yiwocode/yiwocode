@@ -28,6 +28,8 @@ import {
   type ReviewActions,
 } from "./LineReview";
 import "./review.css";
+import { SessionGit, type Draft } from "./SessionGit";
+import type { Destination, Report } from "./reviewedIndex";
 
 type Props = { user: Identity; target: Target; t: Copy };
 type Navigate = (query: Query) => void;
@@ -611,6 +613,7 @@ const PatchLines = memo(function PatchLines({ patch }: { patch: string }) {
 });
 
 type PaneProps = {
+  git: Destination | undefined;
   revision: number;
   user: Identity;
   t: Copy;
@@ -624,6 +627,7 @@ type PaneProps = {
 };
 
 export function ReviewPane({
+  git,
   user,
   t,
   sid,
@@ -636,6 +640,17 @@ export function ReviewPane({
   quote,
 }: PaneProps) {
   const route = reviewRoute(hash);
+  const [intent, request] = useState<Report | null>();
+  const [fresh, refresh] = useState(0);
+  const draft = useRef<Draft>({ message: "", own: [] });
+  useLayoutEffect(() => {
+    draft.current = { message: "", own: [] };
+    request(undefined);
+  }, [tabs.owner]);
+  const binding = git?.binding;
+  useLayoutEffect(() => {
+    request(undefined);
+  }, [hash, connected, binding]);
   const anchors = useRef<{ files: Anchor; review: Anchor }>({
     files: {},
     review: {},
@@ -695,7 +710,8 @@ export function ReviewPane({
       </div>
       {connected ? (
         <PaneContent
-          key={tabs.owner + hash + (files ? "" : ":" + revision)}
+          stage={git && !files ? request : undefined}
+          key={tabs.owner + hash + (files ? "" : ":" + revision) + ":" + fresh}
           user={user}
           t={t}
           sid={sid}
@@ -716,11 +732,24 @@ export function ReviewPane({
           )}
         </p>
       )}
+      {connected && !files && git && intent !== undefined && (
+        <SessionGit
+          target={git}
+          report={intent}
+          draft={draft.current}
+          t={t}
+          close={() => {
+            request(undefined);
+            refresh((n) => n + 1);
+          }}
+        />
+      )}
     </section>
   );
 }
 
 function PaneContent({
+  stage,
   user,
   t,
   sid,
@@ -733,6 +762,7 @@ function PaneContent({
   quote,
   anchors,
 }: Pick<PaneProps, "user" | "t" | "sid" | "hash" | "quote" | "hasReference"> & {
+  stage: ((report: Report | null) => void) | undefined;
   anchors: RefObject<{ files: Anchor; review: Anchor }>;
   initial: ReviewRequest;
   remember: (allowed: boolean) => void;
@@ -837,6 +867,7 @@ function PaneContent({
   const wrap = (body: ReactNode) =>
     actions && query.kind === "git" ? (
       <TurnReports
+        stage={stage}
         requested={reviewRoute(hash)?.turn}
         actions={actions}
         worktree={(
@@ -976,6 +1007,11 @@ function PaneContent({
         )}
       </div>
       <footer>
+        {stage && result && !denied && (
+          <button className="primary" onClick={() => stage(null)}>
+            {t("Review commit", "核对提交")}
+          </button>
+        )}
         {files ? (
           inFolder ? (
             <button onClick={() => go(initial)}>
