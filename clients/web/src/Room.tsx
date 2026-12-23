@@ -201,7 +201,9 @@ function BoundRoom({
         const sent = saved.data.composition.submitted;
         if (
           sent?.turnId &&
-          (next.native?.provider === "rpi" || sent.inputs) &&
+          (next.native?.provider === "rpi" ||
+            next.native?.provider === "claude" ||
+            sent.inputs) &&
           hasEvidence(next) &&
           next.high === next.through &&
           next.revision >= sent.revision &&
@@ -321,7 +323,8 @@ function BoundRoom({
   const files = useFiles(configurable && ready);
   const selected = files.items.length > 0;
   const responds =
-    (configurable || (state.native?.provider === "codex" && !readOnly)) &&
+    (configurable ||
+      (state.native && state.native.provider !== "rpi" && !readOnly)) &&
     !state.archived &&
     !!state.active &&
     !!(state.controls.approval || state.controls.input);

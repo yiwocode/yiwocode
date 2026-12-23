@@ -99,3 +99,34 @@ test("RPi accepts one fixed text-only target after missing-model recovery", () =
   ])
     expect(() => read(change)).toThrow();
 });
+
+test("Claude Code binds just the verified text model and supports login recovery", () => {
+  const target = {
+    id: "claude-sonnet-4-6",
+    inputs: ["text"],
+    efforts: ["default"],
+    defaultEffort: "default",
+  };
+  const claude = {
+    ...report,
+    version: "2.1.353",
+    models: [target],
+    profiles: [],
+  };
+  const decode = (data: Record<string, unknown>) =>
+    parseNative(data, workspaceId, "claude");
+  expect(decode(claude).provider).toBe("claude");
+  const local = { ...target, id: "deepseek-v4.1-flash-1214" };
+  expect(decode({ ...claude, models: [local] }).models).toEqual([local]);
+  expect(decode({ ...claude, status: "signedOut", models: [] }).models).toEqual(
+    [],
+  );
+  for (const changes of [
+    { version: "other" },
+    { models: [{ ...target, id: "different" }] },
+    { profiles: [profile] },
+    { models: [model] },
+  ]) {
+    expect(() => decode({ ...claude, ...changes })).toThrow();
+  }
+});

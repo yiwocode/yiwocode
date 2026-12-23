@@ -126,6 +126,7 @@ export function NativeSetup({
   const [provider, setProvider] = useState<Provider>("codex");
   const [title, setTitle] = useState("");
   const rpi = provider === "rpi";
+  const fixed = provider !== "codex";
   const name = agentNames[provider];
   const [native, setNative] = useState<Native>();
   const [profile, setProfile] = useState<Profile>();
@@ -167,7 +168,7 @@ export function NativeSetup({
     let creating = false;
     try {
       const verified =
-        rpi || notice === "verified"
+        fixed || notice === "verified"
           ? native
           : await discover(user, target, controller.signal, provider, {
               action: "select",
@@ -239,7 +240,7 @@ export function NativeSetup({
       if (controller.signal.aborted) return;
       setNative(next);
       setEditing(undefined);
-      if (agent === "rpi" || agent !== provider) {
+      if (agent !== "codex" || agent !== provider) {
         setProfile(defaults(next));
         return;
       }
@@ -328,8 +329,8 @@ export function NativeSetup({
           "无法启动 RPi。请核对主机上的模型和访问权限后重新检测。",
         )
       : t(
-          "Could not start Codex. Check the host login and recheck this profile.",
-          "无法启动 Codex。请核对主机登录状态并重新检测配置。",
+          `Could not start ${name}. Check the host login and recheck this profile.`,
+          `无法启动 ${name}。请核对主机登录状态并重新检测配置。`,
         ),
     stale: t(
       "The profile or workspace changed. Recheck and choose the current settings.",
@@ -356,10 +357,16 @@ export function NativeSetup({
       "已核实选择。未创建会话、授予执行权限或发送消息。",
     ),
   };
-  const loginHelp = t(
-    "Run codex login on the execution host as the service account, sign in with ChatGPT, then select Recheck here. Keep credentials on that host.",
-    "请以服务账号在执行主机运行 codex login，选择使用 ChatGPT 登录，然后回到此处点击“重新检测”。凭据留在主机上。",
-  );
+  const loginHelp =
+    provider === "claude"
+      ? t(
+          "Ask the service administrator to configure Claude Code API access on the host, then recheck. Keep credentials on the host.",
+          "请让服务管理员在主机上配置 Claude Code API 访问权限，再重新检测。凭据留在主机上。",
+        )
+      : t(
+          "Run codex login on the execution host as the service account, sign in with ChatGPT, then select Recheck here. Keep credentials on that host.",
+          "请以服务账号在执行主机运行 codex login，选择使用 ChatGPT 登录，然后回到此处点击“重新检测”。凭据留在主机上。",
+        );
   const status = {
     ready: rpi ? t("Ready", "就绪") : t("Signed in", "已登录"),
     missingModel: t(
@@ -370,11 +377,11 @@ export function NativeSetup({
       `${name} is missing. Ask the host administrator to install it for the service account.`,
       `未找到 ${name}，请主机管理员为服务账号安装。`,
     ),
-    signedOut: t("Codex is signed out. ", "Codex 尚未登录。") + loginHelp,
+    signedOut: t(`${name} is signed out. `, `${name} 尚未登录。`) + loginHelp,
     unsupportedLogin:
       t(
-        "This Codex login method is unsupported. ",
-        "不支持当前的 Codex 登录方式。",
+        `This ${name} login method is unsupported. `,
+        `不支持当前的 ${name} 登录方式。`,
       ) + loginHelp,
     unsupported: t(
       `This ${name} configuration is unsupported. Ask the host administrator to check the version and launch settings.`,
@@ -386,8 +393,8 @@ export function NativeSetup({
           "RPi 不可用，请检查模型和主机连接后重新检测。",
         )
       : t(
-          "Codex could not report its models. Check the host connection and recheck.",
-          "无法获取 Codex 模型，请检查主机连接后重新检测。",
+          `${name} could not report its models. Check the host connection and recheck.`,
+          `无法获取 ${name} 模型，请检查主机连接后重新检测。`,
         ),
   };
   const ready = native?.status === "ready";
@@ -486,7 +493,7 @@ export function NativeSetup({
         )}
         <div className="caption">{t("Agent and profile", "Agent 与配置")}</div>
         <div className="rows">
-          {(["codex", "rpi"] as const).map((agent) => {
+          {(["codex", "rpi", "claude"] as const).map((agent) => {
             if (agent !== provider)
               return (
                 !manage &&
@@ -506,7 +513,7 @@ export function NativeSetup({
                 key={agent}
                 ref={selectedAgent}
                 aria-pressed={selected === 0}
-                disabled={rpi && !canChoose}
+                disabled={fixed && !canChoose}
                 onClick={() => select(defaultChoice)}
               >
                 {agentNames[agent]} {native?.version}
@@ -541,12 +548,12 @@ export function NativeSetup({
         <div className="actions">
           <button
             ref={recheck}
-            disabled={!!busy || (rpi && notice === "creationUnknown")}
+            disabled={!!busy || (fixed && notice === "creationUnknown")}
             onClick={() => void run()}
           >
             {t("Recheck", "重新检测")}
           </button>
-          {ready && !rpi && !manage && (
+          {ready && !fixed && !manage && (
             <button
               ref={trigger}
               onClick={() => {
@@ -610,7 +617,7 @@ export function NativeSetup({
               </>
             ) : (
               profile &&
-              (profile.slot === 0 && !rpi ? (
+              (profile.slot === 0 && !fixed ? (
                 <Models
                   native={native}
                   profile={profile}
@@ -638,15 +645,20 @@ export function NativeSetup({
                     .map((i) => inputNames[i])
                     .join(t(", ", "、"))}
             </strong>{" "}
-            {rpi
+            {provider === "claude"
               ? t(
-                  "RPi tools are disabled. Creating a session sends no message.",
-                  "已禁用 RPi 工具。创建会话不会发送消息。",
+                  "Text input. One new file per turn with approval. Start a new session after a server restart.",
+                  "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
                 )
-              : t(
-                  "Setup sends no message and grants no file or tool access.",
-                  "设置不会发送消息，也不会授予文件或工具访问权限。",
-                )}
+              : rpi
+                ? t(
+                    "RPi tools are disabled. Creating a session sends no message.",
+                    "已禁用 RPi 工具。创建会话不会发送消息。",
+                  )
+                : t(
+                    "Setup sends no message and grants no file or tool access.",
+                    "设置不会发送消息，也不会授予文件或工具访问权限。",
+                  )}
           </p>
         )}
         {ready && allowCreate && !manage && !editing && (
@@ -673,7 +685,7 @@ export function NativeSetup({
           )}
           {native &&
             ready &&
-            !rpi &&
+            !fixed &&
             (editing ? (
               <button
                 className="primary"

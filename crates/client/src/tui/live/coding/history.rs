@@ -311,6 +311,7 @@ pub(super) fn sender(state: &Snapshot, user: bool, origin: Option<&Attribution>)
     let provider = match exec.provider.as_str() {
         "codex" => "Codex",
         "rpi" => "RPi",
+        "claude" => "Claude Code",
         other => other,
     };
     if exec.binding_id == b.binding_id

@@ -1,4 +1,4 @@
-//! One process-bound, deny-only native permission request.
+//! One process-bound, single-use native permission request.
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -19,11 +19,20 @@ impl PartialEq for ClaudePermission {
 }
 impl Eq for ClaudePermission {}
 
+#[derive(PartialEq, Eq)]
+enum Decision {
+    Pending,
+    AllowSent,
+    Written,
+    Denied,
+    Refused,
+}
+
 pub(super) struct Tool {
     id: String,
     input: Option<[u8; 32]>,
     ticket: Option<Arc<String>>,
-    denied: bool,
+    decision: Decision,
 }
 
 impl Tool {
@@ -35,7 +44,7 @@ impl Tool {
             id: identifier(&block["id"])?.into(),
             input: None,
             ticket: None,
-            denied: false,
+            decision: Decision::Pending,
         })
     }
     pub(super) fn confirm(&mut self, block: &Value, input: &str) -> Result<()> {
@@ -55,8 +64,14 @@ impl Tool {
             && v["tool_name"] == "Write"
             && self.input == Some(fingerprint(input))
     }
+    pub(super) fn settled_without_denial(&self) -> bool {
+        matches!(self.decision, Decision::Written | Decision::Refused)
+    }
+    pub(super) fn unconfirmed(&self) -> bool {
+        self.decision == Decision::AllowSent
+    }
     pub(super) fn denied(&self) -> bool {
-        self.denied
+        self.decision == Decision::Denied
     }
 }
 
@@ -79,7 +94,23 @@ impl Claude {
     /// Encode a denial once after fresh host authorization. Write it only to
     /// the originating peer. Disconnect on timeout, cancellation or loss.
     pub fn deny(&mut self, ticket: &ClaudePermission) -> Result<Zeroizing<Vec<u8>>> {
-        let tool = self.tool.as_ref().ok_or(ClaudeError::State)?;
+        self.decide(ticket, None)
+    }
+
+    pub(super) fn allow(
+        &mut self,
+        ticket: &ClaudePermission,
+        input: &Value,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        self.decide(ticket, Some(input))
+    }
+
+    fn decide(
+        &mut self,
+        ticket: &ClaudePermission,
+        input: Option<&Value>,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let tool = self.tool.as_mut().ok_or(ClaudeError::State)?;
         if self.phase != Phase::Pending
             || !tool
                 .ticket
@@ -88,15 +119,25 @@ impl Claude {
         {
             return Err(ClaudeError::State);
         }
+        let response = if let Some(input) = input {
+            if tool.input != Some(fingerprint(input)) {
+                return Err(ClaudeError::State);
+            }
+            tool.decision = Decision::AllowSent;
+            json!({"behavior":"allow","updatedInput":input,"toolUseID":tool.id})
+        } else {
+            json!({"behavior":"deny","message":DENIAL,"toolUseID":tool.id})
+        };
         let mut bytes = Zeroizing::new(serde_json::to_vec(&json!({"type":"control_response",
             "response":{"subtype":"success","request_id":ticket.0.as_str(),
-            "response":{"behavior":"deny","message":DENIAL,"toolUseID":tool.id}}}))?);
+            "response":response}}))?);
         bytes.push(b'\n');
         self.phase = Phase::Sent;
         Ok(bytes)
     }
 
-    pub(super) fn outcome(&mut self, msg: &Value) -> Result<Option<ClaudeEvent>> {
+    pub(super) fn outcome(&mut self, frame: &Value) -> Result<Option<ClaudeEvent>> {
+        let msg = &frame["message"];
         let tool = self.tool.as_mut().ok_or(ClaudeError::Protocol)?;
         let [block] = msg["content"]
             .as_array()
@@ -108,13 +149,39 @@ impl Claude {
         if msg["role"] != "user"
             || block["type"] != "tool_result"
             || block["tool_use_id"] != tool.id
-            || block["is_error"] != true
-            || block["content"] != DENIAL
         {
             return Err(ClaudeError::Protocol);
         }
+        if self.phase == Phase::Permission {
+            if block["is_error"] != true
+                || frame["tool_result_meta"]
+                    != json!([{"id":tool.id,"file_refusal":{"reason":"not_read"}}])
+            {
+                return Err(ClaudeError::Protocol);
+            }
+            tool.decision = Decision::Refused;
+            self.phase = Phase::Ready;
+            return Ok(Some(ClaudeEvent::Stream(StreamEvent::ToolFailed)));
+        }
         let id = tool.ticket.take().ok_or(ClaudeError::Protocol)?;
-        tool.denied = true;
+        if tool.unconfirmed() {
+            let result = &frame["tool_use_result"];
+            let input = json!({"file_path":result["filePath"],"content":result["content"]});
+            if block.get("is_error").is_some_and(|v| v != false)
+                || result["type"] != "create"
+                || result["userModified"] != false
+                || Some(fingerprint(&input)) != tool.input
+            {
+                return Err(ClaudeError::Protocol);
+            }
+            self.phase = Phase::Ready;
+            tool.decision = Decision::Written;
+            return Ok(Some(ClaudeEvent::Written(ClaudePermission(id))));
+        }
+        if block["is_error"] != true || block["content"] != DENIAL {
+            return Err(ClaudeError::Protocol);
+        }
+        tool.decision = Decision::Denied;
         self.phase = Phase::Ready;
         Ok(Some(ClaudeEvent::Denied(ClaudePermission(id))))
     }

@@ -338,7 +338,7 @@ function controls(
   data: Data,
   active: Data | null,
   binding: string,
-  codex: boolean,
+  nativeDecision: boolean,
 ) {
   const pending = (key: string) => {
     const requests = rows(data[key] === undefined ? [] : data[key]);
@@ -356,7 +356,7 @@ function controls(
   const input = pending("inputs");
   const questionCount =
     input?.questionCount === undefined ? 1 : sequence(input.questionCount);
-  if (input && codex) {
+  if (input && nativeDecision) {
     check(
       active?.state === "waiting_input" &&
         questionCount > 0 &&
@@ -374,9 +374,9 @@ function controls(
         approval.options.includes("deny") &&
         ((approval.options.length === 2 &&
           approval.options.includes("allow")) ||
-          (codex && approval.options.length === 1)),
+          (nativeDecision && approval.options.length === 1)),
     );
-    if (codex) {
+    if (nativeDecision) {
       check(active?.state === "waiting_approval");
       detail = text(approval.detail);
       check(detail.trim());
@@ -446,6 +446,13 @@ export function safeText(value: unknown) {
   return result;
 }
 
+export function checkClaudeTarget(model: string, effort: string) {
+  check(
+    (model === "claude-sonnet-4-6" || model === "deepseek-v4.1-flash-1214") &&
+      effort === "default",
+  );
+}
+
 export function checkRpiTarget(model: string, effort: string) {
   const parts = model.split("/");
   check(
@@ -459,12 +466,18 @@ export function checkRpiTarget(model: string, effort: string) {
 function nativeTarget(binding: Data) {
   const profile = text(binding.profileId);
   const rpi = profile === "rpi";
-  if (!rpi && !/^codex(?:-[12])?$/.test(profile)) return null;
-  const provider: "rpi" | "codex" = rpi ? "rpi" : "codex";
+  if (!rpi && profile !== "claude" && !/^codex(?:-[12])?$/.test(profile))
+    return null;
+  const provider: "rpi" | "codex" | "claude" =
+    rpi || profile === "claude" ? profile : "codex";
   const revision = sequence(binding.profileRevision);
-  check(binding.provider === provider && (rpi ? revision === 1 : revision > 0));
+  check(
+    binding.provider === provider &&
+      (provider !== "codex" ? revision === 1 : revision > 0),
+  );
   const model = safeText(binding.model);
   const effort = safeText(binding.effort);
+  if (provider === "claude") checkClaudeTarget(model, effort);
   if (rpi) checkRpiTarget(model, effort);
   return {
     provider,
@@ -515,7 +528,7 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
       data,
       active,
       text(binding.bindingId),
-      native?.provider === "codex",
+      native?.provider === "codex" || native?.provider === "claude",
     ),
     shared: data.shared === true,
     epoch: text(data.epoch),

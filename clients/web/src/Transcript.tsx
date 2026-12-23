@@ -23,6 +23,16 @@ function result(event: Stream, t: Copy, agent: string) {
         "轮次已中断。请检查已产生的变更。",
       );
     case "turn.failed":
+      if (agent === "Claude Code")
+        return event.refusedRequest
+          ? t(
+              "Not sent to Claude Code. Check host access. After a server restart, create a new session.",
+              "未发送给 Claude Code。请核对主机访问权限。服务重启后请新建会话。",
+            )
+          : t(
+              "Turn failed. Check Claude Code on the host and inspect any changes.",
+              "轮次失败。请检查主机上的 Claude Code 和已产生的变更。",
+            );
       if (event.refusedRequest && agent === "Codex")
         return t(
           "Not sent to Codex. Check the model, files and readers before trying again.",
@@ -400,11 +410,13 @@ export const Messages = memo(function Messages({
         const own = m.role === "user";
         const provider = m.source?.split(" · ")[2];
         const label =
-          provider === "rpi"
-            ? "RPi"
-            : provider === "codex"
-              ? "Codex"
-              : (provider ?? t("Assistant", "助手"));
+          provider === "claude"
+            ? "Claude Code"
+            : provider === "rpi"
+              ? "RPi"
+              : provider === "codex"
+                ? "Codex"
+                : (provider ?? t("Assistant", "助手"));
         return (
           <section
             key={first ? "m-" + m.itemId : seq}

@@ -94,14 +94,26 @@ impl Catalog {
         if data.profiles.windows(2).any(|p| p[0].slot == p[1].slot) {
             return Err(Error::Protocol);
         }
-        if agent == Agent::Rpi {
+        if agent != Agent::Codex {
             let valid = match data.models.as_slice() {
                 [] => data.status != Status::Ready,
                 [model] => {
                     data.status == Status::Ready
                         && model.inputs == ["text"]
                         && model.efforts.len() == 1
-                        && crate::tui::valid_rpi_target(&model.id, &model.default_effort)
+                        && match agent {
+                            Agent::Rpi => {
+                                crate::tui::valid_rpi_target(&model.id, &model.default_effort)
+                            }
+                            Agent::Claude => {
+                                data.version.as_deref() == Some("2.1.353")
+                                    && crate::tui::valid_claude_target(
+                                        &model.id,
+                                        &model.default_effort,
+                                    )
+                            }
+                            Agent::Codex => false,
+                        }
                 }
                 _ => false,
             };
@@ -136,6 +148,23 @@ impl Catalog {
     }
 
     fn description(&self, agent: Agent) -> &'static str {
+        if agent == Agent::Claude {
+            return match self.status {
+                Status::Ready => tr("Ready", "就绪"),
+                Status::Missing => tr(
+                    "Claude Code not found. Install on the host and press r.",
+                    "未找到 Claude Code。在主机安装后按 r 重新检测。",
+                ),
+                Status::SignedOut | Status::UnsupportedLogin => tr(
+                    "Ask the service administrator to configure Claude Code API access on the host, then press r.",
+                    "请让管理员在主机上配置 Claude Code API 访问权限，再按 r 重新检测。",
+                ),
+                _ => tr(
+                    "Check Claude Code 2.1.353 on the host and press r.",
+                    "请检查主机上的 Claude Code 2.1.353，再按 r 重新检测。",
+                ),
+            };
+        }
         if agent == Agent::Rpi {
             return match self.status {
                 Status::Ready => tr("Ready", "就绪"),
@@ -249,11 +278,12 @@ impl Setup {
         } else {
             format!("?workspaceId={}", workspace.id)
         };
-        if agent == Agent::Rpi {
-            query.push_str(if workspace.default {
-                "?provider=rpi"
+        if agent != Agent::Codex {
+            query.push(if workspace.default { '?' } else { '&' });
+            query.push_str(if agent == Agent::Claude {
+                "provider=claude"
             } else {
-                "&provider=rpi"
+                "provider=rpi"
             });
         }
         let raw = wire
@@ -275,7 +305,7 @@ impl Setup {
             workspace,
             agent,
             data,
-            selected: if agent == Agent::Rpi {
+            selected: if agent != Agent::Codex {
                 choice.clone()
             } else {
                 None
@@ -326,6 +356,7 @@ impl Setup {
     async fn create(&mut self, wire: &Wire, token: &str) -> Result<Option<Action>, Error> {
         let row = self.verified().ok_or(Error::Conflict)?;
         let (profile, revision) = match (self.agent, row.slot) {
+            (Agent::Claude, 0) => ("claude", 1),
             (Agent::Rpi, 0) => ("rpi", 1),
             (Agent::Codex, 0) => ("codex", 1),
             (Agent::Codex, 1) => ("codex-1", row.revision),
@@ -598,14 +629,16 @@ impl Setup {
                 self.message.clear();
             }
             Key::Esc => return Ok(Some(Action::Projects)),
-            Key::Char('p' | 'r') | Key::Enter
+            Key::Char('p' | 'l' | 'r') | Key::Enter
                 if !editing
                     && (pressed != Key::Enter
                         || self.view == View::Stale
                         || self.data.status != Status::Ready) =>
             {
                 let agent = match (pressed, self.agent) {
+                    (Key::Char('l'), _) => Agent::Claude,
                     (Key::Char('p'), Agent::Codex) => Agent::Rpi,
+                    (Key::Char('p'), Agent::Claude) => Agent::Codex,
                     (Key::Char('p'), Agent::Rpi) => Agent::Codex,
                     _ => self.agent,
                 };
@@ -621,7 +654,7 @@ impl Setup {
                     return Err(Error::Conflict);
                 }
                 fresh.title = std::mem::take(&mut self.title);
-                if agent != self.agent || agent == Agent::Rpi {
+                if agent != self.agent || agent != Agent::Codex {
                     *self = fresh;
                     return Ok(None);
                 }
@@ -654,12 +687,12 @@ impl Setup {
             Key::Char('t') if !editing && self.view != View::Reselect => {
                 return Ok(Some(Action::Worktrees));
             }
-            Key::Enter if self.agent == Agent::Rpi && ready => {
+            Key::Enter if self.agent != Agent::Codex && ready => {
                 return self.create(wire, token).await;
             }
-            // RPi exposes only the host's current model and thinking level.
+            // Fixed profiles cannot enter the Codex editor.
             // No profile mutation, selection PUT or parameter overrides apply.
-            _ if self.agent == Agent::Rpi => (),
+            _ if self.agent != Agent::Codex => (),
             Key::Up | Key::Char('k') if !editing => self.cycle(false),
             Key::Down | Key::Char('j') if !editing => self.cycle(true),
             _ if self.view == View::Reselect => (),
@@ -764,7 +797,8 @@ impl Setup {
             width,
         );
         let switch = match self.agent {
-            Agent::Codex => "p RPi",
+            Agent::Codex => "p RPi   l Claude Code",
+            Agent::Claude => "p Codex",
             Agent::Rpi => "p Codex",
         };
         if !self.message.is_empty() {
@@ -796,14 +830,15 @@ impl Setup {
             };
             return false;
         }
-        if self.agent == Agent::Rpi {
+        if self.agent != Agent::Codex {
             let Some(row) = self.verified() else {
                 return false;
             };
             frame.rows.push(String::new());
-            frame
-                .rows
-                .push(tr("> RPi   /   Host model", "> RPi   /   主机模型").into());
+            frame.rows.push(ui_format!(
+                "> {name}   /   Host model",
+                "> {name}   /   主机模型"
+            ));
             wrap(
                 &mut frame.rows,
                 &ui_format!("  Model      {}", "  模型       {}", row.model),
@@ -814,17 +849,32 @@ impl Setup {
                 &ui_format!("  Thinking   {}", "  思考等级   {}", row.effort),
                 width,
             );
-            frame
-                .rows
-                .push(tr("  Text only · No tools", "  仅文本 · 无工具").into());
-            frame.rows.push(String::new());
             frame.rows.push(
-                tr(
-                    "  Create starts a private RPi session without sending a task.",
-                    "  创建私有 RPi 会话，不会发送任务。",
-                )
+                if self.agent == Agent::Claude {
+                    tr(
+                        "  Text · One new file with approval per turn",
+                        "  文本 · 每轮经审批可新建一个文件",
+                    )
+                } else {
+                    tr("  Text only · No tools", "  仅文本 · 无工具")
+                }
                 .into(),
             );
+            frame.rows.push(String::new());
+            frame.rows.push(ui_format!(
+                "  Create starts a private {name} session without sending a task.",
+                "  创建私有 {name} 会话，不会发送任务。",
+            ));
+            if self.agent == Agent::Claude {
+                wrap(
+                    &mut frame.rows,
+                    tr(
+                        "  After a service restart, create a new session.",
+                        "  服务重启后请新建会话。",
+                    ),
+                    width,
+                );
+            }
             let fits = frame.rows.len() <= frame.height && frame.width >= 48;
             frame.keys = if fits {
                 tr(
@@ -874,8 +924,8 @@ impl Setup {
         }
         let Some(row) = &self.choice else {
             frame.keys = tr(
-                " j/k choose again   p RPi   r recheck   Esc projects ",
-                " j/k 重新选择   p RPi   r 重新检测   Esc 项目 ",
+                " j/k choose again   p RPi   l Claude Code   r recheck   Esc projects ",
+                " j/k 重新选择   p RPi   l Claude Code   r 重新检测   Esc 项目 ",
             )
             .into();
             return false;
@@ -947,11 +997,14 @@ impl Setup {
             frame.rows.push(
                 if self.workspace.default {
                     tr(
-                        "  p RPi   t workspace   f fixtures   h histories",
-                        "  p RPi   t 工作树   f 测试环境   h 历史",
+                        "  p RPi   l Claude Code   t workspace   f fixtures   h histories",
+                        "  p RPi   l Claude Code   t 工作树   f 测试环境   h 历史",
                     )
                 } else {
-                    tr("  p RPi   t workspace", "  p RPi   t 工作树")
+                    tr(
+                        "  p RPi   l Claude Code   t workspace",
+                        "  p RPi   l Claude Code   t 工作树",
+                    )
                 }
                 .into(),
             );

@@ -41,7 +41,7 @@ pub(crate) enum ToolStage {
     Failed,
 }
 
-use super::{codex, rpi};
+use super::{claude, codex, rpi};
 
 pub(super) fn valid_prompt(text: &str) -> bool {
     text.len() <= 65536 && !text.trim().is_empty()
@@ -58,12 +58,15 @@ pub(super) fn valid_answers(value: &str, count: u8) -> bool {
 }
 
 pub(crate) enum Live {
+    Claude(Box<claude::live::Live>),
     Codex(Box<codex::live::Live>),
     Rpi(Box<rpi::live::Live>),
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
+    #[error("Claude Code receiver failed")]
+    Claude(#[from] claude::live::Error),
     #[error("Codex receiver failed")]
     Codex(#[from] codex::live::Error),
     #[error("RPi receiver failed")]
@@ -81,14 +84,18 @@ impl Live {
     ) -> Result<(), Error> {
         match self {
             Self::Codex(live) => live.deliver(delivery, effort).await?,
-            Self::Rpi(live) => {
+            Self::Rpi(_) | Self::Claude(_) => {
                 let Delivery::Message(parts) = delivery else {
                     return Err(Error::Unsupported);
                 };
                 let [Input::Text(text)] = parts.as_slice() else {
                     return Err(Error::Unsupported);
                 };
-                live.start(text, turn).await?;
+                match self {
+                    Self::Rpi(live) => live.start(text, turn).await?,
+                    Self::Claude(live) => live.start(text, turn).await?,
+                    Self::Codex(_) => return Err(Error::Unsupported),
+                }
             }
         }
         Ok(())
@@ -97,6 +104,7 @@ impl Live {
     pub(crate) async fn interrupt(&mut self, turn: &str) -> Result<(), Error> {
         match self {
             Self::Codex(live) => live.interrupt(turn).await?,
+            Self::Claude(live) => live.interrupt(turn).await?,
             Self::Rpi(live) => live.interrupt(turn).await?,
         }
         Ok(())
@@ -104,6 +112,7 @@ impl Live {
 
     pub(crate) async fn decide(&mut self, key: u64, allow: bool) -> Result<(), Error> {
         match self {
+            Self::Claude(live) => live.decide(key, allow).await?,
             Self::Codex(live) => live.decide(key, allow).await?,
             Self::Rpi(_) => return Err(Error::Unsupported),
         }
@@ -113,13 +122,14 @@ impl Live {
     pub(crate) async fn answer(&mut self, key: u64, value: &str) -> Result<(), Error> {
         match self {
             Self::Codex(live) => live.answer(key, value).await?,
-            Self::Rpi(_) => return Err(Error::Unsupported),
+            Self::Rpi(_) | Self::Claude(_) => return Err(Error::Unsupported),
         }
         Ok(())
     }
 
     pub(crate) async fn next(&mut self) -> Result<Event, Error> {
         Ok(match self {
+            Self::Claude(live) => live.next().await?,
             Self::Codex(live) => live.next().await?,
             Self::Rpi(live) => live.next().await?,
         })

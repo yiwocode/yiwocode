@@ -13,6 +13,7 @@ pub(super) struct Message {
     stopped: bool,
 }
 enum Block {
+    Thinking,
     Text,
     Input(Zeroizing<String>),
     Confirmed,
@@ -42,6 +43,11 @@ impl Message {
     }
     fn delta(&mut self, delta: &Value, remaining: &mut usize) -> Result<Option<ClaudeEvent>> {
         match &mut self.block {
+            Some(Block::Thinking)
+                if delta["type"] == "thinking_delta" && delta["thinking"].is_string() =>
+            {
+                Ok(None)
+            }
             Some(Block::Text) if delta["type"] == "text_delta" => {
                 let part = delta["text"]
                     .as_str()
@@ -99,6 +105,11 @@ impl Message {
             return Err(ClaudeError::Protocol);
         };
         match &self.block {
+            Some(Block::Thinking)
+                if block["type"] == "thinking" && block["thinking"].is_string() =>
+            {
+                // Private content never contributes to text or tool input.
+            }
             Some(Block::Text) if block["type"] == "text" => {
                 let text = self
                     .text
@@ -159,6 +170,14 @@ impl Claude {
                 }
                 let block = &v["content_block"];
                 msg.block = Some(match block["type"].as_str() {
+                    Some("thinking")
+                        if block["thinking"] == ""
+                            && msg.index == 0
+                            && msg.text.is_empty()
+                            && msg.ends.is_empty() =>
+                    {
+                        Block::Thinking
+                    }
                     Some("text") if block["text"] == "" => Block::Text,
                     Some("tool_use") if self.tool.is_none() && msg.offset == msg.text.len() => {
                         self.tool = Some(Tool::new(block)?);
@@ -183,6 +202,7 @@ impl Claude {
             "message_delta"
                 if !msg.stopped
                     && msg.block.is_none()
+                    && (msg.tool || !msg.text.is_empty())
                     && msg.index > 0
                     && msg.index == msg.ends.len()
                     && msg.offset == msg.text.len()

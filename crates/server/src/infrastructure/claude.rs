@@ -1,6 +1,7 @@
 //! Native Claude Code 2.1.353 print-mode transcript adapter.
 //! The host owns authorization, process identity, timeouts and durable dispatch.
 mod blocks;
+pub(crate) mod live;
 mod permission;
 mod readings;
 #[cfg(test)]
@@ -47,6 +48,7 @@ pub enum ClaudeEvent {
     Stream(StreamEvent),
     Permission(ClaudePermission),
     Denied(ClaudePermission),
+    Written(ClaudePermission),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,7 +65,7 @@ enum Phase {
     Complete,
 }
 
-/// One submission with at most one denied Write and one explicit attempt
+/// One submission with at most one Write and one explicit attempt
 /// to reconcile an interrupted text message in a new process generation.
 pub struct Claude {
     generation: NonZeroU64,
@@ -207,12 +209,16 @@ impl Claude {
             .filter(|b| !b.contains(&b'\n'))
             .ok_or(ClaudeError::Protocol)?;
         let frame = yiwocode_protocol::checked_json(body)?;
+        self.accept(&frame)
+    }
+
+    fn accept(&mut self, frame: &Value) -> Result<Option<ClaudeEvent>> {
         let kind = identifier(&frame["type"])?;
         if !frame["parent_tool_use_id"].is_null() {
             return Err(ClaudeError::Unsupported);
         }
         if kind == "control_request" && frame.get("session_id").is_none() {
-            return self.request(&frame);
+            return self.request(frame);
         }
         if frame["session_id"] != self.session {
             return Err(ClaudeError::Protocol);
@@ -226,6 +232,7 @@ impl Claude {
                     self.phase = Phase::Ready;
                     Ok((!self.resume).then_some(ClaudeEvent::Stream(StreamEvent::TurnStarted)))
                 }
+                Some("thinking_tokens") if self.phase == Phase::Message => Ok(None),
                 Some("status" | "ui_invalidate") => Ok(None),
                 _ => Err(ClaudeError::Unsupported),
             },
@@ -233,9 +240,9 @@ impl Claude {
             "assistant" if self.phase == Phase::Message && frame.get("error").is_none() => {
                 self.message.confirm(&frame["message"], self.tool.as_mut())
             }
-            "control_request" => self.request(&frame),
-            "user" if self.phase == Phase::Sent => self.outcome(&frame["message"]),
-            "result" if self.phase == Phase::Result => self.result(&frame),
+            "control_request" => self.request(frame),
+            "user" if matches!(self.phase, Phase::Sent | Phase::Permission) => self.outcome(frame),
+            "result" if self.phase == Phase::Result => self.result(frame),
             _ => Err(ClaudeError::Unsupported),
         }
     }
@@ -246,6 +253,7 @@ impl Claude {
             .ok_or(ClaudeError::Protocol)?;
         let correct = match (&self.tool, denials.as_slice()) {
             (None, []) => true,
+            (Some(t), []) => t.settled_without_denial(),
             (Some(t), [denial]) => t.denied() && t.matches(denial, &denial["tool_input"]),
             _ => false,
         };

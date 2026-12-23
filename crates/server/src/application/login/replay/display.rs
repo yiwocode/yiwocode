@@ -173,7 +173,7 @@ impl Recovery {
         else {
             return None;
         };
-        if !matches!(binding.provider, "mock" | "rpi" | "codex") {
+        if !matches!(binding.provider, "mock" | "rpi" | "claude" | "codex") {
             return None;
         }
         let mut items = Vec::new();

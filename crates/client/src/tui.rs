@@ -33,12 +33,14 @@ use std::{
 enum Agent {
     Codex,
     Rpi,
+    Claude,
 }
 
 impl Agent {
     fn for_profile(profile: &str) -> Option<Self> {
         match profile {
             "codex" | "codex-1" | "codex-2" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
             "rpi" => Some(Self::Rpi),
             _ => None,
         }
@@ -48,8 +50,13 @@ impl Agent {
         match self {
             Self::Codex => "Codex",
             Self::Rpi => "RPi",
+            Self::Claude => "Claude Code",
         }
     }
+}
+
+fn valid_claude_target(model: &str, effort: &str) -> bool {
+    matches!(model, "claude-sonnet-4-6" | "deepseek-v4.1-flash-1214") && effort == "default"
 }
 
 fn valid_rpi_target(model: &str, effort: &str) -> bool {

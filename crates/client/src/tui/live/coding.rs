@@ -27,6 +27,14 @@ pub(super) fn profile(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()).is_some()
 }
 
+fn claude(state: &Snapshot) -> bool {
+    Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Claude)
+}
+
+fn plain_input(state: &Snapshot) -> bool {
+    rpi(state) || claude(state)
+}
+
 fn rpi(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Rpi)
 }
@@ -41,6 +49,11 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
     }
     match Agent::for_profile(b.profile_id.as_str()) {
         Some(Agent::Codex) => provider.as_str() == "codex",
+        Some(Agent::Claude) => {
+            provider.as_str() == "claude"
+                && b.profile_revision == 1
+                && crate::tui::valid_claude_target(model.as_str(), effort.as_str())
+        }
         Some(Agent::Rpi) => {
             provider.as_str() == "rpi"
                 && b.profile_revision == 1
@@ -159,6 +172,7 @@ impl Room {
             interrupt: review::interruptible(state),
             swap: self.saved_drafts() > 0,
             tools: !rpi(state),
+            claude: claude(state),
             queue: !state.queue.is_empty(),
             active: turn.is_some(),
             platform: turn.is_some_and(|t| t.platform_queue),
@@ -478,6 +492,14 @@ impl Room {
                 self.notice = tr(
                     "Receipt unknown. Ctrl+R to check. Nothing resent.",
                     "回执未知，Ctrl+R 核对。没有重发。",
+                )
+                .into();
+                return Ok(());
+            }
+            Command::Compact if claude(state) => {
+                self.notice = tr(
+                    "Claude Code does not support /compact here. Nothing sent.",
+                    "此处的 Claude Code 不支持 /compact。未发送。",
                 )
                 .into();
                 return Ok(());

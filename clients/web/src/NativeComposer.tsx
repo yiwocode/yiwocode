@@ -615,10 +615,10 @@ export function NativeComposer({
           ? !submitted?.compact &&
             draft.trim() === "/compact" && (
               <div role="alert">
-                {target.provider === "rpi"
+                {target.provider !== "codex"
                   ? t(
-                      "RPi does not support /compact. Nothing sent.",
-                      "RPi 不支持 /compact。未发送。",
+                      `${agent} does not support /compact. Nothing sent.`,
+                      `${agent} 不支持 /compact。未发送。`,
                     )
                   : t(
                       "Use Find actions to run /compact. Nothing sent.",
@@ -638,8 +638,11 @@ export function NativeComposer({
         {deleted && <div role="status">{deleted}</div>}
         {inputs.invalid && !busy && (
           <div role="alert">
-            {target.provider === "rpi"
-              ? t("RPi accepts text messages only.", "RPi 仅支持文本消息。")
+            {target.provider !== "codex"
+              ? t(
+                  `${agent} accepts text messages only.`,
+                  `${agent} 仅支持文本消息。`,
+                )
               : t(
                   "Files not added. Choose UTF-8 text or PNG.",
                   "文件未添加。请选择 UTF-8 文本或 PNG。",
@@ -773,7 +776,7 @@ export function NativeComposer({
             ) : (
               <>
                 {agent} · {target.model} · {target.effort}
-                {target.provider === "rpi" && t(" · Text only", " · 仅文本")}
+                {target.provider !== "codex" && t(" · Text only", " · 仅文本")}
               </>
             )}
           </small>

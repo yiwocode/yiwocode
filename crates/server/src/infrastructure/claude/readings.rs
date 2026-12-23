@@ -7,8 +7,8 @@ use crate::domain::display::{
 use yiwocode_protocol::capabilities::Offer;
 
 impl Claude {
-    /// Intersect with current host and client policy. Approval permits only
-    /// one denial. Interrupted block replay is not general history access.
+    /// Intersect with current host and client policy. Approval is limited
+    /// to one Write. Interrupted block replay is not general history access.
     pub fn capabilities(&self) -> Offer {
         if matches!(self.phase, Phase::Init | Phase::Lost | Phase::Failed) {
             return Offer::support(&[], &[]);

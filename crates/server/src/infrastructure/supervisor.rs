@@ -35,6 +35,14 @@ impl Guard {
         self.worker.is_finished()
     }
 
+    pub(crate) fn stop(&self) {
+        let _ = self._live.send(());
+    }
+
+    pub(crate) async fn join(&mut self) -> Result<Permit, Error> {
+        (&mut self.worker).await?
+    }
+
     pub(crate) async fn wait(self) -> Result<Permit, Error> {
         self.worker.await?
     }

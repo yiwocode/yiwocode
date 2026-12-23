@@ -2,7 +2,7 @@
 //! reads. Only registration may list the parent. Never return file names.
 use super::{Parent, Workspace, invalid, valid_path};
 use crate::application::login::onboarding::{Directory, Host};
-use crate::domain::native::{Probe, safe_label};
+use crate::domain::native::{Probe, Provider, safe_label};
 use std::{
     future::Future,
     io,
@@ -29,11 +29,11 @@ pub(crate) fn hostname() -> io::Result<String> {
 }
 
 impl Host for SetupHost {
-    fn probe(&self, rpi: bool) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>> {
-        if rpi {
-            Box::pin(crate::infrastructure::rpi::live::probe())
-        } else {
-            Box::pin(crate::infrastructure::codex::probe::probe())
+    fn probe(&self, provider: Provider) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>> {
+        match provider {
+            Provider::Rpi => Box::pin(crate::infrastructure::rpi::live::probe()),
+            Provider::Claude => Box::pin(crate::infrastructure::claude::live::probe()),
+            Provider::Codex => Box::pin(crate::infrastructure::codex::probe::probe()),
         }
     }
 

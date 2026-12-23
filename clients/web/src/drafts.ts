@@ -288,7 +288,9 @@ export class Drafts {
         };
       const submitted =
         !sent.delivery &&
-        (room.native?.provider === "rpi" || sent.inputs) &&
+        (room.native?.provider === "rpi" ||
+          room.native?.provider === "claude" ||
+          sent.inputs) &&
         ack.turnId
           ? { ...sent, turnId: ack.turnId, revision: ack.revision }
           : null;

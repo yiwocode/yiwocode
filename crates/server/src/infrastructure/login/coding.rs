@@ -11,6 +11,7 @@ use crate::{
     domain::{
         authorization::{ProjectId, SessionId},
         login::Exposure,
+        native::Provider,
     },
     infrastructure::{
         codex::{live::Live as Codex, probe::probe},
@@ -31,12 +32,13 @@ pub(crate) struct Target {
     model: String,
     effort: String,
     acl: i64,
-    rpi: bool,
+    provider: Provider,
 }
 
 pub(crate) enum Prepared {
     Codex(Box<Codex>),
     Rpi(std::path::PathBuf),
+    Claude,
 }
 
 pub(crate) struct Opening {
@@ -67,6 +69,7 @@ pub(super) fn native_error(e: impl std::error::Error + Send + Sync + 'static) ->
 pub(super) fn namespace(profile: &str) -> Option<&'static str> {
     match profile {
         "codex" | "codex-1" | "codex-2" => Some("codex-native"),
+        "claude" => Some("claude-native"),
         "rpi" => Some("rpi-native"),
         _ => None,
     }
@@ -97,7 +100,7 @@ async fn target(
     let model = input.model.as_deref().ok_or(Error::Invalid)?;
     let effort = &selection.effort;
     let slot = match input.profile.as_str() {
-        "codex" | "rpi" => None,
+        "codex" | "rpi" | "claude" => None,
         "codex-1" => Some(1),
         "codex-2" => Some(2),
         _ => return Err(Error::Invalid),
@@ -131,7 +134,11 @@ async fn target(
         model: model.into(),
         effort: effort.clone(),
         acl: row.try_get("acl")?,
-        rpi: input.profile == "rpi",
+        provider: match input.profile.as_str() {
+            "rpi" => Provider::Rpi,
+            "claude" => Provider::Claude,
+            _ => Provider::Codex,
+        },
     })
 }
 
@@ -186,10 +193,10 @@ impl CodingStore for Store {
     }
 
     async fn prepare(t: &Target) -> ProjectResult<Prepared> {
-        let result = if t.rpi {
-            rpi::probe().await
-        } else {
-            probe().await
+        let result = match t.provider {
+            Provider::Rpi => rpi::probe().await,
+            Provider::Claude => crate::infrastructure::claude::live::probe().await,
+            Provider::Codex => probe().await,
         };
         if result.status != crate::domain::native::Status::Ready
             || !result
@@ -199,12 +206,12 @@ impl CodingStore for Store {
         {
             return Err(Error::Conflict);
         }
-        if t.rpi {
-            Ok(Prepared::Rpi(std::path::PathBuf::new()))
-        } else {
-            Ok(Prepared::Codex(Box::new(
+        match t.provider {
+            Provider::Claude => Ok(Prepared::Claude),
+            Provider::Rpi => Ok(Prepared::Rpi(std::path::PathBuf::new())),
+            Provider::Codex => Ok(Prepared::Codex(Box::new(
                 Codex::prepare().await.map_err(native_error)?,
-            )))
+            ))),
         }
     }
 
@@ -250,6 +257,7 @@ impl CodingStore for Store {
                 .open(&expected.path, &expected.model, None)
                 .await
                 .map_err(native_error)?,
+            Prepared::Claude => (),
             Prepared::Rpi(dir) => *dir = self.2.as_ref().ok_or(Error::Missing)?.rpi_sessions(id),
         }
         Ok(Opening {
@@ -263,6 +271,9 @@ impl CodingStore for Store {
         let t = &attempt.target;
         let thread = match &mut attempt.process {
             Prepared::Codex(live) => live.opened().await.map_err(native_error)?,
+            Prepared::Claude => {
+                crate::infrastructure::claude::live::binding().map_err(native_error)?
+            }
             // RPi writes no history until the first prompt. Verify the native
             // identity now, then recheck it on a fresh process at dispatch.
             Prepared::Rpi(dir) => rpi::Live::open(&t.path, dir, &t.model, &t.effort, None)

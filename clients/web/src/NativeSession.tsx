@@ -125,15 +125,20 @@ function Decision({
         <pre>{printable(detail)}</pre>
         <div>
           {target.host} / {target.root} ·{" "}
-          {canAllow
+          {canAllow && target.provider === "claude"
             ? t(
-                "This operation may run code or change files.",
-                "该操作可能执行代码或修改文件。",
+                "This will create the file shown above.",
+                "将创建上方所示文件。",
               )
-            : t(
-                "This operation cannot be authorized here.",
-                "无法在此授权该操作。",
-              )}
+            : canAllow
+              ? t(
+                  "This operation may run code or change files.",
+                  "该操作可能执行代码或修改文件。",
+                )
+              : t(
+                  "This operation cannot be authorized here.",
+                  "无法在此授权该操作。",
+                )}
         </div>
       </div>
       <footer>
@@ -270,15 +275,20 @@ function Interrupt({ state, target, ready, submit, t }: Controls) {
           {t("Turn", "轮次")} · {turnId}
         </code>
         <p>
-          {target.provider === "rpi"
+          {target.provider === "claude"
             ? t(
-                "This asks RPi to stop. The reply may be incomplete.",
-                "将要求 RPi 停止，回答可能不完整。",
+                "Stop Claude Code. Saved changes will remain.",
+                "停止 Claude Code。已保存的改动会保留。",
               )
-            : t(
-                "This asks Codex to stop. Changes already made will remain.",
-                "将要求 Codex 停止执行。已产生的修改会保留。",
-              )}
+            : target.provider === "rpi"
+              ? t(
+                  "This asks RPi to stop. The reply may be incomplete.",
+                  "将要求 RPi 停止，回答可能不完整。",
+                )
+              : t(
+                  "This asks Codex to stop. Changes already made will remain.",
+                  "将要求 Codex 停止执行。已产生的修改会保留。",
+                )}
         </p>
         {state.controls.queue.length > 0 && (
           <p>
@@ -710,7 +720,7 @@ export function NativeSession(props: Props) {
             {active && (
               <span role="status">{phase(active.state, t, agent)}</span>
             )}
-            {!readOnly && target.provider === "codex" && (
+            {!readOnly && target.provider !== "rpi" && (
               <Decision
                 key={JSON.stringify([
                   "approval",
