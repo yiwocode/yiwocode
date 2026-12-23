@@ -1,6 +1,7 @@
 //! The registered identity must still be the directory we open.
 //! Only read through the validated handle. Never deliver by reopening a path.
 mod pages;
+pub(crate) mod setup;
 use super::Parent;
 use crate::application::login::preflight::{ProjectFile, WorkspaceReader};
 use crate::domain::attachments::{MAX_BYTES, Object};
@@ -134,11 +135,16 @@ impl Workspace {
                 Ok(parent)
             }
         }
-        let root = child(
-            &self.parent.directory,
-            &self.root,
-            OFlags::RDONLY | OFlags::DIRECTORY,
-        )?;
+        // The administrator's registration picker starts at the pinned parent.
+        let root = if self.root.is_empty() && self.identity == self.parent.identity {
+            self.parent.directory.try_clone()?
+        } else {
+            child(
+                &self.parent.directory,
+                &self.root,
+                OFlags::RDONLY | OFlags::DIRECTORY,
+            )?
+        };
         if super::identity(&root)? != self.identity {
             return Err(invalid());
         }

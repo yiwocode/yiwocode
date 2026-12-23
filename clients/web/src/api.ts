@@ -299,6 +299,15 @@ export async function current(session: Identity): Promise<Identity> {
   return latest;
 }
 export function destination(raw: string, current: string) {
+  if (/^https:\/\/[a-z0-9.-]+(?::[1-9]\d{0,4})?$/i.test(raw)) {
+    try {
+      const url = new URL(raw);
+      if (url.hostname !== current && url.origin === raw.toLowerCase())
+        return url.origin;
+    } catch {
+      return null;
+    }
+  }
   if (!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):[1-9]\d{0,4}$/.test(raw))
     return null;
   try {

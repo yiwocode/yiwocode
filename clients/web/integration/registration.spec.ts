@@ -5,31 +5,41 @@ test("a permitted Web registration shares workspace identities with the CLI", as
   page,
 }) => {
   await access(page, "admin", process.env.YIWO_REGISTRATION);
-  const open = page.getByText("Register project", { exact: true });
+  await page
+    .getByRole("button", { name: "Add existing project" })
+    .press("Enter");
   const paths: string[] = [];
   page.on("request", (r) => {
     if (r.method() === "POST" && r.url().endsWith("/projects"))
       paths.push(r.postDataJSON().root);
   });
-  const register = async (name: string, path: string) => {
-    await open.press("Enter");
-    await page.getByLabel("Project name", { exact: true }).fill(name);
-    await page.getByLabel("Relative directory", { exact: true }).fill(path);
-    await page
-      .getByRole("button", { name: "Confirm registration" })
-      .press("Enter");
-  };
-  await register("Denied", "../outside-private");
+  const name = page.getByLabel("Project name", { exact: true });
+  await name.fill("Plain");
+  await page
+    .getByLabel("Relative directory", { exact: true })
+    .fill("../outside-private");
+  await page.getByRole("button", { name: "Check directory" }).press("Enter");
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(page.locator("body")).not.toContainText("outside-private");
-  await page.getByRole("button", { name: "Refresh projects" }).press("Enter");
-  await register("Plain", "private-plain");
+  await expect(name).toHaveValue("Plain");
+  await page.getByRole("button", { name: "Choose again" }).press("Enter");
+  await page
+    .getByRole("button", { name: "private-plain", exact: true })
+    .press("Enter");
+  await expect(
+    page.getByText("Plain directory", { exact: false }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Confirm registration" })
+    .press("Enter");
   await expect(
     page.getByRole("status").filter({ hasText: "Project registered" }),
   ).toBeFocused();
-  const web = page.locator("button[aria-pressed]").filter({ hasText: "Plain" });
+  const workspace = await page.getByTestId("registered-workspace").innerText();
+  await page.getByRole("button", { name: "Back to projects" }).click();
+  const web = page.locator('a[href^="#project/"]').filter({ hasText: "Plain" });
   const git = page
-    .locator("button[aria-pressed]")
+    .locator('a[href^="#project/"]')
     .filter({ hasText: "Repository" });
   await expect(web).toContainText(/[0-9a-f]{32}/);
   await expect(page.locator("body")).not.toContainText("private-plain");
@@ -37,10 +47,8 @@ test("a permitted Web registration shares workspace identities with the CLI", as
     await expect(git).toContainText(process.env.YIWO_GIT_WORKSPACE);
   await expect(page.locator("body")).not.toContainText("private-repo");
   await expect(page.locator("body")).not.toContainText("Denied");
-  await expect(web).toContainText(
-    await page.getByTestId("registered-workspace").innerText(),
-  );
-  expect(paths).toEqual(["../outside-private", "private-plain"]);
+  await expect(web).toContainText(workspace);
+  expect(paths).toEqual(["private-plain"]);
 });
 
 test.describe("registration recovery", () => {
@@ -66,9 +74,11 @@ test.describe("registration recovery", () => {
       expect(reply.status()).toBe(201);
       await route.abort();
     });
-    await page.getByText("登记项目", { exact: true }).press("Enter");
+    await page.getByRole("button", { name: "添加已有项目" }).press("Enter");
     await page.getByLabel("项目名称", { exact: true }).fill("Recovered");
     await page.getByLabel("相对目录", { exact: true }).fill("private-lost");
+    await page.getByRole("button", { name: "检查目录" }).press("Enter");
+    await expect(page.getByRole("button", { name: "确认登记" })).toBeEnabled();
     await page.getByRole("button", { name: "确认登记" }).press("Enter");
     await expect(page.getByRole("alert")).toContainText("无法确认");
     await expect(page.locator("body")).not.toContainText("private-lost");
@@ -76,7 +86,7 @@ test.describe("registration recovery", () => {
     await page.keyboard.press("Tab");
     await expect(refresh).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("button", { name: /Recovered/ })).toContainText(
+    await expect(page.getByRole("link", { name: /Recovered/ })).toContainText(
       "默认工作区",
     );
     await expect(page.locator("body")).not.toContainText("private-lost");

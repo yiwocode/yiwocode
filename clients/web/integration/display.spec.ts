@@ -105,6 +105,7 @@ test("layout stays local, extensions remain text and snapshots replace atomicall
   await expect(panel).toContainText("Partial composition");
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 360, height: 800 });
+  await page.getByRole("button", { name: "Menu", exact: true }).press("Enter");
   await page.getByText("中文", { exact: true }).click();
   await expect(panel).toContainText("估算");
   await expect(panel).toContainText("部分组成");

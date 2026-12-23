@@ -276,7 +276,7 @@ async function login(page: Page, name: string) {
   await page.getByLabel("Username").fill(name);
   await page.getByLabel("Password", { exact: true }).fill("fixture-password");
   await exactButton(page, "Sign in").click();
-  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  await expect(page.locator(".site .avatar")).toHaveText(name);
 }
 
 async function beforeRead(page: Page, origin: string, seconds: number) {
@@ -287,7 +287,7 @@ async function beforeRead(page: Page, origin: string, seconds: number) {
   await page.getByLabel("主题", { exact: true }).selectOption("dark");
   await expect(page.locator("html")).toHaveCSS(
     "background-color",
-    "rgb(16, 25, 28)",
+    "rgb(39, 40, 42)",
   );
   await exactButton(page, "通知 · 1").press("Enter");
   const item = page.locator(".inbox li");
@@ -319,7 +319,7 @@ async function switchAccounts(page: Page) {
   await expect(page.getByLabel("Theme", { exact: true })).toHaveValue("system");
   await expect(page.locator("html")).toHaveCSS(
     "background-color",
-    "rgb(241, 245, 244)",
+    "rgb(252, 250, 245)",
   );
   await exactButton(page, "Notifications").click();
   await expect(
@@ -377,7 +377,7 @@ async function command(op: string, arg: string) {
         ).toBeVisible();
         break;
       }
-      await page.getByRole("button", { name: /example ·/ }).click();
+      await page.getByRole("link", { name: /example ·/ }).click();
       await button("Manage Git").click();
       await expect(
         page.getByLabel("Local branch", { exact: true }),

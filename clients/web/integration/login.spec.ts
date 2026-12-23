@@ -32,7 +32,7 @@ test("two hosts keep independent logins and local work", async ({
   await page.getByLabel("Draft", { exact: true }).fill("private draft");
   await page.getByLabel("Local selection").fill("private selection");
   await page.getByRole("button", { name: "Switch service" }).click();
-  const address = page.getByLabel("Trusted loopback origin");
+  const address = page.getByLabel("Trusted HTTPS or loopback origin");
   await address.fill(a);
   await page.getByText("Review address").click();
   await expect(page.getByRole("alert")).toBeVisible();
@@ -94,7 +94,7 @@ for (const [label, url] of [
     ).toBe(401);
     await page.getByLabel("Current password").fill("fixture-password");
     await page.getByLabel("New password").fill("new fixture password");
-    await page.getByText("Continue").click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
     await signIn(page, "temporary", "new fixture password");
     await page.getByText("Sign out").click();
     const optIn = page.getByRole("checkbox", {
@@ -111,12 +111,12 @@ for (const [label, url] of [
     await optIn.check();
     await signIn(page, "admin");
     await page.getByLabel("Current password").fill("fixture-password");
-    await page.getByText("Continue").click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
     const seed = await page.getByTestId("secret").innerText();
     if (Date.now() % 30000 > 27000)
       await new Promise((resolve) => setTimeout(resolve, 3100));
     await page.getByLabel("Authenticator code").fill(totp(seed));
-    await page.getByText("Continue").click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
     const codes = (await page.locator("pre").innerText()).split("\n");
     expect(codes.length).toBe(8);
     await page.getByText("I have saved the codes").click();
@@ -141,7 +141,7 @@ for (const [label, url] of [
       }),
     ).toBe(403);
     await page.getByLabel("Authenticator or recovery code").fill(codes[0]!);
-    await page.getByText("Continue").click();
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
     await expect(page.getByText("Sign out")).toBeVisible();
     expect(
       await page.evaluate(
@@ -262,7 +262,7 @@ test("Chinese dark mode and focus after Escape", async ({ page }) => {
   await expect(open).toBeFocused();
   await expect(page.locator("html")).toHaveCSS(
     "background-color",
-    "rgb(16, 25, 28)",
+    "rgb(39, 40, 42)",
   );
 });
 
@@ -311,7 +311,7 @@ test("manage my own factor and revoke prior logins", async ({ page }) => {
   await page.getByText("I have saved the codes").click();
   await signIn(page, "setup");
   await page.getByLabel("Authenticator or recovery code").fill(codes[0]!);
-  await page.getByText("Continue").click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
   await open.click();
   await dialog.getByLabel("Current password").fill("fixture-password");
   await dialog.getByLabel("New authenticator or recovery code").fill(codes[1]!);

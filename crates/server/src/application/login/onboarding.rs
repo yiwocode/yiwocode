@@ -1,0 +1,113 @@
+//! Authorize a host observation, release the service while waiting, then
+//! check the same grant again before returning metadata or saving a choice.
+use super::Failure;
+use super::projects::{Error, ProjectResult};
+use crate::domain::{
+    authorization::{ProjectId, WorkspaceId},
+    native::{Probe, Profile},
+    workspace::valid_path,
+};
+use std::{future::Future, io, pin::Pin, sync::Arc};
+use tokio::sync::Semaphore;
+
+pub(crate) enum Intent {
+    Inspect,
+    Select(WorkspaceId, Profile),
+    Save(WorkspaceId, Profile, String),
+}
+
+pub(crate) enum Request {
+    Browse(String),
+    Native(ProjectId, Intent),
+}
+
+impl Request {
+    pub fn validate(&self) -> ProjectResult<()> {
+        let ok = match self {
+            Self::Browse(path) => path.is_empty() || valid_path(path),
+            Self::Native(_, Intent::Inspect) => true,
+            Self::Native(_, Intent::Select(_, p)) => p.valid(),
+            Self::Native(_, Intent::Save(_, p, _)) => p.valid() && p.slot != 0,
+        };
+        if !ok {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct Grant {
+    pub server: String,
+    pub parent: String,
+    pub root: String,
+    pub identity: Option<String>,
+    pub workspace: Option<String>,
+    pub acl: i64,
+    pub manage: bool,
+}
+
+pub(crate) struct Directory {
+    pub host: String,
+    pub git: bool,
+    pub directories: Vec<String>,
+}
+
+pub(crate) trait Host: Send + Sync {
+    fn inspect(&self, path: &str, identity: Option<&str>) -> io::Result<Directory>;
+    fn probe(&self) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>>;
+}
+
+pub(crate) struct Plan {
+    pub request: Request,
+    pub grant: Grant,
+    pub host: Arc<dyn Host>,
+}
+
+pub(crate) struct Observation {
+    pub request: Request,
+    pub grant: Grant,
+    pub directory: Directory,
+    pub probe: Option<Probe>,
+}
+
+pub(crate) struct Catalog {
+    pub grant: Grant,
+    pub directory: Directory,
+    pub probe: Option<Probe>,
+    pub profiles: Vec<Profile>,
+}
+
+impl Plan {
+    async fn directory(&self) -> ProjectResult<Directory> {
+        static READERS: Semaphore = Semaphore::const_new(4);
+        let permit = READERS.try_acquire().map_err(|_| Failure::Busy)?;
+        let host = self.host.clone();
+        let root = self.grant.root.clone();
+        let expected = self.grant.identity.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            host.inspect(&root, expected.as_deref())
+        })
+        .await
+        .map_err(|e| Failure::Storage(Box::new(e)))?
+        .map_err(Error::Directory)
+    }
+
+    pub async fn inspect(self) -> ProjectResult<Observation> {
+        let mut directory = self.directory().await?;
+        let probe = if matches!(self.request, Request::Native(..)) {
+            let probe = self.host.probe().await;
+            directory = self.directory().await?;
+            Some(probe)
+        } else {
+            None
+        };
+        Ok(Observation {
+            request: self.request,
+            grant: self.grant,
+            directory,
+            probe,
+        })
+    }
+}

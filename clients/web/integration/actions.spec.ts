@@ -64,7 +64,7 @@ test("stale browser refreshes without replay after a second device edits", async
   const other = await browser.newPage();
   try {
     await access(other, "member", process.env.YIWO_INTERACTIVE!);
-    await expect(other.getByRole("button", { name: "Studio" })).toBeVisible();
+    await expect(other.getByRole("link", { name: "Studio" })).toBeVisible();
     const sid = await page.getByTestId("session-id").innerText();
     let cancels = 0;
     await page.route("**/sessions/*/commands", async (route) => {

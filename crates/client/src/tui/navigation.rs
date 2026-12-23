@@ -2,9 +2,10 @@
 //! with fresh authorization. A failed attach never falls back to creation.
 use super::history::Import;
 use super::live::Room;
+use super::setup::{Projects, Registration, Setup};
 use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire};
 use crate::presentation::text as tr;
-use crate::{profiles::Edit, sessions::id};
+use crate::{profiles::Edit, projects::Project};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -12,14 +13,6 @@ use serde::Deserialize;
 struct Page<T> {
     items: Vec<T>,
     next_cursor: Option<String>,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Project {
-    id: String,
-    name: String,
-    workspace_id: String,
 }
 
 #[derive(Deserialize)]
@@ -101,7 +94,12 @@ impl Choice {
 }
 
 pub(super) enum Action {
+    Home,
+    Quit,
     Projects,
+    Search,
+    Help,
+    Register,
     Histories(Project),
     Preview(Import),
     Import(Import),
@@ -124,7 +122,6 @@ pub(super) struct Menu {
     entries: Vec<(String, Action)>,
     index: usize,
     probe: Option<Project>,
-    history: Option<Project>,
 }
 
 impl Menu {
@@ -136,14 +133,7 @@ impl Menu {
             entries: Vec::new(),
             index: 0,
             probe: None,
-            history: None,
         }
-    }
-    pub(super) fn review_target(&self) -> Option<(String, String)> {
-        let (_, Action::Workspace(project)) = self.entries.get(self.index)? else {
-            return None;
-        };
-        Some((project.id.clone(), project.workspace_id.clone()))
     }
     fn render(&self, frame: &mut Frame) {
         frame.title = self.title.into();
@@ -152,16 +142,6 @@ impl Menu {
             " j/k 移动   Enter {}   Esc 首页 ",
             self.keys
         );
-        if self.review_target().is_some() {
-            frame
-                .keys
-                .push_str(tr("  v files  g Git  m members", "  v 文件  g Git  m 成员"));
-        }
-        if self.history.is_some() {
-            frame
-                .keys
-                .push_str(tr("  h histories (admin)", "  h 历史（管理员）"));
-        }
         if self.probe.is_some() {
             frame
                 .keys
@@ -192,7 +172,6 @@ impl Menu {
     }
     fn select(&mut self, key: Key) -> Option<Action> {
         match key {
-            Key::Char('h') => return self.history.take().map(Action::Histories),
             Key::Char('d') => return self.probe.take().map(Action::Probe),
             Key::Char('m') => {
                 if let Some((_, Action::Check(choice))) = self.entries.get_mut(self.index) {
@@ -226,6 +205,25 @@ impl Menu {
 impl Desk {
     pub(super) fn navigation(&self, frame: &mut Frame) -> bool {
         match &self.panel {
+            Panel::Projects(list) => list.render(frame),
+            Panel::ReadOnly(project) => {
+                frame.title = tr("Read-only workspace", "只读工作区").into();
+                frame.rows.push(project.name.clone());
+                frame.rows.push(
+                    tr(
+                        "Ask a project owner for execution access.",
+                        "请联系项目所有者申请执行权限。",
+                    )
+                    .into(),
+                );
+                frame.keys = tr(
+                    " r refresh access   v files   Esc projects ",
+                    " r 刷新权限   v 文件   Esc 项目 ",
+                )
+                .into();
+            }
+            Panel::Setup(setup) => return setup.render(frame),
+            Panel::Registration(form) => return form.render(frame),
             Panel::Menu(menu) => menu.render(frame),
             Panel::Edit(change) => return change.confirm(frame),
             Panel::Create(choice) => return choice.confirm(frame),
@@ -243,7 +241,11 @@ impl Desk {
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
         let action = match (&mut self.panel, key) {
+            (Panel::Home, Key::Enter) if self.has_projects != Some(false) => Action::Projects,
             (Panel::Home, Key::Char('p')) => Action::Projects,
+            (Panel::Home, Key::Char('/')) => Action::Search,
+            (Panel::Home, Key::Char('a') | Key::Enter) => Action::Register,
+            (Panel::Home, Key::Char('?')) => Action::Help,
             (Panel::Home, Key::Char('l')) => Action::Sessions,
             (_, Key::Esc) => {
                 self.panel = Panel::Home;
@@ -301,45 +303,17 @@ impl Wire {
         Ok(yiwocode_protocol::http::decode(1, &bytes)?)
     }
 
-    async fn projects(&self, token: &str, prompts: &mut Prompts) -> Result<Menu, Error> {
-        let mut menu = Menu::new(
-            tr("Projects", "项目"),
-            tr("project", "打开项目"),
-            tr(
-                "No projects. Ask an administrator or create a subfolder and register it in Web.",
-                "无可见项目。请联系管理员授权，或创建项目子目录并在网页登记。",
-            ),
-        );
-        let mut path = "projects?limit=100".to_owned();
-        let mut seen = std::collections::HashSet::new();
-        for _ in 0..32 {
-            prompts.check().await?;
-            let page: Page<Project> = self.menu_data(token, &path).await?;
-            if page.items.len() > 100
-                || page.next_cursor.is_some()
-                    && page.items.last().map(|p| &p.id) != page.next_cursor.as_ref()
-            {
-                return Err(Error::Protocol);
-            }
-            for project in page.items {
-                if !id(&project.id)
-                    || !id(&project.workspace_id)
-                    || !seen.insert(project.id.clone())
-                    || project.name.len() > 1024
-                {
-                    return Err(Error::Protocol);
-                }
-                menu.entries.push((
-                    format!("{}   {}", project.name, project.id),
-                    Action::Workspace(project),
-                ));
-            }
-            let Some(next) = page.next_cursor else {
-                return Ok(menu);
-            };
-            path = format!("projects?limit=100&cursor={next}");
+    pub(super) async fn executable(&self, token: &str, project: &Project) -> Result<bool, Error> {
+        let page: Page<Workspace> = self
+            .menu_data(token, &format!("projects/{}/workspaces", project.id))
+            .await?;
+        let [ws] = page.items.as_slice() else {
+            return Err(Error::Protocol);
+        };
+        if page.next_cursor.is_some() || ws.id != project.workspace_id {
+            return Err(Error::Protocol);
         }
-        Err(Error::Protocol)
+        Ok(ws.execute)
     }
 
     async fn profile_menu(&self, token: &str, project: Project) -> Result<Menu, Error> {
@@ -407,12 +381,7 @@ impl Wire {
     ) -> Result<Panel, Error> {
         let action = match resource {
             super::Resource::Project(name) => {
-                let p = crate::projects::resolve(self, token, prompts, Some(name)).await?;
-                Action::Workspace(Project {
-                    id: p.id,
-                    name: p.name,
-                    workspace_id: p.workspace_id,
-                })
+                Action::Workspace(crate::projects::resolve(self, token, prompts, Some(name)).await?)
             }
             super::Resource::Session(name) => {
                 Action::Attach(self.session_id(name, token, prompts).await?)
@@ -421,7 +390,7 @@ impl Wire {
         self.open_panel(action, token, prompts).await
     }
 
-    async fn open_panel(
+    pub(super) async fn open_panel(
         &self,
         action: Action,
         token: &str,
@@ -470,35 +439,30 @@ impl Wire {
                     Room::open(self, token, &receipt.session_id).await?,
                 ));
             }
-            Action::Projects => self.projects(token, prompts).await?,
+            Action::Home => return Ok(Panel::Home),
+            Action::Quit => return Err(Error::Conflict),
+            Action::Help => {
+                let mut list = Projects::load(self, token, prompts, false).await?;
+                list.help = true;
+                return Ok(Panel::Projects(list));
+            }
+            Action::Projects | Action::Search => {
+                return Ok(Panel::Projects(
+                    Projects::load(self, token, prompts, matches!(action, Action::Search)).await?,
+                ));
+            }
+            Action::Register => {
+                return Ok(Panel::Registration(Box::new(
+                    Registration::open(self, token).await?,
+                )));
+            }
             Action::Workspace(project) => {
-                let page: Page<Workspace> = self
-                    .menu_data(token, &format!("projects/{}/workspaces", project.id))
-                    .await?;
-                let [ws] = page.items.as_slice() else {
-                    return Err(Error::Protocol);
-                };
-                if page.next_cursor.is_some() || ws.id != project.workspace_id {
-                    return Err(Error::Protocol);
+                if self.executable(token, &project).await? {
+                    return Ok(Panel::Setup(Box::new(
+                        Setup::open(self, token, project).await?,
+                    )));
                 }
-                let mut menu = Menu::new(
-                    tr("Workspace", "工作区"),
-                    tr("workspace", "打开工作区"),
-                    tr("No workspace", "无工作区"),
-                );
-                menu.entries.push(if ws.execute {
-                    menu.history = Some(project.clone());
-                    (
-                        ui_format!("Default   {}", "默认   {}", ws.id),
-                        Action::Profiles(project),
-                    )
-                } else {
-                    (
-                        "Ask an administrator for execution access".into(),
-                        Action::Disabled,
-                    )
-                });
-                menu
+                return Ok(Panel::ReadOnly(project));
             }
             Action::Probe(project) => {
                 let mut menu = Menu::new(

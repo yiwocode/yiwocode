@@ -2,7 +2,8 @@ import { test, expect, type Page } from "@playwright/test";
 import { access, choose } from "./desk";
 
 async function studio(page: Page) {
-  await page.getByRole("button", { name: /Studio/ }).click();
+  await page.getByRole("link", { name: /Studio/ }).click();
+  await page.getByRole("button", { name: "Offline fixtures" }).click();
   await page.getByText("Manage profiles", { exact: true }).click();
 }
 
@@ -67,7 +68,7 @@ test("project administrator can create, probe and edit two profiles without pers
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(page.getByTestId("messages")).toContainText("Alt OK.");
   await page.getByText("Back to projects").click();
-  await page.getByRole("button", { name: /Studio/ }).waitFor();
+  await page.getByRole("link", { name: /Studio/ }).waitFor();
   await page.reload();
   await studio(page);
   await page.getByLabel("Edit profile").selectOption("mock-two");
@@ -78,6 +79,7 @@ test("project administrator can create, probe and edit two profiles without pers
   await expect(display).toHaveValue("Morning shift");
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 360, height: 800 });
+  await page.getByRole("button", { name: "Menu", exact: true }).press("Enter");
   await page.getByRole("button", { name: "中文" }).click();
   await expect(page.getByLabel("显示名称")).toBeVisible();
   expect(

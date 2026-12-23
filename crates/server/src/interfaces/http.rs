@@ -15,6 +15,7 @@ pub(crate) use handoff::project as project_handoff;
 mod holds;
 mod native;
 mod notifications;
+mod onboarding;
 mod preflight;
 mod projects;
 mod replay;
@@ -659,6 +660,18 @@ where
                         .project(&session, op)
                         .await
                         .map_err(projects::error)?;
+                    if let Output::PlanSetup(plan) = result {
+                        drop(state);
+                        let observation = plan.inspect().await.map_err(projects::error)?;
+                        return service
+                            .lock()
+                            .await
+                            .flow
+                            .project(&session, Operation::Observed(Box::new(observation)))
+                            .await
+                            .map_err(projects::error)
+                            .and_then(projects::reply);
+                    }
                     if let Output::GitJob(job) = result {
                         drop(state);
                         let inspected = job.run().await.map_err(projects::error)?;

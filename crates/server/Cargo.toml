@@ -43,16 +43,17 @@ data-encoding.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
 toml.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+rustix = { workspace = true, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-permissions.workspace = true
 winsafe.workspace = true
 windows-service = "0.8.1"
+process-wrap = { version = "=11.1.0", default-features = false, features = ["std", "job-object", "kill-on-drop"] }
 
 [[test]]
 name = "grok_process"

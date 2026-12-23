@@ -1,0 +1,694 @@
+//! Select a verified Codex profile for a new session. This view cannot create or send.
+use super::{Action, Error, Event, Frame, Key, Project, Wire, edit, key, projects, tr, wrap};
+use crate::tui::navigation::command_id;
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Model {
+    id: String,
+    inputs: Vec<String>,
+    efforts: Vec<String>,
+    default_effort: String,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+struct Profile {
+    slot: u8,
+    revision: u64,
+    name: String,
+    model: String,
+    effort: String,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum Status {
+    Ready,
+    Missing,
+    SignedOut,
+    Unsupported,
+    #[serde(other)]
+    Unavailable,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Catalog {
+    host: String,
+    root: String,
+    workspace_id: String,
+    git: bool,
+    can_manage: bool,
+    status: Status,
+    version: Option<String>,
+    models: Vec<Model>,
+    profiles: Vec<Profile>,
+}
+
+impl Catalog {
+    fn decode(raw: &[u8], workspace: &str) -> Result<Self, Error> {
+        let mut data: Self = yiwocode_protocol::http::decode(1, raw)?;
+        let label =
+            |s: &str| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control);
+        if data.workspace_id != workspace
+            || !label(&data.host)
+            || data.root.is_empty()
+            || data.root.len() > 4096
+            || data.root.chars().any(char::is_control)
+            || data.version.as_deref().is_some_and(|v| !label(v))
+            || data.profiles.len() > 2
+            || data.models.len() > 512
+            || data.profiles.iter().any(|p| {
+                !(1..=2).contains(&p.slot)
+                    || p.revision == 0
+                    || !projects::valid_name(&p.name)
+                    || !label(&p.model)
+                    || !label(&p.effort)
+            })
+            || data.models.iter().any(|m| {
+                !label(&m.id)
+                    || m.inputs.len() > 3
+                    || !m.inputs.iter().any(|i| i == "text")
+                    || !m
+                        .inputs
+                        .iter()
+                        .all(|i| matches!(i.as_str(), "text" | "image" | "audio"))
+                    || m.efforts.len() > 64
+                    || !m.efforts.contains(&m.default_effort)
+                    || !m.efforts.iter().all(|e| label(e))
+            })
+            || data.status == Status::Ready && data.models.is_empty()
+        {
+            return Err(Error::Protocol);
+        }
+        data.profiles.sort_by_key(|row| row.slot);
+        if data.profiles.windows(2).any(|p| p[0].slot == p[1].slot) {
+            return Err(Error::Protocol);
+        }
+        Ok(data)
+    }
+
+    fn default_profile(&self) -> Option<Profile> {
+        let model = self.models.first()?;
+        (self.status == Status::Ready).then(|| Profile {
+            slot: 0,
+            revision: 0,
+            name: "Codex".into(),
+            model: model.id.clone(),
+            effort: model.default_effort.clone(),
+        })
+    }
+
+    fn supports(&self, row: &Profile) -> bool {
+        self.status == Status::Ready
+            && self
+                .models
+                .iter()
+                .any(|m| m.id == row.model && m.efforts.contains(&row.effort))
+    }
+
+    fn saved(&self, slot: u8) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.slot == slot)
+    }
+
+    fn description(&self) -> &'static str {
+        match self.status {
+            Status::Ready => tr("Signed in", "已登录"),
+            Status::SignedOut => tr(
+                "Sign in with Codex on the host, then press r to recheck.",
+                "请在执行主机上完成 Codex 原生登录，再按 r 重新检测。",
+            ),
+            Status::Missing => tr(
+                "Codex not found. Install Codex on the host and recheck.",
+                "未找到 Codex。请在执行主机安装后重新检测。",
+            ),
+            Status::Unsupported => tr(
+                "Check the host's Codex version and launch settings.",
+                "请核对主机上的 Codex 版本和启动配置。",
+            ),
+            Status::Unavailable => tr(
+                "Detection unavailable. Check Codex on the host and retry.",
+                "无法检测。请检查主机上的 Codex 后重试。",
+            ),
+        }
+    }
+}
+
+#[derive(PartialEq)]
+enum View {
+    Session,
+    Profiles,
+    Workspace,
+    Edit,
+    Name(String),
+    Stale,
+    Reselect,
+}
+
+pub(in crate::tui) struct Setup {
+    service: String,
+    pub(super) project: Project,
+    data: Catalog,
+    choice: Option<Profile>,
+    selected: Option<Profile>,
+    view: View,
+    message: String,
+}
+
+impl Setup {
+    pub(in crate::tui) async fn open(
+        wire: &Wire,
+        token: &str,
+        project: Project,
+    ) -> Result<Self, Error> {
+        let raw = wire
+            .request(
+                &format!("projects/{}/native", project.id),
+                None,
+                Some(token),
+                200,
+            )
+            .await?;
+        let data = Catalog::decode(&raw, &project.workspace_id)?;
+        let choice = data.default_profile();
+        Ok(Self {
+            service: wire.address.clone(),
+            project,
+            data,
+            choice,
+            selected: None,
+            view: View::Session,
+            message: String::new(),
+        })
+    }
+
+    fn stale(&mut self, message: &str) {
+        self.view = View::Stale;
+        self.message = message.into();
+        self.selected = None;
+    }
+
+    async fn submit(&mut self, wire: &Wire, token: &str) -> Result<(), Error> {
+        let Some(choice) = &self.choice else {
+            return Ok(());
+        };
+        let save = self.view == View::Edit;
+        if !self.data.supports(choice)
+            || save && (!self.data.can_manage || choice.slot == 0)
+            || !save && choice.slot != 0 && self.data.saved(choice.slot) != Some(choice)
+        {
+            return Ok(());
+        }
+        let mut request = serde_json::to_value(choice)?;
+        request["workspaceId"] = self.data.workspace_id.clone().into();
+        request["action"] = if save { "save" } else { "select" }.into();
+        let id = command_id()?;
+        let outcome = wire
+            .put(
+                &format!("projects/{}/native", self.project.id),
+                request.to_string(),
+                token,
+                &id,
+                None,
+            )
+            .await
+            .and_then(|raw| Catalog::decode(&raw, &self.project.workspace_id));
+        match outcome {
+            Ok(data) => {
+                let valid = data.host == self.data.host
+                    && data.root == self.data.root
+                    && data.supports(choice)
+                    && (choice.slot == 0
+                        || data.saved(choice.slot).is_some_and(|p| {
+                            p.name == choice.name
+                                && p.model == choice.model
+                                && p.effort == choice.effort
+                                && if save {
+                                    p.revision > choice.revision
+                                } else {
+                                    p.revision == choice.revision
+                                }
+                        }));
+                if !valid {
+                    self.stale(tr(
+                        "Target changed. Recheck and review the profile.",
+                        "目标已改变。请重新检测并核对配置。",
+                    ));
+                } else if save {
+                    self.choice = data.saved(choice.slot).cloned();
+                    self.selected = None;
+                    self.view = View::Profiles;
+                    self.message = tr(
+                        "Saved. Press Enter to select for a new session.",
+                        "已保存。按 Enter 选用于新会话。",
+                    )
+                    .into();
+                } else {
+                    self.selected = Some(choice.clone());
+                    self.view = View::Session;
+                    self.message = tr(
+                        "Selected · No project or tool access granted. No session. Nothing sent.",
+                        "已选用 · 未授权访问项目或工具、未创建会话、未发送消息。",
+                    )
+                    .into();
+                }
+                self.data = data;
+            }
+            Err(e @ (Error::Denied | Error::Status(404))) => return Err(e),
+            Err(Error::Conflict) => self.stale(tr(
+                "Profile or login changed. Recheck and choose again.",
+                "配置或登录已改变。请重新检测并选择。",
+            )),
+            Err(Error::Status(400 | 422)) => {
+                self.message = tr(
+                    "Check the profile name and settings.",
+                    "请核对配置名称和参数。",
+                )
+                .into()
+            }
+            Err(error) => self.stale(&ui_format!(
+                "Result unknown. Recheck before retrying. {}  {id}",
+                "结果未知。请先重新检测。{}  {id}",
+                error.localized()
+            )),
+        }
+        Ok(())
+    }
+
+    fn cycle(&mut self, forward: bool) {
+        let Some(mut default) = self.data.default_profile() else {
+            return;
+        };
+        let Some(current) = self.choice.as_ref() else {
+            self.choice = if forward {
+                Some(default)
+            } else {
+                self.data.profiles.last().cloned().or(Some(default))
+            };
+            self.view = View::Profiles;
+            self.message.clear();
+            return;
+        };
+        let mut rows = std::iter::once(&default).chain(&self.data.profiles);
+        let count = 1 + self.data.profiles.len();
+        let index = rows
+            .position(|row| row.slot == current.slot)
+            .unwrap_or_default();
+        let next = if forward {
+            (index + 1) % count
+        } else {
+            (index + count - 1) % count
+        };
+        if current.slot == 0 {
+            default = current.clone();
+        }
+        self.choice = if next == 0 {
+            Some(default)
+        } else {
+            self.data.profiles.get(next - 1).cloned()
+        };
+        self.view = View::Profiles;
+        self.message.clear();
+    }
+
+    fn change(&mut self, model: bool, forward: bool) {
+        let Some(row) = &mut self.choice else {
+            return;
+        };
+        if row.slot != 0 && self.view != View::Edit {
+            return;
+        }
+        let next = |index: Option<usize>, count: usize| {
+            index.map_or(0, |i| {
+                if forward {
+                    (i + 1) % count
+                } else {
+                    (i + count - 1) % count
+                }
+            })
+        };
+        let index = self.data.models.iter().position(|m| m.id == row.model);
+        if model {
+            let m = &self.data.models[next(index, self.data.models.len())];
+            row.model = m.id.clone();
+            row.effort = m.default_effort.clone();
+        } else if let Some(i) = index {
+            let efforts = &self.data.models[i].efforts;
+            row.effort =
+                efforts[next(efforts.iter().position(|e| *e == row.effort), efforts.len())].clone();
+        }
+        self.message.clear();
+    }
+
+    fn start_edit(&mut self, slot: u8) {
+        if !self.data.can_manage || self.data.status != Status::Ready {
+            return;
+        }
+        let Some(mut row) = self
+            .data
+            .saved(slot)
+            .cloned()
+            .or_else(|| self.data.default_profile())
+        else {
+            return;
+        };
+        if row.slot == 0 {
+            if let Some(current) = &self.choice
+                && self.data.supports(current)
+            {
+                row.model = current.model.clone();
+                row.effort = current.effort.clone();
+            }
+            row.slot = slot;
+            row.name = format!("Codex {slot}");
+            self.view = View::Name(String::new());
+        } else {
+            self.view = View::Edit;
+        }
+        self.choice = Some(row);
+        self.message.clear();
+    }
+
+    pub(super) async fn input(
+        &mut self,
+        wire: &Wire,
+        token: &str,
+        event: &Event,
+        ready: bool,
+    ) -> Result<Option<Action>, Error> {
+        if let View::Name(name) = &mut self.view {
+            if edit(name, event, 512) {
+                return Ok(None);
+            }
+            match key(event) {
+                Some(Key::Enter) if projects::valid_name(name) => {
+                    if let Some(row) = &mut self.choice {
+                        row.name = std::mem::take(name);
+                    }
+                    self.view = View::Edit;
+                }
+                Some(Key::Esc) => self.view = View::Edit,
+                _ => (),
+            }
+            return Ok(None);
+        }
+        let Some(pressed) = key(event) else {
+            return Ok(None);
+        };
+        let editing = self.view == View::Edit;
+        match pressed {
+            Key::Char('q') => return Ok(Some(Action::Quit)),
+            Key::Esc if matches!(self.view, View::Profiles | View::Edit | View::Workspace) => {
+                self.choice = self
+                    .selected
+                    .clone()
+                    .or_else(|| self.data.default_profile());
+                self.view = View::Session;
+                self.message.clear();
+            }
+            Key::Esc => return Ok(Some(Action::Projects)),
+            Key::Char('r') | Key::Enter
+                if !editing
+                    && (pressed == Key::Char('r')
+                        || self.view == View::Stale
+                        || self.view != View::Workspace && self.data.status != Status::Ready) =>
+            {
+                let mut fresh = Self::open(wire, token, self.project.clone()).await?;
+                if fresh.data.host != self.data.host || fresh.data.root != self.data.root {
+                    return Err(Error::Conflict);
+                }
+                fresh.view = View::Profiles;
+                let changed = self.choice.as_ref().is_some_and(|previous| {
+                    !fresh.data.supports(previous)
+                        || previous.slot != 0 && fresh.data.saved(previous.slot) != Some(previous)
+                });
+                if changed || matches!(self.view, View::Stale | View::Reselect) {
+                    // A recheck must not confirm a substituted default.
+                    fresh.choice = None;
+                    fresh.view = View::Reselect;
+                    fresh.message = tr(
+                        "Previous choice unavailable or changed. Choose again.",
+                        "原配置不可用或已更改。请重新选择。",
+                    )
+                    .into();
+                } else if self.choice.is_some() {
+                    fresh.choice.clone_from(&self.choice);
+                }
+                *self = fresh;
+            }
+            Key::Char('f') if !editing => return Ok(Some(Action::Profiles(self.project.clone()))),
+            Key::Char('h') if !editing => return Ok(Some(Action::Histories(self.project.clone()))),
+            _ if self.view == View::Stale => (),
+            Key::Up | Key::Char('k') if !editing => self.cycle(false),
+            Key::Down | Key::Char('j') if !editing => self.cycle(true),
+            _ if self.view == View::Reselect => (),
+            Key::Enter if self.view == View::Workspace => self.view = View::Session,
+            Key::Char('t') if !editing => self.view = View::Workspace,
+            Key::Tab if !editing => {
+                self.view = if self.view == View::Session {
+                    View::Profiles
+                } else {
+                    View::Session
+                }
+            }
+            _ if self.data.status != Status::Ready || self.view == View::Workspace => (),
+            Key::Char('1' | '2') if !editing => {
+                self.start_edit(if pressed == Key::Char('1') { 1 } else { 2 })
+            }
+            Key::Char('e') if editing => self.view = View::Name(String::new()),
+            Key::Left | Key::Right | Key::Char('m') => self.change(true, pressed != Key::Left),
+            Key::Char('[' | ']') => self.change(false, pressed == Key::Char(']')),
+            Key::Enter if ready && !editing => self.submit(wire, token).await?,
+            Key::Char('s') if ready && editing => self.submit(wire, token).await?,
+            _ => (),
+        }
+        Ok(None)
+    }
+
+    pub(in crate::tui) fn render(&self, frame: &mut Frame) -> bool {
+        let data = &self.data;
+        let width = frame.width.max(2);
+        let title = match self.view {
+            View::Session => tr("New session   [Private]", "新建会话   [私有]"),
+            View::Workspace => tr("Workspace", "工作树"),
+            View::Edit | View::Name(_) => tr("Edit project profile", "编辑项目配置"),
+            _ => tr("Agent and model", "Agent 与模型"),
+        };
+        frame.title = ui_format!("{title}   /   Online", "{title}   /   在线");
+        wrap(
+            &mut frame.rows,
+            &format!("{}   /   {}", self.service, self.project.name),
+            width,
+        );
+        let kind = if data.git {
+            "Git"
+        } else {
+            tr("Plain directory", "普通目录")
+        };
+        wrap(
+            &mut frame.rows,
+            &ui_format!("  Host        {}", "  执行主机    {}", data.host),
+            width,
+        );
+        wrap(
+            &mut frame.rows,
+            &ui_format!(
+                "  Workspace   project root / {}   ({kind})",
+                "  工作树      项目根目录 / {}   ({kind})",
+                data.root
+            ),
+            width,
+        );
+        frame.rows.push(String::new());
+        if self.view == View::Workspace {
+            frame.rows.push(
+                tr(
+                    "> Default workspace · use this directory",
+                    "> 默认工作区 · 使用此目录",
+                )
+                .into(),
+            );
+            frame.keys = tr(" Enter use   Esc back ", " Enter 选用   Esc 返回 ").into();
+            return false;
+        }
+        let version = data.version.as_deref().unwrap_or_default();
+        let status = if self.view == View::Stale {
+            tr("Recheck required", "需要重新检测")
+        } else {
+            data.description()
+        };
+        wrap(
+            &mut frame.rows,
+            &format!("Codex  {version}   {status}"),
+            width,
+        );
+        if !self.message.is_empty() {
+            wrap(&mut frame.rows, &self.message, width);
+        }
+        if self.view == View::Stale || data.status != Status::Ready {
+            frame.rows.push(String::new());
+            frame.rows.push(
+                tr(
+                    "> [r] Recheck Codex on this host",
+                    "> [r] 重新检测主机上的 Codex",
+                )
+                .into(),
+            );
+            frame.rows.push(
+                tr(
+                    "  Native credentials stay on the host. Never paste them here.",
+                    "  原生凭据由主机管理。请勿在此粘贴。",
+                )
+                .into(),
+            );
+            frame.keys = tr(
+                " r recheck   f fixtures   h histories   Esc projects ",
+                " r 重新检测   f 测试环境   h 历史   Esc 项目 ",
+            )
+            .into();
+            return false;
+        }
+        if let View::Name(text) = &self.view {
+            wrap(
+                &mut frame.rows,
+                &ui_format!("> Profile name   {text}_", "> 配置名称   {text}_"),
+                width,
+            );
+            frame.keys = tr(
+                " Enter apply name   Esc keep name ",
+                " Enter 应用名称   Esc 保留名称 ",
+            )
+            .into();
+            return false;
+        }
+        let editing = self.view == View::Edit;
+        if !editing {
+            for slot in 0..=2 {
+                let name = if slot == 0 {
+                    tr("Codex   /   Host models", "Codex   /   主机模型")
+                } else if let Some(saved) = data.saved(slot) {
+                    &saved.name
+                } else {
+                    continue;
+                };
+                let current = self.choice.as_ref().filter(|row| row.slot == slot);
+                let mark = if current.is_some() { ">" } else { " " };
+                let model = if let Some(row) = current {
+                    row.model.as_str()
+                } else if let Some(profile) = data.saved(slot) {
+                    profile.model.as_str()
+                } else {
+                    data.models.first().map_or("", |model| model.id.as_str())
+                };
+                frame.rows.push(format!("{mark} {slot}   {name}   {model}"));
+            }
+        }
+        let Some(row) = &self.choice else {
+            frame.keys = tr(
+                " j/k choose again   r recheck   Esc projects ",
+                " j/k 重新选择   r 重新检测   Esc 项目 ",
+            )
+            .into();
+            return false;
+        };
+        frame.rows.push(String::new());
+        wrap(
+            &mut frame.rows,
+            &ui_format!(
+                "Profile   {}   /   {}",
+                "配置      {}   /   {}",
+                row.slot,
+                row.name
+            ),
+            width,
+        );
+        wrap(
+            &mut frame.rows,
+            &ui_format!("Model     {}", "模型      {}", row.model),
+            width,
+        );
+        wrap(
+            &mut frame.rows,
+            &ui_format!("Effort    {}", "推理强度  {}", row.effort),
+            width,
+        );
+        if let Some(model) = data.models.iter().find(|m| m.id == row.model) {
+            frame.rows.push(ui_format!(
+                "Inputs    {}",
+                "输入      {}",
+                model.inputs.join(", ")
+            ));
+        }
+        if !data.supports(row) {
+            frame.rows.push(
+                tr(
+                    "! Unavailable. Select another model or profile.",
+                    "! 不可用。请选择其他模型或配置。",
+                )
+                .into(),
+            );
+        }
+        if editing || row.slot == 0 {
+            frame.rows.push(
+                tr(
+                    "  ← / → change model    [ or ] change reasoning effort",
+                    "  ← / → 切换模型    [ 或 ] 切换推理强度",
+                )
+                .into(),
+            );
+        }
+        if editing {
+            frame.rows.push(
+                tr(
+                    "  Save for project members. Existing sessions stay unchanged.",
+                    "  保存给获准项目成员。已有会话保持不变。",
+                )
+                .into(),
+            );
+        } else {
+            if data.can_manage {
+                frame.rows.push(
+                    tr(
+                        "  1 / 2 add or edit project profile",
+                        "  1 / 2 添加或编辑项目配置",
+                    )
+                    .into(),
+                );
+            }
+            frame.rows.push(
+                tr(
+                    "  t workspace   f fixtures   h histories",
+                    "  t 工作树   f 测试环境   h 历史",
+                )
+                .into(),
+            );
+            if self.message.is_empty() {
+                frame.rows.push(String::new());
+                frame.rows.push(
+                    tr(
+                        "  Selection only. No project or tool access granted. Nothing sent.",
+                        "  仅选择配置。不会授权访问项目或工具、创建会话或发送消息。",
+                    )
+                    .into(),
+                );
+            }
+        }
+        let fits = frame.rows.len() <= frame.height && frame.width >= 48;
+        frame.keys = if !fits {
+            tr(" Enlarge terminal   Esc back ", " 请放大终端   Esc 返回 ")
+        } else if editing {
+            tr(
+                " e name   s save profile   Esc cancel ",
+                " e 名称   s 保存配置   Esc 取消 ",
+            )
+        } else {
+            tr(
+                " j/k move   Tab profiles   r recheck   Enter select   Esc back ",
+                " j/k 选择   Tab 配置   r 重新检测   Enter 选用   Esc 返回 ",
+            )
+        }
+        .into();
+        fits && data.supports(row)
+    }
+}

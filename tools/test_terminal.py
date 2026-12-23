@@ -28,6 +28,8 @@ class TerminalTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.env = dict(os.environ, YIWO_EPHEMERAL="1", YIWO_CLIENT_DIR=str(self.root / "client"))
+        # Opening a project now checks host login. Never use the developer's Codex home.
+        self.service_settings = {"CODEX_HOME": str(self.root / "codex-home")}
 
     def register(self, name, address, db, account="admin"):
         with closing(sqlite3.connect(db)) as conn:
@@ -85,12 +87,14 @@ class TerminalTests(unittest.TestCase):
         return before
 
     def choose(self, movement=b"", cached=False):
+        if cached:
+            screen = self.expect("s switch", movement + b"\r")
+            self.assertNotIn(b"y confirm", screen)
+            self.assertNotIn(b"Password: ", screen)
+            return screen
         self.expect("y confirm", movement + b"\r")
-        keys = b"y"
-        if not cached:
-            self.expect("Password: ", keys)
-            keys = b"fixture-password\r"
-        return self.expect("s switch", keys)
+        self.expect("Password: ", b"y")
+        return self.expect("s switch", b"fixture-password\r")
 
     def stop(self, keys=b"q"):
         import termios
@@ -119,8 +123,8 @@ class TerminalTests(unittest.TestCase):
 
     def profiles(self):
         self.assertIn(b"Example", self.expect("Enter project", b"p"))
-        self.expect("Enter workspace", b"\r")
-        self.assertIn(b"deterministic", self.expect("Enter profile", b"\r"))
+        self.expect("f fixtures", b"\r")
+        self.assertIn(b"deterministic", self.expect("Enter profile", b"f"))
 
     def create(self):
         self.expect("y create private", b"\r")
@@ -156,7 +160,7 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(state["address"], "http://%s:%s" % self.address)
         self.assertTrue(state["authenticated"] and state["projectRootConfigured"] and state["web"])
         self.assertNotIn(str(self.root), str(state))
-        self.start("Enter workspace", args=("project", "open", "Example"))
+        self.start("f fixtures", args=("project", "open", "Example"))
         self.stop(b"\x03")
         self.start("Selected", args=("project", "use", "Example"))
         self.assertEqual(self.client.wait(timeout=5), 0)
@@ -1193,7 +1197,7 @@ class TerminalTests(unittest.TestCase):
         self.start()
         self.choose()
         self.expect("Enter project", b"p")
-        self.expect("Enter workspace", b"\r")
+        self.expect("f fixtures", b"\r")
         self.assertIn(b"external", self.expect("Enter history", b"h"))
         preview = self.expect("y import", b"\r")
         self.assertIn(project["workspaceId"].encode(), preview)
@@ -1643,6 +1647,12 @@ class TerminalTests(unittest.TestCase):
             fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
             self.expect(f"\x1b[{rows};2H\x1b[7m")
 
+        def confirm(result):
+            # Model a fresh keystroke after the preview. The client deliberately
+            # ignores confirmations queued while it is still drawing the frame.
+            time.sleep(.05)
+            self.expect(result, b"y")
+
         def preview(keys):
             seen = b""
             for _ in range(20):
@@ -1676,9 +1686,9 @@ class TerminalTests(unittest.TestCase):
         self.expect("Work controls", b"w")
         self.expect("Requested input", b"p")
         self.expect("y confirm input.respond", b"reply\r")
-        self.expect("input.respond verified", b"y")
+        confirm("input.respond verified")
         self.expect("Allow fixture tool once", b"a")
-        self.expect("approval.respond verified", b"y")
+        confirm("approval.respond verified")
         self.expect("Esc home   q disconnect", b"\x1b")
         self.expect("turn.completed")
         self.expect("s switch", b"\x1b")
@@ -1701,13 +1711,13 @@ class TerminalTests(unittest.TestCase):
         self.assertFalse(git("diff", "--cached", "--name-only"))
         for action, expected in [(b"s", "file"), (b" u", ""), (b" s", "file")]:
             preview(action)
-            self.expect("Git completed", b"y")
+            confirm("Git completed")
             self.assertEqual(git("diff", "--cached", "--name-only"), expected)
         seen = preview(b" ckeyboard journey\r")
         self.assertTrue(b"treeId" in seen and b"n next page" in seen)
         self.assertTrue(b"+journey-marker" in re.sub(rb"\x1b\[\d+;\d+H", b"", seen))
         self.assertEqual(git("rev-parse", "HEAD"), original)
-        self.expect("Git completed", b"y")
+        confirm("Git completed")
         self.expect(git("rev-parse", "HEAD"))
         self.assertEqual(git("rev-parse", "HEAD^"), original)
         self.assertTrue(git("show", "HEAD:file", raw=True) == changed.encode())
@@ -1716,7 +1726,7 @@ class TerminalTests(unittest.TestCase):
         self.expect("Enter review", b"o")
         self.expect("Proposed 2", b"2")
         self.expect("y save policy", b"\r")
-        self.expect("Current password: ", b"y")
+        confirm("Current password: ")
         self.expect("Policy saved", b"fixture-password\r")
         self.expect("s switch", b"\x1b")
         self.assertIn(b"Effective 2", self.expect("Enter review", b"o"))
@@ -1730,7 +1740,7 @@ class TerminalTests(unittest.TestCase):
         self.expect("1 view", b"g")
         self.expect(self.account_ids["peer"], b"jj")
         self.expect("y confirm change", b"1")
-        self.expect("Change saved", b"y")
+        confirm("Change saved")
         path = f"projects/{project['id']}/members"
         self.assertEqual(read(path)["items"], [dict(userId=self.account_ids["peer"], scope="view")])
         self.expect("s switch", b"\x1b")
@@ -1746,7 +1756,7 @@ class TerminalTests(unittest.TestCase):
         self.expect("Enter project", b"p")
         self.expect("g grant", b"m")
         self.expect("y confirm change", b"x")
-        self.expect("Change saved", b"y")
+        confirm("Change saved")
         self.assertFalse(read(path)["items"])
         self.expect("s switch", b"\x1b")
         self.assertIn(b"decision", self.expect("j/k move", b"i"))
@@ -2100,7 +2110,10 @@ class TerminalTests(unittest.TestCase):
         remote = self.root / "projects" / "demo" / "same.txt"
         remote.write_bytes(b"project")
         local = self.root / "same.txt"
-        local.write_bytes(b"\0private")
+        # Keep the two versions the same size. The destination's help text
+        # legitimately says "private" even on a fresh account.
+        marker = b"src-7Qz"
+        local.write_bytes(b"\0" + marker)
         self.register("second", *self.instance())
         self.start()
         self.choose()
@@ -2149,7 +2162,7 @@ class TerminalTests(unittest.TestCase):
         self.expect("s switch", b"\x1b")
         self.expect("Enter choose", b"s")
         second = self.choose(b"j")
-        for part in (b"kept-draft", b"same.txt", sid.encode(), b"private"):
+        for part in (b"kept-draft", b"same.txt", sid.encode(), marker, b"modified", b"edited"):
             self.assertNotIn(part, second)
         self.stop()
         with closing(sqlite3.connect(self.db)) as db:
@@ -2519,6 +2532,144 @@ class TerminalTests(unittest.TestCase):
         result = subprocess.check_output([CLI, "list", "--json"], env=self.env, timeout=5)
         self.assertEqual(json.loads(result)["connections"], [])
 
+    def test_add_existing_host_project(self):
+        parent = self.root / "host"
+        (parent / "notes").mkdir(parents=True)
+        self.service_settings = {"PATH": str(self.root / "missing")}
+        self.register("dev", *self.instance("--project-root", parent))
+        self.start()
+        self.assertIn(b"Add existing project", self.choose())
+        self.assertIn(b"notes/", self.expect("Enter browse", b"a"))
+        self.expect("a register", b"\r")
+        self.expect("Project name", b"e")
+        self.expect("a register", b"Research\r")
+        self.expect("Relative directory", b"/")
+        self.expect("Choose another directory", b"../outside\r")
+        self.expect("Enter browse", b"\r")
+        self.assertIn(b"Research", self.expect("a register", b"\r"))
+        self.assertIn(b"Codex not found", self.expect("r recheck", b"a"))
+        self.stop()
+
+    def test_project_picker_distinguishes_long_duplicate_names(self):
+        import test_projects
+
+        self.project()
+        matches = []
+        for folder in ["one", "two", "three", "four"]:
+            name = "Atlas" * 24 if folder in ("one", "two") else "Atlas"
+            (self.root / "projects" / folder).mkdir()
+            matches.append(test_projects.ProjectTests.register(self, folder, folder, name=name))
+        self.start()
+        self.choose()
+        self.expect("Enter project", b"/")
+        screen = self.expect("Enter project", b"a")
+        for item in matches:
+            self.assertIn(item["id"][:8].encode(), screen)
+        self.stop(b"\x03")
+
+    def test_find_shared_project_and_lose_access(self):
+        import test_projects
+
+        self.service_settings = {"PATH": str(self.root / "missing")}
+        project = self.project()
+        grant = test_projects.ProjectTests.membership
+        self.env.pop("YIWO_EPHEMERAL", None)
+        self.start()
+        self.choose()
+        self.expect("Enter choose", b"s")
+        self.expect("Enter continue", b"u")
+        self.expect("Enter save and sign in", b"member\r")
+        self.expect("Password: ", b"\r")
+        self.expect("s switch", b"fixture-password\r")
+        self.stop()
+        self.start("s switch")
+        self.expect("Enter choose", b"s")
+        self.choose(b"j", cached=True)
+        self.expect("Find shared projects", b"/")
+        self.expect("No matches", b"vqm")
+        self.expect("Esc home", b"\x1b")
+        self.expect("example_", b"/example")
+        self.expect("No matches")
+        grant(self, project, "member", "view", 1, "read")
+        self.expect("Read-only workspace", b"\r")
+        grant(self, project, "member", "execute", 2, "execute")
+        self.expect("Codex not found", b"r")
+        grant(self, project, "member", "view", 3, "downgrade")
+        self.expect("Read-only workspace", b"r")
+        self.expect("r refresh access")
+        grant(self, project, "member", None, 4, "remove")
+        self.expect("Check project access")
+        self.assertNotIn(b"Example", self.expect("No matches", b"/"))
+        self.stop(b"\x03")
+
+    def test_native_profile_replay(self):
+        # A controlled stdio peer proves TUI wiring only. It has no account or credentials.
+        binary = self.root / "codex"
+        binary.write_text(f"#!{sys.executable}\n" + """
+import json, sys
+from pathlib import Path
+if sys.argv[1:] == ["--version"]:
+    print("codex-cli 0.179.0")
+    raise SystemExit
+assert sys.argv[1:] == ["app-server", "--stdio"]
+def model(name):
+    return dict(id=name,model=name,isDefault=name=="first",hidden=False,inputModalities=["text","image"],
+                defaultReasoningEffort="high",
+                supportedReasoningEfforts=[dict(reasoningEffort=e) for e in ["low","high"]])
+def answer(method, result=None):
+    frame=json.loads(input())
+    assert frame["method"] == method
+    if result is not None:
+        print(json.dumps(dict(id=frame["id"],result=result)),flush=True)
+answer("initialize",dict(userAgent="yiwocode/0.179.0"))
+answer("initialized")
+account = dict(type="chatgpt") if Path(__file__).with_name("ready").exists() else None
+answer("account/read",dict(account=account,requiresOpenaiAuth=True))
+answer("model/list",dict(data=[model("first"),model("second")]))
+""")
+        binary.chmod(0o700)
+        self.service_settings = {"PATH": str(self.root)}
+        project = self.project()
+        self.start()
+        self.choose()
+        self.expect("Enter project", b"p")
+        self.assertIn(b"Sign in with Codex", self.expect("r recheck", b"\r"))
+        (self.root / "ready").touch()
+        profile = self.expect("Enter select", b"r")
+        self.assertIn(b"first", profile)
+        self.assertIn(b"text, image", profile)
+        self.expect("Profile name", b"1")
+        self.expect("s save profile", b"Personal\r")
+        self.assertIn(b"second", self.expect("s save profile", b"\x1b[C"))
+        self.assertIn(b"low", self.expect("s save profile", b"]"))
+        self.expect("Saved.", b"s")
+        self.expect("Profile name", b"2")
+        self.expect("s save profile", b"Team\r")
+        self.expect("s save profile", b"\x1b[D")
+        self.expect("Saved.", b"s")
+        self.expect("Enter select")
+        selected = self.expect("Enter select", b"\r")
+        self.assertIn(b"Selected", selected)
+        self.assertIn(b"No project or tool access granted", selected)
+        self.assertIn(b"Nothing sent", selected)
+        native = "projects/" + project["id"] + "/native"
+        settings = self.request(self.address, native, 200, self.admin)[0]
+        personal, team = settings["profiles"]
+        self.assertEqual((personal["model"], personal["effort"]), ("second", "low"))
+        self.assertEqual((team["name"], team["model"]), ("Team", "first"))
+        self.request(self.address, native, 200, {**self.admin, "Idempotency-Key": "revise"},
+                     dict(team, action="save", workspaceId=project["workspaceId"], name="Updated"),
+                     method="PUT")
+        self.expect("Profile or login changed", b"\r")
+        self.expect("Updated", b"r")
+        self.expect("j/k choose again")
+        self.expect("j/k choose again", b"r")
+        self.assertNotIn(b"Selected", self.expect("j/k choose again", b"\r"))
+        self.assertIn(b"Updated", self.expect("Enter select", b"k"))
+        self.expect("Selected", b"\r")
+        self.assertFalse(self.sessions())
+        self.stop()
+
     def test_empty_service(self):
         self.register("empty", *self.instance())
         self.start()
@@ -2537,7 +2688,7 @@ class TerminalTests(unittest.TestCase):
         self.register("beta", *self.instance())
         self.start()
         self.assertIn(b"alpha", self.choose())
-        for key, text in ((b"d", b"alpha-draft"), (b"a", b"alpha-file")):
+        for key, text in ((b"d", b"alpha-draft"), (b"A", b"alpha-file")):
             self.assertIn(text, self.expect("s switch", key + text + b"\r"))
         self.expect("Enter choose", b"s")
         member = self.choose(b"j")
@@ -2565,9 +2716,7 @@ class TerminalTests(unittest.TestCase):
         test_server.ServerTests().stop(first)
         self.instance("--listen", "%s:%s" % address)
         self.expect("Enter choose", b"s")
-        self.expect("y confirm", b"kk\r")
-        refused = self.expect("Enter choose", b"y")
-        self.assertIn(b"Cannot connect", refused)
+        refused = self.expect("Cannot connect", b"kk\r") + self.expect("Enter choose")
         self.assertFalse(b"Password" in refused or b"alpha-" in refused)
         self.stop()
 
@@ -2672,6 +2821,25 @@ class TerminalTests(unittest.TestCase):
         listing = subprocess.check_output([CLI, "list"], env=self.env, timeout=5)
         self.assertIn(b"* remote ", listing)
         self.assertIn(b" remote-2 ", listing)
+
+    def test_add_trusted_service_from_workbench(self):
+        self.wizard_start(True)
+        record = self.root / "data-keys/connect.json"
+        self.env.update(YIWO_CLIENT_DIR=str(self.root / "other"))
+        self.register("dev", *self.instance())
+        self.start()
+        for cancel in [True, False]:
+            self.expect("Local file", b"n")
+            self.expect("Account", b"\x1b[200~" + os.fsencode(record) + b"\x1b[201~\r")
+            preview = self.expect("Enter save and sign in", b"admin\r")
+            self.assertIn(b"/admin@https://", preview)
+            if cancel:
+                self.expect("Enter choose", b"\x1b")
+                directory = json.loads((self.root / "other/connections.json").read_text())
+                self.assertEqual(len(directory["connections"]), 1)
+        self.expect("Password: ", b"\r")
+        self.assertIn(b"service-1", self.expect("s switch", b"fixture-password\r"))
+        self.stop()
 
     def test_first_wizard_protect_existing(self):
         self.wizard_start()

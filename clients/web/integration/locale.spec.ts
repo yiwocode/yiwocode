@@ -22,8 +22,10 @@ test.describe("Chinese keyboard navigation", () => {
     await expect(name).toBeVisible();
     await tabTo(page, name);
     await page.keyboard.insertText("草稿");
+    await tabTo(page, page.getByRole("button", { name: "菜单" }), true);
+    await page.keyboard.press("Enter");
     const language = page.getByRole("button", { name: "English" });
-    await tabTo(page, language, true);
+    await tabTo(page, language);
     await page.keyboard.press("Enter");
     await expect(page.getByLabel("Username")).toHaveValue("草稿");
     await page.keyboard.press("Tab");
@@ -31,8 +33,8 @@ test.describe("Chinese keyboard navigation", () => {
     const root = page.locator("html");
     await expect(theme).toBeFocused();
     await expect(theme).toHaveValue("system");
-    const dark = "rgb(16, 25, 28)";
-    const light = "rgb(241, 245, 244)";
+    const dark = "rgb(39, 40, 42)";
+    const light = "rgb(252, 250, 245)";
     await expect(root).toHaveCSS("background-color", dark);
     // On macOS ArrowDown opens a native menu. Use the focused select's
     // type-ahead and reset its search between choices by tabbing away.
@@ -58,9 +60,11 @@ test.describe("Chinese keyboard navigation", () => {
     await expect(root).toHaveCSS("background-color", light);
     await page.keyboard.press("Tab");
     const launch = page.getByRole("button", { name: "Switch service" });
-    await expect(launch).toBeFocused();
+    await tabTo(page, launch, true);
     await page.keyboard.press("Enter");
-    await expect(page.getByLabel("Trusted loopback origin")).toBeFocused();
+    await expect(
+      page.getByLabel("Trusted HTTPS or loopback origin"),
+    ).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(launch).toBeFocused();
     await expect(root.evaluate((node) => node.scrollWidth)).resolves.toBe(320);
@@ -111,7 +115,9 @@ for (const zone of ["Asia/Singapore", "America/Los_Angeles"]) {
           timeZone: zone,
         }).format(new Date(stamp!));
       await expect(time).toHaveText(expected("en-US"));
-      await tabTo(page, page.getByRole("button", { name: "中文" }), true);
+      await tabTo(page, page.getByRole("button", { name: "Menu" }), true);
+      await page.keyboard.press("Enter");
+      await tabTo(page, page.getByRole("button", { name: "中文" }));
       await page.keyboard.press("Enter");
       await expect(page.getByRole("combobox", { name: "主题" })).toBeVisible();
       await expect(time).toHaveText(expected("zh-CN"));
@@ -158,6 +164,7 @@ test("composing cannot submit credentials and errors use only recognized codes",
   const alert = page.getByRole("alert");
   await expect(alert).toContainText("Too many requests");
   await expect(user).toBeEnabled();
+  await page.getByRole("button", { name: "Menu" }).press("Enter");
   await page.getByRole("button", { name: "中文" }).press("Enter");
   await expect(alert).toContainText("请求过于频繁");
   await expect(alert).not.toContainText("REMOTE_DEBUG");
@@ -222,6 +229,7 @@ test("a typed command hint requires its own request ID", async ({ page }) => {
   expect(count).toBe(1);
   await send.press("Enter");
   await expect(alert).toContainText("The session is busy");
+  await page.getByRole("button", { name: "Menu" }).press("Enter");
   await page.getByRole("button", { name: "中文" }).press("Enter");
   await expect(alert).toContainText("会话正忙");
   await expect(alert).not.toContainText("REMOTE_DEBUG");

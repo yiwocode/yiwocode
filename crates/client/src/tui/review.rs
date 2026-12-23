@@ -98,7 +98,11 @@ impl Access<'_> {
 impl Desk {
     pub(super) fn review_scope(&self) -> Option<Scope> {
         match &self.panel {
-            Panel::Menu(menu) => menu
+            Panel::ReadOnly(row) => Some(Scope::Project {
+                project: row.id.clone(),
+                workspace: row.workspace_id.clone(),
+            }),
+            Panel::Projects(menu) => menu
                 .review_target()
                 .map(|(project, workspace)| Scope::Project { project, workspace }),
             Panel::Room(room) if room.can_review_files() => {

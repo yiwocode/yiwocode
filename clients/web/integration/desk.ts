@@ -7,7 +7,8 @@ export async function access(page: Page, user: string, url = origin) {
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 }
 export async function choose(page: Page) {
-  await page.getByRole("button", { name: "Studio" }).click();
+  await page.getByRole("link", { name: "Studio" }).click();
+  await page.getByRole("button", { name: "Offline fixtures" }).click();
   await page
     .getByRole("combobox", { name: "Workspace", exact: true })
     .selectOption({ index: 1 });

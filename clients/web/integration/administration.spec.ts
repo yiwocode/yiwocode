@@ -79,6 +79,7 @@ test("viewer sees only personal devices in Chinese dark mode", async ({
 }) => {
   await page.setViewportSize({ width: 375, height: 700 });
   await access(page, "peer", url);
+  await page.getByRole("button", { name: "Menu", exact: true }).press("Enter");
   await expect(button(page, "Administration")).toBeVisible();
   await page.getByLabel("Theme").selectOption("dark");
   await button(page, "中文").click();

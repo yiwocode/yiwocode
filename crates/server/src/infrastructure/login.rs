@@ -15,6 +15,7 @@ mod imports;
 mod membership;
 pub(crate) mod mfa;
 mod notifications;
+mod onboarding;
 mod parameters;
 mod profiles;
 mod projections;

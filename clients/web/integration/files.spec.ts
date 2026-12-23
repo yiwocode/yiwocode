@@ -71,6 +71,7 @@ test("review inside an unknown attempt without submitting a decision", async ({
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 360, height: 780 });
   await page.getByRole("button", { name: /Stale generation/ }).click();
+  await page.getByRole("button", { name: "Menu", exact: true }).press("Enter");
   await button(page, "中文").click();
   await button(page, "核对未知尝试").click();
   await button(page, "浏览工作区文件").click();
@@ -88,14 +89,14 @@ test("a delayed file response cannot restore access after real membership revoca
   browser,
 }) => {
   await access(page, "member", origin);
-  await page.getByRole("button", { name: /Review project/ }).click();
+  await page.getByRole("link", { name: /Review project/ }).click();
   await button(page, "Browse workspace files").click();
   const search = await page.context().newPage();
   const diff = await page.context().newPage();
   const readers = [page, search, diff];
   for (const tab of [search, diff]) {
     await tab.goto(origin);
-    await tab.getByRole("button", { name: /Review project/ }).click();
+    await tab.getByRole("link", { name: /Review project/ }).click();
     await button(tab, "Browse workspace files").click();
     await expect(button(tab, "code/")).toBeVisible();
   }
@@ -141,7 +142,7 @@ test("a delayed file response cannot restore access after real membership revoca
   try {
     await access(admin, "admin", origin);
     await expect(
-      admin.getByRole("button", { name: /Review project/ }),
+      admin.getByRole("link", { name: /Review project/ }),
     ).toBeVisible();
     const status = await admin.evaluate(async (project) => {
       const who = await (await fetch("/api/v1/auth/browser")).json();

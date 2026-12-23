@@ -1,0 +1,120 @@
+//! Only supported model settings and a versioned slot cross this boundary.
+//! No raw provider, environment or absolute directory information is returned.
+use super::{Result, projects::key};
+use crate::application::login::{
+    onboarding::{Catalog, Intent, Request},
+    projects::Operation,
+};
+use crate::domain::{
+    authorization::{ProjectId, WorkspaceId},
+    native::{Profile, Status},
+};
+use hyper::Method;
+use serde::Deserialize;
+use serde_json::json;
+use yiwocode_protocol::{error::ErrorCode::*, http};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Choice {
+    action: String,
+    workspace_id: String,
+    slot: u8,
+    revision: i64,
+    name: String,
+    model: String,
+    effort: String,
+}
+
+pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> Result<Operation> {
+    if request.uri().query().is_some() {
+        return Err(InvalidArgument);
+    }
+    let op = if path == "projects/directories" && request.method() == Method::PUT {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Browse {
+            path: String,
+        }
+        let input: Browse = http::decode(http::VERSION, body).map_err(|_| InvalidArgument)?;
+        Request::Browse(input.path)
+    } else {
+        let id = path
+            .strip_prefix("projects/")
+            .and_then(|s| s.strip_suffix("/native"))
+            .and_then(ProjectId::decode)
+            .ok_or(NotFound)?;
+        let intent = match *request.method() {
+            Method::GET => Intent::Inspect,
+            Method::PUT => {
+                let input: Choice =
+                    http::decode(http::VERSION, body).map_err(|_| InvalidArgument)?;
+                let workspace = WorkspaceId::decode(&input.workspace_id).ok_or(InvalidArgument)?;
+                let profile = Profile {
+                    slot: input.slot,
+                    revision: input.revision,
+                    name: input.name,
+                    model: input.model,
+                    effort: input.effort,
+                };
+                let key = key(request)?;
+                match input.action.as_str() {
+                    "save" => Intent::Save(workspace, profile, key),
+                    "select" => Intent::Select(workspace, profile),
+                    _ => return Err(InvalidArgument),
+                }
+            }
+            _ => return Err(NotFound),
+        };
+        Request::Native(id, intent)
+    };
+    Ok(Operation::Onboard(Box::new(op)))
+}
+
+pub(super) fn reply(catalog: Catalog) -> String {
+    let Catalog {
+        grant,
+        directory,
+        probe,
+        profiles,
+    } = catalog;
+    let Some(probe) = probe else {
+        return json!({
+            "host": directory.host, "path": grant.root,
+            "git": directory.git, "directories": directory.directories
+        })
+        .to_string();
+    };
+    let status = match probe.status {
+        Status::Ready => "ready",
+        Status::Missing => "missing",
+        Status::SignedOut => "signedOut",
+        Status::Unsupported => "unsupported",
+        Status::Unavailable => "unavailable",
+    };
+    let models = probe
+        .models
+        .into_iter()
+        .map(|m| {
+            json!({
+                "id": m.id, "inputs": m.inputs,
+                "efforts": m.efforts, "defaultEffort": m.default_effort
+            })
+        })
+        .collect::<Vec<_>>();
+    let profiles = profiles
+        .into_iter()
+        .map(|p| {
+            json!({
+                "slot": p.slot, "name": p.name, "revision": p.revision,
+                "model": p.model, "effort": p.effort
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "host": directory.host, "root": grant.root, "workspaceId": grant.workspace,
+        "git": directory.git, "canManage": grant.manage, "version": probe.version,
+        "status": status, "models": models, "profiles": profiles
+    })
+    .to_string()
+}

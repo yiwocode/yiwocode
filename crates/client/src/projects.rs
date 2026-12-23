@@ -11,7 +11,7 @@ use serde_json::json;
 use std::{collections::HashSet, ffi::OsString};
 use yiwocode_protocol::http;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Project {
     pub id: String,
@@ -21,7 +21,7 @@ pub(super) struct Project {
     acl_revision: u64,
 }
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control)
 }
 
@@ -47,7 +47,11 @@ struct Page {
     next_cursor: Option<String>,
 }
 
-async fn list(wire: &Wire, token: &str, prompts: &mut Prompts) -> Result<Vec<Project>, Error> {
+pub(super) async fn list(
+    wire: &Wire,
+    token: &str,
+    prompts: &mut Prompts,
+) -> Result<Vec<Project>, Error> {
     let mut projects = Vec::new();
     let mut seen = HashSet::new();
     let mut path = String::from("projects?limit=100");
@@ -172,8 +176,25 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
             generated = prompt::request_id()?;
             &generated
         };
-        let body = json!({"name":name,"root":root.as_str()});
-        let raw = wire
+        let project = wire.register_project(token, name, &root, request).await?;
+        Ok(serde_json::to_value(project)?)
+    })?;
+    if interactive && registration.is_none() {
+        return crate::sessions::brief(&result, "name", tr("Projects", "项目"));
+    }
+    output(&result, machine)
+}
+
+impl Wire {
+    pub(super) async fn register_project(
+        &self,
+        token: &str,
+        name: &str,
+        root: &str,
+        request: &str,
+    ) -> Result<Project, Error> {
+        let body = json!({"name":name,"root":root});
+        let raw = self
             .exchange(
                 "projects",
                 Some(body.to_string()),
@@ -187,10 +208,6 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
         if project.name != name {
             return Err(Error::Protocol);
         }
-        Ok(serde_json::to_value(project)?)
-    })?;
-    if interactive && registration.is_none() {
-        return crate::sessions::brief(&result, "name", tr("Projects", "项目"));
+        Ok(project)
     }
-    output(&result, machine)
 }

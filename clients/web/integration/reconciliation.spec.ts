@@ -74,6 +74,7 @@ test("a newer lease generation leaves the old attempt frozen", async ({
     if (req.url().endsWith("/commands")) commands.push(req.postDataJSON().type);
   });
   await open(page, "Stale generation");
+  await page.getByRole("button", { name: "Menu", exact: true }).press("Enter");
   await button(page, "中文").click();
   const review = button(page, "核对未知尝试");
   await review.click();

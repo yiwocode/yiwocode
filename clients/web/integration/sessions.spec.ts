@@ -2,7 +2,12 @@ import { test, expect } from "@playwright/test";
 import { access, choose } from "./desk";
 test("empty registration guides members", async ({ page }) => {
   await access(page, "peer", process.env.YIWO_A!);
-  await expect(page.getByText(/Ask an administrator/)).toBeVisible();
+  await page.getByRole("button", { name: "Find shared projects" }).click();
+  await expect(page.getByText(/Ask the owner for access/)).toBeVisible();
+  await page.getByRole("button", { name: "Cancel search" }).click();
+  await page.getByRole("button", { name: "Add existing project" }).click();
+  await expect(page.getByRole("alert")).toContainText("Only administrators");
+  await expect(page.getByLabel("Relative directory")).toHaveCount(0);
 });
 test("create private, reload and reopen while another member cannot enumerate", async ({
   page,
@@ -77,9 +82,10 @@ test("view-only workspace keeps the authorized list", async ({ page }) => {
   page.on("request", (r) => {
     if (r.url().endsWith("/profiles")) probes++;
   });
-  await page.getByRole("button", { name: /Library/ }).click();
+  await page.getByRole("link", { name: /Library/ }).click();
   await expect(page.getByText("Read-only project")).toBeVisible();
-  await expect(page.getByRole("button", { name: /Studio/ })).toBeVisible();
+  await page.getByRole("button", { name: "Back to projects" }).click();
+  await expect(page.getByRole("link", { name: /Studio/ })).toBeVisible();
   expect(probes).toBe(0);
 });
 test("device mismatch during creation clears local work before reauthentication", async ({

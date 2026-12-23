@@ -159,7 +159,7 @@ test("switch before upload discards private selection, draft and device", async 
   await button(page, "Review files").click({ timeout: 3000 });
   await expect(button(page, "Upload and verify")).toBeVisible();
   await button(page, "Switch service").click();
-  await page.getByLabel("Trusted loopback origin").fill(target);
+  await page.getByLabel("Trusted HTTPS or loopback origin").fill(target);
   await page.getByText("Review address").click();
   await page.getByText("Confirm switch").click();
   await page.waitForURL(target + "/");
@@ -215,6 +215,7 @@ test("keyboard review on a narrow Chinese dark page invalidates on target change
   await begin(page);
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 360, height: 800 });
+  await page.getByRole("button", { name: "Menu", exact: true }).press("Enter");
   await page.getByText("中文", { exact: true }).click();
   await button(page, "文件与原生命令").press("Enter");
   await page.getByLabel("项目路径").fill("same.txt");

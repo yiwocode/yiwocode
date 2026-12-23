@@ -1,3 +1,4 @@
+import { displayName } from "./administration";
 import { FactorSettings } from "./FactorSettings";
 import { Settings } from "./SettingsEditor";
 import { errorHint } from "./locale";
@@ -23,67 +24,84 @@ function Switch({ t }: { t: Copy }) {
   return (
     <>
       <button
+        className="site-host"
+        aria-label={t("Switch service", "切换服务")}
         onClick={() => {
           setTarget("");
           setError(false);
           dialog.current?.showModal();
         }}
       >
-        {t("Switch service", "切换服务")}
+        {location.host} ⌄
       </button>
-      <dialog ref={dialog} aria-labelledby="switch-title">
-        <h2 id="switch-title">{t("Switch service", "切换服务")}</h2>
-        {target ? (
-          <>
-            <p>{target}</p>
-            <p>
-              {t(
-                "Leave this page and discard local drafts and selections?",
-                "离开此页面并丢弃本地草稿和选择？",
-              )}
-            </p>
-            <button
-              className="primary"
-              onClick={() => location.replace(target)}
-            >
-              {t("Confirm switch", "确认切换")}
-            </button>
-          </>
-        ) : (
-          <>
-            <label>
-              {t("Trusted loopback origin", "受信任的本机来源")}
-              <input
-                value={origin}
-                placeholder="http://localhost:8080"
-                onChange={(e) => setOrigin(e.target.value)}
-              />
-            </label>
-            <p>
-              {t(
-                "Use a separate hostname for each service. Cookies are shared across ports.",
-                "每个服务需使用不同的主机名。同一主机名的不同端口共享 Cookie。",
-              )}
-            </p>
-            {error && (
-              <p role="alert">
-                {t("Invalid or shared origin", "来源无效或主机名相同")}
+      <dialog className="switch" ref={dialog} aria-labelledby="switch-title">
+        <div className="switch-site">
+          <strong>YiwoCode</strong> · {location.host}
+        </div>
+        <Welcome t={t} />
+        <div className="access">
+          <h2 id="switch-title">{t("Switch service", "切换服务")}</h2>
+          {target ? (
+            <>
+              <p>{target}</p>
+              <p>
+                {t(
+                  "Leave this page and discard local drafts and selections?",
+                  "离开此页面并丢弃本地草稿和选择？",
+                )}
               </p>
-            )}
-            <button
-              onClick={() => {
-                const next = destination(origin, location.hostname);
-                if (next) setTarget(next);
-                else setError(true);
-              }}
-            >
-              {t("Review address", "核对地址")}
+            </>
+          ) : (
+            <>
+              <label>
+                {t(
+                  "Trusted HTTPS or loopback origin",
+                  "受信任的 HTTPS 或本机来源",
+                )}
+                <input
+                  value={origin}
+                  placeholder="http://localhost:8080"
+                  onChange={(e) => setOrigin(e.target.value)}
+                />
+              </label>
+              <p>
+                {t(
+                  "Sign in at the destination. Use a separate hostname for each service. Cookies are shared across ports.",
+                  "每个服务需使用不同的主机名。同一主机名的不同端口共享 Cookie。",
+                )}
+              </p>
+              {error && (
+                <p role="alert">
+                  {t("Invalid or shared origin", "来源无效或主机名相同")}
+                </p>
+              )}
+            </>
+          )}
+          <div className="foot">
+            <button onClick={() => dialog.current?.close()}>
+              {t("Cancel", "取消")}
             </button>
-          </>
-        )}
-        <button onClick={() => dialog.current?.close()}>
-          {t("Cancel", "取消")}
-        </button>
+            {target ? (
+              <button
+                className="primary"
+                onClick={() => location.replace(target)}
+              >
+                {t("Confirm switch", "确认切换")}
+              </button>
+            ) : (
+              <button
+                className="primary"
+                onClick={() => {
+                  const next = destination(origin, location.hostname);
+                  if (next) setTarget(next);
+                  else setError(true);
+                }}
+              >
+                {t("Review address", "核对地址")}
+              </button>
+            )}
+          </div>
+        </div>
       </dialog>
     </>
   );
@@ -91,7 +109,33 @@ function Switch({ t }: { t: Copy }) {
 
 type Presentation = { theme: string; zh: boolean };
 
+function Welcome({ t }: { t: Copy }) {
+  return (
+    <div className="welcome">
+      <span className="mark" aria-hidden="true">
+        &lt;/&gt;
+      </span>
+      <h2>{t("Continue in your browser", "在浏览器里继续工作")}</h2>
+      <p>
+        {t(
+          "Projects, agents and Git stay on the development host. Open the service to pick up where you left off.",
+          "开发主机上的项目、Agent 和 Git 都留在原处。打开服务地址，就可以继续上次的会话。",
+        )}
+      </p>
+      <small>
+        {t(
+          "Files on this device are sent only when you choose to upload them.",
+          "只在选择并确认上传时，才会传送这台设备上的文件。",
+        )}
+      </small>
+    </div>
+  );
+}
+
 export function App() {
+  const [links, setLinks] = useState<HTMLDivElement | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const menu = useRef<HTMLButtonElement>(null);
   // Revocation can reach a polling view before the one-time recovery response.
   const factorChange = useRef<{ expired: boolean } | null>(null);
   const [hideDesk, setHideDesk] = useState(false);
@@ -227,14 +271,44 @@ export function App() {
   }
   return (
     <>
-      <header>
-        <h1>
-          <span className="brand" aria-hidden="true">
-            Y
-          </span>
-          YiwoCode
-        </h1>
-        <nav>
+      <header className="site">
+        <div className="site-title">
+          <h1>
+            <svg width="28" viewBox="0 0 32 32" aria-hidden="true">
+              <path fill="#ff8644" d="M5 3h22v2h2v20h-2v2H5v-2H3V5h2z" />
+              <path
+                fill="#242729"
+                d="M7 8h4v3h3v3h3v4h-3v3h-3v3H7v-5h3v-2h2v-2h-2v-2H7zm10 12h8v4h-8z"
+              />
+            </svg>
+            YiwoCode
+          </h1>
+          {!busy && !recovery.length && <Switch t={t} />}
+          <button
+            ref={menu}
+            className="site-menu"
+            aria-expanded={expanded}
+            aria-controls="menu"
+            onClick={() => setExpanded(!expanded)}
+          >
+            {t("Menu", "菜单")}
+          </button>
+        </div>
+        <nav
+          id="menu"
+          data-expanded={expanded}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Escape" &&
+              expanded &&
+              !(e.target instanceof Element && e.target.closest("dialog"))
+            ) {
+              setExpanded(false);
+              menu.current?.focus();
+            }
+          }}
+        >
+          <div ref={setLinks} className="site-links" />
           <button disabled={busy} onClick={() => choose({ theme, zh: !zh })}>
             {zh ? "English" : "中文"}
           </button>
@@ -248,7 +322,7 @@ export function App() {
             <option value="light">{t("Light", "浅色")}</option>
             <option value="dark">{t("Dark", "深色")}</option>
           </select>
-          {!busy && !recovery.length && <Switch t={t} />}
+
           {!busy && session?.state === "authenticated" && (
             <FactorSettings
               user={session}
@@ -307,6 +381,9 @@ export function App() {
               {t("Sign out", "退出登录")}
             </button>
           )}
+          {session?.state === "authenticated" && (
+            <bdi className="avatar">{displayName(session.username)}</bdi>
+          )}
         </nav>
       </header>
       <main ref={main} tabIndex={-1}>
@@ -353,6 +430,7 @@ export function App() {
         ) : session.state === "authenticated" ? (
           !hideDesk && (
             <Desk
+              links={links}
               expired={() => {
                 if (factorChange.current) {
                   factorChange.current.expired = true;
@@ -371,7 +449,16 @@ export function App() {
             />
           )
         ) : (
-          <Access key={version} session={session} t={t} run={run} busy={busy} />
+          <div className="signin">
+            <Welcome t={t} />
+            <Access
+              key={version}
+              session={session}
+              t={t}
+              run={run}
+              busy={busy}
+            />
+          </div>
         )}
       </main>
     </>
