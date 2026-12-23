@@ -1,9 +1,10 @@
 //! Git locks coordinate cooperating writers only. Preserve displaced files
 //! privately and never undo a partial write over an independent writer.
 mod files;
+use super::layout::target;
 use super::{Budget, Snapshot, Workspace, invalid, io, managed::manifest, valid_path};
 use crate::{application::login::git::Observation, infrastructure::roots::Parent};
-use files::{Move, transfer};
+use files::Move;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -115,7 +116,8 @@ fn verify(
     expected: Option<Fingerprint>,
     budget: Budget<'_>,
 ) -> io::Result<()> {
-    let actual = match ws.checked(path, false, budget, |node, _| fingerprint(&node.file)) {
+    let (location, path) = target(ws, path)?;
+    let actual = match location.checked(path, false, budget, |node, _| fingerprint(&node.file)) {
         Ok(value) => Some(value),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
@@ -171,10 +173,11 @@ impl Transaction {
         // For a missing namespace guard its first absent component.
         loop {
             let (parent, _) = files::split(base);
-            if parent.is_empty() {
+            if parent.is_empty() || parent == ".git" && self.ws.managed.is_some() {
                 break;
             }
-            match self.ws.open_node(parent, true) {
+            let (location, dir) = target(&self.ws, parent)?;
+            match location.open_node(dir, true) {
                 Ok(_) => break,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => base = parent,
                 Err(e) => return Err(e),
@@ -184,7 +187,8 @@ impl Transaction {
         if !valid_path(&path) {
             return Err(invalid());
         }
-        match self.ws.open_node(&path, false) {
+        let (location, name) = target(&self.ws, &path)?;
+        match location.open_node(name, false) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             _ => return Err(invalid()),
         }
@@ -241,7 +245,14 @@ impl Transaction {
                 token.save(&area.join(&item))?;
                 // Count at the native install, before a fallible private
                 // unlink or parent identity check. Always attempt cleanup.
-                transfer(ws, path, &area, &item, Move::Install(&mut || held += 1))?;
+                let (location, name) = target(ws, path)?;
+                files::transfer(
+                    &location,
+                    name,
+                    &area,
+                    &item,
+                    Move::Install(&mut || held += 1),
+                )?;
             }
             if Parent::pin(ws.parent.location.clone(), ws.parent.scratch.clone())?.identity
                 != ws.parent.identity
@@ -273,7 +284,8 @@ impl Transaction {
                     cancelled: &|| false,
                 };
                 verify(ws, path, Some(token.digest()), budget)?;
-                transfer(ws, path, &area, &item, Move::Withdraw)?;
+                let (location, name) = target(ws, path)?;
+                files::transfer(&location, name, &area, &item, Move::Withdraw)?;
                 verify(&private, &item, Some(token.digest()), budget)?;
                 fs::remove_file(area.join(item))
             })();
@@ -332,8 +344,9 @@ impl Transaction {
                 check(&self.ws, budget, false)?;
             }
             edit.check(&self.ws, budget)?;
-            files::ensure(&self.ws, files::split(path).0)?;
-            transfer(&self.ws, path, area, &item, op)?;
+            let (location, name) = target(&self.ws, path)?;
+            files::ensure(&location, files::split(name).0)?;
+            files::transfer(&location, name, area, &item, op)?;
             if edit.before.is_some() {
                 verify(private, &item, edit.before, budget)?;
             }

@@ -1,6 +1,6 @@
 //! Receipt lookup always follows a fresh permission check. A write key and
 //! preview can each be consumed once, independently of the transport result.
-use super::{Store, authorization::current_authority, membership, step_up::one};
+use super::{Store, authorization::current_authority, locations, step_up::one};
 use crate::{
     application::login::{
         Clock, Failure, PasswordSession,
@@ -59,30 +59,51 @@ async fn scope(
     id: WorkspaceId,
     now: i64,
     exposure: Exposure,
-    parent: &str,
-) -> ProjectResult<Scope> {
+    parent: &std::sync::Arc<crate::infrastructure::roots::Parent>,
+) -> ProjectResult<(Scope, Workspace)> {
     let (server, role) = current_authority(db, actor, now, exposure).await?;
-    let row=sqlx::query("SELECT p.project_id,p.root,p.root_identity,p.revision,
+    let row=sqlx::query("SELECT p.project_id,p.revision,
         coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl
         FROM projects p JOIN workspaces w USING(project_id)
-        WHERE w.workspace_id=? AND w.is_default=1 AND p.parent_identity=? AND p.removed=0")
-        .bind(id.encode()).bind(parent).fetch_optional(&mut *db).await?.ok_or(Error::Missing)?;
+        WHERE w.workspace_id=? AND p.parent_identity=? AND p.removed=0")
+        .bind(id.encode()).bind(&parent.identity).fetch_optional(&mut *db).await?.ok_or(Error::Missing)?;
     let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
-    let access = membership::workspace(db, &actor.user, role, project).await?;
+    let access = locations::selected(db, &actor.user, role, project, &id.encode()).await?;
     if !access.git_write || access.id != id.encode() {
         return Err(Error::Forbidden);
     }
-    Ok(Scope {
-        actor: actor.user.clone(),
-        device: actor.binding.device,
-        login: actor.login_id.clone(),
-        server,
-        project,
-        root: row.try_get("root")?,
-        identity: row.try_get("root_identity")?,
-        revision: row.try_get("revision")?,
-        acl: row.try_get("acl")?,
-    })
+    let workspace = locations::resolve(db, parent, &access.id).await?;
+    let mut identity = workspace.identity.clone();
+    if let Some(link) = &workspace.managed {
+        // Bind both grants and the preview to the same registration.
+        let mut hash = Sha256::new();
+        for field in [
+            &workspace.identity,
+            &link.root,
+            &link.identity,
+            &link.repository,
+            &link.admin,
+            &link.branch,
+        ] {
+            hash.update((field.len() as u64).to_be_bytes());
+            hash.update(field.as_bytes());
+        }
+        identity = data_encoding::HEXLOWER.encode(&hash.finalize());
+    }
+    Ok((
+        Scope {
+            actor: actor.user.clone(),
+            device: actor.binding.device,
+            login: actor.login_id.clone(),
+            server,
+            project,
+            root: workspace.root.clone(),
+            identity,
+            revision: row.try_get("revision")?,
+            acl: row.try_get("acl")?,
+        },
+        workspace,
+    ))
 }
 
 async fn receipt(
@@ -168,15 +189,7 @@ pub(super) async fn execute(
     let key = Sha256::digest(req.key.as_bytes());
     let mut tx = store.0.begin().await?;
     let now = clock()?;
-    let original = scope(
-        &mut tx,
-        actor,
-        req.workspace,
-        now,
-        exposure,
-        &parent.identity,
-    )
-    .await?;
+    let (original, ws) = scope(&mut tx, actor, req.workspace, now, exposure, &parent).await?;
     if let Some(result) = receipt(&mut tx, actor, &req, &key).await? {
         return Ok(result);
     }
@@ -192,12 +205,6 @@ pub(super) async fn execute(
         .await
         .map_err(|e| Failure::Commit(Box::new(e)))?;
 
-    let ws = Workspace {
-        managed: None,
-        parent: parent.clone(),
-        root: original.root.clone(),
-        identity: original.identity.clone(),
-    };
     Ok(Output::GitJob(Box::new(Job {
         req,
         original,
@@ -221,15 +228,9 @@ pub(super) async fn finish(
     let key = Sha256::digest(req.key.as_bytes());
     let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
     let now = clock()?;
-    if scope(
-        &mut tx,
-        actor,
-        req.workspace,
-        now,
-        exposure,
-        &parent.identity,
-    )
-    .await?
+    if scope(&mut tx, actor, req.workspace, now, exposure, &parent)
+        .await?
+        .0
         != original
     {
         return Err(Error::Conflict);
@@ -375,7 +376,8 @@ pub(super) async fn finish(
 async fn free(db: &mut SqliteConnection, id: WorkspaceId) -> ProjectResult<()> {
     if sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM git_attempts a LEFT JOIN git_results r USING(attempt_id)
-        WHERE workspace_id=?1 AND r.attempt_id IS NULL)
+        WHERE workspace_id IN (SELECT workspace_id FROM workspaces WHERE project_id =
+            (SELECT project_id FROM workspaces WHERE workspace_id=?1)) AND r.attempt_id IS NULL)
         OR EXISTS(SELECT 1 FROM worktree_attempts a JOIN workspaces w USING(project_id)
         LEFT JOIN worktree_results r USING(attempt_id) WHERE w.workspace_id=?1 AND r.attempt_id IS NULL)",
     )
@@ -425,15 +427,9 @@ pub(super) async fn grant(
     let exposure = store.exposure();
     let mut tx = store.0.begin().await?;
     let now = clock()?;
-    if scope(
-        &mut tx,
-        actor,
-        gate.workspace,
-        now,
-        exposure,
-        &parent.identity,
-    )
-    .await?
+    if scope(&mut tx, actor, gate.workspace, now, exposure, &parent)
+        .await?
+        .0
         != *gate.original
     {
         return Err(Error::Conflict);

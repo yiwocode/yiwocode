@@ -198,9 +198,9 @@ impl Position {
                 tr("v select", "v 选择")
             };
             let chunks = if matches!(self.query, Query::Report { .. }) {
-                tr(" n file  [] hunk  w all", " n 文件  [] 块  w 全部")
+                tr(" n file [] hunk w all g Git", " n 文件 [] 块 w 全部 g 提交")
             } else if matches!(page, Page::Diff(_)) {
-                tr(" [] hunk", " [] 变更块")
+                tr(" [] hunk g Git", " [] 变更块 g 提交")
             } else {
                 ""
             };
@@ -212,20 +212,20 @@ impl Position {
             )
         } else if matches!(page, Page::Diff(_)) && self.can_quote {
             tr(
-                " No matching lines  w all  n file  t reports  f refresh  BS back  Esc",
-                " 无匹配行  w 全部  n 文件  t 报告  f 刷新  退格返回  Esc",
+                " No matching lines  w all  n file  t reports  g Git  f refresh  BS back  Esc",
+                " 无匹配行  w 全部  n 文件  t 报告  g 提交  f 刷新  退格返回  Esc",
             )
             .into()
         } else if matches!(page, Page::Status(_)) && self.can_quote {
             tr(
-                " Enter open   t turn reports   c evidence   f refresh   BS back   Esc chat",
-                " Enter 打开   t 轮次报告   c 证据   f 刷新   退格返回   Esc 会话",
+                " Enter open   t reports   g commit   c evidence   f refresh   BS back   Esc chat",
+                " Enter 打开   t 轮次报告   g 提交   c 证据   f 刷新   退格返回   Esc 会话",
             )
             .into()
         } else if matches!(page, Page::Reports(..)) {
             tr(
-                " Enter open   n next file   w all worktree changes   f refresh   Esc chat",
-                " Enter 打开   n 下一文件   w 工作树全部变更   f 刷新   Esc 会话",
+                " Enter open   n next file   w all changes   g commit   f refresh   Esc chat",
+                " Enter 打开   n 下一文件   w 工作树全部变更   g 提交   f 刷新   Esc 会话",
             )
             .into()
         } else if let Some(anchor) = self.anchor {

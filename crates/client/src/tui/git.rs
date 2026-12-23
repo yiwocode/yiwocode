@@ -1,5 +1,6 @@
 //! Project-scoped keyboard controls. A preview owns the only consent that
 //! can be submitted. Drop it on cancel, refresh, failure or completion.
+mod session;
 mod view;
 use super::{Desk, Error, Key, Prompts, Wire};
 use crate::{
@@ -7,6 +8,7 @@ use crate::{
     review::Status,
 };
 use crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
+pub(super) use session::{CommitDraft, open};
 use std::{
     collections::BTreeSet,
     time::{Duration, Instant},
@@ -136,6 +138,16 @@ impl Browser {
         plan: Plan,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
+        self.prepare_pages(git, plan, prompts, Pages::new).await
+    }
+
+    async fn prepare_pages(
+        &mut self,
+        git: &Git<'_>,
+        plan: Plan,
+        prompts: &mut Prompts,
+        format: impl FnOnce(&Git<'_>, crate::git::Review) -> Result<Pages, Error>,
+    ) -> Result<(), Error> {
         let (wire, access) = crate::vault::for_read(git.wire, git.token).await?;
         let reader = Git {
             wire: &wire,
@@ -152,7 +164,7 @@ impl Browser {
         loop {
             tokio::select! {
                 result=&mut read=>{
-                    self.mode=Mode::Review(Box::new(Pages::new(git,result?)?));
+                    self.mode=Mode::Review(Box::new(format(git,result?)?));
                     return Ok(());
                 }
                 _=tokio::time::sleep(Duration::from_millis(24))=>{

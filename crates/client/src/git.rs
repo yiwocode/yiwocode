@@ -20,7 +20,7 @@ pub(crate) struct Target {
     pub workspace_id: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(
     tag = "action",
     rename_all = "camelCase",

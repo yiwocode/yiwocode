@@ -121,7 +121,7 @@ pub(super) fn prepare(
         {
             return Err(invalid());
         }
-        refs::linked(ws, name, None, budget)?;
+        refs::committing(ws, name, budget, false)?;
         if let Some(old) = &parent {
             refs::tip(ws, name, old, budget)?;
         } else {
@@ -175,14 +175,15 @@ pub(super) fn prepare(
             for edit in &checks {
                 edit.check(ws, budget)?;
             }
-            ws.checked(".git/config", false, budget, |file, size| {
+            let (common, config_path) = super::layout::target(ws, ".git/config")?;
+            common.checked(config_path, false, budget, |file, size| {
                 if size > 65536 || super::publish::fingerprint(&file.file)?.0 != config {
                     return Err(invalid());
                 }
                 Ok(())
             })?;
             if let Some(name) = &branch {
-                refs::linked(ws, name, None, budget)?;
+                refs::committing(ws, name, budget, true)?;
                 if done {
                     refs::tip(ws, name, &id, budget)?;
                 } else if let Some(old) = &parent {

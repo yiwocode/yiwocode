@@ -23,6 +23,7 @@ use yiwocode_protocol::events::{
 };
 
 pub(super) struct Room {
+    pub(super) commit: super::git::CommitDraft,
     replay: Replay,
     invalidated: bool,
     coding: coding::Editor,
@@ -257,6 +258,7 @@ impl Room {
         readings.replace(view, true);
         let state = replay.snapshot();
         let mut room = Box::new(Self {
+            commit: Default::default(),
             title: if coding::enabled(state) {
                 wire.room_title(
                     token,

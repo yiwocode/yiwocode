@@ -700,6 +700,7 @@ mod tests {
             epoch: "epoch",
         };
         Room {
+            commit: Default::default(),
             title: String::new(),
             invalidated: false,
             replay: Replay::from_snapshot(1, stream, state.to_string().as_bytes(), 0).unwrap(),

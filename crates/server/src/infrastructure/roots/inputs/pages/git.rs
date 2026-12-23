@@ -3,6 +3,7 @@
 mod branch;
 mod commit;
 mod index;
+mod layout;
 pub(crate) mod managed;
 pub(crate) mod preview;
 mod process;
@@ -67,7 +68,13 @@ impl Snapshot {
         budget: Budget<'_>,
     ) -> io::Result<Option<String>> {
         let no_index = change.change == '?';
-        let new_file = format!("./{}", change.path);
+        // Use the same paths before and after staging. A bare "-" would
+        // ask git diff --no-index to consume standard input.
+        let new_file = if change.path == "-" {
+            "./-"
+        } else {
+            &change.path
+        };
         let diff = |format: &str| {
             let mut args = vec![
                 "diff",
@@ -81,7 +88,7 @@ impl Snapshot {
                 args.push("-z");
             }
             if no_index {
-                args.extend(["--no-index", "--", "/dev/null", &new_file]);
+                args.extend(["--no-index", "--", "/dev/null", new_file]);
             } else {
                 args.push("--find-renames");
                 if selected.staged {

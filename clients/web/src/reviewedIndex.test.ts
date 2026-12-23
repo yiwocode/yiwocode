@@ -1,0 +1,43 @@
+import { expect, test } from "vitest";
+import { matchesReport, changesSince, sameCheckout } from "./reviewedIndex";
+const patch =
+  "diff --git a/a b/a\nindex " +
+  "a".repeat(40) +
+  ".." +
+  "b".repeat(40) +
+  "\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n";
+const live = patch.replace(/^index .+$/m, "index aaaaaaa..bbbbbbb 100644");
+const file = {
+  path: "a",
+  change: "M",
+  scope: "staged" as const,
+  original: null,
+  digest: "c".repeat(64),
+};
+test("stage this turn requires matching headers, versions and complete changes", () => {
+  expect(matchesReport(patch, live)).toBe(true);
+  for (const changed of [
+    live + "+external\n",
+    live.replace("aaaaaaa", "ccccccc"),
+    live.replace("100644", "100755"),
+    live.replace("+new", "+edit"),
+    live + live,
+    "",
+  ])
+    expect(matchesReport(patch, changed)).toBe(false);
+});
+test("index review preserves exact unchanged rows only", () => {
+  const extra = { ...file, path: "notes.md" };
+  expect(changesSince([file], [file, extra])).toEqual([extra]);
+  expect(
+    changesSince([file], [{ ...file, digest: "f".repeat(64) }]),
+  ).toHaveLength(1);
+  expect(changesSince([file], [])).toEqual([file]);
+});
+
+test("matching staged content cannot establish ownership across checkouts", () => {
+  const base = { head: "b".repeat(40), branch: "main", staged: [file] };
+  expect(sameCheckout(base, base)).toBe(true);
+  expect(sameCheckout(base, { ...base, branch: "other" })).toBe(false);
+  expect(sameCheckout(base, { ...base, head: "a".repeat(40) })).toBe(false);
+});

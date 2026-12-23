@@ -2319,6 +2319,85 @@ class RpiReplayTests(NativeReplayTests):
         self.assertEqual(self.submit(command), ack)
         return snap
 
+    def test_managed_session_git_commit(self):
+        tree, ws = self.create_managed_session()
+        source = self.parent / "repo"
+
+        def git(root, *args):
+            return subprocess.run(["git", *args], cwd=root, check=True, timeout=8,
+                                  capture_output=True).stdout.strip().decode()
+
+        git(source, "config", "user.name", "Local author")
+        git(source, "config", "user.email", "test@example.invalid")
+        parent = git(source, "rev-parse", "HEAD")
+        (source / "file").write_text("primary index\n")
+        git(source, "add", "file")
+        (source / "file").write_text("primary worktree\n")
+        primary = (source / ".git/index").read_bytes()
+        (tree / "file").write_text("linked worktree\n")
+        (tree / "notes.md").write_text("external\n")
+        api = f"workspaces/{ws}/git/"
+
+        def post(endpoint, key, data, status=200):
+            return self.request(self.address, api + endpoint, status,
+                                {**self.member, "Idempotency-Key": key}, data)[0]
+
+        def preview(action, key, status=200, **args):
+            state = self.request(self.address, api + "status", 200, self.member)[0]
+            self.assertEqual(state["branch"], "test")
+            plan = dict(action=action, revision=state["revision"], **args)
+            review = post("preview", "preview-" + key, plan, status)
+            if status == 200:
+                return dict(previewId=review["previewId"], plan=plan)
+
+        def write(action, key, **args):
+            request = preview(action, key, **args)
+            receipt = post("actions", key, request)
+            self.assertEqual(receipt["state"], "completed")
+            self.assertEqual(post("actions", key, request), receipt)
+            return receipt
+
+        check = f"projects/{self.project['id']}/workspaces/{ws}/git-write-check"
+        self.request(self.address, check, 200, self.member)
+        preview("branchSwitch", "switch", 422, branch="main")
+        def patch(scope):
+            path = f"diff?scope={scope}&path=notes.md"
+            return self.request(self.address, api + path, 200, self.member)[0]["patch"]
+
+        new_file = patch("worktree")
+        write("stage", "new", paths=["notes.md"])
+        self.assertEqual(patch("staged"), new_file)
+        write("unstage", "remove-new", paths=["notes.md"])
+        write("stage", "first", paths=["file"])
+        self.assertEqual(git(tree, "show", ":file"), "linked worktree")
+        write("unstage", "undo", paths=["file"])
+        self.assertEqual(git(tree, "show", ":file"), "initial")
+        write("stage", "second", paths=["file"])
+        request = preview("commit", "stale", paths=["file"], message="Keep this")
+        git(tree, "add", "notes.md")
+        post("actions", "stale", request, 409)
+        self.assertEqual(git(tree, "rev-parse", "HEAD"), parent)
+        self.assertEqual(git(tree, "show", ":notes.md"), "external")
+        git(tree, "reset", "-q", "HEAD", "--", "notes.md")
+        (tree / "file").write_text("linked worktree\nlater\n")
+        request = preview("commit", "revoked", paths=["file"], message="Keep this")
+        self.membership(self.project, "member", "execute", 3, "drop")
+        self.request(self.address, check, 404, self.member)
+        post("actions", "revoked", request, 404)
+        self.membership(self.project, "member", "executeAndGitWrite", 4, "restore")
+        post("actions", "old", request, 409)
+        receipt = write("commit", "final", paths=["file"], message="Keep this")
+        self.assertEqual(git(tree, "rev-parse", "HEAD"), receipt["commitId"])
+        self.assertEqual(git(tree, "rev-parse", "HEAD^"), parent)
+        self.assertEqual(git(tree, "show", "HEAD:file"), "linked worktree")
+        self.assertEqual(git(tree, "diff", "--cached", "--name-only"), "")
+        self.assertEqual((tree / "file").read_text(), "linked worktree\nlater\n")
+        self.assertEqual((tree / "notes.md").read_text(), "external\n")
+        self.assertEqual(git(source, "rev-parse", "HEAD"), parent)
+        self.assertEqual((source / ".git/index").read_bytes(), primary)
+        self.assertEqual((source / "file").read_text(), "primary worktree\n")
+        self.assertFalse(list((source / ".git").rglob("*.lock")))
+
     def test_managed_session_rechecks_checkout_and_grants(self):
         base = "projects/" + self.project["id"]
         tree, ws = self.create_managed_session()

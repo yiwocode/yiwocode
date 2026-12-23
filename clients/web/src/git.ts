@@ -224,7 +224,8 @@ export async function preview(
   return { ...review, patches };
 }
 export type Preview = Awaited<ReturnType<typeof preview>>;
-export function receipt(reply: Data, key: string, plan: Plan) {
+type ReceiptPlan = Pick<Plan, "action" | "revision">;
+export function receipt(reply: Data, key: string, plan: ReceiptPlan) {
   check(reply.requestId === key && sequence(reply.revision) === plan.revision);
   const state = reply.state;
   check(state === "completed" || state === "failed" || state === "unknown");
@@ -239,8 +240,9 @@ export async function apply(
   t: Target,
   { previewId, plan }: Preview,
   signal: AbortSignal,
+  requestKey?: string,
 ) {
-  const key = crypto.randomUUID();
+  const key = requestKey ?? crypto.randomUUID();
   const path = base(t) + "actions";
   try {
     const result = receipt(
@@ -257,7 +259,21 @@ export async function apply(
       throw e;
   }
   // Resolve an uncertain result once, without issuing another write.
-  return receipt(await get(t, path + "/" + key, signal), key, plan);
+  const receiptRequest = lookup(t, key, plan, signal);
+  if (!requestKey) return receiptRequest;
+  // Lookup failure cannot establish that the preceding write was refused.
+  return receiptRequest.catch(() => ({
+    state: "unknown" as const,
+    commit: null,
+  }));
+}
+export async function lookup(
+  t: Target,
+  key: string,
+  plan: ReceiptPlan,
+  signal: AbortSignal,
+) {
+  return receipt(await get(t, base(t) + "actions/" + key, signal), key, plan);
 }
 export function treePlan(tree: Tree) {
   branch(tree.branch);

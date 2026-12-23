@@ -47,6 +47,7 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
   let denied = false,
     refuse = "",
     denyFile = false,
+    newStaged = false,
     revokeAfterPatch = false,
     stale = false,
     version = "",
@@ -91,6 +92,8 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
         };
         if (path.endsWith("/inputs/review")) {
           expect(request.method()).toBe("GET");
+          if (newStaged && url.searchParams.get("path") === "notes.md")
+            return route.fulfill({ status: 413 });
           expect(url.searchParams.get("path")).toBe(filename);
           return reply({
             sessionId: sid,
@@ -124,10 +127,16 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
           })),
         });
       const workspace = "workspaces/" + project.workspaceId + "/";
+      if (path.endsWith("/git-write-check"))
+        return reply({ writableOverlap: false });
       if (path === workspace + "git/status")
         return reply({
           revision: 2,
-          staged: [],
+          branch: "main",
+          head: "1".repeat(40),
+          staged: newStaged
+            ? [{ path: "notes.md", change: "M", digest: "c".repeat(64) }]
+            : [],
           changes: [
             ...Array.from({ length: 27 }, (_, i) =>
               i === 0 ? "a.ts" : "b" + i + ".ts",
@@ -143,9 +152,16 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
         if (revokeAfterPatch) denied = true;
         const file = url.searchParams.get("path");
         if (file === "a.ts") return route.fulfill({ status: 413 });
+        if (file === "b1.ts")
+          return reply({
+            revision: 2,
+            scope: "worktree",
+            path: file,
+            binary: true,
+          });
         return reply({
           revision: stale ? 3 : 2,
-          scope: "worktree",
+          scope: url.searchParams.get("scope"),
           path: file,
           binary: false,
           patch: "-old\n+new " + file,
@@ -367,6 +383,49 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
     await page.reload();
     await expect(select).toHaveValue("");
     await expect(pane).toContainText("All worktree changes");
+    const dialog = page.getByRole("dialog");
+    const commit = pane.getByRole("button", { name: "Review commit" });
+    const before = writes;
+    await commit.click();
+    const msg = dialog.getByRole("textbox", { name: "Commit message" });
+    await msg.fill("Keep the draft");
+    await expect(
+      dialog.getByRole("checkbox", { name: "Worktree · b1.ts" }),
+    ).toBeDisabled();
+    await expect(
+      dialog.getByRole("checkbox", { name: "Worktree · b2.ts" }),
+    ).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await commit.click();
+    await expect(msg).toHaveValue("Keep the draft");
+    newStaged = true;
+    await dialog.getByRole("button", { name: "Refresh Git" }).click();
+    await expect(dialog).toContainText("notes.md");
+    await dialog.getByRole("button", { name: "Refresh and review" }).click();
+    const note = dialog.getByRole("checkbox", { name: "Staged · notes.md" });
+    await expect(note).toBeDisabled();
+    await dialog
+      .getByRole("button", { name: "Review all staged changes" })
+      .click();
+    await expect(note).toBeChecked();
+    await dialog.getByRole("button", { name: "Refresh Git" }).click();
+    await expect(
+      dialog.getByRole("button", { name: /Preview commit/ }),
+    ).toBeDisabled();
+    await expect(note).not.toBeChecked();
+    await expect(msg).toHaveValue("Keep the draft");
+    refuse = "/git-write-check";
+    await expect(dialog).toContainText("Git access could not be verified");
+    await expect(msg).toHaveCount(0);
+    await expect(dialog.locator("pre")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Return to review" }).click();
+    refuse = "";
+    await commit.click();
+    await expect(msg).toHaveValue("");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expect(writes).toBe(before);
+    newStaged = false;
     await page.goto(base);
     await page.goto(report + "3".repeat(32));
     await expect(select).toHaveValue("3".repeat(32));

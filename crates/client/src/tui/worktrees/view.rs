@@ -204,8 +204,8 @@ impl Picker {
         if !ws.default {
             frame.rows.push(
                 tr(
-                    "Git review only here. Branches start from project HEAD.",
-                    "此工作树仅支持 Git 审阅。新分支从项目 HEAD 创建。",
+                    "Commit in session review. This worktree keeps its registered branch.",
+                    "可在会话审阅中提交，此工作树固定使用登记分支。",
                 )
                 .into(),
             );

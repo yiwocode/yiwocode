@@ -762,8 +762,8 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                         {chosen.branch ? (
                           <small>
                             {t(
-                              "Git status and diffs are available. Branch, staging and commit actions are unavailable here.",
-                              "可查看 Git 状态与差异。此处暂不支持切换分支、暂存和提交。",
+                              "Open Changes in a session on this worktree to stage and commit. Its registered branch stays fixed.",
+                              "在此工作树的会话中打开“变更”即可暂存和提交。工作树固定使用登记分支。",
                             )}
                           </small>
                         ) : (
