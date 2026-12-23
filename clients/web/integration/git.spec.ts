@@ -25,7 +25,7 @@ function git(...args: string[]) {
 }
 async function select(page: Page, user = "admin") {
   await access(page, user, origin);
-  await page.getByRole("button", { name: /Controls ·/ }).click();
+  await page.getByRole("link", { name: /Controls ·/ }).click();
   await expect(button(page, "Browse workspace files")).toBeVisible();
 }
 test("read-only members cannot open Git controls", async ({ page }) => {
@@ -171,6 +171,9 @@ test("revocation during preview clears the dialog and cannot arm confirmation", 
     await select(page, "peer");
     await page.emulateMedia({ colorScheme: "dark" });
     await page.setViewportSize({ width: 360, height: 780 });
+    await page
+      .getByRole("button", { name: "Menu", exact: true })
+      .press("Enter");
     await button(page, "中文").click();
     await button(page, "管理 Git").press("Enter");
     await page.getByLabel("本地分支", { exact: true }).fill("private-topic");

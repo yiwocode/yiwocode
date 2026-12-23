@@ -41,6 +41,61 @@ class ProjectTests(unittest.TestCase):
         return self.request(self.address, path, status or (200 if scope else 204), headers,
                             dict(scope=scope) if scope else None, method="PUT" if scope else "DELETE")[0]
 
+    def test_registration_picker_and_native_visibility(self):
+        (self.parent / "repo" / "源码").mkdir(parents=True)
+        (self.parent / "repo" / ".git").mkdir()
+        (self.parent / "notes").mkdir()
+        (self.parent / "secret.txt").write_text("private")
+        if os.name == "posix":
+            (self.parent / "link").symlink_to(self.parent.parent)
+        self.service_settings = {"PATH": str(self.parent / "missing")}
+        address, database = self.instance("--project-root", self.parent)
+        admin = self.login(address, "admin")
+        member = self.login(address, "member")
+
+        def picker(path, status=200, actor=admin):
+            return self.request(address, "projects/directories", status, actor, {"path": path}, method="PUT")[0]
+
+        root = picker("")
+        self.assertEqual(root["directories"], ["notes", "repo"])
+        self.assertTrue(root["host"])
+        self.assertFalse(picker("notes")["git"])
+        self.assertEqual(picker("repo"), dict(path="repo", git=True, host=root["host"], directories=["源码"]))
+        for path in ["..", "missing", "repo/..", "/absolute", "secret.txt", "link"]:
+            picker(path, 400)
+        picker("", 403, member)
+        project, _ = self.request(address, "projects", 201, {**admin, "Idempotency-Key": "register"},
+                                  dict(name="Example", root="repo"))
+        base = "projects/" + project["id"]
+        native = base + "/native"
+        result = self.request(address, native, 200, admin)[0]
+        self.assertEqual(result, dict(host=root["host"], root="repo", git=True,
+                                      workspaceId=project["workspaceId"], canManage=True,
+                                      status="missing", version=None, models=[], profiles=[]))
+        self.request(address, native, 404, member)
+        grant = base + "/members/member"
+        self.request(address, grant, 200, {**admin, "If-Match": '"1"', "Idempotency-Key": "view"},
+                     dict(scope="view"), method="PUT")
+        self.request(address, native, 403, member)
+        self.request(address, grant, 200, {**admin, "If-Match": '"2"', "Idempotency-Key": "execute"},
+                     dict(scope="execute"), method="PUT")
+        self.assertFalse(self.request(address, native, 200, member)[0]["canManage"])
+        body = dict(action="save", workspaceId=project["workspaceId"], slot=1, revision=0,
+                    name="Example", model="sample", effort="low")
+        for user, status, change in [(member, 403, {}), (admin, 409, {}), (admin, 400, dict(executable="test")),
+                                     (admin, 400, dict(environment={})), (admin, 400, dict(slot=0)),
+                                     (admin, 400, dict(name="unsafe\u202e")),
+                                     (admin, 409, dict(workspaceId="0" * 32))]:
+            self.request(address, native, status, {**user, "Idempotency-Key": "denied"},
+                         {**body, **change}, method="PUT")
+        self.request(address, grant, 204, {**admin, "If-Match": '"3"', "Idempotency-Key": "revoke"},
+                     method="DELETE")
+        self.request(address, native, 404, member)
+        self.assertEqual(self.request(address, "projects", 200, member)[0]["items"], [])
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM native_profile_edits").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM sessions").fetchone(), (0,))
+
     def test_workspace_pages(self):
         from urllib.parse import urlencode
 

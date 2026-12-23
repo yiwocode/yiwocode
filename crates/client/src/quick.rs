@@ -342,12 +342,18 @@ pub(super) fn open_owner(
     tui::launch(Some((&name, &identity)), true, password)
 }
 
-fn import(path: &Path) -> Result<(), Error> {
+pub(super) fn trusted_record(path: &Path) -> Result<Target, Error> {
     let meta = path.symlink_metadata()?;
     if !meta.is_file() || meta.len() > 24576 {
         return Err(Error::Invalid);
     }
-    let target: Target = serde_json::from_reader(std::fs::File::open(path)?.take(24577))?;
+    Ok(serde_json::from_reader(
+        std::fs::File::open(path)?.take(24577),
+    )?)
+}
+
+fn import(path: &Path) -> Result<(), Error> {
+    let target = trusted_record(path)?;
     let book = Directory::open()?.read()?;
     let alias = (1..=65)
         .map(|i| {

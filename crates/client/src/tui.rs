@@ -12,6 +12,8 @@ mod readings;
 mod review;
 mod screen;
 mod settings;
+mod setup;
+mod site;
 
 use crate::presentation;
 use crate::presentation::text as tr;
@@ -25,8 +27,13 @@ use std::{
 
 enum Panel {
     Services,
+    AddSite(Box<site::Add>),
     Confirm,
     Home,
+    Projects(setup::Projects),
+    ReadOnly(crate::projects::Project),
+    Registration(Box<setup::Registration>),
+    Setup(Box<setup::Setup>),
     Menu(navigation::Menu),
     Import(history::Import),
     Create(navigation::Choice),
@@ -41,6 +48,7 @@ struct Desk {
     index: usize,
     panel: Panel,
     notice: String,
+    has_projects: Option<bool>,
 }
 
 pub(super) fn run(choice: Option<(&str, &str)>) -> Result<(), Error> {
@@ -101,6 +109,7 @@ fn at(
             Panel::Services
         },
         notice: String::new(),
+        has_projects: None,
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -140,6 +149,19 @@ fn at(
 }
 
 impl Desk {
+    fn setup_failure(&mut self, error: Error) -> Result<(), Error> {
+        if matches!(&error,Error::Io(e) if e.kind()==io::ErrorKind::Interrupted) {
+            return Err(error);
+        }
+        self.panel = Panel::Home;
+        self.notice = ui_format!(
+            "Check project access. {}",
+            "请核对项目权限。{}",
+            error.localized()
+        );
+        Ok(())
+    }
+
     fn target(&self) -> Result<&Target, Error> {
         self.book.targets().get(self.index).ok_or(Error::Conflict)
     }
@@ -149,25 +171,36 @@ impl Desk {
         self.book.view(&wire.server, &wire.user, "", "")
     }
 
-    async fn connect(&mut self, prompts: &mut Prompts) -> Result<(), Error> {
+    fn select_target(&mut self) -> Result<Wire, Error> {
         let target = self.target()?;
-        let mut wire = Wire::new(target);
+        let wire = Wire::new(target);
         let name = target.name().to_owned();
         self.book.select(&name, &target.identity())?;
+        Ok(wire)
+    }
+
+    async fn restore_selected(&mut self) -> Result<bool, Error> {
+        let mut wire = self.select_target()?;
         let mut session = self.book.session(&wire.server, &wire.user)?;
         if let Some(token) = session.token() {
-            wire.request("auth/target", None, None, 204).await?;
+            wire.verify_target().await?;
             match wire.request("auth/target", None, Some(token), 204).await {
                 Err(Error::Denied) => session.clear(),
-                other => return other.map(|_| ()),
+                other => return other.map(|_| true),
             }
         }
+        wire.restore(&mut self.book).await
+    }
+
+    async fn connect(&mut self, prompts: &mut Prompts) -> Result<(), Error> {
+        let mut wire = self.select_target()?;
         wire.login(&mut self.book, prompts).await?;
         if wire.managed {
             let directory = Directory::open()?;
             let mut latest = directory.read()?;
             if latest.selected().is_none() {
-                latest.select(&name, &self.target()?.identity())?;
+                let target = self.target()?;
+                latest.select(target.name(), &target.identity())?;
                 directory.write(&latest)?;
             }
         }
@@ -178,10 +211,14 @@ impl Desk {
         let mut frame = Frame::new()?;
         let mut confirm = false;
         match &self.panel {
+            Panel::AddSite(form) => confirm = form.render(&mut frame),
             Panel::Services => {
-                frame.title = tr("Connections", "连接").into();
-                frame.rows.push(self.notice.clone());
-                let offset = (self.index + 2).saturating_sub(frame.height);
+                frame.title = tr("Connections   [Choose service]", "选择服务   [连接]").into();
+                if !self.notice.is_empty() {
+                    frame.rows.push(self.notice.clone());
+                }
+                frame.rows.push(tr("Saved services", "已保存的服务").into());
+                let offset = (self.index + frame.rows.len() + 1).saturating_sub(frame.height);
                 for (i, t) in self.book.targets().iter().enumerate().skip(offset) {
                     let marker = if i == self.index { ">" } else { " " };
                     frame.rows.push(format!(
@@ -194,35 +231,107 @@ impl Desk {
                 if self.book.targets().is_empty() {
                     frame.rows.push(
                         tr(
-                            "Register a service with yiwo connection add",
-                            "用 yiwo connection add 登记服务",
+                            "Press n to import a trusted connect.json.",
+                            "按 n 导入可信的 connect.json。",
                         )
                         .into(),
                     );
                 }
+                if let Some(target) = self.book.targets().get(self.index) {
+                    frame.rows.push(String::new());
+                    frame.rows.push(tr("First use", "首次使用").into());
+                    frame.rows.push(
+                        tr(
+                            "  Check the service and account before signing in.",
+                            "  登录前请核对服务与账号。",
+                        )
+                        .into(),
+                    );
+                    frame.rows.push(
+                        tr(
+                            "  A valid saved login reconnects automatically.",
+                            "  已有有效登录可直接重连。",
+                        )
+                        .into(),
+                    );
+                    frame.rows.push(String::new());
+                    frame.rows.push(
+                        if target.address().ip().is_loopback() {
+                            tr(
+                                "Local only   /   No public access required",
+                                "仅本机   /   无需公网设置",
+                            )
+                        } else {
+                            tr(
+                                "Remote   /   Trusted HTTPS service",
+                                "远程   /   受信 HTTPS 服务",
+                            )
+                        }
+                        .into(),
+                    );
+                }
                 frame.keys = tr(
-                    " j/k move   Enter choose   q quit ",
-                    " j/k 移动   Enter 选择   q 退出 ",
+                    " j/k move   Enter choose   n new service   u add account   q quit ",
+                    " j/k 移动   Enter 选择   n 新服务   u 添加账号   q 退出 ",
                 )
                 .into();
             }
             Panel::Confirm => {
-                frame.title = tr("Verify service and account", "核对服务与账号").into();
+                frame.title = tr(
+                    "Sign in   [Verify service and account]",
+                    "登录已有服务   [核对服务与账号]",
+                )
+                .into();
                 let target = self.target()?;
                 for line in [target.name(), &target.identity()] {
                     for chunk in line.as_bytes().chunks(frame.width.max(1)) {
                         frame.rows.push(String::from_utf8_lossy(chunk).into_owned());
                     }
                 }
+                frame.rows.push(String::new());
+                frame.rows.push(ui_format!(
+                    "  Account   {}",
+                    "  账号   {}",
+                    target.account()
+                ));
+                frame.rows.push(
+                    tr(
+                        "> Sign in securely. Password input is hidden.",
+                        "> 安全登录。输入的密码不显示。",
+                    )
+                    .into(),
+                );
+                frame.rows.push(String::new());
+                frame.rows.push(
+                    tr(
+                        "  Manage saved logins in My devices.",
+                        "  可在「我的设备」中管理已保存的登录。",
+                    )
+                    .into(),
+                );
+                frame.rows.push(
+                    tr(
+                        "  Native tools handle their own credentials on the host.",
+                        "  原生工具在执行主机自行处理登录。",
+                    )
+                    .into(),
+                );
                 confirm = frame.rows.len() <= frame.height && frame.width >= 20;
                 frame.keys = if confirm {
-                    tr(" y confirm   Esc back ", " y 确认   Esc 返回 ")
+                    tr(
+                        " Enter sign in   y confirm   Esc back ",
+                        " Enter 登录   y 确认   Esc 返回 ",
+                    )
                 } else {
                     tr(" Enlarge terminal ", " 请放大终端 ")
                 }
                 .into();
             }
-            Panel::Import(_)
+            Panel::Projects(_)
+            | Panel::ReadOnly(_)
+            | Panel::Registration(_)
+            | Panel::Setup(_)
+            | Panel::Import(_)
             | Panel::Menu(_)
             | Panel::Edit(_)
             | Panel::Create(_)
@@ -231,19 +340,73 @@ impl Desk {
                 let target = self.target()?;
                 frame.title = ui_format!("{}   /   Online", "{}   /   在线", target.name());
                 let managed = target.managed();
-                frame.rows.push(target.identity());
-                let view = self.view()?;
+                if !self.notice.is_empty() {
+                    frame.rows.push(self.notice.clone());
+                }
                 frame
                     .rows
-                    .push(ui_format!("Draft     {}", "草稿     {}", view.draft));
-                frame.rows.push(ui_format!(
-                    "Selected  {}",
-                    "已选     {}",
-                    view.attachments.join(", ")
-                ));
-                frame.rows.push(summary.into());
-                frame.rows.push(presentation::current().labels());
+                    .push(format!("{}   /   {}", target.name(), target.account()));
+                frame.rows.push(target.identity());
+                frame.rows.push(String::new());
+                let add = tr("[a] Add existing project", "[a] 添加已有项目");
+                let browse = tr("[p] Browse projects", "[p] 浏览项目");
+                if self.has_projects == Some(false) {
+                    frame.title = ui_format!(
+                        "Add your first project   /   {} online",
+                        "添加第一个项目   /   {} 在线",
+                        target.name()
+                    );
+                    frame.rows.push(
+                        tr(
+                            "  No projects. Choose an existing directory on the host.",
+                            "  暂无项目。请选择主机上允许的已有目录。",
+                        )
+                        .into(),
+                    );
+                    frame.rows.push(String::new());
+                    frame.rows.push(format!("> {add}"));
+                } else {
+                    frame.rows.push(format!("> {browse}"));
+                    frame.rows.push(format!("  {add}"));
+                }
+                frame
+                    .rows
+                    .push(tr("  [/] Find shared projects", "  [/] 查找共享项目").into());
+                frame.rows.push(String::new());
                 frame.rows.push(
+                    tr(
+                        "  Only approved members have access. Private sessions stay private.",
+                        "  仅对获准成员开放。私有会话仍保持私有。",
+                    )
+                    .into(),
+                );
+                frame.rows.push(String::new());
+                let view = self.view()?;
+                if !view.draft.is_empty() {
+                    frame
+                        .rows
+                        .push(ui_format!("Draft     {}", "草稿     {}", view.draft));
+                }
+                if !view.attachments.is_empty() {
+                    frame.rows.push(ui_format!(
+                        "Selected  {}",
+                        "已选     {}",
+                        view.attachments.join(", ")
+                    ));
+                }
+                frame.rows.push(summary.into());
+                if self.has_projects != Some(false) {
+                    frame.rows.push(
+                        tr(
+                            "d draft   A attachment   o settings   n notifications",
+                            "d 草稿   A 附件   o 设置   n 通知",
+                        )
+                        .into(),
+                    );
+                }
+                frame.rows.push(presentation::current().labels());
+                if self.has_projects != Some(false) {
+                    frame.rows.push(
                     if managed {
                         tr(
                             "u accounts   b my devices   i audit   m MFA   X sign out CLI + TUI",
@@ -257,9 +420,12 @@ impl Desk {
                     }
                     .into(),
                 );
-                frame.keys =
-                    tr(" p projects   l sessions   d draft   a attachment   o settings   n notifications   s switch   q disconnect ", " p 项目   l 会话   d 草稿   a 附件   o 设置   n 通知   s 切换   q 断开 ")
-                        .into();
+                }
+                frame.keys = tr(
+                    " a add   / find   p projects   l sessions   s switch   ? help   q disconnect ",
+                    " a 添加   / 搜索   p 项目   l 会话   s 切换   ? 帮助   q 断开 ",
+                )
+                .into();
             }
             Panel::Draft(text) | Panel::Attachment(text) => {
                 frame.title = if matches!(self.panel, Panel::Draft(_)) {
@@ -272,24 +438,48 @@ impl Desk {
                 frame.keys = tr(" Enter save   Esc discard ", " Enter 保存   Esc 放弃 ").into();
             }
         }
-        frame.draw()?;
+        if matches!(
+            self.panel,
+            Panel::Home
+                | Panel::Services
+                | Panel::AddSite(_)
+                | Panel::Confirm
+                | Panel::Projects(_)
+                | Panel::ReadOnly(_)
+                | Panel::Registration(_)
+                | Panel::Setup(_)
+        ) {
+            frame.draw_setup()?;
+        } else {
+            frame.draw()?;
+        }
         // A key queued during preview generation or page navigation cannot
         // authorize this transfer. Keep processing other keys normally.
-        if confirm && matches!(&self.panel,Panel::Room(room) if room.reviewing_transfer()) {
+        if confirm
+            && (matches!(&self.panel,Panel::Room(room) if room.reviewing_transfer())
+                || matches!(
+                    self.panel,
+                    Panel::Registration(_) | Panel::Setup(_) | Panel::AddSite(_)
+                ))
+        {
             confirm = !event::poll(Duration::ZERO)?;
         }
         Ok(confirm)
     }
 
     async fn drive(&mut self, screen: &Screen, prompts: &mut Prompts) -> Result<(), Error> {
-        // Target order is immutable for the lifetime of this workbench.
+        // Existing target positions stay stable. New accounts append their own preferences.
         let scope = presentation::Scope::enter();
         let defaults = presentation::current();
         let mut choices = vec![defaults; self.book.targets().len()];
         let mut summary = String::new();
         let mut next = std::time::Instant::now();
+        let mut verify = None;
         'drive: loop {
-            let active = if matches!(self.panel, Panel::Services | Panel::Confirm) {
+            let active = if matches!(
+                self.panel,
+                Panel::Services | Panel::AddSite(_) | Panel::Confirm
+            ) {
                 defaults
             } else {
                 choices.get(self.index).copied().ok_or(Error::Conflict)?
@@ -297,6 +487,7 @@ impl Desk {
             scope.apply(active);
             if matches!(self.panel, Panel::Home) {
                 if summary.is_empty() || std::time::Instant::now() >= next {
+                    self.has_projects = None;
                     summary = match self.summary().await {
                         Ok(line) => line,
                         Err(Error::Denied) => {
@@ -311,10 +502,27 @@ impl Desk {
             } else {
                 summary.clear();
             }
+            if matches!(
+                self.panel,
+                Panel::Projects(_) | Panel::ReadOnly(_) | Panel::Setup(_) | Panel::Registration(_)
+            ) {
+                if verify.is_some_and(|due| std::time::Instant::now() >= due) {
+                    if let Err(error) = self.refresh_setup(prompts).await {
+                        self.setup_failure(error)?;
+                        continue;
+                    }
+                    verify = None;
+                }
+                verify.get_or_insert_with(|| std::time::Instant::now() + Duration::from_secs(3));
+            } else {
+                verify = None;
+            }
             let confirm = self.render(&summary)?;
             prompts.check().await?;
             loop {
-                if matches!(self.panel, Panel::Home) && std::time::Instant::now() >= next {
+                if verify.is_some_and(|due| std::time::Instant::now() >= due)
+                    || matches!(self.panel, Panel::Home) && std::time::Instant::now() >= next
+                {
                     continue 'drive;
                 }
                 if self.due() && self.live(None, false, prompts).await? {
@@ -450,7 +658,7 @@ impl Desk {
                 continue;
             }
             if matches!(&event,Event::Key(k) if k.code==Key::Char('g') && k.modifiers.is_empty())
-                && let Panel::Menu(menu) = &self.panel
+                && let Panel::Projects(menu) = &self.panel
                 && let Some((project_id, workspace_id)) = menu.review_target()
             {
                 match self
@@ -507,6 +715,35 @@ impl Desk {
                 self.live(Some(event), confirm, prompts).await?;
                 continue;
             }
+            if matches!(
+                self.panel,
+                Panel::Projects(_) | Panel::ReadOnly(_) | Panel::Registration(_) | Panel::Setup(_)
+            ) {
+                match self.setup_input(&event, confirm, prompts).await {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => (),
+                    Err(error) => self.setup_failure(error)?,
+                }
+                continue;
+            }
+            if matches!(self.panel, Panel::AddSite(_)) {
+                match self.add_site(&event, confirm).await {
+                    Ok(false) => continue,
+                    Ok(true) => {
+                        choices.push(defaults);
+                        self.panel = Panel::Confirm;
+                    }
+                    Err(error) => {
+                        self.notice = ui_format!(
+                            "Check the trusted service and account. {}",
+                            "请检查可信服务与账号。{}",
+                            error.localized()
+                        );
+                        self.panel = Panel::Services;
+                        continue;
+                    }
+                }
+            }
             let key = match event {
                 Event::Key(k) => k.code,
                 Event::Paste(s) => {
@@ -560,6 +797,15 @@ impl Desk {
                     self.panel = Panel::Services;
                 }
                 (_, Key::Char('q')) => return Ok(()),
+                (Panel::Services, Key::Char('n')) => {
+                    self.panel = Panel::AddSite(Box::new(site::Add::File(String::new())))
+                }
+                (Panel::Services, Key::Char('u')) if !self.book.targets().is_empty() => {
+                    self.panel = Panel::AddSite(Box::new(site::Add::Account {
+                        imported: None,
+                        account: String::new(),
+                    }))
+                }
                 (Panel::Services, Key::Char('j') | Key::Down)
                     if self.index + 1 < self.book.targets().len() =>
                 {
@@ -569,13 +815,26 @@ impl Desk {
                     self.index = self.index.saturating_sub(1)
                 }
                 (Panel::Services, Key::Enter) if !self.book.targets().is_empty() => {
-                    self.panel = Panel::Confirm
+                    match self.restore_selected().await {
+                        Ok(true) => {
+                            self.panel = Panel::Home;
+                            self.notice.clear();
+                        }
+                        Ok(false) => self.panel = Panel::Confirm,
+                        Err(error) => {
+                            self.notice =
+                                ui_format!("Cannot connect. {}", "无法连接。{}", error.localized());
+                        }
+                    }
                 }
-                (Panel::Confirm, Key::Char('y')) if confirm => {
+                (Panel::Confirm, Key::Char('y') | Key::Enter) if confirm => {
                     screen.prompt()?;
                     self.panel = Panel::Services;
                     match self.connect(prompts).await {
-                        Ok(()) => self.panel = Panel::Home,
+                        Ok(()) => {
+                            self.panel = Panel::Home;
+                            self.notice.clear();
+                        }
                         Err(Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
                             return Err(e.into());
                         }
@@ -591,7 +850,7 @@ impl Desk {
                     self.notice.clear();
                 }
                 (Panel::Import(_) | Panel::Menu(_) | Panel::Edit(_) | Panel::Create(_), _)
-                | (Panel::Home, Key::Char('p' | 'l')) => {
+                | (Panel::Home, Key::Char('p' | 'l' | 'a' | '/' | '?') | Key::Enter) => {
                     if let Err(error) = self.navigate(key, confirm, prompts).await {
                         if matches!(&error,Error::Io(e) if e.kind()==io::ErrorKind::Interrupted) {
                             return Err(error);
@@ -607,7 +866,7 @@ impl Desk {
                 (Panel::Home, Key::Char('d')) => {
                     self.panel = Panel::Draft(self.view()?.draft.clone())
                 }
-                (Panel::Home, Key::Char('a')) => self.panel = Panel::Attachment(String::new()),
+                (Panel::Home, Key::Char('A')) => self.panel = Panel::Attachment(String::new()),
                 _ => (),
             }
         }

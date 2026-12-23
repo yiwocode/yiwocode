@@ -142,11 +142,14 @@ export async function registerProject(
         item.name === name,
     ),
   );
-  return { catalog, registered: created.workspaceId };
+  return { catalog, project: created.id, registered: created.workspaceId };
+}
+export function workspaces(user: Identity, projectId: string) {
+  return list(user, "projects/" + id(projectId) + "/workspaces", workspace);
 }
 export async function choices(user: Identity, projectId: string) {
   const path = "projects/" + id(projectId);
-  const spaces = await list(user, path + "/workspaces", workspace);
+  const spaces = await workspaces(user, projectId);
   const profiles = spaces.some((s) => s.execute)
     ? await list(user, path + "/profiles", profile)
     : [];

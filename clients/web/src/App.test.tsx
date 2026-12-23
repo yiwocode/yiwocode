@@ -1,8 +1,10 @@
 import { expect, test } from "vitest";
 import { destination, login } from "./api";
-test("service changes require a separate, bare loopback host", () => {
+test("service changes require a separate, bare trusted host", () => {
   for (const value of [
-    "https://example.com:81",
+    "https://localhost",
+    "https://example.com/?target=secret",
+    "https://user@example.com",
     "http://localhost:81",
     "http://user@127.0.0.1:80",
     "http://127.0.0.1:81?x=y",
@@ -10,6 +12,9 @@ test("service changes require a separate, bare loopback host", () => {
     "javascript:void(0)",
   ])
     expect(destination(value, "localhost")).toBeNull();
+  expect(destination("https://dev.example.test", "localhost")).toBe(
+    "https://dev.example.test",
+  );
   expect(destination("http://127.0.0.1:9000", "localhost")).toBe(
     "http://127.0.0.1:9000",
   );

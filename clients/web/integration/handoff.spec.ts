@@ -222,6 +222,7 @@ test("Chinese dark compact transfer restores keyboard focus", async ({
   const sid = await begin(page);
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 360, height: 800 });
+  await page.getByRole("button", { name: "Menu", exact: true }).press("Enter");
   await page.getByText("中文", { exact: true }).click();
   await expect(button(page, "切换提供方")).toBeEnabled();
   await button(page, "切换提供方").press("Enter");

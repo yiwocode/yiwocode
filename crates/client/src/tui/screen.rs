@@ -141,10 +141,24 @@ impl Frame {
     }
 
     pub(super) fn draw_marked(self, marks: &[(Option<Color>, bool)]) -> io::Result<()> {
+        self.paint(marks, false)
+    }
+
+    pub(super) fn draw_setup(self) -> io::Result<()> {
+        self.paint(&[], true)
+    }
+
+    fn paint(self, marks: &[(Option<Color>, bool)], setup: bool) -> io::Result<()> {
         let mut out = io::stdout().lock();
         let preferences = current();
+        let rgb = |r, g, b| Color::Rgb { r, g, b };
+        let accent = rgb(255, 142, 73);
+        let ink = rgb(37, 39, 41);
+        let paper = rgb(252, 249, 244);
         let palette = match (preferences.plain, preferences.theme) {
             (true, _) | (_, Theme::System) => None,
+            (_, Theme::Light) if setup => Some((ink, paper)),
+            (_, Theme::Dark) if setup => Some((paper, ink)),
             (_, Theme::Light) => Some((Color::Black, Color::White)),
             (_, Theme::Dark) => Some((Color::White, Color::Black)),
         };
@@ -154,22 +168,53 @@ impl Frame {
             }
             Ok(())
         };
+        let bar = |text: &str, width: usize| {
+            let mut line = visible(text, width);
+            if setup {
+                let used: usize = line.chars().map(|ch| ch.width().unwrap_or(1)).sum();
+                line.push_str(&" ".repeat(width.saturating_sub(used)));
+            }
+            line
+        };
         colors(&mut out)?;
         queue!(
             out,
             Hide,
             EnableBracketedPaste,
             Clear(ClearType::All),
-            MoveTo(1, 0),
+            MoveTo(1, 0)
+        )?;
+        let brand = if setup { "YiwoCode" } else { "YIWO" };
+        if setup && palette.is_some() {
+            queue!(out, SetForegroundColor(ink), SetBackgroundColor(accent))?;
+        }
+        queue!(
+            out,
             SetAttribute(Attribute::Bold),
-            Print(visible(&format!("YIWO   /   {}", self.title), self.width)),
+            Print(bar(&format!("{brand}   /   {}", self.title), self.width)),
             SetAttribute(Attribute::Reset)
         )?;
+        let roomy = setup
+            && self.width >= 117
+            && self.height >= 32
+            && self.rows.len() < self.height
+            && self.rows.iter().all(|line| {
+                line.chars()
+                    .map(|ch| ch.width().unwrap_or(1))
+                    .sum::<usize>()
+                    + 3
+                    <= self.width
+            });
         for (i, line) in self.rows.iter().take(self.height).enumerate() {
-            if i == 0 || i <= marks.len() {
+            if setup || i == 0 || i <= marks.len() {
                 colors(&mut out)?;
             }
-            queue!(out, MoveTo(1, 2 + i as u16))?;
+            let start = if roomy {
+                MoveTo(4, 3 + i as u16)
+            } else {
+                MoveTo(1, 2 + i as u16)
+            };
+            queue!(out, start)?;
             if let Some((color, selected)) = marks.get(i) {
                 if !preferences.plain
                     && let Some(color) = color
@@ -184,8 +229,32 @@ impl Frame {
                     queue!(out, SetAttribute(Attribute::Reverse))?;
                 }
             }
-            queue!(out, Print(visible(line, self.width)))?;
-            if i < marks.len() {
+            let focus = setup && line.starts_with("> ");
+            if setup && (focus || i == 0 || line.starts_with("! ")) {
+                queue!(out, SetAttribute(Attribute::Bold))?;
+                if palette.is_some() {
+                    let (text, highlight) = if preferences.theme == Theme::Light {
+                        (rgb(165, 61, 0), rgb(255, 235, 216))
+                    } else {
+                        (accent, rgb(80, 54, 33))
+                    };
+                    queue!(out, SetForegroundColor(text))?;
+                    if focus {
+                        queue!(out, SetBackgroundColor(highlight))?;
+                    }
+                } else if focus {
+                    queue!(out, SetAttribute(Attribute::Reverse))?;
+                }
+            }
+            queue!(
+                out,
+                Print(if focus {
+                    bar(line, if roomy { self.width - 3 } else { self.width })
+                } else {
+                    visible(line, self.width)
+                })
+            )?;
+            if setup || i < marks.len() {
                 queue!(out, SetAttribute(Attribute::Reset))?;
             }
         }
@@ -194,7 +263,7 @@ impl Frame {
             out,
             MoveTo(1, self.height as u16 + 3),
             SetAttribute(Attribute::Reverse),
-            Print(visible(&self.keys, self.width)),
+            Print(bar(&self.keys, self.width)),
             SetAttribute(Attribute::Reset)
         )?;
         out.flush()

@@ -17,6 +17,7 @@ pub(crate) mod holds;
 pub(crate) mod mfa;
 pub(crate) mod native;
 pub(crate) mod notifications;
+pub(crate) mod onboarding;
 pub(crate) mod playback;
 pub(crate) mod preflight;
 pub(crate) mod projects;

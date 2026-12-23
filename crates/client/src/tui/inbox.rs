@@ -157,12 +157,20 @@ impl Desk {
         let session = self.book.session(&wire.server, &wire.user)?;
         let token = session.token().ok_or(Error::Denied)?;
         let (wire, token) = crate::vault::for_read(&wire, token).await?;
-        let page = tokio::time::timeout(
-            std::time::Duration::from_millis(600),
-            wire.notifications(&token, None),
-        )
+        let (page, projects) = tokio::time::timeout(std::time::Duration::from_millis(600), async {
+            tokio::try_join!(
+                wire.notifications(&token, None),
+                wire.request("projects?limit=1", None, Some(&token), 200)
+            )
+        })
         .await
         .map_err(Error::Timeout)??;
+        #[derive(serde::Deserialize)]
+        struct Page {
+            items: Vec<crate::projects::Project>,
+        }
+        let projects: Page = yiwocode_protocol::http::decode(1, &projects)?;
+        self.has_projects = Some(!projects.items.is_empty());
         let unread = page.items.iter().filter(|a| !a.read).count();
         Ok(ui_format!(
             "Notifications   {unread} unread on latest page",

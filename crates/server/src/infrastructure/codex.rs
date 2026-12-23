@@ -1,6 +1,7 @@
 //! Native Codex 0.179.0 app-server stdio. One explicit thread and turn per
 //! instance. No native credentials, automatic retries or approval grants.
 mod items;
+pub(crate) mod probe;
 mod readings;
 #[cfg(test)]
 mod tests;

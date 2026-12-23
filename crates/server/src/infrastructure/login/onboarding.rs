@@ -1,0 +1,169 @@
+//! Selection is read-only. Only explicit owner saves append a version. No
+//! native executable, account, credential or invocation is supplied by clients.
+use super::{membership, step_up::one};
+use crate::application::login::{
+    Failure, PasswordSession,
+    onboarding::{Catalog, Grant, Intent, Observation, Request},
+    projects::{Error, ProjectResult},
+};
+use crate::domain::{
+    authorization::{ProjectId, Role},
+    native::Profile,
+    workspace::valid_path,
+};
+use crate::infrastructure::roots::Parent;
+use sha2::{Digest, Sha256};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
+
+pub(super) async fn grant(
+    db: &mut SqliteConnection,
+    actor: &PasswordSession,
+    role: Role,
+    server: String,
+    parent: &Parent,
+    request: &Request,
+) -> ProjectResult<Grant> {
+    request.validate()?;
+    let mut grant = Grant {
+        server,
+        parent: parent.identity.clone(),
+        root: String::new(),
+        identity: None,
+        workspace: None,
+        acl: 0,
+        manage: role.is_admin(),
+    };
+    match request {
+        Request::Browse(path) => {
+            if !role.is_admin() {
+                return Err(Error::Forbidden);
+            }
+            grant.root.clone_from(path);
+        }
+        Request::Native(project, intent) => {
+            let access = membership::workspace(db, &actor.user, role, *project).await?;
+            grant.manage = access.owner && role.is_admin();
+            if !access.execute || (matches!(intent, Intent::Save(..)) && !grant.manage) {
+                return Err(Error::Forbidden);
+            }
+            if let Intent::Select(workspace, _) | Intent::Save(workspace, ..) = intent
+                && workspace.encode() != access.id
+            {
+                return Err(Error::Conflict);
+            }
+            let row = sqlx::query("SELECT root,root_identity,coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl FROM projects p WHERE project_id=? AND parent_identity=? AND removed=0")
+                .bind(project.encode()).bind(&parent.identity).fetch_optional(db).await?.ok_or(Error::Missing)?;
+            grant.root = row.try_get("root")?;
+            if !valid_path(&grant.root) {
+                return Err(Failure::InvalidState.into());
+            }
+            grant.identity = Some(row.try_get("root_identity")?);
+            grant.acl = row.try_get("acl")?;
+            grant.workspace = Some(access.id);
+        }
+    }
+    Ok(grant)
+}
+
+fn read(row: SqliteRow) -> ProjectResult<Profile> {
+    let profile = Profile {
+        slot: row.try_get("slot")?,
+        revision: row.try_get("revision")?,
+        name: row.try_get("name")?,
+        model: row.try_get("model")?,
+        effort: row.try_get("effort")?,
+    };
+    if !profile.valid() || profile.slot == 0 || profile.revision == 0 {
+        return Err(Failure::InvalidState.into());
+    }
+    Ok(profile)
+}
+
+async fn profiles(db: &mut SqliteConnection, project: ProjectId) -> ProjectResult<Vec<Profile>> {
+    let mut profiles = Vec::new();
+    for slot in [1, 2] {
+        let row = sqlx::query("SELECT slot,revision,name,model,effort FROM native_profile_edits WHERE project_id=? AND slot=? ORDER BY revision DESC LIMIT 1")
+            .bind(project.encode()).bind(slot).fetch_optional(&mut *db).await?;
+        if let Some(row) = row {
+            profiles.push(read(row)?);
+        }
+    }
+    Ok(profiles)
+}
+
+async fn save(
+    db: &mut SqliteConnection,
+    actor: &PasswordSession,
+    now: i64,
+    catalog: &Catalog,
+    project: ProjectId,
+    mut profile: Profile,
+    key: String,
+) -> ProjectResult<()> {
+    let digest = Sha256::digest(key.as_bytes());
+    let current = catalog.profiles.iter().find(|p| p.slot == profile.slot);
+    let previous = profile.revision;
+    profile.revision += 1;
+    if !profile.valid() {
+        return Err(Error::Conflict);
+    }
+    let row = sqlx::query("SELECT slot,revision,name,model,effort FROM native_profile_edits WHERE project_id=? AND user_id=? AND request_key=?")
+        .bind(project.encode()).bind(&actor.user).bind(digest.as_slice()).fetch_optional(&mut *db).await?;
+    if let Some(row) = row {
+        if read(row)? != profile {
+            return Err(Error::Key);
+        }
+        if current != Some(&profile) {
+            return Err(Error::Conflict);
+        }
+        return Ok(());
+    }
+    if current.map_or(0, |p| p.revision) != previous {
+        return Err(Error::Conflict);
+    }
+    one(sqlx::query("INSERT INTO native_profile_edits(project_id,slot,revision,adapter,name,model,effort,user_id,device_id,server_id,request_key,recorded_at)
+        VALUES(?,?,?,'codex',?,?,?,?,?,?,?,?)")
+        .bind(project.encode()).bind(profile.slot).bind(profile.revision)
+        .bind(profile.name).bind(profile.model).bind(profile.effort).bind(&actor.user)
+        .bind(actor.binding.device.as_slice()).bind(&catalog.grant.server).bind(digest.as_slice()).bind(now)
+        .execute(db).await?.rows_affected())?;
+    Ok(())
+}
+
+pub(super) async fn finish(
+    db: &mut SqliteConnection,
+    actor: &PasswordSession,
+    now: i64,
+    grant: Grant,
+    observation: Observation,
+) -> ProjectResult<Catalog> {
+    if observation.grant != grant {
+        return Err(Error::Conflict);
+    }
+    let mut catalog = Catalog {
+        grant,
+        directory: observation.directory,
+        probe: observation.probe,
+        profiles: Vec::new(),
+    };
+    if let Request::Native(project, intent) = observation.request {
+        let probe = catalog.probe.as_ref().ok_or(Failure::InvalidState)?;
+        catalog.profiles = profiles(db, project).await?;
+        match intent {
+            Intent::Inspect => (),
+            Intent::Select(_, profile) => {
+                if !profile.matches_selection(&catalog.profiles) || !profile.supported(probe) {
+                    return Err(Error::Conflict);
+                }
+            }
+            Intent::Save(_, profile, key) => {
+                if !profile.supported(probe) {
+                    return Err(Error::Conflict);
+                }
+                save(db, actor, now, &catalog, project, profile, key).await?;
+                catalog.profiles = profiles(db, project).await?;
+            }
+        }
+    }
+    Ok(catalog)
+}

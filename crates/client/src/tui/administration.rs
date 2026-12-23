@@ -241,7 +241,7 @@ impl Desk {
             (Panel::Home, Key::Char('u')) => Some(Directory::Users),
             (Panel::Home, Key::Char('b')) => Some(Directory::Devices("self".into())),
             (Panel::Home, Key::Char('i')) => Some(Directory::Audit),
-            (Panel::Menu(menu), Key::Char('m')) => {
+            (Panel::Projects(menu), Key::Char('m')) => {
                 Some(Directory::Members(menu.review_target()?.0))
             }
             _ => None,

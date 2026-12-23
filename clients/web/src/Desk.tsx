@@ -1,3 +1,6 @@
+import { createPortal } from "react-dom";
+import { NativeSetup } from "./NativeSetup";
+import { Projects } from "./Projects";
 import { displayName } from "./administration";
 import { AdministrationPanel } from "./AdministrationPanel";
 import { Inbox } from "./Inbox";
@@ -14,18 +17,27 @@ import type { Copy } from "./Access";
 import { id, type Identity, Failure, IdentityChanged, current } from "./api";
 import {
   library,
-  registerProject,
+  workspaces,
   create,
   snapshot,
   type Library,
   type Snapshot,
 } from "./sessions";
 
-type Props = { expired: () => void; user: Identity; t: Copy; busy: boolean };
+type Props = {
+  links: HTMLDivElement | null;
+  expired: () => void;
+  user: Identity;
+  t: Copy;
+  busy: boolean;
+};
 type View =
   | {
       catalog: Library;
       registered?: string;
+      spaces?: Catalog["spaces"];
+      adding?: boolean;
+      revoked?: boolean;
       project?: string;
       entries?: Histories;
       options?: Catalog;
@@ -123,8 +135,13 @@ function NewSession({
   );
 }
 
-export function Desk({ user, t, busy, expired }: Props) {
+export function Desk({ links, user, t, busy, expired }: Props) {
   const [view, setView] = useState<View>();
+  const [unavailableDirectory, setUnavailableDirectory] = useState(false);
+  const [managing, setManaging] = useState(false);
+  const [searching, search] = useState(false);
+  const restoreSessions = useRef(false);
+  const restoreAdd = useRef(false);
   const [pending, setPending] = useState(true);
   const [failed, setFailed] = useState<false | "conflict" | "error">(false);
   const generation = useRef(0);
@@ -143,6 +160,8 @@ export function Desk({ user, t, busy, expired }: Props) {
     try {
       const next = await load();
       if (ticket !== generation.current) return;
+      if (("room" in next || next.revoked) && location.hash)
+        history.replaceState(null, "", location.pathname);
       setView(next);
       remember(user, "room" in next ? next.room.sid : undefined);
     } catch (error) {
@@ -173,78 +192,210 @@ export function Desk({ user, t, busy, expired }: Props) {
       if (ticket === generation.current) setPending(false);
     }
   }
-  const home = () => show(async () => ({ catalog: await library(user) }));
+  function home() {
+    if (location.hash) history.pushState(null, "", location.pathname);
+    void show(async () => ({ catalog: await library(user) }));
+  }
   const open = (sid: string) =>
     show(async () => ({ room: await snapshot(user, sid) }), sid);
+  function navigate() {
+    const project = /^#project\/([0-9a-f]{32})$/.exec(location.hash)?.[1];
+    setView(undefined);
+    void show(async () => {
+      const fresh = await library(user);
+      if (!project) return { catalog: fresh };
+      if (!fresh.projects.some((item) => item.id === project))
+        return { catalog: fresh, revoked: true };
+      return {
+        catalog: fresh,
+        project,
+        spaces: await workspaces(user, project),
+      };
+    });
+  }
   useEffect(() => {
     const sid = previous(user);
-    if (sid) void open(sid);
-    else void home();
+    if (sid && !location.hash) void open(sid);
+    else navigate();
+    window.addEventListener("hashchange", navigate);
     return () => {
       generation.current++;
+      window.removeEventListener("hashchange", navigate);
     };
   }, [user.deviceId]);
   useEffect(() => {
     if (!pending) {
+      if (restoreSessions.current && sessions.current) {
+        restoreSessions.current = false;
+        sessions.current.focus();
+        return;
+      }
       const host = panel.current;
-      (host?.querySelector<HTMLElement>("[data-after-save]") ?? host)?.focus();
+      const target = restoreAdd.current
+        ? "[data-add-project]"
+        : "[data-after-save]";
+      restoreAdd.current = false;
+      const targetElement = host?.querySelector<HTMLElement>(target);
+      if (targetElement && !targetElement.closest(".registered"))
+        targetElement.focus();
+      else {
+        (targetElement ?? host)?.focus({ preventScroll: true });
+        window.scrollTo(0, 0);
+      }
     }
   }, [pending]);
-  // A second tab may still be showing a revoked session title.
+  // Only a completed authorized listing can retire drafts across sessions.
   useEffect(() => {
-    if (
-      pending ||
-      !view ||
-      !("catalog" in view) ||
-      !view.catalog.sessions.some((item) => item.shared)
-    )
-      return;
+    if (!drafts.size || !view || !("catalog" in view)) return;
+    const visible = new Set(view.catalog.sessions.map((session) => session.id));
+    for (const sid of drafts.keys()) if (!visible.has(sid)) drafts.delete(sid);
+  }, [drafts, view]);
+  // Check visibility even when a shared project has no shared sessions.
+  useEffect(() => {
+    if (pending || !view || !("catalog" in view) || view.adding) return;
     const ticket = generation.current;
     let live = true;
-    const timer = window.setTimeout(() => {
-      void library(user)
-        .then((fresh) => {
+    const timer = window.setTimeout(
+      async () => {
+        try {
+          const fresh = await library(user);
           if (!live || ticket !== generation.current) return;
-          const stillVisible = fresh.projects.some(
-            (project) => project.id === view.project,
-          );
-          setView(
-            stillVisible ? { ...view, catalog: fresh } : { catalog: fresh },
-          );
-        })
-        .catch((error: unknown) => {
+          const current = view.project;
+          if (current) {
+            const target = fresh.projects.find((item) => item.id === current);
+            if (!target) {
+              history.replaceState(null, "", location.pathname);
+              setView({ catalog: fresh, revoked: true });
+              return;
+            }
+            const spaces = await workspaces(user, current);
+            if (!live || ticket !== generation.current) return;
+            if (
+              JSON.stringify(spaces) !==
+              JSON.stringify(view.spaces ?? view.options?.spaces)
+            ) {
+              setView({ catalog: fresh, project: current, spaces });
+              return;
+            }
+          }
+          setView({ ...view, catalog: fresh });
+        } catch (error) {
           if (live && ticket === generation.current)
             void show(() => Promise.reject(error));
-        });
-    }, 2000);
+        }
+      },
+      view.project ||
+        searching ||
+        view.catalog.sessions.some((item) => item.shared)
+        ? 2000
+        : 6000,
+    );
     return () => {
       live = false;
       clearTimeout(timer);
     };
-  }, [view, user, pending]);
+  }, [view, user, pending, searching]);
+  const target =
+    view && "catalog" in view
+      ? view.catalog.projects.find((item) => item.id === view.project)
+      : undefined;
+  const spaces =
+    view && "catalog" in view
+      ? (view.spaces ?? view.options?.spaces)
+      : undefined;
+  const denied = (error: unknown) => void show(() => Promise.reject(error));
+  function nativeDenied(error: unknown) {
+    if (
+      !target ||
+      error instanceof IdentityChanged ||
+      !(error instanceof Failure) ||
+      ![403, 404].includes(error.status)
+    )
+      return denied(error);
+    // Drop the previous projection immediately. Reconcile a downgrade using
+    // reads only. Never retry the selection or save that was refused.
+    setView(undefined);
+    void show(async () => {
+      await current(user);
+      const catalog = await library(user);
+      if (catalog.projects.some((item) => item.id === target.id)) {
+        const spaces = await workspaces(user, target.id);
+        const space = spaces.find((item) => item.id === target.workspaceId);
+        if (space && !space.execute)
+          return { catalog, project: target.id, spaces };
+      }
+      return { catalog, revoked: true };
+    });
+  }
+  const sessions = useRef<HTMLHeadingElement>(null);
   const refresh = (
     <button onClick={home}>{t("Refresh projects", "刷新项目")}</button>
   );
   return (
     <section className="desk">
-      <div className="eyebrow">{location.host}</div>
-      <h2>
-        <bdi>{displayName(user.username)}</bdi>
-      </h2>
-      <p className="origin">{user.serverId}</p>
+      {links &&
+        createPortal(
+          <fieldset disabled={busy || pending}>
+            <button
+              onClick={home}
+              className={view && "catalog" in view ? "current" : ""}
+            >
+              {t("Projects", "项目")}
+            </button>
+            <button
+              onClick={() => {
+                if (view && "catalog" in view && !view.adding)
+                  sessions.current?.focus();
+                else {
+                  home();
+                  restoreSessions.current = true;
+                }
+              }}
+            >
+              {t("Sessions", "会话")}
+            </button>
+            <AdministrationPanel user={user} t={t} expired={clearIdentity} />
+            <Inbox
+              expired={clearIdentity}
+              user={user}
+              t={t}
+              open={(room) =>
+                void show(
+                  async () => ({ room, openedFromAlert: generation.current }),
+                  room.sid,
+                )
+              }
+            />
+          </fieldset>,
+          links,
+        )}
       <fieldset disabled={busy || pending}>
-        <AdministrationPanel user={user} t={t} expired={clearIdentity} />
-        <Inbox
-          expired={clearIdentity}
-          user={user}
-          t={t}
-          open={(room) =>
-            void show(
-              async () => ({ room, openedFromAlert: generation.current }),
-              room.sid,
-            )
-          }
-        />
+        {view && "catalog" in view && (
+          <div className="crumb">
+            {target ? (
+              <>
+                <button onClick={home}>{t("Projects", "项目")}</button> ›{" "}
+                <bdi>{displayName(target.name)}</bdi> ›{" "}
+                <strong>
+                  {managing
+                    ? t("Agent and model", "Agent 与模型")
+                    : t("New session", "新建会话")}
+                </strong>
+              </>
+            ) : (
+              <strong>
+                {view.adding
+                  ? unavailableDirectory
+                    ? t("Directory unavailable", "目录不可用")
+                    : t("Register project", "登记项目")
+                  : view.catalog.projects.length
+                    ? t("Projects", "项目")
+                    : t("Add your first project", "添加第一个项目")}
+              </strong>
+            )}
+            <span>● {t("Connected", "已连接")}</span>
+          </div>
+        )}
         <div tabIndex={-1} ref={panel}>
           {failed && (
             <>
@@ -287,166 +438,254 @@ export function Desk({ user, t, busy, expired }: Props) {
                   }
                 />
               </article>
+            ) : view.adding ? (
+              <RegisterProject
+                unavailable={setUnavailableDirectory}
+                t={t}
+                user={user}
+                denied={denied}
+                cancel={() => {
+                  restoreAdd.current = true;
+                  home();
+                }}
+                registered={(result) => {
+                  history.pushState(null, "", "#project/" + result.project);
+                  void show(async () => ({
+                    ...result,
+                    spaces: await workspaces(user, result.project),
+                  }));
+                }}
+              />
             ) : (
-              <div className="catalog">
-                <div>
-                  <h3>{t("Projects", "项目")}</h3>
-                  <RegisterProject
-                    t={t}
-                    submit={(name, root) =>
-                      void show(() => registerProject(user, name, root))
-                    }
-                  />
-                  {view.registered && (
-                    <p role="status" tabIndex={-1} data-after-save>
+              <>
+                <div className="project-stage">
+                  {view.revoked && (
+                    <p role="alert">
                       {t(
-                        "Project registered. Default workspace",
-                        "项目已登记，默认工作区",
-                      )}{" "}
-                      <code data-testid="registered-workspace">
-                        {view.registered}
-                      </code>
-                    </p>
-                  )}
-                  {!view.catalog.projects.length && (
-                    <p>
-                      {t(
-                        "Ask an administrator to register a project or grant you access.",
-                        "请联系管理员登记项目或授予访问权限。",
+                        "Project access changed. Choose an available project.",
+                        "项目权限已变更，请选择获准项目。",
                       )}
                     </p>
                   )}
-                  {view.catalog.projects.map((project) => (
-                    <button
-                      key={project.id}
-                      aria-pressed={view.project === project.id}
-                      onClick={() =>
-                        show(async () => ({
-                          catalog: view.catalog,
-                          project: project.id,
-                          options: await catalog(user, project.id),
-                        }))
-                      }
+                  {view.registered && (
+                    <div
+                      role="status"
+                      tabIndex={-1}
+                      className="registered"
+                      data-after-save
                     >
-                      {project.name} · {project.id.slice(0, 10)}
-                      <small>
-                        {t("Default workspace", "默认工作区")} ·{" "}
-                        {project.workspaceId}
-                      </small>
-                    </button>
-                  ))}
-                  {view.project &&
-                    view.options?.spaces.map((space) => (
-                      <FileReview
-                        key={space.id}
-                        user={user}
-                        target={{ project: view.project!, workspace: space.id }}
-                        t={t}
-                      />
-                    ))}
-                  {view.project &&
-                    view.options?.spaces
-                      .filter((space) => space.gitWrite)
-                      .map((space) => (
-                        <GitControls
-                          key={space.id}
-                          user={user}
-                          project={view.project!}
-                          workspace={space.id}
-                          t={t}
-                        />
-                      ))}
-                  {view.options && view.project && (
-                    <NewSession
-                      key={
-                        view.project +
-                        ":" +
-                        view.options.profiles
-                          .map((p) => p.id + "@" + p.revision)
-                          .join(",")
-                      }
+                      {t("Project registered", "项目已登记")}
+                      <details>
+                        <summary>
+                          {t("Default workspace", "默认工作区")}
+                        </summary>
+                        <code data-testid="registered-workspace">
+                          {view.registered}
+                        </code>
+                      </details>
+                    </div>
+                  )}
+                  {target &&
+                  spaces?.some(
+                    (space) => space.id === target.workspaceId && space.execute,
+                  ) ? (
+                    <NativeSetup
+                      managing={setManaging}
+                      key={target.id}
+                      target={target}
                       t={t}
-                      options={view.options}
-                      submit={(space, profile) =>
-                        show(async () => ({
-                          room: await snapshot(
-                            user,
-                            await create(user, space, profile),
-                          ),
-                        }))
-                      }
+                      user={user}
+                      cancel={home}
+                      denied={nativeDenied}
+                    />
+                  ) : (
+                    target && (
+                      <div className="setup">
+                        <h2>{t("Read-only project", "项目仅可读取")}</h2>
+                        <p>
+                          {t(
+                            "Ask the project owner for execution access to select a profile.",
+                            "请联系项目所有者授予执行权限后再选择配置。",
+                          )}
+                        </p>
+                        <div className="actions">
+                          <button onClick={home}>
+                            {t("Back to projects", "返回项目")}
+                          </button>
+                          <button onClick={navigate}>
+                            {t("Check access", "核对权限")}
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  )}
+                  {!target && (
+                    <Projects
+                      projects={view.catalog.projects}
+                      t={t}
+                      searching={searching}
+                      search={search}
+                      refresh={home}
+                      add={() => {
+                        search(false);
+                        void show(async () => ({
+                          catalog: view.catalog,
+                          adding: true,
+                        }));
+                      }}
                     />
                   )}
                 </div>
-                <div>
-                  <h3>{t("Sessions", "会话")}</h3>
-                  {!view.catalog.sessions.length && (
-                    <p>{t("No sessions", "暂无会话")}</p>
-                  )}
-                  {view.catalog.sessions.map((item) => (
-                    <button key={item.id} onClick={() => open(item.id)}>
-                      {item.title} · {item.id.slice(0, 10)}
-                      <small>
-                        {item.shared && t("View only · ", "仅可查看 · ")}
-                        {item.profileId} · {item.model}
-                      </small>
-                    </button>
-                  ))}
-                  {refresh}
-                </div>
-                {view.project && view.options?.diagnostics && (
-                  <HistoryList
-                    key={"histories-" + view.project}
-                    t={t}
-                    entries={view.entries}
-                    spaces={view.options.spaces}
-                    discover={() => {
-                      const project = view.project;
-                      if (!project) return;
-                      void show(async () => ({
-                        catalog: await library(user),
-                        project,
-                        options: await catalog(user, project),
-                        entries: await histories(user, project),
-                      }));
-                    }}
-                    submit={(target, entry) => {
-                      const project = view.project;
-                      if (!project) return;
-                      void show(async () => ({
-                        room: await snapshot(
-                          user,
-                          await associate(user, project, target, entry),
-                        ),
-                      }));
-                    }}
-                  />
-                )}
-                {view.options && view.project && (
-                  <Profiles
-                    key={view.project}
-                    t={t}
-                    options={view.options}
-                    action={view.action}
-                    reload={(change) => {
-                      const project = view.project;
-                      if (!project) return;
-                      void show(async () => {
-                        if (change) await saveProfile(user, project, change);
-                        return {
-                          catalog: view.catalog,
+                <div className="catalog">
+                  <div>
+                    {target && spaces?.some((space) => space.execute) && (
+                      <button onClick={home}>
+                        {t("Back to projects", "返回项目")}
+                      </button>
+                    )}
+                    {target && <h3>{displayName(target.name)}</h3>}
+                    {target &&
+                      !view.options &&
+                      spaces?.some((s) => s.execute) && (
+                        <button
+                          onClick={() =>
+                            void show(async () => ({
+                              catalog: view.catalog,
+                              project: target.id,
+                              options: await catalog(user, target.id),
+                            }))
+                          }
+                        >
+                          {t("Offline fixtures", "离线测试样例")}
+                        </button>
+                      )}
+                    {view.project &&
+                      spaces?.map((space) => (
+                        <FileReview
+                          key={space.id}
+                          user={user}
+                          target={{
+                            project: view.project!,
+                            workspace: space.id,
+                          }}
+                          t={t}
+                        />
+                      ))}
+                    {view.project &&
+                      spaces
+                        ?.filter((space) => space.gitWrite)
+                        .map((space) => (
+                          <GitControls
+                            key={space.id}
+                            user={user}
+                            project={view.project!}
+                            workspace={space.id}
+                            t={t}
+                          />
+                        ))}
+                    {view.options && view.project && (
+                      <NewSession
+                        key={
+                          view.project +
+                          ":" +
+                          view.options.profiles
+                            .map((p) => p.id + "@" + p.revision)
+                            .join(",")
+                        }
+                        t={t}
+                        options={view.options}
+                        submit={(space, profile) =>
+                          show(async () => ({
+                            room: await snapshot(
+                              user,
+                              await create(user, space, profile),
+                            ),
+                          }))
+                        }
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <h3 ref={sessions} tabIndex={-1}>
+                      {t("Sessions", "会话")}
+                    </h3>
+                    {!view.catalog.sessions.length && (
+                      <p>{t("No sessions", "暂无会话")}</p>
+                    )}
+                    {view.catalog.sessions.map((item) => (
+                      <button key={item.id} onClick={() => open(item.id)}>
+                        {item.title} · {item.id.slice(0, 10)}
+                        <small>
+                          {item.shared && t("View only · ", "仅可查看 · ")}
+                          {item.profileId} · {item.model}
+                        </small>
+                      </button>
+                    ))}
+                    {refresh}
+                  </div>
+                  {view.project && view.options?.diagnostics && (
+                    <HistoryList
+                      key={"histories-" + view.project}
+                      t={t}
+                      entries={view.entries}
+                      spaces={view.options.spaces}
+                      discover={() => {
+                        const project = view.project;
+                        if (!project) return;
+                        void show(async () => ({
+                          catalog: await library(user),
                           project,
                           options: await catalog(user, project),
-                          action: change ? "saved" : "probed",
-                        };
-                      });
-                    }}
-                  />
-                )}
-              </div>
+                          entries: await histories(user, project),
+                        }));
+                      }}
+                      submit={(target, entry) => {
+                        const project = view.project;
+                        if (!project) return;
+                        void show(async () => ({
+                          room: await snapshot(
+                            user,
+                            await associate(user, project, target, entry),
+                          ),
+                        }));
+                      }}
+                    />
+                  )}
+                  {view.options && view.project && (
+                    <Profiles
+                      key={view.project}
+                      t={t}
+                      options={view.options}
+                      action={view.action}
+                      reload={(change) => {
+                        const project = view.project;
+                        if (!project) return;
+                        void show(async () => {
+                          if (change) await saveProfile(user, project, change);
+                          return {
+                            catalog: view.catalog,
+                            project,
+                            options: await catalog(user, project),
+                            action: change ? "saved" : "probed",
+                          };
+                        });
+                      }}
+                    />
+                  )}
+                </div>
+              </>
             ))}
         </div>
-        <div hidden={!!view && "room" in view}>
+        <p
+          className="origin"
+          hidden={!!view && "catalog" in view && view.adding}
+        >
+          {user.serverId}
+        </p>
+        <div
+          className="scratch"
+          hidden={!!view && ("room" in view || view.adding)}
+        >
           <label>
             {t("Draft", "草稿")}
             <textarea rows={5} maxLength={8192} />

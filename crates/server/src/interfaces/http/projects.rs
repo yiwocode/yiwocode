@@ -36,6 +36,14 @@ pub(super) fn revision(request: &Request<()>) -> Result<i64> {
 }
 
 pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<Operation> {
+    if path == "projects/directories"
+        || path
+            .strip_prefix("projects/")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(_, tail)| tail == "native")
+    {
+        return super::onboarding::decode(request, path, body);
+    }
     if super::git::route(path).is_some() {
         return Ok(Operation::Git(super::git::decode(request, path, body)?));
     }
@@ -351,6 +359,8 @@ fn managed_view(p: crate::domain::profiles::Managed, admin: bool) -> Value {
 
 pub(super) fn reply(output: Output) -> Result<Reply> {
     let (status, body) = match output {
+        Output::PlanSetup(_)=>return Err(StorageUnavailable),
+        Output::Setup(catalog)=>(StatusCode::OK,super::onboarding::reply(*catalog)),
         Output::Imported(session, count) => (StatusCode::OK,json!({"sessionId": session.encode(),"itemCount":count}).to_string()),
         Output::Histories(items) => {
             use crate::domain::history::State;
@@ -417,5 +427,27 @@ pub(super) fn error(error: Error) -> ErrorCode {
         Error::Cursor => CursorExpired,
         Error::Conflict | Error::Worktree(_) => Conflict,
         Error::Key => IdempotencyConflict,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_is_still_a_valid_membership_target() {
+        let path = "projects/0123456789abcdef0123456789abcdef/members/native";
+        for method in [Method::PUT, Method::DELETE] {
+            let request = Request::builder()
+                .method(method)
+                .header("If-Match", "\"1\"")
+                .header("Idempotency-Key", "change")
+                .body(())
+                .unwrap();
+            assert!(matches!(
+                decode(&request, path, br#"{"scope":"view"}"#),
+                Ok(Operation::Membership(Change { target, .. })) if target == "native"
+            ));
+        }
     }
 }

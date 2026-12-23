@@ -109,9 +109,17 @@ export function Access({ session, t, run, busy }: AccessProps) {
   }
   return (
     <section className="access">
-      <div className="eyebrow">{t("Local service", "本机服务")}</div>
-      <h2>{title}</h2>
-      <p className="origin">{location.host}</p>
+      <h2>
+        {title} · {location.host}
+      </h2>
+      {guest && (
+        <p>
+          {t(
+            "Use your YiwoCode account for this service.",
+            "使用此服务的 YiwoCode 账号。",
+          )}
+        </p>
+      )}
       <form
         onSubmit={submit}
         onCompositionStart={() => {
@@ -212,26 +220,36 @@ export function Access({ session, t, run, busy }: AccessProps) {
                 />
               </label>
             )}
-          <button className="primary">
-            {guest
-              ? t("Sign in", "登录")
-              : codes.length
-                ? t("I have saved the codes", "已保存恢复码")
-                : t("Continue", "继续")}
-          </button>
-          {!guest && !codes.length && (
-            <button
-              type="button"
-              onClick={() =>
-                run(async () => {
-                  await request("auth/logout", session, null);
-                  return true;
-                })
-              }
-            >
-              {t("Cancel sign-in", "取消登录")}
-            </button>
+          {guest && (
+            <small>
+              {t(
+                "Stay signed in on this browser. You can revoke access from your device settings.",
+                "在此浏览器保持登录。可从设备设置中撤销。",
+              )}
+            </small>
           )}
+          <div className="foot">
+            <button className="primary">
+              {guest
+                ? t("Sign in", "登录")
+                : codes.length
+                  ? t("I have saved the codes", "已保存恢复码")
+                  : t("Continue", "继续")}
+            </button>
+            {!guest && !codes.length && (
+              <button
+                type="button"
+                onClick={() =>
+                  run(async () => {
+                    await request("auth/logout", session, null);
+                    return true;
+                  })
+                }
+              >
+                {t("Cancel sign-in", "取消登录")}
+              </button>
+            )}
+          </div>
         </fieldset>
       </form>
     </section>

@@ -123,6 +123,40 @@ impl ProjectStore for Store {
         op.authorize(role)?;
         let mut audit = None;
         let result = match op {
+            Operation::Onboard(request) => {
+                let parent = self.2.clone().ok_or(Error::Forbidden)?;
+                let grant = super::onboarding::grant(
+                    &mut tx,
+                    actor,
+                    role,
+                    server.clone(),
+                    &parent,
+                    &request,
+                )
+                .await?;
+                Output::PlanSetup(Box::new(crate::application::login::onboarding::Plan {
+                    request: *request,
+                    grant,
+                    host: std::sync::Arc::new(
+                        crate::infrastructure::roots::inputs::setup::SetupHost(parent),
+                    ),
+                }))
+            }
+            Operation::Observed(obs) => {
+                let parent = self.2.as_deref().ok_or(Error::Forbidden)?;
+                let grant = super::onboarding::grant(
+                    &mut tx,
+                    actor,
+                    role,
+                    server.clone(),
+                    parent,
+                    &obs.request,
+                )
+                .await?;
+                Output::Setup(Box::new(
+                    super::onboarding::finish(&mut tx, actor, now, grant, *obs).await?,
+                ))
+            }
             Operation::GitGate(_)
             | Operation::Published(_)
             | Operation::Inspected(_)

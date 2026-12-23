@@ -1,0 +1,60 @@
+import { expect, test } from "vitest";
+import { available, parseNative } from "./native";
+
+const workspaceId = "b".repeat(32);
+const model = {
+  id: "test-model",
+  efforts: ["low", "high"],
+  inputs: ["text", "image"],
+  defaultEffort: "low",
+};
+const profile = {
+  slot: 1,
+  name: "Morning",
+  revision: 1,
+  model: model.id,
+  effort: "high",
+};
+const report = {
+  workspaceId,
+  status: "ready",
+  host: "development-host",
+  root: "atlas",
+  git: true,
+  canManage: true,
+  version: "1.0",
+  models: [model],
+  profiles: [profile],
+};
+
+test("only current host capabilities enable a saved profile", () => {
+  const native = parseNative(report, workspaceId);
+  expect(available(native, profile)).toBe(true);
+  expect(available(native, { ...profile, model: "unknown" })).toBe(false);
+  expect(available(native, { ...profile, effort: "unknown" })).toBe(false);
+  for (const status of ["missing", "signedOut", "unavailable", "unsupported"]) {
+    expect(
+      available(parseNative({ ...report, status }, workspaceId), profile),
+    ).toBe(false);
+  }
+});
+
+test("discard a mismatched workspace or ambiguous model and slot information", () => {
+  for (const changes of [
+    { workspaceId: "c".repeat(32) },
+    { canManage: "true" },
+    { host: "unsafe\nname" },
+    { status: "other" },
+    { models: [] },
+    { models: [model, model] },
+    { models: [{ ...model, inputs: undefined }] },
+    { models: [{ ...model, inputs: ["tools"] }] },
+    { models: [{ ...model, inputs: ["text", "text"] }] },
+    { models: [{ ...model, defaultEffort: "unsupported" }] },
+    { profiles: [profile, profile] },
+    { profiles: [{ ...profile, slot: 0 }] },
+    { profiles: [{ ...profile, revision: 0 }] },
+  ]) {
+    expect(() => parseNative({ ...report, ...changes }, workspaceId)).toThrow();
+  }
+});

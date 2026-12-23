@@ -49,7 +49,8 @@ test("import twice, archive, share and revoke an open viewer", async ({
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
   async function discover() {
-    await page.getByRole("button", { name: /Research/ }).click();
+    await page.getByRole("link", { name: /Research/ }).click();
+    await page.getByRole("button", { name: "Offline fixtures" }).click();
     await button("Discover histories").click();
     await expect(page.getByText("In use elsewhere · View only")).toBeVisible();
     await expect(page.getByText("Occupancy unknown · View only")).toBeVisible();
@@ -149,6 +150,9 @@ test("lost grant response and a stale owner are reconciled without retry", async
     expect(writes).toBe(1);
     await page.emulateMedia({ colorScheme: "dark" });
     await page.setViewportSize({ width: 360, height: 800 });
+    await page
+      .getByRole("button", { name: "Menu", exact: true })
+      .press("Enter");
     await page.getByRole("button", { name: "中文" }).click();
     await expect(page.getByLabel("项目成员 ID")).toBeVisible();
     await page.getByRole("button", { name: "撤销 member" }).click();
@@ -165,12 +169,14 @@ test("lost grant response and a stale owner are reconciled without retry", async
 
 test("an import conflict never opens a guessed session", async ({ page }) => {
   await access(page, "admin", process.env.YIWO_IMPORT!);
-  await page.getByRole("button", { name: /Research/ }).click();
+  await page.getByRole("link", { name: /Research/ }).click();
+  await page.getByRole("button", { name: "Offline fixtures" }).click();
   const find = page.getByRole("button", { name: "Discover histories" });
   await expect(find).toHaveCount(1);
   await page.getByText("Refresh projects").click();
   await expect(find).toHaveCount(0);
-  await page.getByRole("button", { name: /Research/ }).click();
+  await page.getByRole("link", { name: /Research/ }).click();
+  await page.getByRole("button", { name: "Offline fixtures" }).click();
   await expect(find).toHaveCount(1);
   await find.click();
   await expect(find).toBeFocused();

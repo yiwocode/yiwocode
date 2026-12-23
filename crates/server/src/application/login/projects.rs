@@ -37,6 +37,8 @@ pub(crate) struct RegisteredWorktree {
 }
 
 pub(crate) enum Operation {
+    Onboard(Box<super::onboarding::Request>),
+    Observed(Box<super::onboarding::Observation>),
     GitGate(Box<super::git::Gate>),
     Published(Box<super::git::Finished>),
     Inspected(Box<super::git::Inspection>),
@@ -150,6 +152,8 @@ pub(crate) struct Project {
 }
 
 pub(crate) enum Output {
+    PlanSetup(Box<super::onboarding::Plan>),
+    Setup(Box<super::onboarding::Catalog>),
     GitGranted,
     Publishing(Box<super::git::Running>),
     GitJob(Box<super::git::Job>),

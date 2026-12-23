@@ -1,0 +1,80 @@
+//! Host observations have no authority to create sessions or dispatch a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Status {
+    Ready,
+    Missing,
+    SignedOut,
+    Unsupported,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Model {
+    pub id: String,
+    pub efforts: Vec<String>,
+    pub inputs: Vec<&'static str>,
+    pub default_effort: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Probe {
+    pub version: Option<String>,
+    pub status: Status,
+    pub models: Vec<Model>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Profile {
+    pub slot: u8,
+    pub revision: i64,
+    pub name: String,
+    pub model: String,
+    pub effort: String,
+}
+
+impl Profile {
+    pub fn valid(&self) -> bool {
+        self.slot <= 2
+            && (0..=9_007_199_254_740_991).contains(&self.revision)
+            && super::profiles::valid_name(&self.name)
+            && safe_label(&self.name)
+            && valid_model(&self.model)
+            && valid_effort(&self.effort)
+    }
+
+    pub fn supported(&self, probe: &Probe) -> bool {
+        probe.status == Status::Ready
+            && probe
+                .models
+                .iter()
+                .any(|model| self.model == model.id && model.efforts.contains(&self.effort))
+    }
+
+    pub fn matches_selection(&self, saved: &[Self]) -> bool {
+        if self.slot == 0 {
+            self.revision == 0 && self.name == "Codex"
+        } else {
+            saved.contains(self)
+        }
+    }
+}
+
+pub(crate) fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 128
+        && model
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+pub(crate) fn valid_effort(effort: &str) -> bool {
+    !effort.is_empty()
+        && effort.len() <= 32
+        && effort
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
+pub(crate) fn safe_label(value: &str) -> bool {
+    !value.chars().any(|c| c.is_control() || matches!(c, '\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}

@@ -8,6 +8,7 @@ pub(crate) mod display;
 pub(crate) mod handoff;
 pub(crate) mod history;
 pub(crate) mod login;
+pub(crate) mod native;
 pub(crate) mod profiles;
 pub(crate) mod recovery;
 pub(crate) mod settings;

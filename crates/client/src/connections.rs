@@ -104,6 +104,19 @@ impl Target {
         self.valid().then_some(self).ok_or(Error::Invalid)
     }
 
+    // Copy only the pinned public connection. Never transfer credentials or views.
+    pub(crate) fn for_account(&self, name: &str, account: &str) -> Result<Self, Error> {
+        let target = Self {
+            name: name.into(),
+            address: self.address,
+            tls: self.tls.clone(),
+            server_id: self.server_id.clone(),
+            account: account.to_ascii_lowercase(),
+            state: SessionState::default(),
+        };
+        target.valid().then_some(target).ok_or(Error::Invalid)
+    }
+
     fn valid(&self) -> bool {
         fn label(value: &str) -> bool {
             (1..=256).contains(&value.len())

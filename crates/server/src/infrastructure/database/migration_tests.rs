@@ -883,3 +883,20 @@ async fn renewal_rejects_legacy_schema_drift() -> sqlx::Result<()> {
     close(db).await.unwrap();
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_profiles_upgrade_without_fabricating_bindings() -> sqlx::Result<()> {
+    let fixture = Fixture::new("native-profiles");
+    fixture.run(&super::PLAN[..38]).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let mut db = fixture.inspect().await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM native_profile_edits) + (SELECT count(*) FROM bindings)",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(count, 0);
+    super::check_identity_schema(&mut db).await.unwrap();
+    db.close().await
+}

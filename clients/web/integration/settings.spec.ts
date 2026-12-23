@@ -160,6 +160,9 @@ if (process.env.YIWO_SETTINGS_STAGE === "reset") {
   }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     await access(page, "admin", url);
+    await page
+      .getByRole("button", { name: "Menu", exact: true })
+      .press("Enter");
     await expect(button(page, "Server settings")).toBeVisible();
     await page.getByLabel("Theme").selectOption("dark");
     await button(page, "中文").click();

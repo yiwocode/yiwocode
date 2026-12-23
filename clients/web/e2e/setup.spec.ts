@@ -1,0 +1,346 @@
+import { test, expect } from "@playwright/test";
+import { preview } from "vite";
+import type { Profile } from "../src/native";
+
+const project = {
+  id: "a".repeat(32),
+  workspaceId: "b".repeat(32),
+  name: "Garden",
+};
+const empty = { items: [], nextCursor: null };
+const identity = {
+  state: "authenticated",
+  serverId: "c".repeat(32),
+  deviceId: "d".repeat(32),
+  csrfToken: "e".repeat(64),
+  username: "lin",
+};
+test("recover a rejected host directory and verify Codex without dispatch", async ({
+  page,
+}) => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  let registered = false,
+    signedIn = false;
+  const commands: unknown[] = [];
+  const profiles: Profile[] = [];
+  let stale = false;
+  let execute = true;
+  let canManage = true;
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  try {
+    const address = server.httpServer.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing local preview");
+    await page.route("**/api/v1/**", async (route) => {
+      const req = route.request();
+      const path = req.url().split("api/v1/")[1]!;
+      const body = req.postDataJSON();
+      if (path === "auth/browser") return route.fulfill({ json: identity });
+      if (path === "projects/directories") {
+        if (body.path === "bad") return route.fulfill({ status: 403 });
+        return route.fulfill({
+          json: {
+            host: "worker",
+            path: body.path,
+            git: !!body.path,
+            directories: body.path ? [] : ["atlas"],
+          },
+        });
+      }
+      if (req.method() !== "GET") commands.push(body);
+      if (path === "projects") {
+        if (req.method() === "POST") {
+          registered = true;
+          return route.fulfill({
+            status: 201,
+            json: { ...project, revision: 1, aclRevision: 1 },
+          });
+        }
+        return route.fulfill({
+          json: { ...empty, items: registered ? [project] : [] },
+        });
+      }
+      if (path.endsWith("/workspaces"))
+        return route.fulfill({
+          json: {
+            ...empty,
+            items: [{ id: project.workspaceId, execute }],
+          },
+        });
+      if (path.endsWith("/native")) {
+        if (!execute) return route.fulfill({ status: 403 });
+        if (req.method() === "PUT") {
+          expect(req.headers()["idempotency-key"]).toBeTruthy();
+          expect(req.headers()["x-yiwo-device"]).toBe(identity.deviceId);
+          if (stale) return route.fulfill({ status: 409 });
+          if (body.action === "save") {
+            const { name, revision, slot, model, effort } = body;
+            profiles[slot - 1] = {
+              slot,
+              revision: revision + 1,
+              name,
+              model,
+              effort,
+            };
+          }
+        }
+        return route.fulfill({
+          json: {
+            host: "worker",
+            root: "atlas",
+            workspaceId: project.workspaceId,
+            git: true,
+            canManage,
+            version: "1.0",
+            status: signedIn ? "ready" : "signedOut",
+            models: signedIn
+              ? [
+                  {
+                    id: "example-model",
+                    inputs: ["text", "image"],
+                    efforts: ["low", "high"],
+                    defaultEffort: "high",
+                  },
+                  {
+                    id: "audio-model",
+                    inputs: ["text", "audio"],
+                    efforts: ["high"],
+                    defaultEffort: "high",
+                  },
+                ]
+              : [],
+            profiles,
+          },
+        });
+      }
+      return route.fulfill({ json: empty });
+    });
+    await page.goto(`http://127.0.0.1:${address.port}`);
+    await expect(button("Add existing project")).toBeVisible();
+    await button("Find shared projects").click();
+    await page.getByRole("searchbox").fill("no match");
+    await expect(page.getByText(/No matching projects/)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await button("Add existing project").click();
+    await button("atlas").click();
+    await expect(page.getByLabel("Project name")).toHaveValue("atlas");
+    await button("Cancel").click();
+    await expect(button("Add existing project")).toBeFocused();
+    await button("Add existing project").click();
+    await page.getByLabel("Project name").fill("Garden");
+    await page.getByLabel("Relative directory").fill("bad");
+    await button("Check directory").click();
+    await expect(page.getByRole("alert")).toContainText("not registered");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByRole("navigation")).toBeHidden();
+    await button("Menu").click();
+    await expect(button("Sign out")).toBeVisible();
+    await button("Menu").click();
+    await expect(page.getByRole("navigation")).toBeHidden();
+    await expect(page.locator(".crumb")).toContainText("Directory unavailable");
+    await button("Choose again").click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await button("atlas").click();
+    await expect(page.getByLabel("Project name")).toHaveValue("Garden");
+    await button("Confirm registration").click();
+    await expect(page.getByText(/codex login/)).toBeVisible();
+    signedIn = true;
+    await button("Recheck").click();
+    await expect(page.getByText(/Model inputs/)).toContainText("Text, Image");
+    await expect(button("Use profile")).toBeInViewport({ ratio: 1 });
+    await page
+      .getByRole("combobox", { name: "Model", exact: true })
+      .selectOption("audio-model");
+    await expect(page.getByText(/Model inputs/)).toContainText("Text, Audio");
+    await page
+      .getByRole("combobox", { name: "Model", exact: true })
+      .selectOption("example-model");
+    await button("Use profile").click();
+    await expect(page.getByText(/Selection verified/)).toBeVisible();
+    expect(commands).toEqual([
+      { name: "Garden", root: "atlas" },
+      {
+        action: "select",
+        workspaceId: project.workspaceId,
+        slot: 0,
+        revision: 0,
+        name: "Codex",
+        model: "example-model",
+        effort: "high",
+      },
+    ]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await button("Manage Codex profiles").click();
+    await expect(page.locator(".crumb")).toContainText("Agent and model");
+    for (const [slot, name, effort] of [
+      [1, "Personal", "high"],
+      [2, "Team", "low"],
+    ] as const) {
+      await button("Add profile " + slot).click();
+      await page.getByLabel("Profile name").fill(name);
+      await page.getByLabel("Reasoning effort").selectOption(effort);
+      await button("Save Codex profile").click();
+      await expect(page.getByText(/Profile saved/)).toBeVisible();
+      expect(commands.at(-1)).toEqual({
+        action: "save",
+        slot,
+        name,
+        effort,
+        model: "example-model",
+        workspaceId: project.workspaceId,
+        revision: 0,
+      });
+    }
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBe(390);
+    await expect(
+      page.locator(".rows button").filter({ hasText: "✓" }),
+    ).toHaveText([/Codex · Team/]);
+    await expect(button("Use profile")).toBeInViewport({ ratio: 1 });
+    stale = true;
+    await button("Use profile").click();
+    await expect(page.getByRole("alert")).toContainText("changed");
+    stale = false;
+    profiles[1] = { ...profiles[1]!, name: "Updated", revision: 2 };
+    await button("Recheck").click();
+    await expect(button("Use profile")).toBeDisabled();
+    await page.getByRole("button", { name: /Codex · Updated/ }).click();
+    await button("Use profile").click();
+    await expect(page.getByText(/Selection verified/)).toBeVisible();
+    expect(commands.at(-1)).toEqual({
+      ...profiles[1],
+      action: "select",
+      workspaceId: project.workspaceId,
+    });
+    canManage = false;
+    await page.reload();
+    await expect(button("Use profile")).toBeEnabled();
+    await expect(button("Manage Codex profiles")).toHaveCount(0);
+    await page.goBack();
+    await button("Find shared projects").click();
+    await page.getByRole("searchbox").fill("garden");
+    await page.getByRole("link", { name: /Garden/ }).click();
+    await expect(button("Use profile")).toBeEnabled();
+    execute = false;
+    await button("Recheck").click();
+    await expect(page.getByText("Read-only project")).toBeVisible();
+    await expect(page.getByText(/Updated|example-model/)).toHaveCount(0);
+    await expect(button("Use profile")).toHaveCount(0);
+    execute = true;
+    await button("Check access").click();
+    await expect(button("Use profile")).toBeEnabled();
+    registered = false;
+    await expect(page.getByRole("alert")).toContainText("access changed");
+    await expect(page.getByText(/Garden|Updated/)).toHaveCount(0);
+    expect(commands).toHaveLength(6);
+  } finally {
+    await server.close();
+  }
+});
+
+test("project access changes only discard drafts for sessions no longer authorized", async ({
+  page,
+}) => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  const other = {
+    id: "1".repeat(32),
+    workspaceId: "2".repeat(32),
+    name: "Library",
+  };
+  const sessions = [project, other].map(({ name, workspaceId }, index) => ({
+    id: String(index + 3).repeat(32),
+    workspaceId,
+    title: name + " note",
+    profileId: "mock",
+    profileRevision: 1,
+    model: "compact",
+  }));
+  let revoked = false;
+  let execute = true;
+  try {
+    const address = server.httpServer.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing local preview");
+    await page.route("**/api/v1/**", async (route) => {
+      const path = route.request().url().split("api/v1/")[1]!;
+      if (path === "auth/browser") return route.fulfill({ json: identity });
+      if (path === "projects")
+        return route.fulfill({
+          json: { ...empty, items: revoked ? [project] : [project, other] },
+        });
+      if (path === "sessions")
+        return route.fulfill({
+          json: { ...empty, items: revoked ? sessions.slice(0, 1) : sessions },
+        });
+      if (path.endsWith("/snapshot"))
+        return route.fulfill({
+          json: {
+            serverId: identity.serverId,
+            sessionId: path.split("/")[1],
+            epoch: "initial",
+            binding: { profileId: "mock", bindingId: "b", profileRevision: 1 },
+            throughSeq: 0,
+            activeTurn: null,
+            revision: 1,
+            recentItems: [],
+            openItems: [],
+          },
+        });
+      if (path.endsWith("/workspaces"))
+        return route.fulfill({
+          json: { ...empty, items: [{ id: other.workspaceId, execute }] },
+        });
+      if (path.endsWith("/native"))
+        return execute
+          ? route.fulfill({
+              json: {
+                workspaceId: other.workspaceId,
+                host: "worker",
+                root: "library",
+                version: null,
+                status: "missing",
+                git: false,
+                canManage: false,
+                models: [],
+                profiles: [],
+              },
+            })
+          : route.fulfill({ status: 403 });
+      return route.fulfill({ json: empty });
+    });
+    await page.goto(`http://127.0.0.1:${address.port}`);
+    const note = (name: string) =>
+      page.getByRole("button", { name: new RegExp(name + " note") });
+    const message = page.getByRole("textbox", { name: "Message", exact: true });
+    const back = page.getByRole("button", { name: "Back to projects" });
+    for (const name of ["Garden", "Library"]) {
+      await note(name).click();
+      await message.fill(name + " draft");
+      await back.click();
+    }
+    await page.getByRole("link", { name: /Library/ }).click();
+    await expect(page.getByText(/Codex is missing/)).toBeVisible();
+    execute = false;
+    await page.getByRole("button", { name: "Recheck" }).click();
+    await expect(page.getByText("Read-only project")).toBeVisible();
+    await note("Garden").click();
+    await expect(message).toHaveValue("Garden draft");
+    await back.click();
+    await page.getByRole("link", { name: /Library/ }).click();
+    await expect(page.getByText("Read-only project")).toBeVisible();
+    revoked = true;
+    await expect(page.getByRole("alert")).toContainText("access changed");
+    revoked = false;
+    await page.getByRole("button", { name: "Refresh projects" }).click();
+    await note("Garden").click();
+    await expect(message).toHaveValue("Garden draft");
+    await back.click();
+    await note("Library").click();
+    await expect(message).toHaveValue("");
+  } finally {
+    await server.close();
+  }
+});
