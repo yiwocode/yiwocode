@@ -27,14 +27,18 @@ struct Choice {
 }
 
 pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> Result<Operation> {
-    let (mut rpi, mut selected) = (false, None);
+    use crate::domain::native::Provider;
+    let (mut provider, mut selected) = (None, None);
     if let Some(query) = request.uri().query() {
         if request.method() != Method::GET {
             return Err(InvalidArgument);
         }
         for pair in query.split('&') {
             match pair.split_once('=') {
-                Some(("provider", "rpi")) if !rpi => rpi = true,
+                Some(("provider", "rpi")) if provider.is_none() => provider = Some(Provider::Rpi),
+                Some(("provider", "claude")) if provider.is_none() => {
+                    provider = Some(Provider::Claude)
+                }
                 Some(("workspaceId", id)) if selected.is_none() => {
                     selected = Some(WorkspaceId::decode(id).ok_or(InvalidArgument)?)
                 }
@@ -57,8 +61,7 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> R
             .and_then(ProjectId::decode)
             .ok_or(NotFound)?;
         let intent = match *request.method() {
-            Method::GET if rpi => Intent::InspectRpi(selected),
-            Method::GET => Intent::Inspect(selected),
+            Method::GET => Intent::Inspect(provider.unwrap_or(Provider::Codex), selected),
             Method::PUT => {
                 let input: Choice =
                     http::decode(http::VERSION, body).map_err(|_| InvalidArgument)?;

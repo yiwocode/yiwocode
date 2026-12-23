@@ -306,6 +306,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const CLAUDE_SCHEMA: &str = include_str!("database/045_claude.sql");
 const MANAGED_SCHEMA: &str = include_str!("database/044_managed_access.sql");
 const INPUT_SCHEMA: &str = include_str!("database/043_coding_inputs.sql");
 const COMPOSER_SCHEMA: &str = include_str!("database/042_composer.sql");
@@ -403,6 +404,11 @@ async fn verify_identity_objects(
             ARCHIVE_SCHEMA,
             SHARES_SCHEMA,
             if devices == RENEWAL_SCHEMA {
+                CLAUDE_SCHEMA
+            } else {
+                ""
+            },
+            if devices == RENEWAL_SCHEMA {
                 INPUT_SCHEMA
             } else {
                 ""
@@ -446,8 +452,14 @@ async fn verify_identity_objects(
             schema.trim().split("\n\n").filter(move |ddl| {
                 ddl.starts_with("CREATE ")
                     && !(devices == RENEWAL_SCHEMA
-                        && ((schema == SHARES_SCHEMA
-                            && ddl.starts_with("CREATE VIEW current_session_views "))
+                        && ((schema == RPI_SCHEMA
+                            && !ddl.starts_with("CREATE UNIQUE INDEX rpi_threads "))
+                            || (schema == INPUT_SCHEMA
+                                && ddl.starts_with("CREATE VIEW live_requests "))
+                            || (schema == MANAGED_SCHEMA
+                                && ddl.starts_with("CREATE VIEW current_responders "))
+                            || (schema == SHARES_SCHEMA
+                                && ddl.starts_with("CREATE VIEW current_session_views "))
                             || (schema == CODING_SCHEMA
                                 && (ddl.starts_with("CREATE TABLE coding_opens ")
                                     || ddl.starts_with("CREATE VIEW live_requests ")
@@ -695,6 +707,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 44,
         sql: MANAGED_SCHEMA,
+    },
+    migrations::Migration {
+        version: 45,
+        sql: CLAUDE_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

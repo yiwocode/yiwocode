@@ -116,13 +116,16 @@ fn partial_blocks_resume_at_exact_prefix_only() {
     assert!(c.completed());
 }
 
-fn permission(c: &mut Claude) -> ClaudePermission {
+fn write_request(c: &mut Claude) {
     begin(c, "tool").unwrap();
     let block = json!({"type":"tool_use","name":"Write","id":"call","input":{}});
     open(c, 0, block.clone());
     event(c,json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}})).unwrap();
     finalize(c, "tool", 0, block);
     stop(c, "tool_use");
+}
+fn permission(c: &mut Claude) -> ClaudePermission {
+    write_request(c);
     let Some(ClaudeEvent::Permission(t))=send(c,json!({"type":"control_request","request_id":"req","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"call","input":{}}})).unwrap() else{panic!("expected permission")};
     t
 }
@@ -307,5 +310,154 @@ fn premature_stop_evidence_invalidates_all_later_success() {
         assert!(event(&mut c, json!({"type":"message_stop"})).is_err());
         assert!(send(&mut c, result("ok")).is_err());
         assert!(!c.completed());
+    }
+}
+
+#[test]
+fn write_requires_matching_input_and_verified_create_result() {
+    let mut c = started();
+    let ticket = permission(&mut c);
+    let input = json!({"file_path":"/work/report.txt","content":"draft"});
+    assert!(c.allow(&ticket, &input).is_err());
+    assert!(c.deny(&ticket).is_ok());
+
+    for changed in [true, false] {
+        let mut c = started();
+        begin(&mut c, "tool").unwrap();
+        let mut block = json!({"type":"tool_use","name":"Write","id":"call","input":{}});
+        open(&mut c, 0, block.clone());
+        event(&mut c,json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input.to_string()}})).unwrap();
+        block["input"] = input.clone();
+        finalize(&mut c, "tool", 0, block);
+        stop(&mut c, "tool_use");
+        let Some(ClaudeEvent::Permission(ticket))=send(&mut c,json!({"type":"control_request","request_id":"req","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"call","input":input}})).unwrap() else { panic!("missing request") };
+        let response: Value = serde_json::from_slice(&c.allow(&ticket, &input).unwrap()).unwrap();
+        assert!(c.tool.as_ref().unwrap().unconfirmed());
+        assert_eq!(response["response"]["response"]["updatedInput"], input);
+        assert!(c.allow(&ticket, &input).is_err());
+        assert!(c.deny(&ticket).is_err());
+        let received = send(
+            &mut c,
+            json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call"}]},
+            "tool_use_result":{"type":"create","filePath":"/work/report.txt","content":if changed {"other"} else {"draft"},"userModified":false}}),
+        );
+        if changed {
+            assert!(received.is_err());
+        } else {
+            assert!(matches!(received,Ok(Some(ClaudeEvent::Written(t))) if t==ticket));
+            assert!(!c.tool.as_ref().unwrap().unconfirmed());
+        }
+    }
+}
+
+#[test]
+fn native_read_requirement_cannot_fabricate_a_permission() {
+    let mut c = started();
+    write_request(&mut c);
+    let refusal = json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","is_error":true}]},
+        "tool_result_meta":[{"id":"call","file_refusal":{"reason":"not_read"}}]});
+    assert!(matches!(
+        send(&mut c, refusal.clone()),
+        Ok(Some(ClaudeEvent::Stream(StreamEvent::ToolFailed)))
+    ));
+    assert!(send(&mut c, refusal.clone()).is_err());
+    let mut c = started();
+    write_request(&mut c);
+    let mut invalid = refusal;
+    invalid["tool_result_meta"][0]["id"] = json!("other");
+    assert!(send(&mut c, invalid).is_err());
+}
+
+#[test]
+fn private_thinking_never_becomes_assistant_text() {
+    let mut c = started();
+    begin(&mut c, "a").unwrap();
+    open(&mut c, 0, json!({"type":"thinking","thinking":""}));
+    assert!(
+        send(
+            &mut c,
+            json!({"type":"system","subtype":"thinking_tokens","estimated_tokens":1})
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(event(&mut c,json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private"}})).unwrap().is_none());
+    finalize(
+        &mut c,
+        "a",
+        0,
+        json!({"type":"thinking","thinking":"private","signature":""}),
+    );
+    start_text(&mut c, 1);
+    text(&mut c, 1, "answer").unwrap();
+    confirm_text(&mut c, "a", 1, "answer");
+    stop(&mut c, "end_turn");
+    send(&mut c, result("answer")).unwrap();
+    assert!(c.completed());
+
+    let mut c = started();
+    begin(&mut c, "b").unwrap();
+    open(&mut c, 0, json!({"type":"thinking","thinking":""}));
+    assert!(text(&mut c, 0, "injected").is_err());
+}
+
+#[test]
+fn early_tool_control_waits_for_the_verified_message_end() {
+    for case in ["ok", "misbound", "duplicate", "wrong_stop", "early_refusal"] {
+        let mut c = started();
+        begin(&mut c, "tool").unwrap();
+        let block = json!({"type":"tool_use","name":"Write","id":"call","input":{}});
+        open(&mut c, 0, block.clone());
+        event(&mut c,json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}})).unwrap();
+        finalize(&mut c, "tool", 0, block);
+        let mut held = None;
+        let mut frame = if case == "early_refusal" {
+            json!({"type":"user","session_id":SESSION,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","is_error":true}]},
+                "tool_result_meta":[{"id":"call","file_refusal":{"reason":"not_read"}}]})
+        } else {
+            json!({"type":"control_request","request_id":"req","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":if case=="misbound" {"other"} else {"call"},"input":{}}})
+        };
+        let mut copy = frame.clone();
+        assert!(
+            live::ordered(&mut c, &mut held, &mut frame)
+                .unwrap()
+                .is_none()
+        );
+        if case == "duplicate" {
+            assert!(live::ordered(&mut c, &mut held, &mut copy).is_err());
+            continue;
+        }
+        if case == "wrong_stop" {
+            assert!(
+                event(
+                    &mut c,
+                    json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}})
+                )
+                .is_err()
+            );
+            continue;
+        }
+        event(
+            &mut c,
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+        )
+        .unwrap();
+        let mut end =
+            json!({"type":"stream_event","session_id":SESSION,"event":{"type":"message_stop"}});
+        let received = live::ordered(&mut c, &mut held, &mut end);
+        match case {
+            "ok" => {
+                let Some(ClaudeEvent::Permission(ticket)) = received.unwrap() else {
+                    panic!("missing decision")
+                };
+                assert_eq!(end["request"]["input"], json!({}));
+                assert!(c.deny(&ticket).is_ok());
+            }
+            "early_refusal" => assert!(matches!(
+                received,
+                Ok(Some(ClaudeEvent::Stream(StreamEvent::ToolFailed)))
+            )),
+            _ => assert!(received.is_err()),
+        }
     }
 }

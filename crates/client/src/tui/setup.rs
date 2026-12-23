@@ -103,8 +103,8 @@ impl Projects {
                 .into(),
             );
             frame.keys = tr(
-                " j/k move   Enter project   p RPi   v files   g Git   m members   Esc home ",
-                " j/k 移动   Enter 打开项目   p RPi   v 文件   g Git   m 成员   Esc 首页 ",
+                " j/k move   Enter project   p RPi   l Claude Code   v files   g Git   m members   Esc home ",
+                " j/k 移动   Enter 打开项目   p RPi   l Claude Code   v 文件   g Git   m 成员   Esc 首页 ",
             )
             .into();
         }
@@ -221,6 +221,9 @@ impl Projects {
                 }
                 Key::Enter => {
                     return Some(Action::Workspace(self.current()?.clone(), Agent::Codex));
+                }
+                Key::Char('l') => {
+                    return Some(Action::Workspace(self.current()?.clone(), Agent::Claude));
                 }
                 Key::Char('p') => {
                     return Some(Action::Workspace(self.current()?.clone(), Agent::Rpi));

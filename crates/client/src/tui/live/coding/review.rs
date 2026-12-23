@@ -132,8 +132,14 @@ impl Review {
         };
         if let (Some(host), Some(root)) = (&binding.host, &binding.root) {
             detail.push(format!(
-                "{:<10}{} / {}",
-                if super::rpi(state) { "RPi" } else { "Codex" },
+                "{:<9} {} / {}",
+                if super::rpi(state) {
+                    "RPi"
+                } else if super::claude(state) {
+                    "Claude Code"
+                } else {
+                    "Codex"
+                },
                 escape(host.as_str()),
                 escape(root.as_str())
             ));

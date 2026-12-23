@@ -133,9 +133,11 @@ export async function sendCommand(
   }
   if (state.native) {
     check(!state.shared && !state.archived && fitsCommand(state, action));
-    if (state.native.provider === "rpi")
+    if (state.native.provider !== "codex")
       check(
-        action.type.startsWith("queue.") ||
+        (state.native.provider === "claude" &&
+          action.type === "approval.respond") ||
+          action.type.startsWith("queue.") ||
           action.type === "turn.interrupt" ||
           (action.type === "turn.start" &&
             !action.payload.overrides &&

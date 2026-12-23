@@ -4,15 +4,14 @@ use super::Failure;
 use super::projects::{Error, ProjectResult};
 use crate::domain::{
     authorization::{ProjectId, WorkspaceId},
-    native::{Probe, Profile},
+    native::{Probe, Profile, Provider},
     workspace::valid_path,
 };
 use std::{future::Future, io, pin::Pin, sync::Arc};
 use tokio::sync::Semaphore;
 
 pub(crate) enum Intent {
-    Inspect(Option<WorkspaceId>),
-    InspectRpi(Option<WorkspaceId>),
+    Inspect(Provider, Option<WorkspaceId>),
     Select(WorkspaceId, Profile),
     Save(WorkspaceId, Profile, String),
 }
@@ -26,7 +25,7 @@ impl Request {
     pub fn validate(&self) -> ProjectResult<()> {
         let ok = match self {
             Self::Browse(path) => path.is_empty() || valid_path(path),
-            Self::Native(_, Intent::Inspect(_) | Intent::InspectRpi(_)) => true,
+            Self::Native(_, Intent::Inspect(..)) => true,
             Self::Native(_, Intent::Select(_, p)) => p.valid(),
             Self::Native(_, Intent::Save(_, p, _)) => p.valid() && p.slot != 0,
         };
@@ -56,7 +55,7 @@ pub(crate) struct Directory {
 
 pub(crate) trait Host: Send + Sync {
     fn inspect(&self, path: &str, identity: Option<&str>) -> io::Result<Directory>;
-    fn probe(&self, rpi: bool) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>>;
+    fn probe(&self, provider: Provider) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>>;
 }
 
 pub(crate) struct Plan {
@@ -100,10 +99,10 @@ impl Plan {
         let probe = if matches!(self.request, Request::Native(..)) {
             let probe = self
                 .host
-                .probe(matches!(
-                    self.request,
-                    Request::Native(_, Intent::InspectRpi(_))
-                ))
+                .probe(match self.request {
+                    Request::Native(_, Intent::Inspect(provider, _)) => provider,
+                    _ => Provider::Codex,
+                })
                 .await;
             directory = self.directory().await?;
             Some(probe)

@@ -42,7 +42,7 @@ pub(super) async fn grant(
         }
         Request::Native(project, intent) => {
             let selected = match intent {
-                Intent::Inspect(id) | Intent::InspectRpi(id) => *id,
+                Intent::Inspect(_, id) => *id,
                 Intent::Select(id, _) | Intent::Save(id, ..) => Some(*id),
             };
             let mut access = membership::workspace(db, &actor.user, role, *project).await?;
@@ -164,11 +164,17 @@ pub(super) async fn finish(
     };
     if let Request::Native(project, intent) = observation.request {
         let probe = catalog.probe.as_ref().ok_or(Failure::InvalidState)?;
-        if !matches!(intent, Intent::InspectRpi(_)) {
+        if !matches!(
+            intent,
+            Intent::Inspect(
+                crate::domain::native::Provider::Rpi | crate::domain::native::Provider::Claude,
+                _
+            )
+        ) {
             catalog.profiles = profiles(db, project).await?;
         }
         match intent {
-            Intent::Inspect(_) | Intent::InspectRpi(_) => (),
+            Intent::Inspect(..) => (),
             Intent::Select(_, profile) => {
                 if !profile.matches_selection(&catalog.profiles) || !profile.supported(probe) {
                     return Err(Error::Conflict);

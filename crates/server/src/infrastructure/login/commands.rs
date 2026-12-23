@@ -242,7 +242,7 @@ impl CommandStore for Store {
             let digest = Sha256::digest(body.as_slice());
             let (binding, profile): (String, String) = sqlx::query_as(
                 "SELECT binding_id,profile_id FROM active_bindings
-                WHERE session_id=? AND (namespace IN ('codex-native','rpi-native') OR profile_id IN ('mock','rpi-probe') OR (profile_id GLOB 'mock-*' AND namespace='mock-local'))",
+                WHERE session_id=? AND (namespace IN ('codex-native','rpi-native','claude-native') OR profile_id IN ('mock','rpi-probe') OR (profile_id GLOB 'mock-*' AND namespace='mock-local'))",
             )
             .bind(&id)
             .fetch_optional(&mut *tx)

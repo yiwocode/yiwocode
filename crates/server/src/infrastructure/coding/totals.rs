@@ -11,6 +11,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum NativeTotals {
+    Claude {
+        input: Option<u64>,
+        output: Option<u64>,
+        cache_read: Option<u64>,
+        cache_write: Option<u64>,
+    },
     Rpi {
         input: Option<u64>,
         output: Option<u64>,
@@ -26,6 +32,15 @@ pub(crate) enum NativeTotals {
 }
 
 impl NativeTotals {
+    pub(crate) fn claude(report: Usage) -> Self {
+        Self::Claude {
+            input: report.input.map(|c| c.tokens),
+            output: report.output.map(|c| c.tokens),
+            cache_read: report.cache_read.map(|c| c.tokens),
+            cache_write: report.cache_write.map(|c| c.tokens),
+        }
+    }
+
     pub(crate) fn rpi(report: Usage) -> Option<Self> {
         let input = report.input.map(|c| c.tokens);
         let output = report.output.map(|c| c.tokens);
@@ -58,6 +73,35 @@ impl NativeTotals {
 
     pub(crate) fn metrics(self, provider: &str, turn: &str) -> Option<Vec<Item>> {
         let items = match (provider, self) {
+            (
+                "claude",
+                Self::Claude {
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                },
+            ) => {
+                let mut meter = TurnMeter::dispatch(turn, 0).ok()?;
+                let count = |tokens| crate::domain::display::usage::Count {
+                    tokens,
+                    source: Native,
+                };
+                meter
+                    .report(
+                        1,
+                        Usage {
+                            input: input.map(count),
+                            output: output.map(count),
+                            cache_read: cache_read.map(count),
+                            cache_write: cache_write.map(count),
+                            ..Usage::default()
+                        },
+                        None,
+                    )
+                    .ok()?;
+                meter.items()
+            }
             ("rpi", Self::Rpi { input, output }) => {
                 let mut meter = TurnMeter::dispatch(turn, 0).ok()?;
                 let count = |tokens| crate::domain::display::usage::Count {

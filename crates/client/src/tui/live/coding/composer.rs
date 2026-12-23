@@ -67,6 +67,14 @@ impl Room {
             token,
             state: self.snapshot(),
         };
+        if super::claude(access.state) {
+            self.notice = tr(
+                "Claude Code accepts plain text only. Choose Codex for files and commands.",
+                "Claude Code 仅接收纯文本。要发送文件或使用命令，请选择 Codex。",
+            )
+            .into();
+            return Ok(());
+        }
         if rpi(access.state) {
             self.notice = tr(
                 "RPi accepts plain text only. Choose Codex for files and commands.",
@@ -280,7 +288,7 @@ impl Room {
         let state = self.replay.snapshot();
         let access = Access { state, wire, token };
         let ctx = &mut self.position.context;
-        if rpi(state) {
+        if super::plain_input(state) {
             return Err(Error::Status(422));
         }
         if ctx

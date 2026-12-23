@@ -1,4 +1,22 @@
 //! Host observations have no authority to create sessions or dispatch a turn.
+pub(crate) const CLAUDE_MODEL: &str = "claude-sonnet-4-6";
+pub(crate) const DEEPSEEK_MODEL: &str = "deepseek-v4.1-flash-1214";
+
+pub(crate) fn claude_model(id: &str) -> Option<&'static str> {
+    match id {
+        CLAUDE_MODEL => Some(CLAUDE_MODEL),
+        DEEPSEEK_MODEL => Some(DEEPSEEK_MODEL),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Provider {
+    Codex,
+    Rpi,
+    Claude,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Status {
     Ready,

@@ -24,6 +24,7 @@ pub(super) struct Flags {
     pub interrupt: bool,
     pub swap: bool,
     pub tools: bool,
+    pub claude: bool,
     pub question: bool,
     pub queue: bool,
     pub active: bool,
@@ -168,18 +169,20 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
         tr("Review changes · Git diff", "审阅变更 · Git 差异"),
     );
     push(Files, "v", tr("Review files", "审阅文件"));
-    push(
-        Editor('@'),
-        "@",
-        tr("Reference project files", "引用项目文件"),
-    );
-    push(Editor('f'), "", tr("Attach device file", "添加设备文件"));
-    push(Editor('m'), "", tr("Manage attachments", "管理附件"));
-    push(
-        Editor('h'),
-        "",
-        tr("Model · Reasoning this turn", "模型 · 本轮推理强度"),
-    );
+    if !flags.claude {
+        push(
+            Editor('@'),
+            "@",
+            tr("Reference project files", "引用项目文件"),
+        );
+        push(Editor('f'), "", tr("Attach device file", "添加设备文件"));
+        push(Editor('m'), "", tr("Manage attachments", "管理附件"));
+        push(
+            Editor('h'),
+            "",
+            tr("Model · Reasoning this turn", "模型 · 本轮推理强度"),
+        );
+    }
     push(Editor('n'), "", tr("Insert newline", "插入换行"));
     if swap {
         push(Editor('d'), "d", tr("Swap drafts", "切换草稿"));
@@ -203,18 +206,20 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
     );
     push(Editor('r'), "Ctrl+R", tr("Refresh session", "核对会话状态"));
     push(Help, "?", tr("Keyboard help", "键盘帮助"));
-    push(
-        Editor('c'),
-        "",
-        if tools {
-            tr(
-                "Codex command  /compact · Compress context",
-                "Codex 原生命令  /compact · 压缩上下文",
-            )
-        } else {
-            tr("RPi  /compact · Unavailable", "RPi  /compact · 不支持")
-        },
-    );
+    if !flags.claude {
+        push(
+            Editor('c'),
+            "",
+            if tools {
+                tr(
+                    "Codex command  /compact · Compress context",
+                    "Codex 原生命令  /compact · 压缩上下文",
+                )
+            } else {
+                tr("RPi  /compact · Unavailable", "RPi  /compact · 不支持")
+            },
+        );
+    }
     items
 }
 

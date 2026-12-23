@@ -160,3 +160,25 @@ fn clearing_an_explicit_title_restores_the_default() {
     assert!(automatic.ends_with(" UTC"));
     assert!(automatic.chars().count() <= 128);
 }
+
+#[test]
+fn claude_catalog_binds_the_displayed_text_model() {
+    let mut data = serde_json::json!({"host":"host","root":"sample","workspaceId":"ws","git":true,
+        "canManage":false,"version":"2.1.353","status":"ready","profiles":[],
+        "models":[{"id":"claude-sonnet-4-6","inputs":["text"],"efforts":["default"],"defaultEffort":"default"}]});
+    let decode = |value: &serde_json::Value| {
+        super::Catalog::decode(
+            &serde_json::to_vec(value).unwrap(),
+            "ws",
+            super::Agent::Claude,
+        )
+    };
+    assert!(decode(&data).is_ok());
+    data["models"][0]["id"] = serde_json::json!("deepseek-v4.1-flash-1214");
+    assert!(decode(&data).is_ok());
+    data["models"][0]["id"] = serde_json::json!("other");
+    assert!(decode(&data).is_err());
+    data["models"] = serde_json::json!([]);
+    data["status"] = serde_json::json!("signedOut");
+    assert!(decode(&data).is_ok());
+}

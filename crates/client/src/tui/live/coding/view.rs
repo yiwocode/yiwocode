@@ -48,7 +48,7 @@ pub(super) fn rule(label: &str, width: usize) -> String {
     line
 }
 
-fn shortcuts(width: usize, active: bool, tools: bool, reading: bool) -> String {
+fn shortcuts(width: usize, active: bool, tools: bool, files: bool, reading: bool) -> String {
     let mut keys = String::new();
     let mut add = |hint: &str| {
         if keys.width() + hint.width() < width {
@@ -67,7 +67,7 @@ fn shortcuts(width: usize, active: bool, tools: bool, reading: bool) -> String {
     add(tr("Tab actions", "Tab 操作"));
     add(tr("Ctrl+P switch", "Ctrl+P 会话"));
     if !reading {
-        if tools {
+        if files {
             add(tr("@ files", "@ 引用"));
         }
         add(tr("Ctrl+J newline", "Ctrl+J 换行"));
@@ -385,7 +385,9 @@ impl Room {
         {
             footer.push(clipped(&summary, width));
         }
-        let profile = if rpi(state) {
+        let profile = if super::claude(state) {
+            format!("Claude Code / {}", model.as_str())
+        } else if rpi(state) {
             ui_format!(
                 "RPi / {} / {} · Text only",
                 "RPi / {} / {} · 仅文本",
@@ -404,6 +406,7 @@ impl Room {
             frame.width,
             active || mode.is_some(),
             !rpi(state),
+            !super::plain_input(state),
             reading.is_some() || expanded,
         );
         if active || mode.is_some() {
@@ -622,7 +625,12 @@ fn history(
 ) -> Rows {
     let mut rows = Rows::new();
     if state.through_seq == 0 {
-        let help = if rpi(state) {
+        let help = if super::claude(state) {
+            tr(
+                "  Ask a question or request one new file. Review before writing.",
+                "  输入问题或请求新建一个文件。写入前需要审批。",
+            )
+        } else if rpi(state) {
             tr(
                 "  Ask a question. Text only · No tools.",
                 "  输入问题。仅文本 · 无工具。",
@@ -641,7 +649,7 @@ fn history(
             tr("  No task has been sent.", "  未发送任务。"),
             "",
             tr("  /   Search actions", "  /   查找操作"),
-            if rpi(state) {
+            if super::plain_input(state) {
                 tr("  Tab   Open menu", "  Tab   打开菜单")
             } else {
                 tr(
@@ -675,7 +683,7 @@ fn history(
     timeline(&mut rows, state, log, width, expanded);
     if !expanded
         && state.active_turn.is_none()
-        && !rpi(state)
+        && !super::plain_input(state)
         && let Some(reply) = state
             .open_items
             .last()
