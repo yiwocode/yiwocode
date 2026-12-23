@@ -1,0 +1,148 @@
+//! A workspace version identifies the selected bytes and file identity. It
+//! grants no access. Recheck the original grant when releasing any result.
+use super::{
+    Failure, LoginFlow, PasswordSession,
+    commands::CommandStore,
+    preflight::{ProjectFile, TOTAL, WorkspaceReader},
+    projects::{Error, ProjectResult},
+};
+use crate::domain::{
+    authorization::{AttachmentId, SessionId},
+    workspace::valid_path,
+};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
+
+static READERS: Semaphore = Semaphore::const_new(2);
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Scope {
+    pub binding: String,
+    pub root: String,
+    pub identity: String,
+    pub project_revision: i64,
+    pub acl: i64,
+    pub revision: i64,
+    pub model: String,
+    pub effort: String,
+}
+
+pub(crate) struct Plan {
+    pub scope: Scope,
+    pub reader: Arc<dyn WorkspaceReader>,
+}
+
+pub(crate) struct Reference {
+    pub path: String,
+    pub version: [u8; 32],
+    pub file: ProjectFile,
+}
+
+impl<S: CommandStore> LoginFlow<S> {
+    pub(crate) async fn context_plan(
+        &mut self,
+        actor: &PasswordSession,
+        session: SessionId,
+    ) -> ProjectResult<Plan> {
+        self.require_access(actor, actor.binding)?;
+        self.store.context_plan(actor, session, &*self.clock).await
+    }
+}
+
+impl Plan {
+    pub(crate) async fn inspect(&self, paths: Vec<String>) -> ProjectResult<Vec<Reference>> {
+        if paths.len() > 8
+            || paths.iter().enumerate().any(|(i, p)| {
+                !valid_path(p)
+                    || p.split('/').any(|name| name.eq_ignore_ascii_case(".git"))
+                    || paths[..i].contains(p)
+            })
+        {
+            return Err(Error::Invalid);
+        }
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let reader = self.reader.clone();
+        let binding = self.scope.binding.clone();
+        let permit = READERS.try_acquire().map_err(|_| Failure::Busy)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let mut total = 0;
+            paths
+                .into_iter()
+                .map(|path| {
+                    let file = reader.read(&path).map_err(Error::Directory)?;
+                    total += file.object.content().len();
+                    if file.object.media() != "text/plain" || total > TOTAL {
+                        return Err(Error::Unsupported);
+                    }
+                    let mut hash = Sha256::new();
+                    for value in [&binding, &path, &file.identity] {
+                        hash.update((value.len() as u64).to_be_bytes());
+                        hash.update(value.as_bytes());
+                    }
+                    hash.update(file.object.digest());
+                    Ok(Reference {
+                        path,
+                        version: hash.finalize().into(),
+                        file,
+                    })
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| Failure::Storage(Box::new(e)))?
+    }
+}
+
+/// Only the metadata needed to locate already-authorized input objects.
+pub(crate) enum Selection {
+    Project { path: String, version: [u8; 32] },
+    Upload { id: AttachmentId, image: bool },
+}
+
+pub(crate) enum Action {
+    Compact,
+    Message {
+        prompt: Zeroizing<String>,
+        parts: Vec<Selection>,
+        effort: Option<String>,
+    },
+}
+
+impl Action {
+    pub(crate) fn paths(&self) -> Vec<String> {
+        let Self::Message { parts, .. } = self else {
+            return vec![];
+        };
+        parts
+            .iter()
+            .filter_map(|p| match p {
+                Selection::Project { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn verify(&self, files: &[Reference]) -> ProjectResult<()> {
+        let mut actual = files.iter();
+        if let Self::Message { parts, .. } = self {
+            for p in parts {
+                if let Selection::Project { path, version } = p
+                    && !actual
+                        .next()
+                        .is_some_and(|f| f.path == *path && f.version == *version)
+                {
+                    return Err(Error::Expired);
+                }
+            }
+        }
+        if actual.next().is_some() {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+}

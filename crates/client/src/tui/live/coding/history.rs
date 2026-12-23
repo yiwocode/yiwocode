@@ -39,6 +39,7 @@ pub(super) enum Entry {
         usage: Option<String>,
     },
     Refused {
+        interrupted: bool,
         turn: String,
         request: String,
     },
@@ -68,6 +69,9 @@ impl History {
     pub(super) fn result(&self) -> Option<&str> {
         self.entries.iter().rev().find_map(|entry| match entry {
             Entry::Outcome { kind, .. } => Some(kind.as_str()),
+            Entry::Refused {
+                interrupted: true, ..
+            } => Some("turn.interrupted"),
             Entry::Refused { .. } => Some("turn.failed"),
             _ => None,
         })
@@ -75,7 +79,7 @@ impl History {
 
     pub(super) fn refused(&self, submitted: &crate::connections::SubmittedDraft) -> bool {
         self.entries.iter().any(|entry| matches!(entry,
-            Entry::Refused { turn, request } if turn == &submitted.turn && request == &submitted.request
+            Entry::Refused { turn, request, .. } if turn == &submitted.turn && request == &submitted.request
         ))
     }
 
@@ -354,10 +358,20 @@ fn entry(event: &Value, kind: &str, state: &Snapshot) -> Result<Entry, Error> {
                 text,
             }
         }
-        "turn.failed" if body["notDispatched"] == true => Entry::Refused {
-            turn: turn()?,
-            request: key(&event["requestId"])?,
-        },
+        "turn.failed" | "turn.interrupted" if body["notDispatched"] == true => {
+            let interrupted = kind == "turn.interrupted";
+            // An interruption's envelope identifies the stop command.
+            let original = if interrupted {
+                &body["startRequestId"]
+            } else {
+                &event["requestId"]
+            };
+            Entry::Refused {
+                interrupted,
+                turn: turn()?,
+                request: key(original)?,
+            }
+        }
         "turn.completed" | "turn.failed" | "turn.interrupted" | "dispatch.unknown" => {
             let turn = turn()?;
             let usage = if kind == "turn.completed" {
@@ -436,6 +450,7 @@ fn only_a_correlated_refusal_allows_draft_recovery() {
         turn: "turn".into(),
         request: "request".into(),
         text: "draft".into(),
+        context: Default::default(),
     };
     let event = serde_json::json!({
         "turnId": "turn", "requestId": "request", "payload": {"notDispatched": true}
@@ -449,6 +464,19 @@ fn only_a_correlated_refusal_allows_draft_recovery() {
     };
     assert!(refused("turn.failed", &event));
     assert!(!refused("dispatch.unknown", &event));
+    let mut interrupted = serde_json::json!({
+        "turnId":"turn", "requestId":"stop",
+        "payload":{"notDispatched":true, "startRequestId":"request"}
+    });
+    assert!(refused("turn.interrupted", &interrupted));
+    interrupted["turnId"] = Value::from("other");
+    assert!(!refused("turn.interrupted", &interrupted));
+    interrupted["turnId"] = Value::from("turn");
+    interrupted["payload"]["startRequestId"] = Value::from("other");
+    assert!(!refused("turn.interrupted", &interrupted));
+    interrupted["payload"]["startRequestId"] = Value::from("request");
+    interrupted["payload"]["notDispatched"] = Value::from(false);
+    assert!(!refused("turn.interrupted", &interrupted));
     for field in ["turnId", "requestId", "payload"] {
         let mut stale = event.clone();
         stale[field] = Value::from("other");

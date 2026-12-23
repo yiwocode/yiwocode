@@ -33,6 +33,7 @@ type Props = {
   catalog: Library | undefined;
   state: Timeline;
   add: () => void;
+  compact: (() => void) | undefined;
   collapsed: boolean;
   menu: boolean;
   closeMenu: () => void;
@@ -44,7 +45,7 @@ type Props = {
 
 type Page = "sessions" | "actions" | "help";
 
-function Modal({
+export function Modal({
   children,
   cancel,
   label,
@@ -283,7 +284,8 @@ function Palette({
   t,
   state,
   add,
-}: Pick<Props, "t" | "state" | "add"> & {
+  compact,
+}: Pick<Props, "t" | "state" | "add" | "compact"> & {
   branches: ReturnType<typeof useBranches>;
   drafts: Drafts;
   page: Page;
@@ -322,6 +324,23 @@ function Palette({
             href: base + "/files",
           },
         ]),
+    ...(!state.archived && state.native?.provider === "codex"
+      ? [
+          {
+            id: "context",
+            label: t("@ Choose context and attachments", "@ 选择上下文与附件"),
+            action: () => activate("open-context"),
+          },
+          {
+            id: "compact",
+            label: t(
+              "/compact · Compact conversation",
+              "/compact · 压缩上下文",
+            ),
+            action: () => compact?.(),
+          },
+        ]
+      : []),
     { id: "switch", label: switchTitle, action: () => show("sessions") },
     {
       id: "projects",
@@ -425,6 +444,17 @@ function Palette({
             <dd>{t("Dismiss a menu", "关闭菜单")}</dd>
             <dt>Enter</dt>
             <dd>{t("Insert a new line in the draft", "草稿换行")}</dd>
+            {state.native?.provider === "codex" && (
+              <>
+                <dt>@</dt>
+                <dd>
+                  {t(
+                    "Choose project files. Drop device files or paste PNGs in the draft.",
+                    "选择项目文件。可将设备文件拖入草稿或粘贴 PNG 图片。",
+                  )}
+                </dd>
+              </>
+            )}
           </dl>
         )}
         <label>
@@ -526,17 +556,28 @@ function Palette({
                 }}
               >
                 {item.label}
+                {!sessions && <small>{t("Platform", "平台操作")}</small>}
               </a>
             ) : (
               <button
                 key={item.id}
                 {...props}
+                disabled={item.id === "compact" && !compact}
                 onClick={() => {
                   show(null);
                   item.action?.();
                 }}
               >
                 {item.label}
+                {!sessions && (
+                  <small>
+                    {item.id === "compact"
+                      ? compact
+                        ? t("Codex command", "Codex 命令")
+                        : t("Codex · Wait until idle", "Codex · 请等待空闲")
+                      : t("Platform", "平台操作")}
+                  </small>
+                )}
               </button>
             );
           })}
@@ -559,7 +600,7 @@ function Palette({
           <button onClick={cancel}>{t("Back to draft", "回到草稿")}</button>
           <button
             className="primary"
-            disabled={!selected}
+            disabled={!selected || (selected.id === "compact" && !compact)}
             onClick={activateSelected}
           >
             {t("Open selected", "打开选中项")}
@@ -577,6 +618,7 @@ export function Navigator({
   drafts,
   state,
   add,
+  compact,
   collapsed,
   menu,
   closeMenu,
@@ -690,6 +732,7 @@ export function Navigator({
           branches={branches}
           drafts={drafts}
           state={state}
+          compact={compact}
           add={add}
         />
       )}

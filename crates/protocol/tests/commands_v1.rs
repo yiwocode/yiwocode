@@ -323,3 +323,28 @@ fn override_numbers_survive_a_wire_round_trip() {
         first.check_retry(&retry).unwrap();
     }
 }
+
+#[test]
+fn composer_parts_keep_their_version_and_native_command_identity() {
+    for part in [
+        r#"{"type":"file_reference","path":"example.txt","version":"1234567890123456789012345678901234567890123456789012345678901234"}"#,
+        r#"{"type":"native_command","name":"compact"}"#,
+    ] {
+        let input = format!(
+            r#"{{"version":1,"kind":"command","id":"one","sessionId":"session","expectedRevision":1,"type":"turn.start","payload":{{"content":[{part}]}}}}"#
+        );
+        let result = yiwocode_protocol::command::Command::decode(
+            yiwocode_protocol::command::Route::WebSocket {
+                negotiated_version: 1,
+            },
+            (),
+            input.as_bytes(),
+        )
+        .expect("typed composer input");
+        let output = serde_json::to_value(result).unwrap();
+        assert_eq!(
+            output["payload"]["content"][0],
+            serde_json::from_str::<serde_json::Value>(part).unwrap()
+        );
+    }
+}

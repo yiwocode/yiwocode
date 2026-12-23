@@ -66,7 +66,10 @@ pub(super) fn decode(path: &str, data: &[u8]) -> Result<Query> {
         .into_iter()
         .map(|part| {
             Ok(match part {
-                Part::FileReference { path } => Source::Project(path.as_str().into()),
+                Part::FileReference {
+                    path,
+                    version: None,
+                } => Source::Project(path.as_str().into()),
                 Part::Image { attachment_id } => Source::Upload(
                     AttachmentId::decode(attachment_id.as_str()).ok_or(InvalidArgument)?,
                     true,
@@ -75,7 +78,7 @@ pub(super) fn decode(path: &str, data: &[u8]) -> Result<Query> {
                     AttachmentId::decode(attachment_id.as_str()).ok_or(InvalidArgument)?,
                     false,
                 ),
-                Part::Text { .. } => return Err(InvalidArgument),
+                _ => return Err(InvalidArgument),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -115,4 +118,53 @@ pub(super) fn reply(preview: Preview) -> Reply {
         "model":target.launch.model(),"reasoning":target.launch.reasoning(),
         "totalBytes":preview.total,"parts":parts,"digest":HEXLOWER.encode(&preview.digest),
         "state":if preview.verified{"verified"}else{"preview"}}).to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Paths {
+    paths: Vec<String>,
+}
+
+pub(super) async fn context<S: crate::application::login::commands::CommandStore>(
+    service: &tokio::sync::Mutex<super::State<'_, S>>,
+    actor: &crate::application::login::PasswordSession,
+    path: &str,
+    data: &[u8],
+) -> Result<Reply> {
+    let session = path
+        .strip_prefix("sessions/")
+        .and_then(|p| p.strip_suffix("/inputs/context"))
+        .and_then(SessionId::decode)
+        .ok_or(NotFound)?;
+    let Paths { paths } = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
+    if paths.is_empty() {
+        return Err(InvalidArgument);
+    }
+    let plan = service
+        .lock()
+        .await
+        .flow
+        .context_plan(actor, session)
+        .await
+        .map_err(super::projects::error)?;
+    let result = plan.inspect(paths).await;
+    let current = service
+        .lock()
+        .await
+        .flow
+        .context_plan(actor, session)
+        .await
+        .map_err(super::projects::error)?;
+    if plan.scope != current.scope {
+        return Err(PreviewExpired);
+    }
+    let items:Vec<_>=result.map_err(super::projects::error)?.into_iter().map(|r|{
+        let object=r.file.object;
+        json!({"name":object.name(),"path":r.path,"version":HEXLOWER.encode(&r.version),
+            "size":object.content().len(),"mediaType":object.media(),"sha256":HEXLOWER.encode(object.digest())})
+    }).collect();
+    Ok(Reply::new(
+        json!({"sessionId":session.encode(),"items":items}).to_string(),
+    ))
 }

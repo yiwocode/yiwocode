@@ -35,6 +35,18 @@ struct Upload {
     size: u64,
     sha256: String,
     data: String,
+    #[serde(default, deserialize_with = "revision")]
+    acl_revision: Option<i64>,
+}
+
+fn revision<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<i64>, D::Error> {
+    i64::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lookup {
+    key: String,
 }
 
 pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<Operation> {
@@ -49,8 +61,19 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
             .ok_or(InvalidArgument)?;
         return Ok(Operation::Download(session, id, offset));
     }
+    if request.method() == Method::DELETE {
+        let (session, id) = item(path).ok_or(NotFound)?;
+        return Ok(Operation::RemoveUpload(session, id));
+    }
     if request.method() != Method::POST {
         return Err(NotFound);
+    }
+    if let Some(session) = path.strip_suffix("/lookup").and_then(collection) {
+        let Lookup { key } = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
+        if key.is_empty() || key.len() > 128 || !key.bytes().all(|b| (32..=126).contains(&b)) {
+            return Err(InvalidArgument);
+        }
+        return Ok(Operation::LookupUpload(session, key));
     }
     let session = collection(path).ok_or(NotFound)?;
     let key = key(request)?;
@@ -77,5 +100,5 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
     }
     let object =
         Object::checked(body.name, body.media_type, bytes, digest).ok_or(InvalidArgument)?;
-    Ok(Operation::Upload(session, object, key))
+    Ok(Operation::Upload(session, object, key, body.acl_revision))
 }

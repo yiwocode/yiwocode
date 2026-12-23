@@ -112,7 +112,12 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
                         }
                     }
                 }
-                Activity::NotDispatched => result["payload"]["notDispatched"] = json!(true),
+                Activity::NotDispatched { start_request } => {
+                    result["payload"]["notDispatched"] = json!(true);
+                    if body.kind == "turn.interrupted" {
+                        result["payload"]["startRequestId"] = json!(start_request);
+                    }
+                }
                 Activity::ToolName(name) => result["payload"]["name"] = json!(name),
                 Activity::Exit(code) => result["payload"]["exitCode"] = json!(code),
                 Activity::Child { id, state } => {

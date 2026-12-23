@@ -108,13 +108,42 @@ pub(super) async fn submit<S: CommandStore>(
     route: Route<'_>,
     data: &[u8],
 ) -> Reply {
-    let command = match crate::interfaces::commands::decode(route, data) {
+    let mut command = match crate::interfaces::commands::decode(route, data) {
         Ok(command) => command,
         Err(code) => return rejection(code, data),
     };
     // Authenticate and look up the original receipt before consulting a
     // single-use handle. Another request can win while we inspect files.
     let previous = service.lock().await.flow.submit(actor, &command).await;
+    if matches!(
+        command.intent,
+        Intent::Composed(None) | Intent::TextStart(Some(_))
+    ) && matches!(previous, Err(Error::Expired))
+    {
+        let validation = {
+            let mut state = service.lock().await;
+            let flow = &mut state.flow;
+            flow.store.validation(actor, &command, &*flow.clock).await
+        };
+        let verified = match validation {
+            Ok(check) => S::verify(check).await,
+            Err(e) => Err(e),
+        };
+        // Always repeat authenticated receipt lookup. A concurrent request
+        // may have won while the capability or workspace check was pending.
+        let failure = match verified {
+            Ok(scope) => {
+                command.intent = Intent::Composed(Some(Box::new(scope)));
+                None
+            }
+            Err(e) => Some(e),
+        };
+        return match service.lock().await.flow.submit(actor, &command).await {
+            Ok(receipt) => accepted(&receipt),
+            Err(Error::Expired) => rejection(error(failure.unwrap_or(Error::Expired)), data),
+            Err(e) => rejection(error(e), data),
+        };
+    }
     if let Intent::Confirm { preview } = &command.intent
         && matches!(previous, Err(Error::Expired))
     {

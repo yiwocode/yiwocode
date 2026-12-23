@@ -492,3 +492,16 @@ export async function snapshot(user: Identity, sid: string) {
 export type Library = Awaited<ReturnType<typeof library>>;
 export type Choices = Awaited<ReturnType<typeof choices>>;
 export type Snapshot = ReturnType<typeof parseSnapshot>;
+
+export function draftScope(room: Snapshot) {
+  if (room.archived || room.shared || room.profile === "rpi-history")
+    return null;
+  if (!room.native) return "";
+  return JSON.stringify([
+    room.epoch,
+    room.bindingId,
+    room.profile,
+    room.profileRevision,
+    room.native,
+  ]);
+}

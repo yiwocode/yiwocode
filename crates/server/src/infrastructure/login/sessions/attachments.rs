@@ -76,6 +76,7 @@ impl Access<'_> {
             id,
             object,
             offset: None,
+            created: true,
         })
     }
 
@@ -98,11 +99,12 @@ impl Access<'_> {
             id,
             object,
             offset: Some(offset),
+            created: false,
         })
     }
 }
 
-pub(super) async fn load(
+pub(in crate::infrastructure::login) async fn load(
     db: &mut SqliteConnection,
     session: SessionId,
     id: AttachmentId,
@@ -132,4 +134,100 @@ pub(super) async fn load(
     )
     .ok_or(Failure::InvalidState)?;
     Ok(object)
+}
+
+/// Compare the audience in the same writer transaction as publication.
+/// Older upload clients only operate on fixture sessions.
+pub(super) async fn audience(
+    db: &mut SqliteConnection,
+    session: SessionId,
+    expected: Option<i64>,
+    media: &str,
+) -> ProjectResult<()> {
+    let (revision, namespace): (i64, String) = sqlx::query_as(
+        "SELECT v.revision,b.namespace FROM session_access_versions v
+         JOIN active_bindings b USING(session_id) WHERE session_id=?",
+    )
+    .bind(session.encode())
+    .fetch_one(db)
+    .await?;
+    if namespace == "rpi-native"
+        || (namespace == "codex-native" && !matches!(media, "text/plain" | "image/png"))
+    {
+        return Err(Error::Unsupported);
+    }
+    if expected.is_some_and(|r| r != revision)
+        || (namespace == "codex-native" && expected.is_none())
+    {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
+impl Access<'_> {
+    pub(super) async fn lookup_upload(
+        &self,
+        db: &mut SqliteConnection,
+        server: &str,
+        session: SessionId,
+        key: String,
+    ) -> ProjectResult<Output> {
+        let encoded: String = sqlx::query_scalar(
+            "SELECT attachment_id FROM attachments WHERE server_id=? AND session_id=? AND user_id=? AND upload_key=?")
+            .bind(server).bind(session.encode()).bind(&self.actor.user).bind(Sha256::digest(key).as_slice())
+            .fetch_optional(&mut *db).await?.ok_or(Error::Missing)?;
+        let id = AttachmentId::decode(&encoded).ok_or(Failure::InvalidState)?;
+        let object = load(db, session, id).await?;
+        Ok(Output::Attachment {
+            session,
+            id,
+            object,
+            offset: None,
+            created: false,
+        })
+    }
+
+    pub(super) async fn remove_upload(
+        &self,
+        db: &mut SqliteConnection,
+        server: &str,
+        session: SessionId,
+        id: AttachmentId,
+    ) -> ProjectResult<Output> {
+        // Release only references with definitive evidence of non-delivery.
+        // A remaining link pins the object even if an attempt was later closed.
+        let sid = session.encode();
+        let aid = id.encode();
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM attachments
+           WHERE server_id=? AND session_id=? AND user_id=? AND attachment_id=?)",
+        )
+        .bind(server)
+        .bind(&sid)
+        .bind(&self.actor.user)
+        .bind(&aid)
+        .fetch_one(&mut *db)
+        .await?
+        {
+            return Err(Error::Missing);
+        }
+        sqlx::query("DELETE FROM attachment_links WHERE attachment_id=? AND command_id IN
+            (SELECT t.command_id FROM turns t WHERE t.session_id=? AND t.state IN ('failed','interrupted')
+            AND NOT EXISTS(SELECT 1 FROM dispatch_attempts a WHERE a.command_id=t.command_id))")
+            .bind(&aid).bind(&sid).execute(&mut *db).await?;
+        if sqlx::query(
+            "DELETE FROM attachments WHERE attachment_id=? AND session_id=? AND NOT EXISTS
+            (SELECT 1 FROM attachment_links l WHERE l.attachment_id=attachments.attachment_id)",
+        )
+        .bind(&aid)
+        .bind(&sid)
+        .execute(db)
+        .await?
+        .rows_affected()
+            != 1
+        {
+            return Err(Error::Conflict);
+        }
+        Ok(Output::RemovedUpload)
+    }
 }

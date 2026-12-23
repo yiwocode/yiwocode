@@ -6,6 +6,7 @@ pub(crate) mod audit;
 pub(crate) mod authorization;
 pub(crate) mod coding;
 pub(crate) mod commands;
+pub(crate) mod composer;
 pub(crate) mod delivery;
 pub(crate) mod device;
 pub(crate) mod discovery;

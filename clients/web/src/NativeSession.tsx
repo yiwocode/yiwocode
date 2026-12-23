@@ -12,7 +12,8 @@ import {
 } from "react";
 import type { Copy } from "./Access";
 import type { Identity } from "./api";
-import { content, type Action } from "./commands";
+import type { Action } from "./commands";
+import { NativeComposer } from "./NativeComposer";
 import { createPortal } from "react-dom";
 import { Navigator, sessionTitle } from "./Navigator";
 import { ReviewPane } from "./FileReview";
@@ -41,10 +42,12 @@ type Props = {
   drafts: Drafts;
   saved: SessionDraft;
   draft: string;
-  unconfirmed: { value: string; command: string } | undefined;
+  unconfirmed:
+    { value: string; command: string; compact?: boolean } | undefined;
   blocked: boolean;
   discard: (index?: number) => void;
-  unsent: string[];
+  restore: (index: number) => void;
+  unsent: SessionDraft["data"]["composition"]["unsent"];
   edit: (value: string) => void;
   composer: RefObject<HTMLTextAreaElement | null>;
   home: () => void;
@@ -241,18 +244,14 @@ export function NativeSession(props: Props) {
     add,
     refresh,
     t,
-    ready,
     connected,
     notice,
     children,
-    draft,
     hash,
     seen,
     retain,
     unconfirmed,
     unsent,
-    edit,
-    submit,
   } = props;
   const { active, shared, archived, sid } = state;
   const prior = earlier(state);
@@ -261,6 +260,7 @@ export function NativeSession(props: Props) {
   const [catalog, setCatalog] = useState<Library>();
   const [collapsed, collapse] = useState(isCollapsed);
   const [menu, showMenu] = useState(false);
+  const [busy, wait] = useState(false);
   const [branch, setBranch] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
   const menuHost = document.getElementById("session-menu");
@@ -383,6 +383,25 @@ export function NativeSession(props: Props) {
           readThrough={props.saved.data.reading?.through ?? state.through}
           drafts={props.drafts}
           branch={setBranch}
+          compact={
+            props.ready &&
+            !props.blocked &&
+            !state.controls.blocksStart &&
+            !active &&
+            target.provider === "codex"
+              ? () => {
+                  props.submit({
+                    type: "turn.start",
+                    payload: {
+                      content: [{ type: "native_command", name: "compact" }],
+                    },
+                  });
+                  queueMicrotask(() =>
+                    composer.current?.focus({ preventScroll: true }),
+                  );
+                }
+              : undefined
+          }
         />
         <div className="thread">
           <div className="thread-actions">
@@ -461,7 +480,7 @@ export function NativeSession(props: Props) {
             )}
             {empty ? (
               <div>
-                <span>{t("Private session", "私有会话")}</span>
+                <span>{t("New session", "新会话")}</span>
                 <h2>
                   {t("What would you like to do in ", "想在 ")}
                   {projectName}
@@ -504,10 +523,7 @@ export function NativeSession(props: Props) {
             <div role="alert">
               {errorHint(notice.code, t)}{" "}
               {notice.refused && !notice.conflict
-                ? t(
-                    "Request refused. Check access.",
-                    "请求被拒绝，请核对权限。",
-                  )
+                ? t("Request refused.", "请求被拒绝。")
                 : notice.conflict
                   ? t(
                       "Request expired. Check the current turn.",
@@ -525,7 +541,9 @@ export function NativeSession(props: Props) {
             <div role="alert">
               <details>
                 <summary>
-                  {t("Message awaiting confirmation", "消息待核对")}
+                  {unconfirmed.compact
+                    ? t("/compact awaiting confirmation", "/compact 待核对")
+                    : t("Message awaiting confirmation", "消息待核对")}
                 </summary>
                 <pre>{printable(unconfirmed.value)}</pre>
                 <code>{unconfirmed.command}</code>
@@ -549,7 +567,22 @@ export function NativeSession(props: Props) {
               <div role="alert" key={index}>
                 <details>
                   <summary>{t("Unsent message", "未发送的消息")}</summary>
-                  <pre>{printable(copy)}</pre>
+                  <pre>
+                    {printable(typeof copy === "string" ? copy : copy.value)}
+                  </pre>
+                  {typeof copy !== "string" && (
+                    <div>
+                      {copy.inputs.items
+                        .map((p) => ("path" in p ? p.path : p.name))
+                        .join(" · ")}
+                    </div>
+                  )}
+                  <button
+                    disabled={props.blocked || busy}
+                    onClick={() => props.restore(index)}
+                  >
+                    {t("Restore and keep current draft", "恢复并保留当前草稿")}
+                  </button>
                   <button onClick={() => props.discard(index)}>
                     {t("Discard unsent copy", "删除未发送的副本")}
                   </button>
@@ -563,52 +596,23 @@ export function NativeSession(props: Props) {
               t={t}
             />
           )}
-          <div className="composer">
-            <textarea
-              ref={composer}
-              data-after-save
-              aria-label={t("Message", "消息")}
-              placeholder={t("Write a message", "输入消息")}
-              value={readOnly ? "" : draft}
-              onChange={(e) => edit(e.target.value)}
-              rows={2}
-              maxLength={8192}
-              disabled={readOnly}
-            />
-            <footer>
-              <div id="operation-search" />
-              <small>
-                {agent} · {target.model} · {target.effort}
-                {target.provider === "rpi" && t(" · Text only", " · 仅文本")}
-              </small>
-              {readOnly ? (
-                <strong>
-                  {archived
-                    ? t("Archived session", "已归档会话")
-                    : t("View only", "仅可查看")}
-                </strong>
-              ) : active ? (
-                <Interrupt key={active.turnId} {...props} />
-              ) : (
-                <button
-                  className="primary"
-                  disabled={
-                    !ready ||
-                    props.blocked ||
-                    !draft.trim() ||
-                    state.controls.blocksStart
-                  }
-                  onClick={() => {
-                    submit({ type: "turn.start", payload: content(draft) });
-                    composer.current?.focus();
-                  }}
-                >
-                  {t("Send", "发送")}
-                </button>
-              )}
-            </footer>
-          </div>
-          {empty && <p>{t("Enter inserts a new line", "Enter 换行")}</p>}
+          <NativeComposer
+            {...props}
+            project={project}
+            workState={{ busy, wait }}
+          >
+            {active && <Interrupt key={active.turnId} {...props} />}
+          </NativeComposer>
+          {empty && (
+            <p>
+              {t("Enter inserts a new line", "Enter 换行")}
+              {target.provider === "codex" &&
+                t(
+                  " · Drop files, paste PNGs or type @ for project files.",
+                  " · 拖入文件、粘贴 PNG 图片，或输入 @ 引用项目文件。",
+                )}
+            </p>
+          )}
         </div>
         {!shared && (
           <ReviewPane

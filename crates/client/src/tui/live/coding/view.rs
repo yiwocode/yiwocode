@@ -1,6 +1,6 @@
 //! Keep the active target, latest output and draft on the same screen.
 use super::{
-    Focus, Frame, Key, Room, Snapshot,
+    Focus, Frame, Key, Room, Snapshot, composer,
     history::{self, Entry},
     markdown, review, rpi, tr, wrap,
 };
@@ -66,8 +66,15 @@ fn shortcuts(width: usize, active: bool, tools: bool, reading: bool) -> String {
     add(tr("Tab actions", "Tab 操作"));
     add(tr("Ctrl+P switch", "Ctrl+P 会话"));
     if !reading {
+        if tools {
+            add(tr("@ files", "@ 引用"));
+        }
         add(tr("Ctrl+J newline", "Ctrl+J 换行"));
-        add(tr("PgUp read", "PgUp 回看"));
+        add(if width < 90 && tools {
+            "PgUp"
+        } else {
+            tr("PgUp read", "PgUp 回看")
+        });
         add(tr("Esc home", "Esc 首页"));
         if tools {
             add(tr("Ctrl+O tools", "Ctrl+O 工具"));
@@ -241,7 +248,10 @@ impl Room {
             return !active && frame.rows.len() <= frame.height && frame.width >= 40;
         }
         let mut footer = Vec::new();
-        if !self.notice.is_empty() {
+        if let Some(hint) = self.coding.size_hint {
+            wrap(&mut footer, hint, width);
+        }
+        if !self.notice.is_empty() && !self.composer_open() {
             wrap(&mut footer, &self.notice, width);
         }
         if self.coding.waiting_to_send {
@@ -336,7 +346,9 @@ impl Room {
                 "  回看中   /   下方 {count} 条新动态   /   End 跳到最新"
             ));
         }
-        if let Some(summary) = self.readings.coding_summary(&self.position.display, state) {
+        if (frame.height >= 24 || !self.position.context.active())
+            && let Some(summary) = self.readings.coding_summary(&self.position.display, state)
+        {
             footer.push(clipped(&summary, width));
         }
         let profile = if rpi(state) {
@@ -360,6 +372,42 @@ impl Room {
             !rpi(state),
             reading.is_some() || expanded,
         );
+        let ctx = &self.position.context;
+        if ctx.active() && !self.composer_open() {
+            let rows = composer::view::preview(ctx, state, width);
+            self.coding.context_visible = composer::view::fits(
+                &rows,
+                frame.width,
+                frame.height.saturating_sub(footer.len()),
+            );
+            if self.coding.context_visible {
+                footer.extend(rows);
+            } else {
+                footer.push(ui_format!(
+                    "{} attached · Review full context before sending",
+                    "已附 {} 项 · 发送前请核对完整上下文",
+                    ctx.items.len()
+                ));
+            }
+            if !active {
+                let label = if self.coding.context_visible {
+                    composer::view::send_label(ctx)
+                } else {
+                    tr("Enter review", "Enter 核对")
+                };
+                frame.keys = ui_format!(
+                    " {label}   Tab /manage   Ctrl+J newline",
+                    " {label}   Tab /manage   Ctrl+J 换行"
+                );
+            }
+        }
+        if self.position.uncertain.is_some() {
+            frame.keys = tr(
+                " Ctrl+R check receipt   Tab actions   Ctrl+P switch",
+                " Ctrl+R 核对回执   Tab 操作   Ctrl+P 会话",
+            )
+            .into();
+        }
         let key = (width, expanded);
         let editor = &mut self.coding;
         if editor.cached != Some(key) {
@@ -450,6 +498,15 @@ impl Room {
         );
         frame.rows.resize(available, String::new());
         frame.rows.extend(footer);
+        if let Focus::Composer(panel) = &mut editor.focus {
+            return panel.render(
+                frame,
+                &self.position.context,
+                state,
+                &self.notice,
+                editor.editor_start,
+            );
+        }
         false
     }
 }
@@ -521,14 +578,21 @@ fn history(
             )
         };
         let intro = [
-            tr("New session   /   Private", "新会话   /   仅自己可见"),
+            tr("New session", "新会话"),
             "",
             &ui_format!("  Workspace   {target}", "  工作树      {target}"),
             help,
             tr("  No task has been sent.", "  未发送任务。"),
             "",
             tr("  /   Search actions", "  /   查找操作"),
-            tr("  Tab   Open menu", "  Tab   打开菜单"),
+            if rpi(state) {
+                tr("  Tab   Open menu", "  Tab   打开菜单")
+            } else {
+                tr(
+                    "  @   Project files    Tab   Attach files or choose reasoning",
+                    "  @   引用项目文件    Tab   添加设备文件或选择推理强度",
+                )
+            },
         ];
         for (index, text) in intro.into_iter().enumerate() {
             lines(&mut rows, "", index, text, width);
@@ -694,16 +758,22 @@ fn timeline(
         {
             let mut text = outcome(Some(kind)).to_string();
             if let Some(usage) = usage {
-                text.push_str(&ui_format!(
-                    " · Historical usage · {usage}",
-                    " · 历史用量 · {usage}"
-                ));
+                let metrics = ui_format!(" · Historical usage · {usage}", " · 历史用量 · {usage}");
+                // Keep the answer above the composer. Ctrl+O expands the
+                // original per-turn metrics without losing their attribution.
+                if !expanded && !rpi(state) && text.width() + metrics.width() > width {
+                    text.push_str(tr(" · Ctrl+O historical usage", " · Ctrl+O 历史用量"));
+                } else {
+                    text.push_str(&metrics);
+                }
             }
             let mut detail = Line::new(m.id, usize::MAX);
             detail.tone = Tone::Detail;
             markdown::append(rows, detail, &text, width);
         }
-        lines(rows, m.id, usize::MAX - 1, "", width);
+        if messages.peek().is_some() {
+            lines(rows, m.id, usize::MAX - 1, "", width);
+        }
     }
 }
 

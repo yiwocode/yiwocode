@@ -1,5 +1,6 @@
-//! One supervised app-server, private thread and text turn. The caller owns
+//! One supervised app-server, private thread and operation. The caller owns
 //! authority, durable dispatch records and recovery after uncertain writes.
+mod delivery;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -10,6 +11,7 @@ use super::{
     probe::process,
 };
 use crate::domain::native::{safe_label, valid_effort, valid_model};
+pub(crate) use delivery::fits;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{num::NonZeroU64, path::Path, time::Duration};
@@ -24,15 +26,24 @@ const SETUP: Duration = Duration::from_secs(15);
 
 pub(crate) use crate::infrastructure::coding::Event;
 
+enum Compaction {
+    Waiting,
+    Running(String),
+    Completed,
+    Failed,
+}
+
 pub(crate) struct Live {
     read: BufReader<Box<dyn AsyncRead + Send + Sync + Unpin>>,
     write: Box<dyn AsyncWrite + Send + Sync + Unpin>,
     owner: Option<process::Guard>,
     partial: Zeroizing<Vec<u8>>,
+    read_limit: usize,
     adapter: Codex,
     cwd: String,
     model: String,
     tools: tools::Tools,
+    compact: Option<Compaction>,
     interrupt: bool,
     acknowledged: bool,
     message_started: bool,
@@ -124,10 +135,12 @@ impl Live {
             write,
             owner,
             partial: Zeroizing::default(),
+            read_limit: MAX_FRAME,
             adapter: Codex::new(NonZeroU64::MIN, VERSION)?,
             cwd: String::new(),
             model: String::new(),
             tools: tools::Tools::default(),
+            compact: None,
             interrupt: false,
             acknowledged: false,
             message_started: false,
@@ -153,7 +166,7 @@ impl Live {
     // read_until retains partial bytes in the owner if the caller selects a
     // control operation. Recompute the remaining budget on each poll.
     async fn read(&mut self) -> Result<Value> {
-        let budget = MAX_FRAME - self.partial.len();
+        let budget = self.read_limit - self.partial.len();
         (&mut self.read)
             .take(budget as u64)
             .read_until(b'\n', &mut self.partial)
@@ -171,6 +184,9 @@ impl Live {
             .checked_sub(self.partial.len())
             .ok_or(CodexError::Limit)?;
         let frame = yiwocode_protocol::checked_json(body).map_err(CodexError::from)?;
+        if self.partial.len() > MAX_FRAME && !self.user_echo(&frame) {
+            return Err(CodexError::Limit.into());
+        }
         self.partial = Zeroizing::default();
         if let Some(method) = frame.get("method") {
             if !method.as_str().is_some_and(identifier)
@@ -185,6 +201,28 @@ impl Live {
             return Err(CodexError::Protocol.into());
         }
         Ok(frame)
+    }
+
+    fn user_echo(&self, frame: &Value) -> bool {
+        let p = &frame["params"];
+        if self.adapter.phase != Phase::Active
+            || frame.get("id").is_some()
+            || p["threadId"] != self.adapter.thread
+        {
+            return false;
+        }
+        match frame["method"].as_str() {
+            Some("item/started" | "item/completed") => {
+                p["turnId"] == self.adapter.turn && p["item"]["type"] == "userMessage"
+            }
+            Some("turn/completed") => {
+                p["turn"]["id"] == self.adapter.turn
+                    && p["turn"]["items"]
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|item| item["type"] == "userMessage"))
+            }
+            _ => false,
+        }
     }
 
     async fn response(&mut self, id: u64) -> Result<Value> {
@@ -294,19 +332,14 @@ impl Live {
         Ok(id.into())
     }
 
-    /// Write one authorized prompt. Only the later started event confirms a turn.
+    #[cfg(test)]
     pub(crate) async fn start(&mut self, text: &str, effort: &str) -> Result<()> {
-        if self.adapter.phase != Phase::Ready || !super::valid_prompt(text) || !valid_effort(effort)
-        {
-            return Err(CodexError::State.into());
-        }
-        let frame = line(
-            json!({"id":4,"method":"turn/start","params":{"threadId":self.adapter.thread,
-            "input":[{"type":"text","text":text}],"effort":effort,"model":self.model,"cwd":self.cwd,
-            "approvalPolicy":policy(),"approvalsReviewer":"user","sandboxPolicy":sandbox()}}),
-        )?;
-        self.adapter.phase = Phase::Starting;
-        self.send(&frame).await
+        use crate::infrastructure::coding::{Delivery, Input};
+        self.deliver(
+            &Delivery::Message(vec![Input::Text(Zeroizing::new(text.into()))]),
+            effort,
+        )
+        .await
     }
 
     /// Consume exactly one native decision under renewed authorization.
@@ -371,7 +404,7 @@ impl Live {
                 self.acknowledged = true;
                 return Ok(None);
             }
-            if frame["id"] != 4 || self.adapter.phase != Phase::Starting {
+            if frame["id"] != 4 || self.adapter.phase != Phase::Starting || self.adapter.responded {
                 return Err(CodexError::Protocol.into());
             }
             if let Some(error) = frame.get("error") {
@@ -382,10 +415,24 @@ impl Live {
                 self.adapter.close();
                 return Ok(Some(Event::Failed));
             }
+            if self.compact.is_some() {
+                // The compact reply carries no turn ID. Pair the single
+                // outstanding request with this idle thread's native start.
+                if !frame["result"].as_object().is_some_and(|o| o.is_empty()) {
+                    return Err(CodexError::Protocol.into());
+                }
+                self.adapter.responded = true;
+                if self.adapter.started {
+                    self.adapter.phase = Phase::Active;
+                    return Ok(Some(Event::Started(self.adapter.turn.clone())));
+                }
+                return Ok(None);
+            }
             return self.begin(&frame["result"]["turn"], true);
         };
         if let Some(id) = frame.get("id") {
-            if self.adapter.phase != Phase::Active
+            if self.compact.is_some()
+                || self.adapter.phase != Phase::Active
                 || p["threadId"] != self.adapter.thread
                 || p["turnId"] != self.adapter.turn
             {
@@ -411,7 +458,20 @@ impl Live {
         if method == "serverRequest/resolved" {
             return Ok(Some(self.tools.resolved(&p["requestId"])?));
         }
-        if method == "turn/completed" && p["turn"]["status"] == "completed" && self.tools.pending()
+        if method == "error"
+            && self.compact.is_some()
+            && p["turnId"] == self.adapter.turn
+            && p["willRetry"] != true
+        {
+            self.compact = Some(Compaction::Failed);
+        }
+        if method == "turn/completed"
+            && p["turn"]["status"] == "completed"
+            && (self.tools.pending()
+                || self
+                    .compact
+                    .as_ref()
+                    .is_some_and(|c| !matches!(c, Compaction::Completed)))
         {
             return Err(CodexError::Protocol.into());
         }
@@ -443,6 +503,10 @@ impl Live {
             | "turn/diff/updated" => {
                 if self.adapter.phase != Phase::Active || p["turnId"] != self.adapter.turn {
                     return Err(CodexError::Protocol.into());
+                }
+                if let Some(compact) = &mut self.compact {
+                    compact.item(method, p, &mut self.adapter)?;
+                    return Ok(None);
                 }
                 if method == "turn/diff/updated" {
                     // Turn diffs are complete snapshots. Repeated notifications
@@ -502,5 +566,36 @@ impl Live {
             .adapter
             .begin(turn, response)?
             .map(|_| Event::Started(self.adapter.turn.clone())))
+    }
+}
+
+impl Compaction {
+    fn item(&mut self, method: &str, p: &Value, adapter: &mut Codex) -> Result<()> {
+        let item = &p["item"];
+        let id = item["id"]
+            .as_str()
+            .filter(|s| identifier(s))
+            .ok_or(CodexError::Protocol)?;
+        if item["type"] != "contextCompaction" {
+            return Err(CodexError::Protocol.into());
+        }
+        match (method, &*self) {
+            ("item/started", Self::Waiting) if p["startedAtMs"].is_i64() => {
+                *self = Self::Running(id.into());
+            }
+            ("item/completed", Self::Running(started))
+                if id == started && p["completedAtMs"].is_i64() =>
+            {
+                // Let normal terminal snapshot reconciliation check this exact
+                // native item without adding commands to the replay adapter.
+                let bytes = Zeroizing::new(serde_json::to_vec(item).map_err(CodexError::Encode)?);
+                adapter
+                    .completed
+                    .push(Some(Zeroizing::new(Sha256::digest(&*bytes).into())));
+                *self = Self::Completed;
+            }
+            _ => return Err(CodexError::Protocol.into()),
+        }
+        Ok(())
     }
 }

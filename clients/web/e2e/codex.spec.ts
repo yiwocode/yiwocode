@@ -50,6 +50,9 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
   const events: object[] = [],
     messages: object[] = [],
     commands: { type: string; payload: object }[] = [];
+  const uploads: object[] = [];
+  const attachmentId = "1".repeat(32);
+  const viewer = "2".repeat(32);
   const created: object[] = [];
   const selected: object[] = [];
   let turnId = "first",
@@ -122,6 +125,24 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
         created.push(body);
         session.title = body.title;
         return route.fulfill({ json: session, status: 201 });
+      }
+      if (path.endsWith("/members"))
+        return route.fulfill({
+          json: {
+            aclRevision: 3,
+            items: [{ userId: viewer, scope: "view", approve: false }],
+          },
+        });
+      if (path.endsWith("/attachments")) {
+        uploads.push(body);
+        return route.fulfill({
+          json: {
+            ...body,
+            state: "ready",
+            sessionId: session.id,
+            attachmentId,
+          },
+        });
       }
       if (revoked) return route.fulfill({ status: 403 });
       if (path.endsWith("/snapshot"))
@@ -245,8 +266,34 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
     await draft.fill("Repair\ntest");
     await draft.press("Enter");
     expect(commands).toHaveLength(0);
-    await button("Send").click();
+    const local = {
+      name: "sample.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("local marker"),
+    };
+    await page
+      .locator(".composer input[type=file]")
+      .setInputFiles(local, { timeout: 3000 });
+    await expect(page.locator(".composer")).toContainText(viewer);
+    expect(uploads).toHaveLength(0);
+    await button("Upload and send").click();
     await expect(button("Interrupt")).toBeEnabled();
+    await page.getByText("Received by Codex · 1").click();
+    await expect(page.locator(".user-message")).toContainText(
+      "Device · sample.txt",
+    );
+    expect(uploads).toEqual([
+      expect.objectContaining({
+        aclRevision: 3,
+        data: local.buffer.toString("base64"),
+      }),
+    ]);
+    expect(commands[0]?.payload).toEqual({
+      content: [
+        { type: "text", text: "Repair\ntest\n" },
+        { type: "file", attachmentId },
+      ],
+    });
     await draft.fill("Next question");
     event("message.started", { role: "assistant" }, "reply");
     event("message.delta", { text: "Testing…" }, "reply");

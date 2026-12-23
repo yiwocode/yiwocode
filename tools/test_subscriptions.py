@@ -49,6 +49,29 @@ class SubscriptionTests(unittest.TestCase):
         return dict(name=name, mediaType=media, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
                     data=base64.b64encode(data).decode())
 
+    def test_attachment_reader_version_lookup_and_cleanup(self):
+        path = f"sessions/{self.session}/attachments"
+        key = "upload-once"
+        headers = {**self.member, "Idempotency-Key": key}
+        body = self.attachment("same.txt", b"private input")
+        grant = f"sessions/{self.session}/members/first"
+        self.request(self.address, grant, 200, {**self.member, "If-Match": '"1"', "Idempotency-Key": "view"},
+                     dict(scope="view", approve=False), method="PUT")
+        self.request(self.address, path, 409, headers, dict(body, aclRevision=1))
+        lookup = path + "/lookup"
+        self.request(self.address, lookup, 404, self.member, dict(key=key))
+        uploaded = self.request(self.address, path, 201, headers, dict(body, aclRevision=2))[0]
+        self.assertEqual(uploaded, self.request(self.address, lookup, 200, self.member, dict(key=key))[0])
+        target = path + "/" + uploaded["attachmentId"]
+        self.request(self.address, lookup, 404, self.admin, dict(key=key))
+        self.request(self.address, target, 404, self.admin, method="DELETE")
+        self.assertEqual(self.request(self.address, target+"?offset=0", 200, self.admin)[0]["data"], body["data"])
+        self.request(self.address, grant, 204, {**self.member, "If-Match": '"2"', "Idempotency-Key": "stop"}, method="DELETE")
+        self.request(self.address, target+"?offset=0", 404, self.admin)
+        self.request(self.address, target, 204, self.member, method="DELETE")
+        self.request(self.address, lookup, 404, self.member, dict(key=key))
+        self.request(self.address, path, 409, headers, dict(body, aclRevision=3))
+
     def test_attachment_pages_and_revocation(self):
         path = f"sessions/{self.session}/attachments"
         png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")

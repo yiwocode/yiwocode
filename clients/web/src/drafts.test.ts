@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearDrafts, Drafts } from "./drafts";
+import { clearDrafts, Drafts, recover } from "./drafts";
 import { parseSnapshot } from "./sessions";
+import { addDevice, deviceBytes, emptyInputs } from "./turnInputs";
 
 const identity = {
   state: "authenticated",
@@ -124,4 +125,70 @@ test("storage failures fall back to memory without leaving a stale copy", () => 
   });
   expect(drafts.open(room).data.composition.draft).toBe("new draft");
   expect(new Drafts(identity).open(room).data.composition.draft).toBe("");
+});
+
+test("scoped recovery retains versions and upload receipts without persisting device data", async () => {
+  const items = await addDevice(
+    [],
+    [new File(["only on this device"], "same.txt", { type: "text/plain" })],
+  );
+  const local = items[0]!;
+  if (!("key" in local)) throw new Error("Expected a device file");
+  const drafts = new Drafts(identity);
+  const saved = write(drafts);
+  const project = {
+    name: "same.txt",
+    path: "src/same.txt",
+    size: 63,
+    mediaType: "text/plain",
+    sha256: "c".repeat(64),
+    version: "d".repeat(64),
+  };
+  const inputs = { ...emptyInputs, items: [local, project], effort: "high" };
+  saved.save({ composition: { ...saved.data.composition, inputs } });
+  expect([...storage].join("")).not.toContain(local[deviceBytes]);
+  const same = drafts.open(room).data.composition.inputs;
+  expect(same).toEqual(inputs);
+  const reloaded = new Drafts(identity).open(room).data.composition.inputs;
+  expect(reloaded?.items[0]).not.toHaveProperty("data");
+  expect(reloaded?.items[0]).not.toEqual(local);
+  expect(reloaded?.items[1]).toEqual(project);
+  const body = {
+    draft: "newer work",
+    unsent: [],
+    submitted: {
+      command: "cmd",
+      value: "compare files",
+      revision: 1,
+      turnId: null,
+      inputs: {
+        ...inputs,
+        items: [{ ...local, upload: "a".repeat(32) }, project],
+      },
+    },
+  };
+  saved.save({ composition: body });
+  drafts.settle(room, "different", null);
+  expect(saved.data.composition).toEqual(body);
+  drafts.settle(room, "cmd", { revision: 2, turnId: "first" });
+  expect(saved.data.composition.submitted?.turnId).toBe("first");
+  expect(saved.receipt?.files).toEqual([
+    { project: false, name: "same.txt", digest: local.sha256 },
+    { project: true, name: project.path, digest: project.version },
+  ]);
+  const restored = new Drafts(identity).open(room);
+  const after = recover(restored.data.composition).composition!;
+  expect(after.draft).toBe("newer work");
+  expect(after.submitted).toBeNull();
+  expect(after.unsent[0]).toMatchObject({
+    value: "compare files",
+    inputs: {
+      items: [expect.objectContaining({ upload: "a".repeat(32) }), project],
+      effort: "high",
+    },
+  });
+  expect(
+    new Drafts(identity).open({ ...room, bindingId: "different" }).data
+      .composition.inputs,
+  ).toBeUndefined();
 });

@@ -32,8 +32,30 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
         Operation::Start {
             content,
             overrides: settings,
-        } if content.iter().all(|part| matches!(part, Part::Text { .. })) => {
-            Intent::TextStart(settings.as_ref().map(overrides).transpose()?)
+        } => {
+            if content.iter().all(|part| matches!(part, Part::Text { .. })) {
+                match settings.as_ref().map(overrides).transpose() {
+                    Ok(value) => Intent::TextStart(value),
+                    Err(_)
+                        if settings.as_ref().is_some_and(|o| {
+                            o.len() == 1
+                                && o.get("reasoning")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(crate::domain::native::valid_effort)
+                        }) =>
+                    {
+                        Intent::Composed(None)
+                    }
+                    Err(code) => return Err(code),
+                }
+            } else if content
+                .iter()
+                .any(|item| matches!(item, Part::FileReference { version: None, .. }))
+            {
+                Intent::Unsupported
+            } else {
+                Intent::Composed(None)
+            }
         }
         Operation::Steer { turn_id, content }
             if content.iter().all(|part| matches!(part, Part::Text { .. })) =>

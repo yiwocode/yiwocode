@@ -38,10 +38,10 @@ pub(crate) struct Request {
 
 pub(crate) struct Local {
     name: String,
-    data: Zeroizing<Vec<u8>>,
+    pub(crate) data: Zeroizing<Vec<u8>>,
 }
 
-fn digest(value: &str) -> bool {
+pub(super) fn digest(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
@@ -87,7 +87,7 @@ impl Local {
         }
         Ok(Self { name, data })
     }
-    fn info(&self) -> Result<Info, Error> {
+    pub(crate) fn info(&self) -> Result<Info, Error> {
         let media = if self.data.starts_with(b"\x89PNG\r\n\x1a\n") {
             "image/png"
         } else if self.name.to_ascii_lowercase().ends_with(".png") {
@@ -106,13 +106,13 @@ impl Local {
     }
 }
 
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct Info {
-    name: String,
-    media_type: String,
-    size: usize,
-    sha256: String,
+pub(crate) struct Info {
+    pub name: String,
+    pub media_type: String,
+    pub size: usize,
+    pub sha256: String,
 }
 
 pub(crate) struct Selection {

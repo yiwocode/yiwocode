@@ -7,7 +7,7 @@ use super::{
     actions::{Actions, Pending},
     history::Settings,
 };
-use crate::connections::Position;
+use crate::connections::{Position, RoomScope};
 use crate::presentation::text as tr;
 use crate::profiles::{Overrides, Parameters};
 use crate::turns::{
@@ -138,7 +138,7 @@ impl Room {
             && self.actions.as_ref().is_none_or(Actions::reviewing_unknown)
     }
     pub(super) fn reviewing_decision(&self) -> bool {
-        self.transfer.is_some() || self.coding.reviewing()
+        self.transfer.is_some() || self.coding.reviewing() || self.composer_open()
     }
 
     pub(super) fn coding(&self) -> bool {
@@ -166,12 +166,20 @@ impl Room {
         self.check_submission();
     }
 
-    fn scope(&self) -> (String, String) {
+    fn scope(&self) -> RoomScope {
         let state = self.snapshot();
-        (
-            state.epoch.as_str().into(),
-            state.binding.binding_id.as_str().into(),
-        )
+        let b = &state.binding;
+        RoomScope {
+            epoch: state.epoch.as_str().into(),
+            session: self.id().into(),
+            binding: b.binding_id.as_str().into(),
+            profile: b.profile_id.as_str().into(),
+            revision: b.profile_revision,
+            host: b.host.as_ref().map(|s| s.as_str().into()),
+            root: b.root.as_ref().map(|s| s.as_str().into()),
+            model: b.model.as_ref().map(|s| s.as_str().into()),
+            effort: b.effort.as_ref().map(|s| s.as_str().into()),
+        }
     }
 
     pub(super) fn save(&mut self, session: &mut crate::connections::Session<'_>) {
@@ -983,9 +991,6 @@ impl Desk {
                 .await
                 .map(|_| true),
         };
-        if result.is_err() {
-            room.position.drafts = None;
-        }
         if result.is_err() && room.invalidated
             || matches!(
                 result,

@@ -34,3 +34,45 @@ async fn tool_timeline_distinguishes_missing_exit_from_zero_and_rechecks_access(
     }
     db.close().await
 }
+
+#[tokio::test]
+async fn unattempted_interruption_recovers_only_the_original_owner_request() -> sqlx::Result<()> {
+    let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+    for start in [Some("submit"), None] {
+        let row = sqlx::query(
+            "SELECT 'turn.interrupted' AS kind, ? AS undispatched_request, NULL AS attempt_id,
+             'stop' AS request_id, 'turn' AS turn_id, 2 AS revision, 'web' AS client,
+             'owner' AS user_id, 'binding' AS binding_id, 'codex' AS profile_id, 1 AS profile_revision,
+             '0123456789abcdef0123456789abcdef' AS session_id, '0123456789abcdef0123456789abcdef' AS workspace_id,
+             'Test' AS title, 2 AS last_seq, 0 AS archived, NULL AS shared_revision, 'model' AS model",
+        ).bind(start).fetch_one(&mut db).await?;
+        let mut session = super::super::sessions::project_row(&row, true).unwrap();
+        let result = body(&session, &row, None, false).unwrap().unwrap();
+        assert_eq!(result.request, "stop");
+        match result.activity {
+            Some(Activity::NotDispatched { start_request }) => {
+                assert_eq!(Some(start_request.as_str()), start)
+            }
+            None => assert!(start.is_none()),
+            _ => panic!("unexpected activity"),
+        }
+        session.shared_revision = Some(1);
+        assert!(
+            body(&session, &row, None, false)
+                .unwrap()
+                .unwrap()
+                .activity
+                .is_none()
+        );
+        session.shared_revision = None;
+        session.execution = None;
+        assert!(
+            body(&session, &row, None, false)
+                .unwrap()
+                .unwrap()
+                .activity
+                .is_none()
+        );
+    }
+    db.close().await
+}

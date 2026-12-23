@@ -959,3 +959,23 @@ async fn rpi_upgrade_preserves_codex_attempts_and_bindings() -> sqlx::Result<()>
     assert!(before == fs::read(data.join("yiwocode.v40.recovery")).unwrap());
     Ok(())
 }
+
+#[tokio::test]
+async fn composer_upgrade_does_not_grant_or_dispatch_and_keeps_recovery() -> sqlx::Result<()> {
+    let fixture = Fixture::new("composer-upgrade");
+    fixture.run(&super::PLAN[..41]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let mut db = fixture.inspect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM current_session_views)
+        + (SELECT count(*) FROM dispatch_attempts) + (SELECT count(*) FROM attachments)",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(count, 0);
+    assert!(before == fs::read(fixture.0.join("data/yiwocode.v41.recovery")).unwrap());
+    db.close().await
+}

@@ -103,7 +103,7 @@ impl Layout {
 }
 
 impl Room {
-    fn caret(&self) -> usize {
+    pub(super) fn caret(&self) -> usize {
         self.position
             .caret
             .map_or(self.draft.len(), |at| boundary(&self.draft, at))
@@ -111,7 +111,7 @@ impl Room {
 
     pub(super) fn insert_coding(&mut self, text: &str) {
         if self.draft.len() + text.len() > 8192 {
-            self.notice = tr("Draft limit reached", "已达草稿长度上限").into();
+            self.coding.size_hint = Some(tr("Draft limit reached", "已达草稿长度上限"));
             return;
         }
         let at = self.caret();

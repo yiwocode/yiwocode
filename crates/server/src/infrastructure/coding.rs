@@ -58,13 +58,21 @@ pub(crate) enum Error {
 impl Live {
     pub(crate) async fn start(
         &mut self,
-        text: &str,
+        delivery: &Delivery,
         effort: &str,
         turn: &str,
     ) -> Result<(), Error> {
         match self {
-            Self::Codex(live) => live.start(text, effort).await?,
-            Self::Rpi(live) => live.start(text, turn).await?,
+            Self::Codex(live) => live.deliver(delivery, effort).await?,
+            Self::Rpi(live) => {
+                let Delivery::Message(parts) = delivery else {
+                    return Err(Error::Unsupported);
+                };
+                let [Input::Text(text)] = parts.as_slice() else {
+                    return Err(Error::Unsupported);
+                };
+                live.start(text, turn).await?;
+            }
         }
         Ok(())
     }
@@ -91,4 +99,15 @@ impl Live {
             Self::Rpi(live) => live.next().await?,
         })
     }
+}
+
+/// A materialized, version-checked turn. Never reopen a user-supplied path in the receiver.
+pub(crate) enum Delivery {
+    Message(Vec<Input>),
+    Compact,
+}
+
+pub(crate) enum Input {
+    Text(zeroize::Zeroizing<String>),
+    Png(zeroize::Zeroizing<Vec<u8>>),
 }

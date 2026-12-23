@@ -15,7 +15,7 @@ pub(super) enum Scope {
     Session(String),
 }
 impl Scope {
-    async fn resolve(&self, wire: &Wire, token: &str) -> Result<String, Error> {
+    pub(super) async fn resolve(&self, wire: &Wire, token: &str) -> Result<String, Error> {
         match self {
             Self::Project { project, workspace } => {
                 #[derive(Deserialize)]

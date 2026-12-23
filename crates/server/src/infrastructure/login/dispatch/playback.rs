@@ -286,7 +286,12 @@ impl<'a> Context<'a> {
             .bind(self.command)
             .fetch_one(&mut **tx)
             .await?;
-        let text = command_text(&Zeroizing::new(raw))?;
+        let raw = Zeroizing::new(raw);
+        let text = if !self.mock && super::super::composer::extended(&raw)? {
+            super::super::composer::description(&raw)?
+        } else {
+            command_text(&raw)?
+        };
         if sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM queue_entries WHERE command_id=?)",
         )

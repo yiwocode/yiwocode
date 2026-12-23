@@ -2,7 +2,7 @@
 //! Creation never launches a process or submits conversation content.
 
 mod archive;
-mod attachments;
+pub(super) mod attachments;
 mod changes;
 pub(super) mod handoff;
 pub(super) mod preflight;
@@ -109,8 +109,17 @@ impl SessionStore for Store {
             fixture: self.3,
         };
         let result = match op {
-            Operation::Upload(session, object, key) => {
+            Operation::LookupUpload(session, key) => {
                 writers::authorize(&mut tx, actor, session, clock, exposure, self.3).await?;
+                access.lookup_upload(&mut tx, &server, session, key).await?
+            }
+            Operation::RemoveUpload(session, id) => {
+                writers::authorize(&mut tx, actor, session, clock, exposure, self.3).await?;
+                access.remove_upload(&mut tx, &server, session, id).await?
+            }
+            Operation::Upload(session, object, key, revision) => {
+                writers::authorize(&mut tx, actor, session, clock, exposure, self.3).await?;
+                attachments::audience(&mut tx, session, revision, object.media()).await?;
                 access
                     .upload(&mut tx, &server, now, session, object, key)
                     .await?

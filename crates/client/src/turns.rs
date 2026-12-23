@@ -53,6 +53,11 @@ impl Lookup {
                 }
                 ("turn.start", payload)
             }
+            Intent::Composed(payload) => ("turn.start", payload.clone()),
+            Intent::Compact => (
+                "turn.start",
+                json!({"content":[{"type":"native_command","name":"compact"}]}),
+            ),
             Intent::Control(action, value) => (action.operation(), action.payload(value)?),
             Intent::Interrupt(turn) if id(turn) => ("turn.interrupt", json!({"turnId":turn})),
             _ => return Err(Error::ScriptUsage),
@@ -71,7 +76,7 @@ impl Lookup {
         Command::decode(route, (), body.as_bytes()).map_err(|_| Error::ScriptUsage)?;
         let target = match intent {
             Intent::Interrupt(id) => Some(id.to_owned()),
-            Intent::Send(..) => None,
+            Intent::Send(..) | Intent::Composed(_) | Intent::Compact => None,
             Intent::Control(action, _) => action.target(),
         };
         Ok(Submission {
@@ -84,6 +89,8 @@ impl Lookup {
 }
 
 pub(crate) enum Intent<'a> {
+    Composed(&'a Value),
+    Compact,
     Send(&'a str, &'a crate::profiles::Overrides),
     Interrupt(&'a str),
     Control(&'a Control, &'a str),

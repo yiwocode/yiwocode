@@ -31,7 +31,7 @@ pub(crate) struct Event {
 }
 
 pub(crate) enum Activity {
-    NotDispatched,
+    NotDispatched { start_request: String },
     Interaction(String, bool),
     ToolName(String),
     Exit(i32),

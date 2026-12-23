@@ -8,12 +8,19 @@ import type { Activity, Timeline } from "./replay";
 function result(event: Activity, t: Copy, agent: string) {
   switch (event.type) {
     case "turn.interrupted":
+      if (event.refusedRequest)
+        return t("Cancelled before dispatch.", "已在发送给智能体之前取消。");
       if (agent === "RPi") return t("Turn interrupted.", "轮次已中断。");
       return t(
         "Turn interrupted. Check for partial changes.",
         "轮次已中断。请检查已产生的变更。",
       );
     case "turn.failed":
+      if (event.refusedRequest && agent === "Codex")
+        return t(
+          "Not sent to Codex. Check the model, files and readers before trying again.",
+          "未发送给 Codex。请核对模型、文件和查看者后重试。",
+        );
       if (event.refusedRequest)
         return t(
           "Message not sent to RPi. Check the model and session history on the host before sending again.",
@@ -396,6 +403,26 @@ export const Messages = memo(function Messages({
             ) : (
               <Markdown value={m.text} t={t} />
             )}
+            {own &&
+              first &&
+              m.source?.endsWith(origin) &&
+              saved.receipt?.turnId === m.turnId && (
+                <details>
+                  <summary>
+                    {t("Received by Codex", "Codex 已接收")} ·{" "}
+                    {saved.receipt.files.length}
+                  </summary>
+                  {saved.receipt.files.map((file, index) => (
+                    <div key={index}>
+                      {file.project
+                        ? t("Project", "远程项目")
+                        : t("Device", "此设备")}{" "}
+                      · <bdi>{printable(file.name)}</bdi> ·{" "}
+                      {file.digest.slice(0, 8)}
+                    </div>
+                  ))}
+                </details>
+              )}
             {first && m.source && (
               <details>
                 <summary>{t("Source", "来源")}</summary>
