@@ -6,6 +6,13 @@ Read [the decision index](https://github.com/yiwocode/yiwocode-docs/blob/main/RE
 
 For Rust work, read the [Rust engineering standards](https://github.com/yiwocode/yiwocode-docs/blob/main/development/rust/overview.md) and the sections for the affected boundaries before editing. Use the local `docs/development/rust/` directory when available. Keep domain rules independent of frameworks, preserve typed error sources and make authorization, transaction and recovery boundaries explicit.
 
+## Product acceptance
+
+- Prioritize [usable defaults](https://github.com/yiwocode/yiwocode-docs/blob/main/product/everyday-use.md). Verify first use, returning with valid access and recovery from a refusal. Keep routine checks in the background. Require a concrete risk and a new user decision for each interruption. Reject redundant prompts, unrelated setup and dead ends. Preserve server authorization, explicit transfers and required native decisions.
+- Read the [product acceptance rules](https://github.com/yiwocode/yiwocode-docs/blob/main/development/product-acceptance.md) and the original user goal before splitting work. Specify the ordinary entry, authorized target, observable effect, failure and recovery. Give every temporary limitation a receiving task, dependency, removal condition and regression. Keep required outcomes in scope.
+- Prove each required client independently on the applicable build. Trace from the embedded Web or full-screen TUI to the actual receiver, file, process or authorized state. Keep mock, replay, adapter-only, special-build and CLI automation results separate. Verify the first real path before expanding dependent work.
+- For user-facing delivery, delegate an uncoached trial to an independent tester who did not implement the work or perform its engineering review. Use authorized isolated resources only. Compare real screens and actions with the agreed design. Record the first attempt, failures, recovery, limitations and explicit product decision separately from engineering approval. Require both approvals before delivery. Evaluate prototypes as design only. Document the boundary of internal and documentation tasks without claiming runtime results.
+
 ## Independent Agent review
 
 - For every task, including documentation, tests, tooling and releases, delegate review to a separate Agent with a fresh context who took no part in the changes. Give the reviewer the original requirements, acceptance criteria, repository bases, full diffs including new files and actual test evidence. Reviewers inspect the changes read-only and do not delegate another review of the review itself.

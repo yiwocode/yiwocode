@@ -71,6 +71,18 @@ Use short-lived branches off `main`. Follow Conventional Commits, for example `f
 
 In the pull request, explain the user-visible change, reference the task, list checks and platforms tested, and identify risks and unverified cases. Include before-and-after resource measurements when relevant. Never include private prompts, access tokens, local credentials or unredacted traces.
 
+## Proving a user outcome
+
+Start with the [task template](https://github.com/yiwocode/yiwocode-docs/blob/main/development/task-template.md) and the [product acceptance rules](https://github.com/yiwocode/yiwocode-docs/blob/main/development/product-acceptance.md). Identify the user, ordinary entry, target and result. For example, when testing file context, choose two files with the same name and different markers, remove a third and verify the exact contents delivered to the selected agent. An upload receipt proves only the service accepted a file.
+
+1. Test each required client from its own clean state, then test continuity. Keep full-screen keyboard use separate from scripted CLI checks. Record build identity, real effects, denial, cancellation and recovery. Link temporary restrictions to a downstream task with a removal test. Fix any missing result required by this task.
+2. For user-facing changes, arrange an independent product trial before engineering review. Give the tester the outcome and authorized environment without an author walkthrough. Record first attempts and compare screens, focus, detours and recovery against the agreed interaction. Keep design, fixture and ordinary-build evidence distinct.
+3. Include both decisions in the linked review log when applicable. From the documentation checkout, run `python3 -B development/check_tasks.py --trace J2` for the file journey and `python3 -B development/check_tasks.py --evidence T-M5-108` once its trial is recorded. Structural checks cannot verify the observation or grant approval.
+
+### Keep normal use simple
+
+Try a small local edit with the ordinary defaults, then reopen with valid access. Follow the [everyday use criteria](https://github.com/yiwocode/yiwocode-docs/blob/main/product/everyday-use.md). For every new restriction, show the specific risk, the least disruptive effective response and the recovery path. Count application prompts separately from native approvals. Verify an authorized action succeeds directly, an unauthorized action is rejected and correcting an input lets work continue. Keep these observations in the existing trial.
+
 ## Independent Agent review
 
 Every task in all three repositories requires independent Agent review before merge and before completion. This includes changes by humans, documentation-only work and releases. Self-review and passing CI alone do not qualify.
