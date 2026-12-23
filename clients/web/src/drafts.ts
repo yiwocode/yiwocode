@@ -1,5 +1,6 @@
 import { restoreInputs, type TurnInputs } from "./turnInputs";
 import { record, text, type Identity } from "./api";
+import type { Delivery } from "./commands";
 import { check, draftScope, sequence, type Snapshot } from "./sessions";
 
 type Selection = {
@@ -17,6 +18,7 @@ export type Reading = {
 };
 
 type Submission = {
+  delivery?: Delivery;
   inputs?: TurnInputs;
   compact?: boolean;
   consumeSlash?: boolean;
@@ -27,9 +29,12 @@ type Submission = {
 };
 
 type Composition = {
+  delivery?: Delivery | undefined;
   inputs?: TurnInputs | undefined;
   draft: string;
-  unsent: (string | { value: string; inputs: TurnInputs })[];
+  unsent: (
+    string | { value: string; inputs?: TurnInputs; delivery?: Delivery }
+  )[];
   submitted: Submission | null;
 };
 
@@ -55,6 +60,16 @@ function message(value: unknown) {
   return value;
 }
 
+function delivery(value: unknown) {
+  if (value === undefined) return {};
+  const { type, turnId } = record(value);
+  check(
+    type === "queue.add" || type === "turn.steer" || type === "turn.follow_up",
+  );
+  const delivery: Delivery = { type, turnId: text(turnId) };
+  return { delivery };
+}
+
 function restore(raw: string, scope: string): Saved {
   const data = record(JSON.parse(raw));
   check(data.scope === scope);
@@ -71,14 +86,22 @@ function restore(raw: string, scope: string): Saved {
     saved.expanded = expanded.map(sequence);
   check(Array.isArray(body.unsent));
   saved.composition = {
+    ...delivery(body.delivery),
     ...(body.inputs !== undefined && { inputs: restoreInputs(body.inputs) }),
     draft,
     unsent: body.unsent.map((value) => {
       if (typeof value === "string") return message(value);
       const copy = record(value);
-      return { value: message(copy.value), inputs: restoreInputs(copy.inputs) };
+      return {
+        value: message(copy.value),
+        ...(copy.inputs !== undefined && {
+          inputs: restoreInputs(copy.inputs),
+        }),
+        ...delivery(copy.delivery),
+      };
     }),
     submitted: sent && {
+      ...delivery(sent.delivery),
       ...(sent.inputs !== undefined && { inputs: restoreInputs(sent.inputs) }),
       ...(sent.compact === true && {
         compact: true,
@@ -118,14 +141,24 @@ export function recover(body: Composition): Partial<Saved> {
   if (!sent) return {};
   const composition = { ...body, submitted: null };
   if (sent.compact) return { composition };
-  if (!body.draft && !body.inputs)
+  if (!body.draft && !body.inputs && !body.delivery)
     return {
-      composition: { ...composition, draft: sent.value, inputs: sent.inputs },
+      composition: {
+        ...composition,
+        draft: sent.value,
+        inputs: sent.inputs,
+        delivery: sent.delivery,
+      },
       selection: null,
     };
-  const copy = sent.inputs
-    ? { value: sent.value, inputs: sent.inputs }
-    : sent.value;
+  const copy =
+    sent.inputs || sent.delivery
+      ? {
+          value: sent.value,
+          ...(sent.inputs && { inputs: sent.inputs }),
+          ...(sent.delivery && { delivery: sent.delivery }),
+        }
+      : sent.value;
   return { composition: { ...composition, unsent: [...body.unsent, copy] } };
 }
 
@@ -254,7 +287,9 @@ export class Drafts {
           ),
         };
       const submitted =
-        (room.native?.provider === "rpi" || sent.inputs) && ack.turnId
+        !sent.delivery &&
+        (room.native?.provider === "rpi" || sent.inputs) &&
+        ack.turnId
           ? { ...sent, turnId: ack.turnId, revision: ack.revision }
           : null;
       // The native action carries no draft. Retire only its matching slash
@@ -302,6 +337,13 @@ export class Drafts {
       scope,
       ...(scope &&
         previous?.scope === scope &&
+        previous.answer &&
+        previous.answer.id === room.controls.input?.id &&
+        previous.answer.turnId === room.active?.turnId && {
+          answer: previous.answer,
+        }),
+      ...(scope &&
+        previous?.scope === scope &&
         previous.receipt && { receipt: previous.receipt }),
       data: initial,
       activate: () => {
@@ -330,6 +372,7 @@ export class Drafts {
           if (
             !hasDraft &&
             !composition.unsent.length &&
+            !composition.delivery &&
             !composition.submitted &&
             !reading &&
             !entry.data.expanded?.length &&
@@ -357,6 +400,9 @@ export class Drafts {
 }
 
 export type SessionDraft = {
+  // A deferred answer may follow the same pending question in this tab.
+  // Keep it outside Saved so sessionStorage never receives the answer.
+  answer?: { id: string; turnId: string; value: string };
   receipt?: {
     turnId: string;
     files: { project: boolean; name: string; digest: string }[];

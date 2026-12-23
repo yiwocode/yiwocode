@@ -87,6 +87,52 @@ impl Running {
                 cx.append(tx, kind, Some(&id), payload, false).await?;
                 return Ok(Some(false));
             }
+            Event::UnsupportedQuestion => {
+                return Ok(self.stopping.is_some().then_some(false));
+            }
+            Event::Question {
+                key,
+                detail,
+                count,
+                timeout,
+            } => {
+                if self.stopping.is_some() {
+                    return Ok(Some(false));
+                }
+                if self.decision.is_some() {
+                    return Ok(None);
+                }
+                let request: String = sqlx::query_scalar(
+                    "INSERT INTO interaction_requests(request_id,command_id,generation,kind,state)
+                    VALUES(lower(hex(randomblob(16))),?,?,'input','pending') RETURNING request_id",
+                )
+                .bind(command)
+                .bind(self.lease.generation)
+                .fetch_one(&mut **tx)
+                .await?;
+                // Store whole seconds rounded down. The receiver also checks
+                // its monotonic deadline at the actual write boundary.
+                let deadline = now.saturating_add(timeout.as_secs() as i64);
+                sqlx::query("INSERT INTO coding_inputs(request_id,detail,question_count,expires_at) VALUES(?,?,?,?)")
+                    .bind(&request).bind(detail).bind(count).bind(deadline).execute(&mut **tx).await?;
+                one(sqlx::query(
+                    "UPDATE turns SET state='waiting_input' WHERE command_id=? AND state='running'",
+                )
+                .bind(command)
+                .execute(&mut **tx)
+                .await?
+                .rows_affected())?;
+                cx.append(
+                    tx,
+                    "input.requested",
+                    None,
+                    json!({"promptId":request}),
+                    false,
+                )
+                .await?;
+                self.decision = Some((key, false));
+                return Ok(Some(false));
+            }
             Event::Approval { key, detail, allow } => {
                 if self.stopping.is_some() {
                     return Ok(Some(false));
@@ -135,7 +181,7 @@ impl Running {
                 } else {
                     interactions::invalidate(tx, command, now).await?;
                 }
-                sqlx::query("UPDATE turns SET state='running' WHERE command_id=? AND state='waiting_approval'")
+                sqlx::query("UPDATE turns SET state='running' WHERE command_id=? AND state IN ('waiting_approval','waiting_input')")
                     .bind(command).execute(&mut **tx).await?;
                 return Ok(Some(false));
             }

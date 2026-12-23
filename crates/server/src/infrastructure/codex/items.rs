@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 #[derive(PartialEq, Eq)]
 pub(super) enum Kind {
     Message,
+    AsyncQuestion(Zeroizing<[u8; 32]>),
     User,
     Reasoning,
     Command,
@@ -249,6 +250,10 @@ impl Codex {
     }
 
     fn open(&mut self, value: &Value) -> Result<Option<CodexEvent>> {
+        self.open_kind(value, kind(value)?)
+    }
+
+    fn open_kind(&mut self, value: &Value, kind: Kind) -> Result<Option<CodexEvent>> {
         if self.items.len() >= 32 || self.seen.len() >= 256 {
             return Err(CodexError::Limit);
         }
@@ -256,10 +261,17 @@ impl Codex {
         if !self.seen.insert(name.into()) {
             return Err(CodexError::Protocol);
         }
-        let kind = kind(value)?;
+        if matches!(kind, Kind::Message | Kind::AsyncQuestion(_))
+            && self
+                .items
+                .values()
+                .any(|i| matches!(i.kind, Kind::Message | Kind::AsyncQuestion(_)))
+        {
+            return Err(CodexError::Protocol);
+        }
         let event = match kind {
             Kind::Message => {
-                if value["text"] != "" || self.items.values().any(|i| i.kind == Kind::Message) {
+                if value["text"] != "" {
                     return Err(CodexError::Protocol);
                 }
                 Some(CodexEvent::Stream(StreamEvent::MessageStarted))
@@ -281,6 +293,49 @@ impl Codex {
             },
         );
         Ok(event)
+    }
+
+    // Some live models publish the complete question on both item frames,
+    // with no RPC ticket. Keep it out of the text stream and reconcile the
+    // original item while the supervisor interrupts this exact turn.
+    pub(super) fn async_question(&mut self, method: &str, p: &Value) -> Result<bool> {
+        let item = &p["item"];
+        let questions = item["questions"].as_array().ok_or(CodexError::Protocol)?;
+        if questions.is_empty()
+            || !item["text"].is_string()
+            || questions.iter().any(|q| {
+                !q["title"].as_str().is_some_and(|s| !s.trim().is_empty())
+                    || !(q["options"].is_null()
+                        || q["options"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().all(Value::is_string)))
+            })
+        {
+            return Err(CodexError::Protocol);
+        }
+        let signature = Kind::AsyncQuestion(fingerprint(&json!([
+            item["text"],
+            item["phase"],
+            questions
+        ]))?);
+        match method {
+            "item/started" if p["startedAtMs"].is_i64() => {
+                self.open_kind(item, signature)?;
+                Ok(true)
+            }
+            "item/completed" if p["completedAtMs"].is_i64() => {
+                let entry = self
+                    .items
+                    .remove(id(&item["id"])?)
+                    .ok_or(CodexError::Protocol)?;
+                if entry.kind != signature {
+                    return Err(CodexError::Protocol);
+                }
+                self.completed[entry.position] = Some(fingerprint(item)?);
+                Ok(false)
+            }
+            _ => Err(CodexError::Protocol),
+        }
     }
 
     fn complete(&mut self, value: &Value) -> Result<Option<CodexEvent>> {

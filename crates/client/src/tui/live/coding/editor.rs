@@ -38,7 +38,7 @@ pub(super) fn wrapped(text: &str, width: usize) -> impl Iterator<Item = Range<us
 }
 
 // Insertions and deletions can join clusters on opposite sides of the edit.
-fn boundary(text: &str, offset: usize) -> usize {
+pub(super) fn boundary(text: &str, offset: usize) -> usize {
     if offset >= text.len() {
         return text.len();
     }
@@ -121,49 +121,49 @@ impl Room {
 
     pub(super) fn move_or_delete(&mut self, key: Key) {
         let at = self.caret();
-        let updated = match key {
-            Key::Left => previous(&self.draft, at),
-            Key::Right => next(&self.draft, at),
-            Key::Backspace | Key::Delete => {
-                let range = if key == Key::Backspace {
-                    previous(&self.draft, at)..at
-                } else {
-                    at..next(&self.draft, at)
-                };
-                let start = range.start;
-                self.draft.replace_range(range, "");
-                boundary(&self.draft, start)
-            }
-            _ => {
-                let width = self.coding.cached.map_or(77, |(width, _)| width);
-                Layout::new(&self.draft, at, width).move_to(&self.draft, at, key)
-            }
-        };
-        self.position.caret = Some(updated);
+        let width = self.coding.cached.map_or(77, |(width, _)| width);
+        self.position.caret = Some(movement(&mut self.draft, at, key, width));
     }
 
     pub(super) fn draft_rows(&self, width: usize, height: usize) -> (Vec<String>, usize) {
-        let at = self.caret();
-        let layout = Layout::new(&self.draft, at, width);
-        let start = (layout.current + 1).saturating_sub(height);
-        let rows = layout
-            .rows
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(height)
-            .map(|(index, line)| {
-                if index == layout.current {
-                    format!(
-                        "> {}▏{}",
-                        &self.draft[line.start..at],
-                        &self.draft[at..line.end]
-                    )
-                } else {
-                    format!("  {}", &self.draft[line.clone()])
-                }
-            })
-            .collect();
-        (rows, layout.current - start)
+        rows(&self.draft, self.caret(), width, height)
     }
+}
+
+pub(super) fn movement(text: &mut String, at: usize, key: Key, width: usize) -> usize {
+    match key {
+        Key::Left => previous(text, at),
+        Key::Right => next(text, at),
+        Key::Backspace | Key::Delete => {
+            let range = if key == Key::Backspace {
+                previous(text, at)..at
+            } else {
+                at..next(text, at)
+            };
+            let start = range.start;
+            text.replace_range(range, "");
+            boundary(text, start)
+        }
+        _ => Layout::new(text, at, width).move_to(text, at, key),
+    }
+}
+
+pub(super) fn rows(text: &str, at: usize, width: usize, height: usize) -> (Vec<String>, usize) {
+    let layout = Layout::new(text, at, width);
+    let start = (layout.current + 1).saturating_sub(height);
+    let rows = layout
+        .rows
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(height)
+        .map(|(index, line)| {
+            if index == layout.current {
+                format!("> {}▏{}", &text[line.start..at], &text[at..line.end])
+            } else {
+                format!("  {}", &text[line.clone()])
+            }
+        })
+        .collect();
+    (rows, layout.current - start)
 }

@@ -108,6 +108,10 @@ pub(crate) struct Selection<'a> {
 
 impl Wire {
     pub(crate) async fn room_title(&self, token: &str, sid: &str) -> Result<String, Error> {
+        self.session_summary(token, sid).await?.title_for(sid)
+    }
+
+    pub(crate) async fn session_summary(&self, token: &str, sid: &str) -> Result<Summary, Error> {
         if !id(sid) {
             return Err(Error::Protocol);
         }
@@ -115,7 +119,11 @@ impl Wire {
             .request(&format!("sessions/{sid}"), None, Some(token), 200)
             .await?;
         let item: Summary = yiwocode_protocol::http::decode(1, &raw)?;
-        item.title_for(sid)
+        item.check()?;
+        if item.id != sid {
+            return Err(Error::Protocol);
+        }
+        Ok(item)
     }
 
     pub(crate) async fn sessions(

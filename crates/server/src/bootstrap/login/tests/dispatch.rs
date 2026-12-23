@@ -328,27 +328,11 @@ async fn native_queued_stop_replays_the_unattempted_start_identity() -> sqlx::Re
     let root = Root::new("native-stop");
     let mut service = root.open().await;
     seed(&mut service).await?;
-    service.db().execute(
-        "INSERT INTO coding_opens VALUES(printf('%032x',4),'fixture-id',zeroblob(16),randomblob(32),printf('%032x',2),'codex',1,'example','low',1,0);
-         INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
-           VALUES(printf('%032x',4),'fixture-id',printf('%032x',2),'First','codex',1,'example',0,randomblob(32));
-         INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
-           VALUES(printf('%032x',5),printf('%032x',4),'codex',1,'example','codex-native','original')"
-    ).await?;
+    seed_coding(&mut service).await?;
     let id = SessionId::from(4);
     let first = actor(&mut service, 1).await;
     let second = actor(&mut service, 2).await;
-    let command = |key, revision, kind, payload| {
-        let value = serde_json::json!({"kind":"command","version":1,"id":key,"sessionId":id.encode(),
-            "expectedRevision":revision,"type":kind,"payload":payload});
-        crate::interfaces::commands::decode(
-            Route::WebSocket {
-                negotiated_version: 1,
-            },
-            value.to_string().as_bytes(),
-        )
-        .unwrap()
-    };
+    let command = coding_command;
     let submit = command(
         "start",
         1,
@@ -384,6 +368,167 @@ async fn native_queued_stop_replays_the_unattempted_start_identity() -> sqlx::Re
     assert!(
         matches!(&end.activity,Some(Activity::NotDispatched { start_request }) if start_request=="start")
     );
+    service.close().await.unwrap();
+    Ok(())
+}
+
+pub(super) async fn seed_coding(service: &mut PasswordService) -> sqlx::Result<()> {
+    service.db().execute(
+        "INSERT INTO coding_opens VALUES(printf('%032x',4),'fixture-id',zeroblob(16),randomblob(32),printf('%032x',2),'codex',1,'example','low',1,0);
+         INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
+           VALUES(printf('%032x',4),'fixture-id',printf('%032x',2),'First','codex',1,'example',0,randomblob(32));
+         INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
+           VALUES(printf('%032x',5),printf('%032x',4),'codex',1,'example','codex-native','original')"
+    ).await?;
+    Ok(())
+}
+
+fn coding_command(
+    key: &str,
+    revision: i64,
+    kind: &str,
+    payload: serde_json::Value,
+) -> crate::application::login::commands::Submission {
+    let id = SessionId::from(4);
+    let value = serde_json::json!({"kind":"command","version":1,"id":key,"sessionId":id.encode(),
+            "expectedRevision":revision,"type":kind,"payload":payload});
+    crate::interfaces::commands::decode(
+        Route::WebSocket {
+            negotiated_version: 1,
+        },
+        value.to_string().as_bytes(),
+    )
+    .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_queue_requires_an_active_turn_and_original_authority() -> sqlx::Result<()> {
+    use crate::application::login::{
+        replay::Data,
+        sessions::{Operation, Output},
+    };
+    use serde_json::json;
+    let root = Root::new("native-queue");
+    let mut service = root.open().await;
+    seed(&mut service).await?;
+    seed_coding(&mut service).await?;
+    let directory = root.0.with_file_name("allowed");
+    fs::create_dir_all(directory.join("root")).unwrap();
+    let parent = crate::infrastructure::roots::Parent::open(&directory, &root.0).unwrap();
+    sqlx::query("UPDATE projects SET parent_identity=?, root_identity=?")
+        .bind(&parent.identity)
+        .bind(parent.identify("root").unwrap())
+        .execute(service.db())
+        .await?;
+    service.flow.store.2 = Some(parent);
+    let first = actor(&mut service, 1).await;
+    let second = actor(&mut service, 2).await;
+    let id = SessionId::from(4);
+    let add = |key, rev, text: &str| {
+        coding_command(
+            key,
+            rev,
+            "queue.add",
+            json!({"bindingId":format!("{:032x}",5),"content":[{"type":"text","text":text}]}),
+        )
+    };
+    let submit = coding_command(
+        "start",
+        1,
+        "turn.start",
+        json!({"content":[{"type":"text","text":"example"}]}),
+    );
+    assert!(matches!(
+        service.flow.submit(&first, &add("idle", 1, "later")).await,
+        Err(Error::Conflict)
+    ));
+    let start = service.flow.submit(&first, &submit).await.unwrap();
+    for text in ["   ", " /compact ", &"字".repeat(1366)] {
+        assert!(matches!(
+            service.flow.submit(&first, &add("invalid", 2, text)).await,
+            Err(Error::Invalid)
+        ));
+    }
+    let next = add("next", 2, "later");
+    let entry = service.flow.submit(&first, &next).await.unwrap();
+    assert!(service.flow.submit(&first, &next).await.unwrap().turn_id == entry.turn_id);
+    assert!(matches!(
+        service
+            .flow
+            .submit(&second, &add("stale", 2, "racing"))
+            .await,
+        Err(Error::Conflict)
+    ));
+    let Output::Recovery(view) = service
+        .flow
+        .sessions(&second, Operation::Recovery(id, None))
+        .await
+        .unwrap()
+    else {
+        panic!("expected snapshot")
+    };
+    let Data::Snapshot { queue, .. } = view.data else {
+        panic!("expected snapshot")
+    };
+    assert_eq!(queue.len(), 1);
+    assert!(queue[0].text.as_deref().map(String::as_str) == Some("later"));
+    let stop = coding_command("stop", 3, "turn.interrupt", json!({"turnId":start.turn_id}));
+    service.flow.submit(&second, &stop).await.unwrap();
+    assert!(matches!(
+        service
+            .flow
+            .submit(&first, &add("late", 4, "too late"))
+            .await,
+        Err(Error::Conflict)
+    ));
+    let ready: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ready_dispatch WHERE namespace='codex-native'")
+            .fetch_one(service.db())
+            .await?;
+    assert_eq!(ready, 1);
+    let edit = |key, rev| {
+        coding_command(
+            key,
+            rev,
+            "queue.update",
+            json!({"entryId":entry.turn_id,"content":[{"type":"text","text":"replace"}]}),
+        )
+    };
+    fs::rename(directory.join("root"), directory.join("original")).unwrap();
+    fs::create_dir(directory.join("root")).unwrap();
+    assert!(matches!(
+        service.flow.submit(&second, &edit("moved", 4)).await,
+        Err(Error::Forbidden)
+    ));
+    fs::remove_dir(directory.join("root")).unwrap();
+    fs::rename(directory.join("original"), directory.join("root")).unwrap();
+    let replacement = service
+        .flow
+        .submit(&second, &edit("edit", 4))
+        .await
+        .unwrap();
+    assert_eq!(entry.turn_id, replacement.turn_id);
+    sqlx::query("UPDATE device_families SET revoked_at=created_at WHERE login_id=?")
+        .bind(&second.login_id)
+        .execute(service.db())
+        .await?;
+    assert!(matches!(
+        service.flow.submit(&first, &edit("revoked", 5)).await,
+        Err(Error::Forbidden)
+    ));
+    let cancel = coding_command(
+        "cancel",
+        5,
+        "queue.cancel",
+        json!({"entryId":entry.turn_id}),
+    );
+    service.flow.submit(&first, &cancel).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM ready_dispatch)+(SELECT count(*) FROM dispatch_attempts)",
+    )
+    .fetch_one(service.db())
+    .await?;
+    assert_eq!(count, 0);
     service.close().await.unwrap();
     Ok(())
 }

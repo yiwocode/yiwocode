@@ -92,11 +92,32 @@ pub(super) async fn respond(
             WHERE d.command_id=l.command_id AND a.kind='approval' AND a.state IN ('pending','accepted')
             AND d.expires_at<=?)")
         .bind(&id).bind(prompt).bind(kind).bind(now).fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;
-    if let Some(row) =
-        sqlx::query("SELECT allow_once,expires_at FROM coding_approvals WHERE request_id=?")
-            .bind(prompt)
-            .fetch_optional(&mut *db)
-            .await?
+    if !*approval
+        && let Some((count, deadline)) = sqlx::query_as::<_, (u8, i64)>(
+            "SELECT question_count,expires_at FROM coding_inputs WHERE request_id=?",
+        )
+        .bind(prompt)
+        .fetch_optional(&mut *db)
+        .await?
+    {
+        if now >= deadline {
+            return Err(Error::Conflict);
+        }
+        let payload: serde_json::Value =
+            serde_json::from_slice(input.canonical.as_slice()).map_err(|_| Error::Invalid)?;
+        if !payload["payload"]["value"]
+            .as_str()
+            .is_some_and(|value| crate::infrastructure::coding::valid_answers(value, count))
+        {
+            return Err(Error::Invalid);
+        }
+    }
+    if *approval
+        && let Some(row) =
+            sqlx::query("SELECT allow_once,expires_at FROM coding_approvals WHERE request_id=?")
+                .bind(prompt)
+                .fetch_optional(&mut *db)
+                .await?
     {
         let decision: serde_json::Value =
             serde_json::from_slice(input.canonical.as_slice()).map_err(|_| Error::Invalid)?;

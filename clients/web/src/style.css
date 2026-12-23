@@ -807,20 +807,37 @@ dialog.policy {
   margin-block: 0 16px;
 }
 dialog.inbox {
-  width: min(94vw, 540px);
+  width: min(94vw, 828px);
   max-width: 94vw;
   max-height: 85dvh;
   overflow: auto;
+  background: var(--base);
+}
+.site-links dialog.inbox fieldset {
+  display: block;
 }
 .inbox ul {
   list-style: none;
   margin: 1rem 0;
   padding: 0;
+  border-radius: 9px;
+  background: var(--panel);
+  overflow: hidden;
 }
 .inbox li {
-  border-block-start: 1px solid var(--line);
-  padding-block: 14px;
+  border: 1px solid var(--line);
+  padding: 12px;
   overflow-wrap: anywhere;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.inbox li > div {
+  flex: 1 1 250px;
+}
+.inbox li[data-request="true"] {
+  background: var(--tint);
+  color: var(--action);
 }
 .inbox li span {
   display: block;

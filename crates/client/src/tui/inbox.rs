@@ -5,6 +5,7 @@ use crate::presentation::text as tr;
 use crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
 use serde_json::Value;
 use std::time::{Duration, Instant};
+use unicode_width::UnicodeWidthStr;
 
 struct Inbox {
     data: Page,
@@ -47,7 +48,7 @@ impl Inbox {
         Ok(())
     }
 
-    fn draw(&self, wire: &Wire) -> Result<bool, Error> {
+    async fn draw(&self, wire: &Wire, token: &str) -> Result<bool, Error> {
         let mut frame = Frame::new()?;
         frame.title = ui_format!(
             "Notifications   {} @ {}",
@@ -55,30 +56,74 @@ impl Inbox {
             wire.user,
             wire.address
         );
+        let unread = self.data.items.iter().filter(|item| !item.read).count();
+        let count = self.data.items.len();
+        frame.rows.push(ui_format!(
+            "─  This page · {unread} unread / {count} total",
+            "─  本页未读 {unread} / 全部 {count}"
+        ));
         frame.rows.push(self.notice.into());
-        if self.data.items.is_empty() {
+        if count == 0 {
             frame.rows.push(tr("No notifications", "暂无通知").into());
         }
-        let offset = (self.index.unwrap_or_default() + 2).saturating_sub(frame.height);
+        let capacity = frame.height.saturating_sub(6);
+        let offset = (self.index.unwrap_or_default() + 1).saturating_sub(capacity);
         let mut visible = false;
-        for (i, item) in self.data.items.iter().enumerate().skip(offset) {
+        for (i, item) in self
+            .data
+            .items
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(capacity)
+        {
             let selected = self.index == Some(i);
-            let row = format!("{} {}", if selected { ">" } else { " " }, item.line());
+            let mark = if selected { ">" } else { " " };
+            let mut row = format!("{mark} {}", item.summary());
+            if let Some(sid) = &item.session_id {
+                row.push_str(&format!("  #{sid:.6}"));
+            }
             if selected {
-                visible = row.len() <= frame.width && frame.rows.len() < frame.height;
+                visible = row.width() <= frame.width;
             }
             frame.rows.push(row);
         }
+        if let Some(item) = self.selected() {
+            let id = &item.id;
+            frame
+                .rows
+                .push(ui_format!("─  Notification #{id}", "─  通知 #{id}"));
+            if let Some(sid) = &item.session_id {
+                let title = match wire.session_summary(token, sid).await {
+                    Ok(summary) => summary.title,
+                    Err(Error::Missing | Error::Status(404)) => {
+                        tr("Check session access", "请核对会话权限").into()
+                    }
+                    Err(error) => return Err(error),
+                };
+                frame.rows.push(ui_format!(
+                    "─  Session #{sid:.8} · {title}",
+                    "─  会话 #{sid:.8} · {title}"
+                ));
+            }
+            frame.rows.push(
+                tr(
+                    "  Opening a request does not decide it.",
+                    "  打开请求不会执行操作。",
+                )
+                .into(),
+            );
+        }
         frame.keys = if !visible && self.index.is_some() {
-            tr(" Enlarge terminal   Esc home ", " 请放大终端   Esc 首页 ")
+            tr(" Enlarge terminal   Esc back ", " 请放大终端   Esc 返回 ")
         } else {
             tr(
-                " j/k move   Enter open   m mark read   r latest   ] older   Esc home   q quit ",
-                " j/k 移动   Enter 打开   m 标为已读   r 最新   ] 更早   Esc 首页   q 退出 ",
+                " j/k move   Enter open   m mark read   r latest   ] older   Esc back   q quit ",
+                " j/k 移动   Enter 打开   m 标为已读   r 最新   ] 更早   Esc 返回   q 退出 ",
             )
         }
         .into();
-        frame.draw()?;
+        frame.draw_setup()?;
         Ok(visible)
     }
 }
@@ -185,7 +230,7 @@ impl Desk {
         let mut list = Inbox::load(&wire, token, None).await?;
         let mut next = Instant::now() + Duration::from_secs(2);
         'view: loop {
-            let visible = list.draw(&wire)?;
+            let visible = list.draw(&wire, token).await?;
             loop {
                 prompts.check().await?;
                 if Instant::now() >= next {
@@ -253,6 +298,13 @@ impl Desk {
                     }
                     let position = session.position(sid).clone();
                     room.resume(&session.view("", sid).draft, position);
+                    if room.coding() {
+                        match item.kind {
+                            Kind::Approval => room.open_approval(),
+                            Kind::Input => room.open_question(),
+                            _ => (),
+                        }
+                    }
                     self.panel = Panel::Room(room);
                     return Ok(false);
                 }

@@ -1,0 +1,549 @@
+import { expect, test } from "@playwright/test";
+import { preview } from "vite";
+
+test("running delivery, edits, decisions and input stay bound to their original targets", async ({
+  page,
+}) => {
+  const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
+  try {
+    const address = server.httpServer.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing local preview");
+    const serverId = "a".repeat(32),
+      sessionId = "b".repeat(32);
+    const identity = {
+      serverId,
+      state: "authenticated",
+      deviceId: "c".repeat(32),
+      csrfToken: "d".repeat(64),
+      username: "lin",
+    };
+    const project = {
+      id: "e".repeat(32),
+      workspaceId: "f".repeat(32),
+      name: "Garden",
+    };
+    const binding = {
+      provider: "codex",
+      profileId: "codex",
+      bindingId: "b",
+      profileRevision: 1,
+      root: "projects/atlas",
+      model: "example",
+      host: "worker",
+      effort: "low",
+    };
+    const attribution = {
+      actor: { actorId: "a", clientKind: "web" },
+      execution: binding,
+    };
+    const scope = { serverId, sessionId, epoch: "initial" };
+    const events: object[] = [],
+      commands: object[] = [];
+    let revision = 1,
+      turnId = "initial",
+      state = "waiting_approval",
+      approvalId = "decision",
+      inputId = "";
+    let liveActions: string[] = [];
+    let receipt: object | null = null,
+      misses = 0,
+      ambiguous = false;
+    const queue: {
+      entryId: string;
+      bindingId: string;
+      revision: number;
+      text: string;
+      state: string;
+      attribution: typeof attribution;
+    }[] = [];
+    function event(type: string, payload: object = {}) {
+      events.push({
+        version: 1,
+        kind: "event",
+        sessionId,
+        seq: events.length + 1,
+        timestamp: "2026-12-18T09:00:03Z",
+        type,
+        turnId,
+        attribution,
+        requestId: "r",
+        payload: { revision, ...payload },
+      });
+    }
+    const item = {
+      id: "1".repeat(32),
+      sessionId,
+      seq: 1,
+      revision,
+      kind: "approval",
+      recordedAt: 1700000000,
+      read: false,
+    };
+    event("approval.requested", { approvalId, options: ["allow", "deny"] });
+    await page.route("**/api/v1/**", async (route) => {
+      const request = route.request(),
+        url = new URL(request.url()),
+        path = url.pathname.split("/api/v1/")[1]!;
+      const reply = (json: object) => route.fulfill({ json });
+      const list = (items: object[]) => reply({ items, nextCursor: null });
+      if (path === "auth/browser") return reply(identity);
+      if (path === "projects") return list([project]);
+      if (path === "sessions")
+        return list([
+          {
+            ...binding,
+            id: sessionId,
+            lastSeq: events.length,
+            workspaceId: project.workspaceId,
+            title: "Repair boundary tests",
+            activity: state || undefined,
+          },
+        ]);
+      if (path === "notifications") return list([item]);
+      if (path.endsWith("/snapshot"))
+        return reply({
+          ...scope,
+          revision,
+          throughSeq: events.length,
+          binding,
+          recentItems: [],
+          openItems: [],
+          activeTurn: state
+            ? { turnId, state, attribution, platformQueue: true, liveActions }
+            : null,
+          queue,
+          approvals: approvalId
+            ? [
+                {
+                  turnId,
+                  approvalId,
+                  canRespond: true,
+                  options: ["allow", "deny"],
+                  detail: "Run tests\nmake test",
+                },
+              ]
+            : [],
+          inputs: inputId
+            ? [
+                {
+                  turnId,
+                  inputId,
+                  prompt: "Which branch?\nWhich tests?",
+                  questionCount: 2,
+                },
+              ]
+            : [],
+        });
+      if (path.endsWith("/events")) {
+        const after = Number(url.searchParams.get("afterSeq")),
+          items = events.slice(
+            after,
+            after + Number(url.searchParams.get("limit")),
+          );
+        return reply({
+          ...scope,
+          throughSeq: after + items.length,
+          highSeq: events.length,
+          items,
+        });
+      }
+      if (path.includes("/commands/")) {
+        if (!receipt) misses++;
+        return receipt ? reply(receipt) : route.fulfill({ status: 404 });
+      }
+      if (path.endsWith("/commands")) {
+        const body = request.postDataJSON();
+        commands.push(body);
+        if (body.payload.inputId === "delayed") {
+          event("input.resolved", { inputId, revision: ++revision });
+          state = "running";
+          inputId = "";
+          return route.fulfill({
+            status: 409,
+            json: {
+              kind: "error",
+              version: 1,
+              requestId: body.id,
+              code: "CONFLICT",
+              retryable: false,
+              message: "Stale request",
+            },
+          });
+        }
+        if (body.expectedRevision !== revision)
+          return route.fulfill({ status: 409 });
+        revision++;
+        const { type, payload } = body,
+          entryId = payload.entryId ?? "entry-" + revision;
+        if (type === "queue.add") {
+          queue.push({
+            entryId,
+            bindingId: binding.bindingId,
+            revision,
+            text: payload.content[0].text,
+            state: "queued",
+            attribution,
+          });
+          event("queue.added", { entryId });
+        } else if (type === "queue.update") {
+          Object.assign(
+            queue.find((e) => e.entryId === entryId)!,
+            { text: payload.content[0].text, revision },
+          );
+          event("queue.updated", { entryId });
+        } else if (type === "queue.cancel") {
+          queue.splice(
+            queue.findIndex((e) => e.entryId === entryId),
+            1,
+          );
+          event("queue.cancelled", { entryId });
+        } else if (type === "input.respond") {
+          event("input.resolved", { inputId });
+          inputId = "";
+          state = "running";
+        }
+        const ack = {
+          version: 1,
+          kind: "ack",
+          requestId: body.id,
+          status: "accepted",
+          revision,
+          ...(type.startsWith("queue.") ? { entryId } : { turnId }),
+        };
+        if (ambiguous) return route.abort();
+        return reply(ack);
+      }
+      return list([]);
+    });
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const draft = page.getByRole("textbox", { name: "Message", exact: true });
+    async function choose(name: string) {
+      await button("Choose delivery").click({ timeout: 2000 });
+      await button(name).click();
+      await button("Use this method").click();
+      await expect(draft).toBeFocused();
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`http://127.0.0.1:${address.port}/#session/${sessionId}`);
+    await draft.fill("first request");
+    await draft.press("ArrowLeft");
+    await choose("Platform queue");
+    expect(commands).toHaveLength(0);
+    expect(
+      await draft.evaluate((el: HTMLTextAreaElement) => el.selectionStart),
+    ).toBe(12);
+    await expect(button("Send")).toHaveCount(0);
+    await draft.fill("甲".repeat(1366));
+    await expect(button("Add to queue")).toBeDisabled();
+    await draft.fill("/compact");
+    await expect(button("Add to queue")).toBeDisabled();
+    await draft.fill("first request");
+    await page.locator(".composer input[type=file]").setInputFiles({
+      name: "notes.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("A pending file"),
+    });
+    await expect(page.locator(".composer")).toContainText("notes.txt");
+    await expect(button("Add to queue")).toBeDisabled();
+    await page
+      .getByRole("button", { name: /Remove Device.*notes.txt/ })
+      .click();
+    await button("Add to queue").click();
+    await expect(draft).toHaveValue("");
+    await expect
+      .poll(() => commands[0])
+      .toMatchObject({
+        type: "queue.add",
+        expectedRevision: 1,
+        payload: {
+          bindingId: "b",
+          content: [{ type: "text", text: "first request" }],
+        },
+      });
+    await draft.fill("ordinary draft");
+    await button("Session queue").click();
+    await expect(page.getByRole("dialog")).toContainText("first request");
+    await button("Edit item").click();
+    const edit = page.getByRole("textbox", { name: /Replacement text/ });
+    await expect(edit).toHaveValue("first request");
+    await edit.fill("my unsaved edit");
+    Object.assign(queue[0]!, {
+      revision: ++revision,
+      text: "updated elsewhere",
+    });
+    event("queue.updated", { entryId: queue[0]!.entryId });
+    await expect(page.getByText(/This item changed/)).toBeVisible();
+    await expect(button("Save replacement")).toBeDisabled();
+    await expect(edit).toHaveValue("my unsaved edit");
+    await button("Close editor").click();
+    await button("Edit item").click();
+    await expect(edit).toHaveValue("updated elsewhere");
+    await edit.fill("new request");
+    await button("Save replacement").click();
+    await expect(page.getByRole("dialog")).toContainText("new request");
+    await button("Cancel item").click();
+    await expect(page.getByRole("dialog")).toContainText("Queue is empty");
+    await button("Back to chat").click();
+    await expect(draft).toHaveValue("ordinary draft");
+    await button("Later").click();
+    await page.locator("#site-inbox").click();
+    await expect(page.locator(".inbox")).toContainText("Repair boundary tests");
+    await button("Open approval").click();
+    await expect(page.locator(".codex-decision")).toBeFocused();
+    expect(commands).toHaveLength(3);
+    event("approval.resolved", { approvalId, revision: ++revision });
+    approvalId = "";
+    state = "waiting_input";
+    inputId = "question";
+    event("input.requested", {
+      inputId,
+      prompt: "Which branch?\nWhich tests?",
+      revision: ++revision,
+    });
+    await expect(button("Allow once")).toHaveCount(0);
+    await page.locator("#site-inbox").click();
+    await button("Open approval").click();
+    await expect(page.getByText(/no longer pending/)).toBeVisible();
+    await button("Close notifications").click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await button("Answer question").click();
+    const reply = page.getByRole("textbox", { name: "Your answer" });
+    await expect(reply).toBeFocused();
+    await reply.fill("first");
+    await expect(button("Reply to question")).toBeDisabled();
+    await reply.fill("first\nsecond");
+    await page.setViewportSize({ width: 390, height: 460 });
+    await expect(reply).toBeInViewport({ ratio: 1 });
+    await expect(button("Reply to question")).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await button("Answer later").click();
+    await expect(draft).toHaveValue("ordinary draft");
+    await button("Answer question").click();
+    await expect(reply).toHaveValue("first\nsecond");
+    event("input.resolved", { inputId, revision: ++revision });
+    inputId = "replacement";
+    event("input.requested", {
+      inputId,
+      prompt: "Which branch?\nWhich tests?",
+      revision: ++revision,
+    });
+    await expect(reply).toHaveCount(0);
+    await button("Answer question").click();
+    await expect(reply).toHaveValue("");
+    await reply.fill("main\nunit");
+    await button("Reply to question").click();
+    await expect(reply).toHaveCount(0);
+    await expect
+      .poll(() => commands.at(-1))
+      .toMatchObject({
+        type: "input.respond",
+        payload: { inputId: "replacement", value: "main\nunit" },
+      });
+    await expect(draft).toHaveValue("ordinary draft");
+    await button("Choose delivery").click();
+    await expect(button("Steer")).toBeDisabled();
+    await expect(button("Follow-up")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    liveActions = ["turn.steer", "turn.follow_up"];
+    await button("Choose delivery").click();
+    await button("Steer").click();
+    await button("Use this method").click();
+    const steer = button("Steer current turn");
+    await expect(steer).toBeEnabled();
+    const bounds = await steer.boundingBox();
+    if (!bounds) throw new Error("Missing delivery button");
+    await page.mouse.move(bounds.x + 2, bounds.y + 2);
+    await page.mouse.down();
+    event("turn.completed", { revision: ++revision });
+    state = "";
+    await expect(steer).toHaveCount(0);
+    await page.mouse.up();
+    await expect(button("Send as new turn")).toBeEnabled();
+    await draft.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+    await draft.press("Enter");
+    await expect(draft).toHaveValue("ordinary draft\n");
+    expect(commands).toHaveLength(4);
+    turnId = "next";
+    state = "running";
+    liveActions = [];
+    event("turn.accepted", { revision: ++revision });
+    await choose("Platform queue");
+    ambiguous = true;
+    await button("Add to queue").click();
+    await expect(page.getByText(/awaiting confirmation/)).toBeVisible();
+    await page.reload();
+    await expect(button("Check receipt")).toBeVisible();
+    await expect(button("Interrupt")).toBeEnabled();
+    const missingReceipt = page.waitForResponse(
+      (response) =>
+        response.url().includes("/commands/") && response.status() === 404,
+    );
+    await button("Check receipt").click();
+    await missingReceipt;
+    expect(commands).toHaveLength(5);
+    const last = commands.at(-1)!;
+    receipt = {
+      operation: "queue.add",
+      ack: {
+        kind: "ack",
+        version: 1,
+        status: "accepted",
+        revision,
+        entryId: queue[0]!.entryId,
+        requestId: "id" in last ? last.id : "",
+      },
+    };
+    await button("Check receipt").click();
+    await expect(button("Check receipt")).toHaveCount(0);
+    await expect(draft).toHaveValue("");
+    expect(commands).toHaveLength(5);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBe(390);
+    state = "waiting_input";
+    inputId = "delayed";
+    event("input.requested", {
+      inputId,
+      prompt: "Which branch?\nWhich tests?",
+      revision: ++revision,
+    });
+    await button("Answer question").click();
+    await reply.fill("main\nspec");
+    await button("Reply to question").click();
+    await expect(page.getByText(/Already handled or expired/)).toBeVisible();
+    await expect(button("Check status")).toHaveCount(0);
+    await expect(button("Answer question")).toHaveCount(0);
+    expect(commands).toHaveLength(6);
+    await button("Dismiss").click();
+    await button("Choose delivery").click();
+    await button("Platform queue").click();
+    state = "";
+    event("turn.completed", { revision: ++revision });
+    await expect(page.getByText(/Turn ended/)).toBeVisible();
+    await expect(button("Use this method")).toBeDisabled();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    expect(commands).toHaveLength(6);
+    // A timed out command may never reach the server. A receipt lookup
+    // before the expected revision changes cannot prove that.
+    turnId = "held";
+    state = "running";
+    event("turn.accepted", { revision: ++revision });
+    await draft.fill("recover this queue draft");
+    await choose("Platform queue");
+    let lookups = 0;
+    await page.route("**/commands/*", (route) => {
+      lookups++;
+      return route.fulfill({
+        status: 404,
+        json: {
+          kind: "error",
+          version: 1,
+          requestId: "trace:42",
+          code: "NOT_FOUND",
+          retryable: false,
+          message: "Resource not found.",
+        },
+      });
+    });
+    await page.route("**/commands", (route) => route.abort("timedout"), {
+      times: 1,
+    });
+    await button("Add to queue").click();
+    await expect(button("Check receipt")).toBeVisible();
+    for (let i = 0; i < 4; i++) {
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(button("Interrupt")).toBeEnabled();
+    }
+    await expect(draft).toHaveValue("");
+    expect(lookups).toBe(1);
+    state = "";
+    event("turn.completed", { revision: ++revision });
+    await expect(draft).toHaveValue("recover this queue draft");
+    await expect(page.getByText(/Message not sent/)).toBeVisible();
+    await expect(button("Check receipt")).toHaveCount(0);
+    await draft.press("Enter");
+    await expect(draft).toHaveValue("recover this queue draft\n");
+    expect(lookups).toBe(2);
+    expect(commands).toHaveLength(6);
+    await button("Dismiss").click();
+
+    // Do not apply a late cancellation to a changed item. Reconcile a
+    // negative receipt without closing the queue or replacing the draft.
+    await page.route("**/commands", (route) => route.abort(), { times: 1 });
+    await button("Session queue").click();
+    const dialog = page.getByRole("dialog");
+    await button("Cancel item").click();
+    await expect(dialog.getByText("Check status")).toBeVisible();
+    Object.assign(queue[0]!, {
+      revision: ++revision,
+      text: "another device changed this",
+    });
+    event("queue.updated", { entryId: queue[0]!.entryId });
+    await expect(dialog.getByText("Check status")).toHaveCount(0);
+    await expect(dialog).toContainText("another device changed this");
+    await dialog.getByText("Dismiss").click();
+    await button("Back to chat").click();
+    expect(lookups).toBe(4);
+    expect(commands).toHaveLength(6);
+
+    // A matching answer receipt can arrive after resolution. Check status
+    // must actually read that receipt, never post another answer.
+    turnId = "reply";
+    state = "waiting_input";
+    inputId = "question-late-ack";
+    event("input.requested", {
+      inputId,
+      prompt: "Which branch?\nWhich tests?",
+      revision: ++revision,
+    });
+    await page.unroute("**/commands/*");
+    receipt = null;
+    misses = 0;
+    await button("Answer question").click();
+    await reply.fill("main\nintegration");
+    await button("Reply to question").click();
+    await expect(button("Check status")).toBeVisible();
+    await expect(button("Answer question")).toHaveCount(0);
+    await expect.poll(() => misses).toBe(2);
+    const answer = commands.at(-1)!;
+    receipt = {
+      operation: "input.respond",
+      ack: {
+        kind: "ack",
+        version: 1,
+        status: "accepted",
+        revision,
+        turnId,
+        requestId: "id" in answer ? answer.id : "",
+      },
+    };
+    await button("Check status").click();
+    await expect(button("Check status")).toHaveCount(0);
+    await expect(draft).toHaveValue("recover this queue draft\n");
+    expect(commands).toHaveLength(7);
+    state = "cancelling";
+    event("turn.cancelling", {
+      unsupportedQuestion: true,
+      revision: ++revision,
+    });
+    const unsupported = page.getByText(/question without a reply ID/);
+    await expect(unsupported).toBeVisible();
+    await expect(button("Answer question")).toHaveCount(0);
+    state = "";
+    event("turn.interrupted", { revision: ++revision });
+    turnId = "cancelled";
+    event("turn.accepted", { revision: ++revision });
+    event("turn.cancelling", { revision: ++revision });
+    event("turn.interrupted", { revision: ++revision });
+    await page.reload();
+    await expect(unsupported).toHaveCount(1);
+    await expect(draft).toHaveValue("recover this queue draft\n");
+    expect(commands).toHaveLength(7);
+  } finally {
+    await server.close();
+  }
+});

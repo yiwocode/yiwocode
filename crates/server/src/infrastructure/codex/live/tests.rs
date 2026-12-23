@@ -1,4 +1,5 @@
 //! Scripted peer. Does not open a native thread, run commands or contact a model.
+mod questions;
 use super::*;
 use crate::infrastructure::coding::{Delivery, Input, ToolStage};
 use tokio::io::{DuplexStream, duplex, split};
@@ -942,5 +943,84 @@ async fn compaction_refusal_interruption_and_failure_do_not_report_success_or_re
             (status, next(&mut live).await),
             ("failed", Event::Failed) | ("interrupted", Event::Interrupted)
         ));
+    }
+}
+
+// Observed 0.179.0 turn/interrupt while a command awaited approval.
+// The matching item ended as declined before the interrupt acknowledgment,
+// with no serverRequest/resolved. Only a native terminal confirms the stop.
+#[tokio::test]
+async fn interrupted_approval_can_end_declined_without_a_resolution() {
+    for late_resolution in [false, true] {
+        let (mut live, mut peer) = active().await;
+        let key = pending(&mut live, &mut peer, approval(), true).await;
+        live.interrupt("turn").await.unwrap();
+        assert_eq!(peer.receive().await["method"], "turn/interrupt");
+        assert!(live.decide(key, true).await.is_err());
+        peer.send(item("item/completed", command("declined"))).await;
+        assert!(
+            matches!(next(&mut live).await, Event::Tool {stage:ToolStage::Failed,text,..} if text=="Command declined")
+        );
+        assert!(live.decide(key, false).await.is_err());
+        if late_resolution {
+            peer.send(json!({"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":"9"}})).await;
+            assert!(matches!(next(&mut live).await,Event::Resolved(k) if k==key));
+        }
+        peer.send(json!({"id":5,"result":{}})).await;
+        peer.send(done("interrupted")).await;
+        assert!(matches!(next(&mut live).await, Event::Interrupted));
+    }
+}
+
+#[tokio::test]
+async fn interrupted_approval_still_rejects_uncertain_or_conflicting_effects() {
+    for mode in [
+        "not-stopping",
+        "answered",
+        "changed",
+        "ran",
+        "output",
+        "success",
+        "lost",
+    ] {
+        let (mut live, mut peer) = active().await;
+        let key = pending(&mut live, &mut peer, approval(), true).await;
+        if mode == "answered" {
+            live.decide(key, true).await.unwrap();
+            assert_eq!(peer.receive().await["result"]["decision"], "accept");
+        }
+        if mode != "not-stopping" {
+            live.interrupt("turn").await.unwrap();
+            assert_eq!(peer.receive().await["method"], "turn/interrupt");
+        }
+        let mut result = command("declined");
+        match mode {
+            "changed" => result["command"] = json!("different"),
+            "ran" => result["status"] = json!("completed"),
+            "output" => result["aggregatedOutput"] = json!("ran"),
+            _ => {}
+        }
+        peer.send(item("item/completed", result)).await;
+        if matches!(mode, "success" | "lost") {
+            assert!(matches!(
+                next(&mut live).await,
+                Event::Tool {
+                    stage: ToolStage::Failed,
+                    ..
+                }
+            ));
+            peer.send(json!({"id":5,"result":{}})).await;
+            if mode == "success" {
+                peer.send(done("completed")).await;
+            }
+        }
+        drop(peer);
+        assert!(
+            timeout(Duration::from_secs(1), live.next())
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert!(live.decide(key, true).await.is_err());
     }
 }

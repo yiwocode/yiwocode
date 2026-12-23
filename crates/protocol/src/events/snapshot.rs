@@ -76,6 +76,9 @@ pub struct Binding {
 pub struct Turn {
     /// Active turn reference.
     pub turn_id: Id,
+    /// Explicit platform queue available for this turn and viewer.
+    #[serde(default)]
+    pub platform_queue: bool,
     /// Optional live actions offered to this viewer for this running turn.
     #[serde(default)]
     pub live_actions: Vec<Text>,
@@ -132,6 +135,9 @@ pub struct Input {
     pub input_id: Id,
     /// Associated turn.
     pub turn_id: Id,
+    /// Number of answers required by the native question.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub question_count: Option<u8>,
     /// Prompt for display.
     pub prompt: Text,
 }
@@ -144,6 +150,9 @@ pub struct QueueEntry {
     pub entry_id: Id,
     /// Target binding.
     pub binding_id: Id,
+    /// Authorized queued message. Keep out of diagnostics.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub text: Option<String>,
     /// Recorded revision.
     pub revision: u64,
     /// Current queue state.
@@ -299,6 +308,14 @@ impl Snapshot {
             )?;
         }
         if let Some(turn) = &snapshot.active_turn {
+            check(
+                !turn.platform_queue
+                    || (!snapshot.shared
+                        && matches!(
+                            turn.state.as_str(),
+                            "accepted" | "running" | "waiting_approval" | "waiting_input"
+                        )),
+            )?;
             let mut actions = HashSet::new();
             check(
                 turn.live_actions.is_empty()
@@ -310,8 +327,28 @@ impl Snapshot {
                         })),
             )?;
         }
+        for input in &snapshot.inputs {
+            if let Some(count) = input.question_count {
+                check(
+                    !snapshot.shared
+                        && (1..=8).contains(&count)
+                        && input.prompt.as_str().len() <= 16384
+                        && snapshot.active_turn.as_ref().is_some_and(|t| {
+                            t.turn_id == input.turn_id && t.state.as_str() == "waiting_input"
+                        }),
+                )?;
+            }
+        }
         let mut entries = HashSet::new();
         for entry in &snapshot.queue {
+            if let Some(text) = &entry.text {
+                check(
+                    !snapshot.shared
+                        && entry.binding_id == snapshot.binding.binding_id
+                        && text.len() <= 4096
+                        && !matches!(text.trim(), "" | "/compact"),
+                )?;
+            }
             check(entries.insert(entry.entry_id.as_str()))?;
         }
         let mut ids = HashSet::new();

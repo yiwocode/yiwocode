@@ -117,7 +117,7 @@ pub(super) async fn submit<S: CommandStore>(
     let previous = service.lock().await.flow.submit(actor, &command).await;
     if matches!(
         command.intent,
-        Intent::Composed(None) | Intent::TextStart(Some(_))
+        Intent::Composed(None) | Intent::NativeEffort | Intent::TextStart(Some(_))
     ) && matches!(previous, Err(Error::Expired))
     {
         let validation = {

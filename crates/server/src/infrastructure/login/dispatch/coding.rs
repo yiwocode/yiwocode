@@ -62,6 +62,19 @@ pub(in crate::infrastructure::login) struct Running {
     text: bool,
 }
 
+pub(super) async fn check_edit(
+    db: &mut SqliteConnection,
+    job: &Job,
+    now: i64,
+    scope: Scope,
+    parent: Option<&Root>,
+) -> ProjectResult<()> {
+    target(db, job, now, scope, parent)
+        .await?
+        .ok_or(Error::Forbidden)?;
+    Ok(())
+}
+
 async fn target(
     db: &mut SqliteConnection,
     job: &Job,
@@ -73,7 +86,7 @@ async fn target(
         return Ok(None);
     };
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
-        b.model,b.native_id,b.namespace,x.effort,p.root,p.root_identity,t.turn_id
+        b.model,b.native_id,b.namespace,x.effort,p.root,p.root_identity,c.turn_id
         FROM commands c JOIN dispatch_grants g USING(command_id)
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
         JOIN workspaces w ON w.workspace_id=s.workspace_id AND w.is_default=1
@@ -81,10 +94,13 @@ async fn target(
         JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' ELSE 'codex-native' END
         JOIN coding_opens x ON x.session_id=c.session_id AND x.owner_id=c.user_id AND x.workspace_id=w.workspace_id
          AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
-        JOIN turns t ON t.command_id=c.command_id AND t.session_id=c.session_id AND t.turn_id=c.turn_id
         JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
          AND f.device_id=c.device_id AND f.client=c.client
-        WHERE c.command_id=? AND c.session_id=? AND c.login_id=? AND c.operation='turn.start'
+        WHERE c.command_id=? AND c.session_id=? AND c.login_id=?
+        AND ((c.operation='turn.start' AND EXISTS(SELECT 1 FROM turns t WHERE t.command_id=c.command_id
+            AND t.session_id=c.session_id AND t.turn_id=c.turn_id))
+          OR (c.operation IN ('queue.add','queue.update') AND EXISTS(SELECT 1 FROM queue_entries q
+            WHERE q.command_id=c.command_id AND q.session_id=c.session_id AND q.entry_id=c.turn_id)))
         AND c.server_id=(SELECT server_id FROM server_meta WHERE singleton=1)
         AND f.revoked_at IS NULL AND f.created_at<=? AND f.expires_at>? AND c.recorded_at<=?
         AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)
@@ -243,8 +259,8 @@ impl Preparing {
         let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
         let now = clock()?;
         let job = &self.job;
-        let Some(raw) = sqlx::query_scalar::<_, Vec<u8>>(
-            "SELECT c.canonical FROM ready_dispatch d JOIN commands c USING(command_id,session_id)
+        let Some((raw, queued)) = sqlx::query_as::<_, (Vec<u8>, bool)>(
+            "SELECT c.canonical,d.position IS NOT NULL FROM ready_dispatch d JOIN commands c USING(command_id,session_id)
             WHERE d.command_id=? AND d.session_id=? AND d.namespace IN ('codex-native','rpi-native')",
         )
         .bind(&job.command)
@@ -265,7 +281,13 @@ impl Preparing {
             return Ok(true);
         }
         let Ok((mut live, checked)) = result else {
-            // The host refused setup before any prompt or attempt.
+            // The host refused setup before any prompt or attempt. A queued
+            // command has no turn yet. Hold its FIFO successors as well.
+            if queued {
+                super::queued::block(&mut tx, job, now).await?;
+                commit(tx).await?;
+                return Ok(true);
+            }
             let sid = job.session.encode();
             playback::Context::coding(&sid, &self.target.turn, &job.command, now)
                 .project(
@@ -434,24 +456,27 @@ impl Running {
         } else {
             None
         };
+        let unsupported = matches!(buffered, Some(Ok(Event::UnsupportedQuestion)));
+        stop |= unsupported;
         if buffered.is_none()
             && !stop
-            && state == "waiting_approval"
+            && matches!(state.as_str(), "waiting_approval" | "waiting_input")
             && let Some((key, false)) = self.decision
         {
             match interactions::prepare(&mut tx, &self.job.command, now, scope).await? {
                 interactions::Action::Cancel => stop = true,
-                interactions::Action::Send(Reply::Approval(allow)) => {
+                interactions::Action::Send(reply) => {
                     commit(tx).await?;
-                    if self.process.decide(key, allow).await.is_err() {
+                    let result = match reply {
+                        Reply::Approval(allow) => self.process.decide(key, allow).await,
+                        Reply::Input(value) => self.process.answer(key, &value).await,
+                    };
+                    if result.is_err() {
                         return self.unknown(store, clock).await;
                     }
                     self.touched = Instant::now();
                     self.decision = Some((key, true));
                     return Ok((true, false));
-                }
-                interactions::Action::Send(Reply::Input(_)) => {
-                    return Err(Failure::InvalidState.into());
                 }
                 _ => {}
             }
@@ -475,7 +500,11 @@ impl Running {
                         &mut tx,
                         "turn.cancelling",
                         None,
-                        serde_json::json!({}),
+                        if unsupported {
+                            serde_json::json!({"unsupportedQuestion":true})
+                        } else {
+                            serde_json::json!({})
+                        },
                         true,
                     )
                     .await?;
@@ -487,7 +516,14 @@ impl Running {
             self.stopping = Some(Instant::now());
             return Ok((true, false));
         }
-        let Some(event) = buffered.or_else(|| self.process.next().now_or_never()) else {
+        // Poll once per tick. A second read after checking for a question
+        // could bypass the cancellation path for a newly arrived item.
+        let event = if stop {
+            self.process.next().now_or_never()
+        } else {
+            buffered
+        };
+        let Some(event) = event else {
             tx.rollback().await?;
             return Ok((false, false));
         };

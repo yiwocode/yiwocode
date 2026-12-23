@@ -13,6 +13,15 @@ use zeroize::Zeroizing;
 const MAX_INPUT: usize = 1024 * 1024;
 const PNG_PREFIX: &str = "data:image/png;base64,";
 
+// Describe the client transport separately from authored input. Never
+// replace host developer instructions or turn an async message into a reply.
+const QUESTION_TRANSPORT: &str = concat!(
+    "This client supports only synchronous, blocking user questions via the request_user_input tool. ",
+    "If you have a question for the user, use the request_user_input tool. ",
+    "Do not use request_user_input_async or other asynchronous user messaging. ",
+    "If the synchronous tool is unavailable, report that instead."
+);
+
 /// Check encoded size before recording a delivery attempt. Attachment limits
 /// apply to original bytes, while quoting and base64 expand the wire input.
 pub(crate) fn fits(delivery: &Delivery) -> bool {
@@ -61,6 +70,7 @@ struct Turn<'a> {
 #[serde(rename_all = "camelCase")]
 struct Params<'a> {
     thread_id: &'a str,
+    additional_context: Value,
     input: Vec<Part<'a>>,
     effort: &'a str,
     model: &'a str,
@@ -105,6 +115,9 @@ impl Live {
             method: "turn/start",
             params: Params {
                 thread_id: &self.adapter.thread,
+                additional_context: json!({"yiwocode.questions":{
+                    "kind":"application", "value":QUESTION_TRANSPORT
+                }}),
                 input,
                 effort,
                 model: &self.model,

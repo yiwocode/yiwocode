@@ -7,6 +7,36 @@ use crate::{
     turns::Outcome,
 };
 
+impl crate::connections::UncertainTurn {
+    pub(super) fn observed(&self, receipt: Readback) -> Result<Option<Outcome>, Error> {
+        let outcome = match receipt {
+            Readback::Turn(o) => o,
+            Readback::Control(mut o, status) => {
+                o.state = match status.as_str() {
+                    "unknown" | "closed" => "unknown",
+                    "cancelled" if o.operation != "queue.cancel" => "interrupted",
+                    "failed" => "failed",
+                    _ => "accepted",
+                };
+                o
+            }
+            Readback::Handoff(_) => return Err(Error::Protocol),
+        };
+        let matches = outcome.revision == self.revision + 1
+            && match &self.control {
+                None => outcome.operation == "turn.start",
+                Some((operation, target)) => {
+                    outcome.operation == *operation
+                        && target.as_ref().is_none_or(|id| *id == outcome.turn)
+                }
+            };
+        if !matches {
+            return Err(Error::Protocol);
+        }
+        Ok((outcome.state != "unknown").then_some(outcome))
+    }
+}
+
 impl Room {
     fn drafts(&mut self) -> &mut SessionDrafts {
         let state = self.replay.snapshot();
@@ -123,6 +153,7 @@ impl Room {
             && *context == self.position.context
         {
             self.take_message();
+            self.position.delivery = None;
         }
         self.recovery_notice = None;
         Some(pending)
@@ -133,12 +164,8 @@ impl Room {
         result: Result<Readback, Error>,
     ) -> Result<(), Error> {
         let pending = self.position.uncertain.as_ref().ok_or(Error::Conflict)?;
-        let outcome = match result {
-            Ok(Readback::Turn(o))
-                if o.revision == pending.revision + 1 && o.operation == "turn.start" =>
-            {
-                Some(o)
-            }
+        let outcome = match result.and_then(|receipt| pending.observed(receipt)) {
+            Ok(outcome) => outcome,
             Err(Error::Denied) => return Err(Error::Denied),
             Err(Error::Status(404 | 410)) => None,
             _ => {
@@ -150,7 +177,7 @@ impl Room {
                 return Ok(());
             }
         };
-        let Some(outcome) = outcome.filter(|o| o.state != "unknown") else {
+        let Some(outcome) = outcome else {
             self.notice.clear();
             self.coding.focus = Focus::Composer(Panel::Unresolved {
                 request: pending.request.clone(),
@@ -168,7 +195,9 @@ impl Room {
             "已找到原请求。请核对历史中的结果。没有重发。",
         )
         .into();
-        if let Some(message) = pending.message {
+        if pending.control.is_none()
+            && let Some(message) = pending.message
+        {
             self.record_submission(outcome, pending.request, message);
         }
         Ok(())

@@ -1,5 +1,11 @@
 import { current, Failure, record, request, text, type Identity } from "./api";
-import { check, sequence, type Snapshot } from "./sessions";
+import {
+  check,
+  draftScope,
+  sequence,
+  snapshot,
+  type Snapshot,
+} from "./sessions";
 import type { TurnOptions } from "./profiles";
 
 type Content = { content: { type: "text"; text: string }[] };
@@ -39,6 +45,54 @@ export function content(value: string): Content {
   return { content: [{ type: "text", text: value }] };
 }
 
+export type Delivery = {
+  type: "queue.add" | "turn.steer" | "turn.follow_up";
+  turnId: string;
+};
+
+export function available(state: Snapshot, choice: Delivery) {
+  if (state.archived || state.shared || state.active?.turnId !== choice.turnId)
+    return false;
+  switch (choice.type) {
+    case "queue.add":
+      return (
+        state.controls.platformQueue &&
+        state.controls.queue.length < 64 &&
+        [
+          "running",
+          "waiting_approval",
+          "waiting_input",
+          "accepted",
+          "dispatched",
+        ].includes(state.active.state)
+      );
+    case "turn.steer":
+      return state.controls.steer;
+    case "turn.follow_up":
+      return state.controls.followUp;
+  }
+}
+
+export function plainMessage(value: string) {
+  return (
+    !!value.trim() &&
+    value.trim() !== "/compact" &&
+    new TextEncoder().encode(value).length <= 4096
+  );
+}
+
+export function validAnswer(value: string, count: number) {
+  const lines = value.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return (
+    lines.length === count &&
+    lines.every(
+      (line) => line.trim() && !line.includes("\r") && !line.includes("\0"),
+    ) &&
+    new TextEncoder().encode(value).length <= 4096
+  );
+}
+
 function envelope(state: Snapshot, id: string, action: Action) {
   return {
     version: 1,
@@ -71,15 +125,56 @@ export async function sendCommand(
     );
   }
   if (state.native) {
-    check(!state.shared && !state.archived);
+    check(!state.shared && !state.archived && fitsCommand(state, action));
     if (state.native.provider === "rpi")
       check(
-        action.type === "turn.interrupt" ||
+        action.type.startsWith("queue.") ||
+          action.type === "turn.interrupt" ||
           (action.type === "turn.start" &&
             !action.payload.overrides &&
             action.payload.content.length === 1 &&
             action.payload.content[0]?.type === "text"),
       );
+    if (
+      action.type === "queue.add" ||
+      action.type === "turn.steer" ||
+      action.type === "turn.follow_up"
+    ) {
+      const turnId =
+        action.type === "queue.add"
+          ? state.active?.turnId
+          : action.payload.turnId;
+      check(
+        turnId &&
+          available(state, { type: action.type, turnId }) &&
+          (action.type !== "queue.add" ||
+            action.payload.bindingId === state.bindingId) &&
+          action.payload.content.length === 1 &&
+          plainMessage(action.payload.content[0]!.text),
+      );
+    }
+    if (action.type === "queue.update" || action.type === "queue.cancel") {
+      const entry = state.controls.queue.find(
+        (row) => row.entryId === action.payload.entryId,
+      );
+      check(
+        entry &&
+          (action.type === "queue.update"
+            ? entry.state === "queued" &&
+              entry.text &&
+              action.payload.content.length === 1 &&
+              plainMessage(action.payload.content[0]!.text)
+            : ["queued", "claimed", "blocked"].includes(entry.state)),
+      );
+    }
+    if (action.type === "input.respond") {
+      const input = state.controls.input;
+      check(
+        state.active?.state === "waiting_input" &&
+          input?.id === action.payload.inputId &&
+          validAnswer(action.payload.value, input.questionCount),
+      );
+    }
     if (action.type === "approval.respond")
       check(
         state.active?.state === "waiting_approval" &&
@@ -93,7 +188,7 @@ export async function sendCommand(
   const route = "sessions/" + state.sid + "/commands";
   try {
     const reply = await request(route, user, envelope(state, id, action));
-    return accepted(reply, state, id, action);
+    return accepted(reply, id, expected(state, action));
   } catch (error) {
     if (
       !state.native ||
@@ -102,24 +197,33 @@ export async function sendCommand(
       throw error;
     // A lost acknowledgement must never cause a second dispatch. Read only
     // the receipt for this exact request, after confirming the device.
-    await current(user);
-    const receipt = await request(route + "/" + id, user).catch(
-      (failure: unknown) => {
-        if (failure instanceof Failure && failure.status === 404)
-          throw new Failure(0);
-        throw failure;
-      },
-    );
-    check(receipt.operation === action.type);
-    return accepted(record(receipt.ack), state, id, action);
+    const receipt = await readReceipt(user, state, id, expected(state, action));
+    check(receipt);
+    return receipt;
   }
 }
 
-export async function readStartReceipt(
+// Retain the acknowledgement target, never an answer or decision payload.
+export type Expected = {
+  type: Action["type"];
+  revision: number;
+  turnId?: string;
+  entryId?: string;
+};
+export function expected(state: Snapshot, action: Action): Expected {
+  return {
+    type: action.type,
+    revision: state.revision,
+    ...(state.active && { turnId: state.active.turnId }),
+    ...("entryId" in action.payload && { entryId: action.payload.entryId }),
+  };
+}
+
+export async function readReceipt(
   user: Identity,
-  sid: string,
+  state: Snapshot,
   id: string,
-  revision: number,
+  target: Expected,
 ) {
   // Restored tab data must never supply an arbitrary request path.
   check(
@@ -128,18 +232,37 @@ export async function readStartReceipt(
     ),
   );
   await current(user);
-  const receipt = await request("sessions/" + sid + "/commands/" + id, user);
-  check(receipt.operation === "turn.start");
-  return accepted(record(receipt.ack), { revision, active: null }, id, {
-    type: "turn.start",
-  });
+  let receipt;
+  try {
+    receipt = await request("sessions/" + state.sid + "/commands/" + id, user);
+  } catch (error) {
+    if (!(error instanceof Failure && error.status === 404)) throw error;
+    // A delayed POST could still win until a newer revision is observed
+    // BEFORE lookup. Missing can also mean hidden. Recheck the same writable
+    // binding, and never infer refusal for device-bound start receipts.
+    if (
+      error.code === "NOT_FOUND" &&
+      target.type !== "turn.start" &&
+      state.revision > target.revision &&
+      draftScope(state)
+    ) {
+      const fresh = await snapshot(user, state.sid);
+      if (
+        draftScope(fresh) === draftScope(state) &&
+        fresh.revision >= state.revision
+      )
+        return null;
+    }
+    throw new Failure(0);
+  }
+  check(receipt.operation === target.type);
+  return accepted(record(receipt.ack), id, target);
 }
 
 function accepted(
   reply: Record<string, unknown>,
-  state: Pick<Snapshot, "revision" | "active">,
   id: string,
-  action: Action | { type: "turn.start" },
+  target: Expected,
 ) {
   check(
     reply.kind === "ack" &&
@@ -148,21 +271,20 @@ function accepted(
       reply.requestId === id,
   );
   let turnId: string | undefined;
-  if (action.type.startsWith("queue.")) {
+  if (target.type.startsWith("queue.")) {
     const entry = text(reply.entryId);
     check(
       reply.turnId === undefined &&
-        (!("payload" in action && "entryId" in action.payload) ||
-          action.payload.entryId === entry),
+        (target.entryId === undefined || target.entryId === entry),
     );
   } else {
     turnId = text(reply.turnId);
     check(
       reply.entryId === undefined &&
-        (action.type === "turn.start" || turnId === state.active?.turnId),
+        (target.type === "turn.start" || turnId === target.turnId),
     );
   }
   const revision = sequence(reply.revision);
-  check(revision === state.revision + 1);
+  check(revision === target.revision + 1);
   return { revision, turnId };
 }

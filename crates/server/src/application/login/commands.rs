@@ -29,6 +29,9 @@ pub(crate) enum Intent {
     },
     Queue(Queue),
     Composed(Option<Box<super::composer::Scope>>),
+    /// Plain text with an effort outside the Mock vocabulary. Validate
+    /// against the authorized native binding before admitting it.
+    NativeEffort,
     TextStart(Option<crate::domain::profiles::Overrides>),
     Interrupt {
         turn: String,

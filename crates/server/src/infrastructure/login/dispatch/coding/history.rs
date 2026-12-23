@@ -17,7 +17,8 @@ pub(super) async fn expected(
          JOIN turns t ON t.command_id=c.command_id
          LEFT JOIN items u ON u.session_id=c.session_id AND u.item_id=c.turn_id||'-user'
          LEFT JOIN items r ON r.session_id=c.session_id AND r.item_id=c.turn_id||'-assistant'
-         WHERE c.session_id=? AND c.operation='turn.start' ORDER BY c.revision",
+         WHERE c.session_id=? AND c.operation IN ('turn.start','queue.add','queue.update')
+         ORDER BY u.position",
     )
     .bind(session.encode())
     .fetch(db);

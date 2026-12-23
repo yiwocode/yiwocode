@@ -192,3 +192,68 @@ test("scoped recovery retains versions and upload receipts without persisting de
       .composition.inputs,
   ).toBeUndefined();
 });
+
+test("refusing an old delivery cannot overwrite the next draft or rebind it", () => {
+  const drafts = new Drafts(identity);
+  const editor = write(drafts);
+  const delivery = { type: "queue.add", turnId: "first" } as const;
+  const submitted = {
+    command: "pending",
+    revision: 5,
+    turnId: null,
+    value: "earlier",
+    delivery,
+  };
+  editor.save({ composition: { draft: "newer", unsent: [], submitted } });
+  drafts.settle(room, submitted.command, null);
+  const restored = new Drafts(identity).open(room);
+  expect(restored.data.composition).toMatchObject({
+    draft: "newer",
+    unsent: [{ value: "earlier", delivery }],
+    submitted: null,
+  });
+  expect(
+    recover({ draft: "", unsent: [], submitted }).composition,
+  ).toMatchObject({
+    draft: "earlier",
+    delivery,
+    submitted: null,
+  });
+  const next = { type: "turn.steer", turnId: "next" } as const;
+  expect(
+    recover({ draft: "", delivery: next, unsent: [], submitted }).composition,
+  ).toMatchObject({
+    draft: "",
+    delivery: next,
+    unsent: [{ value: "earlier", delivery }],
+  });
+});
+
+test("deferred answers remain in memory and belong to the exact pending request", () => {
+  const drafts = new Drafts(identity);
+  const target = {
+    ...room,
+    active: { turnId: "t", state: "waiting_input", source: "test/web" },
+    controls: {
+      ...room.controls,
+      input: { id: "q", prompt: "Branch?", questionCount: 1 },
+    },
+  };
+  const editor = write(drafts, target);
+  editor.answer = { id: "q", turnId: "t", value: "temporary answer" };
+  editor.save({ focus: "log" });
+  expect([...storage].join("")).not.toContain("temporary answer");
+  expect(drafts.open(target).answer).toEqual(editor.answer);
+  const changed = {
+    ...target,
+    controls: {
+      ...target.controls,
+      input: { ...target.controls.input, id: "next" },
+    },
+  };
+  expect(drafts.open(changed).answer).toBeUndefined();
+  expect(
+    drafts.open({ ...target, bindingId: "different" }).answer,
+  ).toBeUndefined();
+  expect(new Drafts(identity).open(target).answer).toBeUndefined();
+});

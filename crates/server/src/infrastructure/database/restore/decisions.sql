@@ -55,7 +55,15 @@ SELECT c.command_id,c.session_id,
             OR f.created_at>c.recorded_at OR c.server_id<>(SELECT server_id FROM fence.server_meta)
             THEN 'quarantined'
         WHEN f.revoked_at IS NOT NULL OR u.credential_version<>f.credential_version
-            OR p.disabled=1 OR u.role='Viewer' OR r.target_id IS NULL
+            OR p.disabled=1 OR u.role='Viewer'
+            -- The queue belongs to the executing owner. RPi has no prompt responder.
+            OR NOT EXISTS(SELECT 1 FROM fence.sessions s
+                JOIN fence.workspaces w USING(workspace_id)
+                JOIN fence.projects project USING(project_id)
+                WHERE s.session_id=c.session_id AND s.owner_id=c.user_id AND project.removed=0
+                AND (project.owner_id=c.user_id OR EXISTS(SELECT 1 FROM fence.project_members m
+                    WHERE m.project_id=w.project_id AND m.user_id=c.user_id
+                    AND m.scope IN ('execute','executeAndGitWrite'))))
             OR EXISTS(SELECT 1 FROM fence.membership_audit m JOIN fence.workspaces w USING(project_id)
                 JOIN fence.sessions s USING(workspace_id) WHERE s.session_id=c.session_id
                 AND m.target_id=c.user_id AND m.acl_revision>g.acl_revision
@@ -84,7 +92,6 @@ LEFT JOIN fence.device_families f ON f.login_id=c.login_id AND f.device_id=c.dev
     AND f.user_id=c.user_id AND f.server_id=c.server_id AND f.client=c.client
 LEFT JOIN fence.users u ON u.user_id=c.user_id
 LEFT JOIN fence.password_policy p ON p.user_id=c.user_id
-LEFT JOIN fence.current_responders r ON r.session_id=c.session_id AND r.target_id=c.user_id
 LEFT JOIN fence.active_bindings b ON b.session_id=c.session_id AND b.binding_id=c.binding_id
 )
 INSERT INTO restore_decisions

@@ -111,10 +111,10 @@ async function list<T extends { id: string }>(
 export function projectList(user: Identity, signal?: AbortSignal) {
   return list(user, "projects", project, signal);
 }
-export async function library(user: Identity) {
+export async function library(user: Identity, signal?: AbortSignal) {
   const [projects, sessions] = await Promise.all([
-    projectList(user),
-    list(user, "sessions", card),
+    projectList(user, signal),
+    list(user, "sessions", card, signal),
   ]);
   return { projects, sessions: sessions.filter((s) => s.profileId && s.model) };
 }
@@ -320,6 +320,17 @@ function controls(
   };
   const approval = pending("approvals");
   const input = pending("inputs");
+  const questionCount =
+    input?.questionCount === undefined ? 1 : sequence(input.questionCount);
+  if (input && codex) {
+    check(
+      active?.state === "waiting_input" &&
+        questionCount > 0 &&
+        questionCount <= 8,
+    );
+    const prompt = text(input.prompt);
+    check(prompt.trim() && new TextEncoder().encode(prompt).length <= 16384);
+  }
   let canAllow = false;
   let detail: string | null = null;
   if (approval) {
@@ -351,6 +362,7 @@ function controls(
     check(revision > 0 && revision <= sequence(data.revision));
     return {
       entryId: token(row.entryId),
+      text: row.text === undefined ? undefined : text(row.text),
       revision,
       state,
       source: source(row.attribution),
@@ -370,9 +382,15 @@ function controls(
       ),
   );
   check(!live.length || active?.state === "running");
-  check(!data.shared || (!queue.length && !live.length));
+  check(
+    active?.platformQueue === undefined ||
+      typeof active.platformQueue === "boolean",
+  );
+  const platformQueue = active?.platformQueue === true;
+  check(!data.shared || (!queue.length && !live.length && !platformQueue));
   return {
     queue,
+    platformQueue,
     resolution: resolution(data, active, binding),
     blocksStart: queue.some(
       (entry) => entry.state === "queued" || entry.state === "claimed",
@@ -383,7 +401,7 @@ function controls(
     canAllow,
     detail,
     input: input
-      ? { id: token(input.inputId), prompt: text(input.prompt) }
+      ? { id: token(input.inputId), prompt: text(input.prompt), questionCount }
       : null,
   };
 }

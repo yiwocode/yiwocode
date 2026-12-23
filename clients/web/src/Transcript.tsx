@@ -3,10 +3,17 @@ import type { SessionDraft } from "./drafts";
 import { memo, useState, useRef, type RefObject } from "react";
 import { printable, Markdown } from "./Markdown";
 import type { Copy } from "./Access";
-import type { Activity, Timeline } from "./replay";
+import type { Timeline } from "./replay";
 
-function result(event: Activity, t: Copy, agent: string) {
+function result(event: Stream, t: Copy, agent: string) {
   switch (event.type) {
+    case "turn.cancelling":
+      if (event.unsupportedQuestion)
+        return t(
+          "Codex asked a question without a reply ID. No answer sent.",
+          "Codex 提问时未提供答复 ID，未发送答复。",
+        );
+      return;
     case "turn.interrupted":
       if (event.refusedRequest)
         return t("Cancelled before dispatch.", "已在发送给智能体之前取消。");
@@ -39,10 +46,29 @@ function result(event: Activity, t: Copy, agent: string) {
       return t("Completed", "已完成");
     case "approval.expired":
       return t("Approval expired", "审批已过期");
+    case "input.expired":
+      return t("Question expired", "问题已过期");
+    case "input.invalidated":
     case "approval.invalidated":
       return t("Request no longer active", "请求已失效");
     case "approval.resolved":
-      return t("Decision received", "已收到决定");
+    case "input.resolved":
+      return (
+        (event.type === "approval.resolved"
+          ? t("Decision received", "已收到决定")
+          : t("Reply received", "已收到答复")) +
+        " · " +
+        event.source.split(" · ")[0]!.split("/")[1]
+      );
+    case "queue.dispatched":
+      return t("Queued message dispatched", "已派发排队消息");
+    case "queue.cancelled":
+      return t("Queued message withdrawn", "排队消息已撤回");
+    case "queue.blocked":
+      return t(
+        "Queued message blocked. Check the session queue.",
+        "排队消息已阻止。请查看会话队列。",
+      );
   }
 }
 type Stream = Timeline["activity"][number];
@@ -114,7 +140,7 @@ function transcript(messages: Message[], activity: Stream[]) {
   for (const event of activity.toReversed()) {
     const { seq, itemId, length, timestamp } = event;
     if (!length) {
-      if (event.type !== "turn.cancelling")
+      if (event.type !== "turn.cancelling" || event.unsupportedQuestion)
         rows.push({ event, seq, timestamp });
       continue;
     }

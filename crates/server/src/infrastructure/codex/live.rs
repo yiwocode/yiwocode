@@ -1,6 +1,7 @@
 //! One supervised app-server, private thread and operation. The caller owns
 //! authority, durable dispatch records and recovery after uncertain writes.
 mod delivery;
+mod questions;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -79,7 +80,8 @@ fn failure_stage(frame: &Value) -> &'static str {
         Some("turn/completed") => "inconsistent terminal snapshot",
         Some("item/commandExecution/requestApproval") => "unmatched command approval",
         Some("item/fileChange/requestApproval") => "unmatched file approval",
-        Some("serverRequest/resolved") => "unmatched approval resolution",
+        Some("item/tool/requestUserInput") => "unsupported native question",
+        Some("serverRequest/resolved") => "unmatched request resolution",
         Some("item/started") => "invalid item start",
         Some("item/completed") => "invalid item completion",
         Some("item/agentMessage/delta") => "invalid message delta",
@@ -351,6 +353,15 @@ impl Live {
         self.send(&frame).await
     }
 
+    /// Answer only the pending native question. Never start or steer a turn.
+    pub(crate) async fn answer(&mut self, key: u64, value: &str) -> Result<()> {
+        if self.adapter.phase != Phase::Active || self.interrupt {
+            return Err(CodexError::State.into());
+        }
+        let frame = self.tools.answer(key, value)?;
+        self.send(&frame).await
+    }
+
     /// The acknowledgement is insufficient. Continue reading for a terminal
     /// notification for this exact native turn, including after a late stop.
     pub(crate) async fn interrupt(&mut self, turn: &str) -> Result<()> {
@@ -443,7 +454,7 @@ impl Live {
                 id,
                 p,
                 &self.cwd,
-                &self.adapter,
+                &mut self.adapter,
             )?));
         }
         if p["threadId"] != self.adapter.thread {
@@ -525,7 +536,16 @@ impl Live {
                     }));
                 }
                 if self.tools.handles(method, p)? {
-                    return self.tools.update(&mut self.adapter, method, p);
+                    return self
+                        .tools
+                        .update(&mut self.adapter, method, p, self.interrupt);
+                }
+                if p["item"]["type"] == "agentMessage"
+                    && p["item"]["delivery"] == "async"
+                    && !p["item"]["questions"].is_null()
+                {
+                    let started = self.adapter.async_question(method, p)?;
+                    return Ok(started.then_some(Event::UnsupportedQuestion));
                 }
             }
             "turn/completed" => {}

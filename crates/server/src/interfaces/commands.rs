@@ -44,7 +44,7 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
                                     .is_some_and(crate::domain::native::valid_effort)
                         }) =>
                     {
-                        Intent::Composed(None)
+                        Intent::NativeEffort
                     }
                     Err(code) => return Err(code),
                 }

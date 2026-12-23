@@ -138,11 +138,14 @@ impl Review {
                 escape(root.as_str())
             ));
         }
-        frame.title = match self.kind {
+        let heading = match self.kind {
             Kind::Approve => {
                 let Some(operation) = request(state).and_then(|r| r.detail.as_ref()) else {
                     return false;
                 };
+                if let Some(id) = &self.prompt {
+                    detail.push(ui_format!("Approval  #{id:.8}", "审批      #{id:.8}"));
+                }
                 detail.push(tr("Operation and scope", "操作与范围").into());
                 for line in operation.as_str().split('\n') {
                     detail.push(format!("  {}", escape(line)));
@@ -160,8 +163,8 @@ impl Review {
                 detail.push(
                     if super::rpi(state) {
                         tr(
-                            "! Stop this response. Keep the draft.",
-                            "! 停止本轮回答，保留草稿。",
+                            "! Stop this response. Keep the draft and queued messages.",
+                            "! 停止本轮回答，保留草稿和排队消息。",
                         )
                     } else {
                         tr(
@@ -173,8 +176,8 @@ impl Review {
                 );
                 tr("Review interruption", "核对中断目标")
             }
-        }
-        .into();
+        };
+        frame.title = format!("{heading} · {}", frame.title);
         let options = self.options();
         let height = frame.height.saturating_sub(options.len() + 2);
         if frame.width < 48 || height < 2 {

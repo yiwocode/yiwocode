@@ -193,10 +193,17 @@ impl CommandStore for Store {
                 tx.commit().await.map_err(super::commit_failure)?;
                 return Ok(receipt);
             }
-            if let Intent::Queue(action) = &input.intent {
-                let receipt =
-                    queue::change(&mut tx, actor, &server, input, action, clock()?, exposure)
-                        .await?;
+            if matches!(input.intent, Intent::Queue(_)) {
+                let receipt = queue::change(
+                    &mut tx,
+                    actor,
+                    &server,
+                    input,
+                    clock()?,
+                    exposure,
+                    self.2.as_deref(),
+                )
+                .await?;
                 tx.commit().await.map_err(super::commit_failure)?;
                 return Ok(receipt);
             }
@@ -214,7 +221,7 @@ impl CommandStore for Store {
             }
             let overrides = match input.intent {
                 Intent::TextStart(o) => o,
-                Intent::Composed(_) => None,
+                Intent::Composed(_) | Intent::NativeEffort => None,
                 _ => return Err(Error::Unsupported),
             };
             let expected = input.expected_revision;
@@ -234,7 +241,12 @@ impl CommandStore for Store {
             .ok_or(Error::Unsupported)?;
             let coding = super::coding::namespace(&profile).is_some();
             let mut uploads = Vec::new();
-            if matches!(input.intent, Intent::Composed(_)) || (coding && overrides.is_some()) {
+            if matches!(input.intent, Intent::NativeEffort) && !coding && profile != "rpi-probe" {
+                return Err(Error::Invalid);
+            }
+            if matches!(input.intent, Intent::Composed(_) | Intent::NativeEffort)
+                || (coding && overrides.is_some())
+            {
                 if super::coding::namespace(&profile) != Some("codex-native") {
                     return Err(Error::Unsupported);
                 }

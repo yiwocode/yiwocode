@@ -745,3 +745,85 @@ test.each(["idle", "unknown"])(
     }
   },
 );
+
+test("native queue text stays separate from messages and live controls are opt-in", () => {
+  const binding = {
+    provider: "rpi",
+    profileId: "rpi",
+    profileRevision: 1,
+    bindingId: "b",
+    host: "worker",
+    root: "projects/atlas",
+    model: "host/model",
+    effort: "low",
+  };
+  const entry = {
+    entryId: "e",
+    state: "queued",
+    text: "  unchanged\n text ",
+    attribution,
+    revision: 5,
+    bindingId: "b",
+  };
+  function read(turn = {}, snapshot = {}) {
+    return parseSnapshot(
+      {
+        ...scope,
+        binding,
+        revision: 6,
+        throughSeq: 3,
+        activeTurn: { turnId: "t", state: "running", attribution, ...turn },
+        queue: [entry],
+        openItems: [],
+        recentItems: [],
+        ...snapshot,
+      },
+      "a",
+      "s",
+    );
+  }
+  expect(read()).toMatchObject({
+    controls: {
+      platformQueue: false,
+      queue: [{ text: entry.text }],
+      steer: false,
+      followUp: false,
+    },
+    messages: [],
+  });
+  expect(
+    read({ platformQueue: true, liveActions: ["turn.steer"] }).controls,
+  ).toMatchObject({ platformQueue: true, steer: true, followUp: false });
+  expect(() => read({ platformQueue: "true" })).toThrow();
+  expect(() => read({}, { queue: [{ ...entry, text: 456 }] })).toThrow();
+  expect(() => read({}, { shared: true })).toThrow();
+  expect(() =>
+    read({}, { inputs: [{ turnId: "t", inputId: "q", prompt: "Test?" }] }),
+  ).toThrow();
+  const codex = { ...binding, provider: "codex", profileId: "codex" };
+  const input = {
+    turnId: "t",
+    inputId: "q",
+    prompt: "Test?",
+    questionCount: 2,
+  };
+  const question = (changes = {}) =>
+    read(
+      { state: "waiting_input" },
+      { binding: codex, inputs: [{ ...input, ...changes }] },
+    );
+  expect(question().controls.input).toEqual({
+    id: "q",
+    prompt: "Test?",
+    questionCount: 2,
+  });
+  for (const change of [
+    { turnId: "other" },
+    { questionCount: 0 },
+    { questionCount: 9 },
+    { questionCount: "1" },
+    { prompt: " " },
+  ]) {
+    expect(() => question(change)).toThrow();
+  }
+});

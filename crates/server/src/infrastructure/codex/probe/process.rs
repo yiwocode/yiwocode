@@ -148,6 +148,8 @@ pub(in crate::infrastructure::codex) async fn launch_turn()
         "apps",
         "--disable",
         "multi_agent",
+        "--enable",
+        "default_mode_request_user_input",
         "-c",
         "web_search=\"disabled\"",
     ])

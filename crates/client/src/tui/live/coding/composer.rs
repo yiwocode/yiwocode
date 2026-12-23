@@ -595,6 +595,7 @@ mod tests {
             *upload = Upload::Stored("5".repeat(32));
         }
         room.position.uncertain = Some(Box::new(crate::connections::UncertainTurn {
+            control: None,
             request: "req".into(),
             revision: 1,
             message: Some((room.draft.clone(), original.clone())),

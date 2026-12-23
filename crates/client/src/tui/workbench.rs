@@ -36,9 +36,9 @@ impl Desk {
             {
                 Some(Overlay::Sessions(Box::default()))
             }
-            (Key::Tab, KeyModifiers::NONE) if editor.is_some() => {
-                Some(Overlay::Actions(Palette::default()))
-            }
+            (Key::Tab, KeyModifiers::NONE) if editor.is_some() => Some(Overlay::Actions(
+                Palette::for_turn(editor.is_some_and(|r| r.snapshot().active_turn.is_some())),
+            )),
             (Key::Char('/'), KeyModifiers::NONE) if editor.is_some_and(|r| r.empty_draft()) => {
                 Some(Overlay::Actions(Palette::new(true)))
             }
@@ -189,8 +189,19 @@ impl Desk {
         mut overlay: Overlay,
         prompts: &mut Prompts,
     ) -> Result<bool, Error> {
+        // Never move a highlighted action under the user as the turn changes.
+        let original = match &self.panel {
+            Panel::Room(room) => Some(room.action_target()),
+            _ => None,
+        };
         let mut next = Instant::now();
         loop {
+            if let Overlay::Actions(menu) = &mut overlay
+                && let Panel::Room(room) = &self.panel
+                && original.as_ref() != Some(&room.action_target())
+            {
+                menu.invalidate();
+            }
             if let Overlay::Sessions(list) = &mut overlay
                 && Instant::now() >= next
             {
@@ -242,7 +253,23 @@ impl Desk {
                             return Err(Error::Conflict);
                         };
                         match menu.input(&event, room.menu_flags()) {
-                            None | Some(Action::Help) => (),
+                            None | Some(Action::Help | Action::Delivery | Action::All) => (),
+                            Some(Action::Choose(mode)) => {
+                                room.choose_delivery(mode);
+                                let wire = Wire::new(self.target()?);
+                                let Panel::Room(room) = &mut self.panel else {
+                                    return Err(Error::Conflict);
+                                };
+                                room.save(&mut self.book.session(&wire.server, &wire.user)?);
+                                return Ok(false);
+                            }
+                            Some(Action::Inbox) => {
+                                let quit = self.inbox(prompts).await?;
+                                if !quit {
+                                    self.live(None, false, prompts).await?;
+                                }
+                                return Ok(quit);
+                            }
                             Some(Action::Switch) => {
                                 overlay = Overlay::Sessions(Box::default());
                             }

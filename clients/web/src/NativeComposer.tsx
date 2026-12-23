@@ -8,7 +8,15 @@ import {
 } from "react";
 import type { Copy } from "./Access";
 import { Failure, type Identity } from "./api";
-import { content, type Action } from "./commands";
+import {
+  available,
+  content,
+  fitsCommand,
+  plainMessage,
+  type Action,
+  type Delivery,
+} from "./commands";
+import { deliveryLabel, DeliveryPicker, QueuePanel } from "./NativeDelivery";
 import { ContextPicker } from "./ContextPicker";
 import { printable } from "./Markdown";
 import { Modal } from "./Navigator";
@@ -33,6 +41,8 @@ import {
 const compactHint = Symbol();
 
 type Props = {
+  title: string;
+  queueNotice: ReactNode;
   user: Identity;
   t: Copy;
   state: Snapshot;
@@ -49,6 +59,8 @@ type Props = {
 };
 
 export function NativeComposer({
+  title,
+  queueNotice,
   user,
   t,
   state,
@@ -66,7 +78,28 @@ export function NativeComposer({
   const { sid, active, archived, shared } = state;
   const readOnly = shared || archived;
   const agent = agentNames[target.provider];
-  const { draft, inputs = emptyInputs, submitted } = saved.data.composition;
+  const {
+    draft,
+    inputs = emptyInputs,
+    submitted,
+    delivery,
+  } = saved.data.composition;
+  const [pickerChoice, pick] = useState<Delivery>();
+  const [queueOpen, openQueue] = useState(false);
+  const choice =
+    active && delivery && available(state, delivery) ? delivery : undefined;
+  const action: Action | undefined =
+    choice &&
+    (choice.type === "queue.add"
+      ? {
+          type: choice.type,
+          payload: { bindingId: state.bindingId, ...content(draft) },
+        }
+      : {
+          type: choice.type,
+          payload: { turnId: choice.turnId, ...content(draft) },
+        });
+  const valid = action && plainMessage(draft) && fitsCommand(state, action);
   const { items } = inputs;
   const upload = items.some((p) => "key" in p && p.upload === null);
   const [audience, show] = useState<Audience>();
@@ -88,6 +121,30 @@ export function NativeComposer({
   function focus() {
     queueMicrotask(() => composer.current?.focus({ preventScroll: true }));
   }
+  function closeDelivery() {
+    pick(undefined);
+    openQueue(false);
+    focus();
+  }
+  function selectDelivery(delivery: Delivery) {
+    if (!available(state, delivery)) return;
+    saved.save({ composition: { ...saved.data.composition, delivery } });
+    warn("");
+    closeDelivery();
+  }
+  const method = active && (
+    <button
+      key={"choose-" + active.turnId}
+      disabled={busy}
+      className={choice ? undefined : "primary"}
+      aria-haspopup="dialog"
+      onClick={() =>
+        pick(choice ?? { type: "queue.add", turnId: active.turnId })
+      }
+    >
+      {t("Choose delivery", "选择发送方式")}
+    </button>
+  );
   function configure() {
     void run(async (signal) => {
       const model = await capabilities(user, project, state, signal);
@@ -264,6 +321,31 @@ export function NativeComposer({
   );
   return (
     <>
+      {!readOnly && pickerChoice && (
+        <DeliveryPicker
+          title={title}
+          ready={ready}
+          state={state}
+          draft={draft}
+          initial={pickerChoice}
+          select={selectDelivery}
+          t={t}
+          close={closeDelivery}
+        />
+      )}
+      {!readOnly && queueOpen && (
+        <QueuePanel
+          title={title}
+          ready={ready}
+          state={state}
+          submit={submit}
+          t={t}
+          close={closeDelivery}
+          notice={queueNotice}
+        >
+          {children}
+        </QueuePanel>
+      )}
       {query !== undefined && (
         <ContextPicker
           user={user}
@@ -375,6 +457,19 @@ export function NativeComposer({
             </div>
           </div>
         </Modal>
+      )}
+      {!readOnly && (active || state.controls.queue.length > 0) && (
+        <div className="run-controls">
+          <button
+            aria-haspopup="dialog"
+            aria-label={t("Session queue", "会话队列")}
+            onClick={() => openQueue(true)}
+          >
+            {t("Queue", "排队列表")} · {state.controls.queue.length}
+          </button>
+          {choice && method}
+          {!queueOpen && children}
+        </div>
       )}
       <div
         className="composer"
@@ -556,6 +651,27 @@ export function NativeComposer({
             </button>
           </div>
         )}
+        {!readOnly && delivery && !choice && (
+          <div role="status">
+            {t(
+              "Turn or delivery options changed. Your draft was kept.",
+              "轮次或发送方式已变化，草稿已保留。",
+            )}
+          </div>
+        )}
+        {choice && (inputs !== emptyInputs || (draft && !valid)) && (
+          <div role="alert">
+            {inputs !== emptyInputs
+              ? t(
+                  "Remove files and reset turn settings, or wait to send a new turn.",
+                  "请移除文件并还原本轮参数，或等待本轮结束后再发送。",
+                )
+              : t(
+                  "Use nonblank plain text up to 4096 bytes. /compact is unavailable.",
+                  "请填写非空纯文本，最多 4096 字节。不支持 /compact。",
+                )}
+          </div>
+        )}
         <textarea
           ref={composer}
           data-after-save
@@ -663,9 +779,26 @@ export function NativeComposer({
                 : t("View only", "仅可查看")}
             </strong>
           ) : active ? (
-            children
+            action && choice ? (
+              <button
+                key={choice.type + "-" + choice.turnId}
+                className="primary"
+                disabled={
+                  !ready || blocked || busy || inputs !== emptyInputs || !valid
+                }
+                onClick={() => {
+                  submit(action);
+                  focus();
+                }}
+              >
+                {deliveryLabel(choice.type, t)}
+              </button>
+            ) : (
+              method
+            )
           ) : (
             <button
+              key="new-turn"
               className="primary"
               disabled={
                 !ready ||
@@ -680,7 +813,11 @@ export function NativeComposer({
               }
               onClick={send}
             >
-              {upload ? t("Upload and send", "上传并发送") : t("Send", "发送")}
+              {upload
+                ? t("Upload and send", "上传并发送")
+                : delivery
+                  ? t("Send as new turn", "作为新轮次发送")
+                  : t("Send", "发送")}
             </button>
           )}
         </footer>

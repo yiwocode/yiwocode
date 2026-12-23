@@ -74,14 +74,20 @@ pub(in crate::infrastructure::login) async fn invalidate(
     command: &str,
     now: i64,
 ) -> ProjectResult<()> {
+    // Acceptance only reserves the reply. If the ticket disappears before
+    // the attempt, both devices need the invalidation after that receipt.
     let pending:Vec<(String,String)>=sqlx::query_as(
-        "UPDATE interaction_requests SET state='cancelled' WHERE command_id=? AND state='pending' RETURNING request_id,kind")
+        "UPDATE interaction_requests SET state='cancelled' WHERE command_id=? AND state IN ('pending','accepted') RETURNING request_id,kind")
         .bind(command).fetch_all(&mut *db).await?;
     for (id, kind) in pending {
         event(db, command, &id, &format!("{kind}.invalidated"), now).await?;
     }
-    sqlx::query("UPDATE interaction_requests SET state=CASE WHEN state='attempting' THEN 'unknown' ELSE 'cancelled' END
-        WHERE command_id=? AND state IN ('attempting','accepted')").bind(command).execute(db).await?;
+    sqlx::query(
+        "UPDATE interaction_requests SET state='unknown' WHERE command_id=? AND state='attempting'",
+    )
+    .bind(command)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -99,15 +105,17 @@ pub(super) async fn prepare(
 ) -> ProjectResult<Action> {
     // Recheck immediately before any adapter attempt, including a prior
     // accepted reply still waiting for its turn. Never synthesize consent.
-    let expired:Option<String> = sqlx::query_scalar(
+    let expired:Option<(String,String)> = sqlx::query_as(
         "UPDATE interaction_requests SET state='cancelled'
-         WHERE command_id=? AND kind='approval' AND state IN ('pending','accepted')
-         AND (EXISTS(SELECT 1 FROM approval_deadlines d WHERE d.command_id=interaction_requests.command_id
+         WHERE command_id=? AND state IN ('pending','accepted')
+         AND ((kind='approval' AND (EXISTS(SELECT 1 FROM approval_deadlines d WHERE d.command_id=interaction_requests.command_id
                     AND d.expires_at<=?) OR EXISTS(SELECT 1 FROM coding_approvals ca WHERE ca.request_id=interaction_requests.request_id
-                    AND ca.expires_at<=?)) RETURNING request_id")
-        .bind(command).bind(now).bind(now).fetch_optional(&mut *db).await?;
-    if let Some(id) = expired {
-        event(db, command, &id, "approval.expired", now).await?;
+                    AND ca.expires_at<=?)))
+           OR (kind='input' AND EXISTS(SELECT 1 FROM coding_inputs ci WHERE ci.request_id=interaction_requests.request_id
+                    AND ci.expires_at<=?))) RETURNING request_id,kind")
+        .bind(command).bind(now).bind(now).bind(now).fetch_optional(&mut *db).await?;
+    if let Some((id, kind)) = expired {
+        event(db, command, &id, &format!("{kind}.expired"), now).await?;
         return Ok(Action::Cancel);
     }
     let response:Option<String>=sqlx::query_scalar(

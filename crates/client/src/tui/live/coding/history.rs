@@ -33,6 +33,11 @@ pub(super) enum Entry {
         seq: u64,
         result: Option<String>,
     },
+    Interaction {
+        turn: String,
+        seq: u64,
+        label: String,
+    },
     Outcome {
         turn: String,
         kind: String,
@@ -338,6 +343,40 @@ fn entry(event: &Value, kind: &str, state: &Snapshot) -> Result<Entry, Error> {
     let seq = || event["seq"].as_u64().ok_or(Error::Protocol);
     let origin = || activity_attribution(event).map_err(|_| Error::Protocol);
     Ok(match kind {
+        "turn.cancelling" if body["unsupportedQuestion"] == true => Entry::Interaction {
+            turn: turn()?,
+            seq: seq()?,
+            label: tr(
+                "Codex asked a question without a reply ID. No answer sent.",
+                "Codex 提问缺少回复标识，未发送回答。",
+            )
+            .into(),
+        },
+        "approval.resolved"
+        | "approval.expired"
+        | "approval.invalidated"
+        | "input.resolved"
+        | "input.expired"
+        | "input.invalidated" => {
+            let id = key(&body[if kind.starts_with("approval.") {
+                "approvalId"
+            } else {
+                "inputId"
+            }])?;
+            let label = match kind {
+                "approval.resolved" => tr("Service accepted decision", "服务已受理审批决定"),
+                "approval.expired" => tr("Approval expired", "审批已过期"),
+                "approval.invalidated" => tr("Approval withdrawn", "审批已撤回"),
+                "input.resolved" => tr("Service accepted reply", "服务已受理回复"),
+                "input.expired" => tr("Question expired", "问题已过期"),
+                _ => tr("Question withdrawn", "问题已撤回"),
+            };
+            Entry::Interaction {
+                turn: turn()?,
+                seq: seq()?,
+                label: format!("{label} · #{id:.8}"),
+            }
+        }
         "message.started" | "message.delta" => {
             let mut source = None;
             let mut text = String::new();
@@ -716,4 +755,14 @@ mod tests {
             Entry::Outcome { usage: None, .. }
         ));
     }
+}
+
+#[test]
+fn unsupported_question_is_visible_without_becoming_a_prompt() {
+    let room = super::tests::room(1, "");
+    let event = serde_json::json!({"turnId":"turn","seq":2,"payload":{"unsupportedQuestion":true}});
+    assert!(matches!(
+        entry(&event, "turn.cancelling", room.snapshot()).unwrap(),
+        Entry::Interaction { .. }
+    ));
 }

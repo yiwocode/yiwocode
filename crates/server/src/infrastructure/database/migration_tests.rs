@@ -979,3 +979,24 @@ async fn composer_upgrade_does_not_grant_or_dispatch_and_keeps_recovery() -> sql
     assert!(before == fs::read(fixture.0.join("data/yiwocode.v41.recovery")).unwrap());
     db.close().await
 }
+
+#[tokio::test]
+async fn input_upgrade_preserves_recovery_without_granting_access() -> sqlx::Result<()> {
+    let fixture = Fixture::new("input-upgrade");
+    fixture.run(&super::PLAN[..42]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let mut db = fixture.inspect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM current_session_views)
+        + (SELECT count(*) FROM dispatch_attempts) + (SELECT count(*) FROM coding_inputs)
+        + (SELECT count(*) FROM live_requests)",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(count, 0);
+    assert!(before == fs::read(fixture.0.join("data/yiwocode.v42.recovery")).unwrap());
+    db.close().await
+}
