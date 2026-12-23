@@ -250,6 +250,9 @@ fn view(item: Session) -> Value {
         value["shared"] = json!(true);
     }
     if let Some((profile, revision, model)) = item.execution {
+        if let Some(activity) = item.activity {
+            value["activity"] = json!(activity);
+        }
         value["profileId"] = json!(profile);
         value["profileRevision"] = json!(revision);
         value["model"] = json!(model);

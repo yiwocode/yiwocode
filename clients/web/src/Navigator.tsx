@@ -1,0 +1,698 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
+import type { Copy } from "./Access";
+import type { Drafts } from "./drafts";
+import type { Identity } from "./api";
+import {
+  matches,
+  navigation,
+  phase,
+  readBranches,
+  visit,
+  type Entry,
+  type Filter,
+} from "./navigation";
+import type { Timeline } from "./replay";
+import type { Library } from "./sessions";
+import "./navigation.css";
+
+export { sessionTitle } from "./navigation";
+
+type Props = {
+  user: Identity;
+  t: Copy;
+  drafts: Drafts;
+  catalog: Library | undefined;
+  state: Timeline;
+  add: () => void;
+  collapsed: boolean;
+  menu: boolean;
+  closeMenu: () => void;
+  composer: RefObject<HTMLTextAreaElement | null>;
+  seen: Map<string, number>;
+  readThrough: number;
+  branch: (value: string | undefined) => void;
+};
+
+type Page = "sessions" | "actions" | "help";
+
+function Modal({
+  children,
+  cancel,
+  label,
+  drawer = false,
+}: {
+  children: ReactNode;
+  cancel: () => void;
+  label: string;
+  drawer?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    const layout = dialog.parentElement!;
+    const align = () => {
+      dialog.style.top = Math.max(0, layout.getBoundingClientRect().top) + "px";
+      // The header is inert while the modal is up. Put its real close
+      // control at the same screen position as the opener.
+      const toggle = document.querySelector("#session-menu button");
+      const close = dialog.querySelector<HTMLButtonElement>(".drawer-close");
+      if (toggle && close) {
+        const { top, left, width, height } = toggle.getBoundingClientRect();
+        Object.assign(close.style, {
+          top: top + "px",
+          left: left + "px",
+          width: width + "px",
+          height: height + "px",
+        });
+      }
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(layout);
+    dialog.showModal();
+    return () => {
+      observer.disconnect();
+      dialog.close();
+    };
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={label}
+      className={drawer ? "session-drawer" : "session-palette"}
+      onCancel={(event) => {
+        event.preventDefault();
+        cancel();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) cancel();
+      }}
+    >
+      {children}
+    </dialog>
+  );
+}
+
+function Badge({ entry, t }: { entry: Entry; t: Copy }) {
+  const { activity } = entry.session;
+  const status =
+    activity === "waiting_approval"
+      ? t("Approval", "待审批")
+      : activity === "waiting_input"
+        ? t("Input needed", "待回答")
+        : activity === "unknown"
+          ? t("Check result", "核对结果")
+          : activity === "cancelling"
+            ? t("Stopping", "中止中")
+            : phase(activity) === "running"
+              ? t("Running", "运行中")
+              : "";
+  if (!status && !entry.unread) return null;
+  return (
+    <small>
+      {entry.unread && status && (
+        <span aria-label={t("Unread", "未读")} role="img">
+          ●{" "}
+        </span>
+      )}
+      {status || t("Unread", "未读")}
+    </small>
+  );
+}
+
+function activate(id: string) {
+  // Close the drawer or picker first so a new modal records a live
+  // return target and does not capture focus inside the outgoing dialog.
+  requestAnimationFrame(() => document.getElementById(id)?.click());
+}
+
+function Sidebar({
+  entries,
+  current,
+  t,
+  add,
+  switcher,
+  dismiss,
+  collapsed,
+}: {
+  entries: Entry[];
+  current: Entry | undefined;
+  t: Copy;
+  add: () => void;
+  switcher: () => void;
+  dismiss?: () => void;
+  collapsed: boolean;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const sid = current?.session.id;
+  const previous = useRef<string>(undefined);
+  useEffect(() => {
+    const host = list.current;
+    if (!sid || previous.current === sid || !host?.clientHeight || collapsed)
+      return;
+    previous.current = sid;
+    host.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+  }, [sid, collapsed]);
+  function open(action: () => void) {
+    dismiss?.();
+    action();
+  }
+  return (
+    <aside
+      className="session-nav"
+      hidden={collapsed}
+      aria-label={t("Project sessions", "项目会话")}
+    >
+      {dismiss && (
+        <button
+          className="drawer-close"
+          aria-label={t("Close menu", "收起")}
+          onClick={dismiss}
+        >
+          <span aria-label={t("Close menu", "收起")}>{t("Close", "收起")}</span>
+        </button>
+      )}
+      <div className="session-list" ref={list}>
+        <div className="session-heading">
+          <strong>
+            {current?.projectName && (
+              <>
+                <bdi>{current.projectName}</bdi> ·{" "}
+              </>
+            )}
+            {t("Sessions", "会话")}
+          </strong>
+          {current?.project && (
+            <a
+              rel="noopener"
+              href={"#project/" + current.project.id}
+              aria-label={t("New session", "新建会话")}
+              onClick={dismiss}
+            >
+              ＋
+            </a>
+          )}
+        </div>
+        {entries
+          .filter((e) => e.session.workspaceId === current?.session.workspaceId)
+          .map((entry) => (
+            <a
+              key={entry.session.id}
+              rel="noopener"
+              href={"#session/" + entry.session.id}
+              aria-current={entry.session.id === sid ? "page" : undefined}
+              onClick={dismiss}
+            >
+              <bdi>{entry.title}</bdi>
+              <Badge entry={entry} t={t} />
+            </a>
+          ))}
+        <button onClick={() => open(switcher)}>
+          {t("Find all sessions", "查找全部会话")}
+        </button>
+        {dismiss && (
+          <>
+            <button onClick={() => open(() => activate("site-projects"))}>
+              {t("All projects", "全部项目")}
+            </button>
+            <button onClick={() => open(() => activate("site-inbox"))}>
+              {t("Notifications", "通知与待办")}
+            </button>
+          </>
+        )}
+      </div>
+      <footer>
+        <button onClick={() => open(add)}>
+          ＋ {t("Add project", "添加项目")}
+        </button>
+        <button onClick={() => open(() => activate("server-settings"))}>
+          {t("Settings", "设置")}
+        </button>
+      </footer>
+    </aside>
+  );
+}
+
+function useBranches(user: Identity, scope: string, searching: boolean) {
+  const [data, set] = useState<{
+    scope: string;
+    names: Map<string, string>;
+    partial: boolean;
+  }>();
+  useEffect(() => {
+    set(undefined);
+    if (!scope) return;
+    const controller = new AbortController();
+    void readBranches(user, scope.split(","), controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) set({ scope, ...result });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          set({ scope, names: new Map(), partial: true });
+      });
+    return () => controller.abort();
+  }, [scope, user, searching]);
+  return data?.scope === scope ? data : undefined;
+}
+
+type Result = {
+  id: string;
+  label: ReactNode;
+  href?: string;
+  action?: () => void;
+};
+
+function Palette({
+  page,
+  show,
+  cancel,
+  entries,
+  current,
+  branches,
+  drafts,
+  t,
+  state,
+  add,
+}: Pick<Props, "t" | "state" | "add"> & {
+  branches: ReturnType<typeof useBranches>;
+  drafts: Drafts;
+  page: Page;
+  show: (page: Page | null) => void;
+  cancel: () => void;
+  entries: Entry[];
+  current: Entry | undefined;
+}) {
+  const [term, search] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
+  const [selection, select] = useState<string>();
+  const input = useRef<HTMLInputElement>(null);
+  const sessions = page === "sessions";
+  const help = page === "help";
+  const names = branches?.names ?? new Map<string, string>();
+  const base = "#session/" + state.sid;
+  const switchTitle = t("Switch sessions", "快速切换会话");
+  const shortcuts = t("Keyboard shortcuts and help", "键盘快捷键与帮助");
+  const title = sessions
+    ? switchTitle
+    : help
+      ? t("Keyboard shortcuts", "键盘快捷键")
+      : t("Find actions", "查找操作");
+  const actions: (Result & { label: string })[] = [
+    ...(state.shared
+      ? []
+      : [
+          {
+            id: "review",
+            label: t("Review changes", "查看变更"),
+            href: base + "/review",
+          },
+          {
+            id: "files",
+            label: t("Browse project files", "浏览项目文件"),
+            href: base + "/files",
+          },
+        ]),
+    { id: "switch", label: switchTitle, action: () => show("sessions") },
+    {
+      id: "projects",
+      label: t("All projects", "全部项目"),
+      action: () => activate("site-projects"),
+    },
+    { id: "add", label: t("Add project", "添加项目"), action: add },
+    {
+      id: "inbox",
+      label: t("Notifications", "通知与待办"),
+      action: () => activate("site-inbox"),
+    },
+    {
+      id: "settings",
+      label: t("Settings", "设置"),
+      action: () => activate("server-settings"),
+    },
+    { id: "help", label: shortcuts, action: () => show("help") },
+  ];
+  const options: Result[] = sessions
+    ? entries
+        .filter((entry) => matches(entry, term, filter, names))
+        .map((entry) => {
+          const { session, projectName } = entry;
+          const branch = entry.project && names.get(session.workspaceId);
+          return {
+            id: session.id,
+            href: "#session/" + session.id,
+            label: (
+              <>
+                <bdi>{entry.title}</bdi>
+                <span>
+                  <bdi>{projectName}</bdi>
+                  {branch && (
+                    <>
+                      {" "}
+                      / <bdi>{branch}</bdi>
+                    </>
+                  )}
+                  {session.shared && t(" · View only", " · 只读")}
+                  {!session.shared && drafts.hasDraft(session.id) && (
+                    <em>{t("Draft", "草稿")}</em>
+                  )}
+                </span>
+                <Badge entry={entry} t={t} />
+              </>
+            ),
+          };
+        })
+    : actions.filter(
+        (item) =>
+          !(help && item.id === "help") &&
+          item.label.toLowerCase().includes(term.trim().toLowerCase()),
+      );
+  const index = Math.max(
+    0,
+    options.findIndex((option) => option.id === selection),
+  );
+  const selected = options[index];
+  const filters: Record<Filter, string> = {
+    all: t("All", "全部"),
+    running: t("Running", "运行中"),
+    requests: t("Requests", "待办"),
+    unread: t("Unread", "未读"),
+  };
+
+  useLayoutEffect(() => {
+    if (selected)
+      document
+        .getElementById("choice-" + selected.id)
+        ?.scrollIntoView({ block: "nearest" });
+  }, [selected?.id]);
+  function activateSelected() {
+    if (selected) document.getElementById("choice-" + selected.id)?.click();
+  }
+  return (
+    <Modal label={title} cancel={cancel}>
+      <div className="palette-content">
+        <h2>{title}</h2>
+        <p>
+          {sessions ? (
+            t(
+              "Switching does not interrupt running sessions.",
+              "工作中的会话不会因切换而停止。",
+            )
+          ) : (
+            <>
+              {t("Current session", "当前会话")} · <bdi>{current?.title}</bdi>
+            </>
+          )}
+        </p>
+        {help && (
+          <dl>
+            <dt>Tab / Shift + Tab</dt>
+            <dd>{t("Move focus", "切换焦点")}</dd>
+            <dt>↑ ↓</dt>
+            <dd>{t("Select a search result", "选择搜索结果")}</dd>
+            <dt>Enter</dt>
+            <dd>{t("Open the selected result", "打开选中项")}</dd>
+            <dt>Esc</dt>
+            <dd>{t("Dismiss a menu", "关闭菜单")}</dd>
+            <dt>Enter</dt>
+            <dd>{t("Insert a new line in the draft", "草稿换行")}</dd>
+          </dl>
+        )}
+        <label>
+          {t("Search", "查找")}
+          <input
+            autoComplete="off"
+            value={term}
+            ref={input}
+            aria-controls="palette-results"
+            aria-activedescendant={selected && "choice-" + selected.id}
+            placeholder={
+              sessions
+                ? t("Session, project or branch", "会话、项目或分支")
+                : t("Type an action name", "输入操作名")
+            }
+            onChange={(e) => {
+              search(e.target.value);
+              select(undefined);
+            }}
+            onKeyDown={(e) => {
+              if (
+                e.nativeEvent.isComposing ||
+                e.altKey ||
+                e.ctrlKey ||
+                e.metaKey ||
+                e.shiftKey
+              )
+                return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                activateSelected();
+                return;
+              }
+              if (
+                !options.length ||
+                (e.key !== "ArrowUp" && e.key !== "ArrowDown")
+              )
+                return;
+              e.preventDefault();
+              const next =
+                options[
+                  (index + (e.key === "ArrowUp" ? -1 : 1) + options.length) %
+                    options.length
+                ]!;
+              select(next.id);
+            }}
+          />
+        </label>
+        {sessions && (
+          <div className="palette-filters">
+            {(["all", "running", "requests", "unread"] as const).map(
+              (value) => (
+                <button
+                  key={value}
+                  aria-pressed={filter === value}
+                  onClick={() => {
+                    setFilter(value);
+                    select(undefined);
+                    input.current?.focus();
+                  }}
+                >
+                  {filters[value]}
+                </button>
+              ),
+            )}
+          </div>
+        )}
+        <div id="palette-results">
+          {!options.length && (
+            <p role="status">
+              {!sessions && term.trim().startsWith("/")
+                ? t(
+                    "Native commands are unavailable here. Draft text never runs as a command.",
+                    "此处暂不支持原生命令，草稿文字不会自动执行。",
+                  )
+                : sessions && !branches && entries.some((e) => e.project)
+                  ? t("Checking branches…", "正在查找分支…")
+                  : t(
+                      "No matches. Try another search.",
+                      "没有匹配项，请换个关键词。",
+                    )}
+            </p>
+          )}
+          {options.map((item) => {
+            const props = {
+              id: "choice-" + item.id,
+              "data-selected": selected === item,
+              onFocus: () => select(item.id),
+            };
+            return item.href ? (
+              <a
+                key={item.id}
+                {...props}
+                rel="noopener"
+                href={item.href}
+                onClick={(event) => {
+                  if (!event.ctrlKey && !event.metaKey && !event.shiftKey)
+                    show(null);
+                }}
+              >
+                {item.label}
+              </a>
+            ) : (
+              <button
+                key={item.id}
+                {...props}
+                onClick={() => {
+                  show(null);
+                  item.action?.();
+                }}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+        {sessions && term.trim() && branches?.partial && (
+          <p>
+            {t(
+              "Some branches are unavailable. Search by title or project.",
+              "部分分支不可用，请按会话标题或项目查找。",
+            )}
+          </p>
+        )}
+        <div className="palette-keys">
+          <kbd>↑ ↓</kbd>
+          {t("Select", "选择")} <kbd>Enter</kbd>
+          {t("Open", "打开")} <kbd>Esc</kbd>
+          {t("Cancel", "取消")}
+        </div>
+        <div className="foot">
+          <button onClick={cancel}>{t("Back to draft", "回到草稿")}</button>
+          <button
+            className="primary"
+            disabled={!selected}
+            onClick={activateSelected}
+          >
+            {t("Open selected", "打开选中项")}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+export function Navigator({
+  user,
+  t,
+  catalog,
+  drafts,
+  state,
+  add,
+  collapsed,
+  menu,
+  closeMenu,
+  composer,
+  seen,
+  readThrough,
+  branch,
+}: Props) {
+  const [page, show] = useState<Page | null>(null);
+  const [target, setTarget] = useState<HTMLElement | null>(null);
+  const [footer, setFooter] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setTarget(document.getElementById("session-switch"));
+    setFooter(document.getElementById("operation-search"));
+  }, []);
+  // Use the saved anchor directly. A layout effect can update the Latest
+  // button one render after incoming activity advanced the replay cursor.
+  const { sid } = state;
+  const unread = readThrough < state.through;
+  useEffect(() => {
+    if (catalog) visit(catalog, seen, sid, readThrough);
+  }, [catalog, sid, seen, readThrough]);
+  const entries = useMemo(() => {
+    if (!catalog) return [];
+    const list = navigation(catalog, seen);
+    const current = list.find((x) => x.session.id === sid);
+    if (current) {
+      current.unread = unread;
+      current.session = { ...current.session, activity: state.active?.state };
+    }
+    return list;
+  }, [catalog, seen, sid, unread, state.active?.state]);
+  const current = entries.find((x) => x.session.id === sid);
+  const active = current?.project?.workspaceId ?? "";
+  const scope = useMemo(
+    () =>
+      page === "sessions"
+        ? [
+            ...new Set(
+              entries
+                .filter((entry) => entry.project)
+                .map((entry) => entry.session.workspaceId),
+            ),
+          ].join(",")
+        : active,
+    [page, entries, active],
+  );
+  const branches = useBranches(user, scope, page === "sessions");
+  useLayoutEffect(
+    () => branch(branches?.names.get(active)),
+    [active, branch, branches],
+  );
+  const sidebar = {
+    entries,
+    current,
+    t,
+    add,
+    switcher: () => show("sessions"),
+  };
+  return (
+    <>
+      <Sidebar {...sidebar} collapsed={collapsed} />
+      {menu && (
+        <Modal drawer label={t("Menu", "菜单")} cancel={closeMenu}>
+          <Sidebar {...sidebar} collapsed={false} dismiss={closeMenu} />
+        </Modal>
+      )}
+      {target &&
+        createPortal(
+          <button
+            aria-label={t("Switch sessions", "快速切换会话")}
+            aria-haspopup="dialog"
+            onClick={sidebar.switcher}
+          >
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+            >
+              <circle cx="8.5" cy="8.5" r="6.5" />
+              <path d="M13 13l5 5" />
+            </svg>
+          </button>,
+          target,
+        )}
+      {footer &&
+        createPortal(
+          <button aria-haspopup="dialog" onClick={() => show("actions")}>
+            {t("Find actions", "查找操作")}
+          </button>,
+          footer,
+        )}
+      {page && (
+        <Palette
+          key={page}
+          page={page}
+          show={show}
+          cancel={() => {
+            show(null);
+            queueMicrotask(() =>
+              composer.current?.focus({ preventScroll: true }),
+            );
+          }}
+          entries={entries}
+          current={current}
+          t={t}
+          branches={branches}
+          drafts={drafts}
+          state={state}
+          add={add}
+        />
+      )}
+    </>
+  );
+}

@@ -119,6 +119,7 @@ export function NativeSetup({
   allowCreate: boolean;
 }) {
   const [provider, setProvider] = useState<Provider>("codex");
+  const [title, setTitle] = useState("");
   const rpi = provider === "rpi";
   const name = agentNames[provider];
   const [native, setNative] = useState<Native>();
@@ -185,6 +186,7 @@ export function NativeSetup({
         verified,
         profile,
         controller.signal,
+        title,
       );
       if (!controller.signal.aborted) opened(room);
     } catch (error) {
@@ -625,6 +627,21 @@ export function NativeSetup({
                   "设置不会发送消息，也不会授予文件或工具访问权限。",
                 )}
           </p>
+        )}
+        {ready && allowCreate && !manage && !editing && (
+          <label className="session-name">
+            {t("Session title (optional)", "会话标题（可选）")}
+            <input
+              value={title}
+              maxLength={128}
+              autoComplete="off"
+              onChange={(event) =>
+                setTitle(
+                  event.target.value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ""),
+                )
+              }
+            />
+          </label>
         )}
         <div className="foot">
           <button onClick={back}>{t("Cancel", "取消")}</button>

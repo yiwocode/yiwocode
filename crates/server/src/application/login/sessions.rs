@@ -90,6 +90,7 @@ pub(crate) struct Session {
     pub execution: Option<(String, i64, String)>,
     pub revision: i64,
     pub last_seq: i64,
+    pub activity: Option<String>,
     pub archived: bool,
     pub shared_revision: Option<i64>,
 }

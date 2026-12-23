@@ -19,7 +19,7 @@ export function pathOf(value: unknown) {
   check(
     bytes(path) <= 4096 &&
       parts.length <= 64 &&
-      !/[\\:*?"<>|\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(path),
+      !/[\\:*?"<>|\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(path),
   );
   for (const part of parts) {
     check(
@@ -286,4 +286,52 @@ export async function reviewPage(
   check((await resolveWorkspace(user, target, signal)) === workspace);
   signal.throwIfAborted();
   return page;
+}
+
+export type ReviewRequest =
+  Query | { kind: "diff"; scope: Scope; path: string };
+
+export async function sessionReview(
+  user: Identity,
+  sid: string,
+  query: ReviewRequest,
+  signal: AbortSignal,
+) {
+  const target = { sid };
+  const workspace = await resolveWorkspace(user, target, signal);
+  const load = (request: Query) =>
+    reviewPage(user, workspace, target, request, signal);
+  if (query.kind !== "git" && query.kind !== "diff")
+    return { page: await load(query) };
+
+  // A deep link names a path and side, never an authoritative revision.
+  // Resolve both against the current authorized status before reading a patch.
+  const status = await load({ kind: "git" });
+  check(status.kind === "git");
+  const selected =
+    query.kind === "git"
+      ? status.items[0]
+      : status.items.find(
+          (item) => item.scope === query.scope && item.path === query.path,
+        );
+  if (!selected) {
+    if (query.kind === "diff") throw new Failure(409);
+    return { page: status };
+  }
+  try {
+    const page = await load({
+      kind: "diff",
+      scope: selected.scope,
+      path: selected.path,
+      revision: status.revision,
+    });
+    return { status, page };
+  } catch (error) {
+    // A single unsupported or oversized patch must not block the file list.
+    if (!(error instanceof Failure && [400, 413, 422].includes(error.status)))
+      throw error;
+    check((await resolveWorkspace(user, target, signal)) === workspace);
+    signal.throwIfAborted();
+    return { page: status, unavailable: true };
+  }
 }

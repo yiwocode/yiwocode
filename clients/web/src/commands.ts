@@ -94,11 +94,31 @@ export async function sendCommand(
   }
 }
 
+export async function readStartReceipt(
+  user: Identity,
+  sid: string,
+  id: string,
+  revision: number,
+) {
+  // Restored tab data must never supply an arbitrary request path.
+  check(
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+      id,
+    ),
+  );
+  await current(user);
+  const receipt = await request("sessions/" + sid + "/commands/" + id, user);
+  check(receipt.operation === "turn.start");
+  return accepted(record(receipt.ack), { revision, active: null }, id, {
+    type: "turn.start",
+  });
+}
+
 function accepted(
   reply: Record<string, unknown>,
-  state: Snapshot,
+  state: Pick<Snapshot, "revision" | "active">,
   id: string,
-  action: Action,
+  action: Action | { type: "turn.start" },
 ) {
   check(
     reply.kind === "ack" &&
@@ -111,7 +131,8 @@ function accepted(
     const entry = text(reply.entryId);
     check(
       reply.turnId === undefined &&
-        (!("entryId" in action.payload) || action.payload.entryId === entry),
+        (!("payload" in action && "entryId" in action.payload) ||
+          action.payload.entryId === entry),
     );
   } else {
     turnId = text(reply.turnId);

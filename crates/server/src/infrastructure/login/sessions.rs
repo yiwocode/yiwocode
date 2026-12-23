@@ -388,7 +388,11 @@ impl Access<'_> {
                             || (catalog.find(profile, model).is_some()
                                 && revision == Profile::REVISION)
                     });
-                project_row(row, visible)
+                let mut session = project_row(row, visible)?;
+                if visible && session.shared_revision.is_none() {
+                    session.activity = row.try_get("activity")?;
+                }
+                Ok(session)
             })
             .collect()
     }
@@ -406,6 +410,8 @@ impl Access<'_> {
         query.push(")
             SELECT s.session_id,s.workspace_id,s.title,b.profile_id,b.profile_revision,
              b.model,s.revision,s.last_seq,p.owner_id AS creator,m.scope,permitted.shared_revision,
+             (SELECT state FROM turns t WHERE t.session_id=s.session_id
+                AND state NOT IN ('completed','interrupted','failed','closed')) AS activity,
              EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id) AS archived,
              EXISTS(SELECT 1 FROM profile_versions v WHERE v.project_id=w.project_id AND v.profile_id=b.profile_id
                  AND v.revision=b.profile_revision AND v.model=b.model AND v.executable='mock') AS managed
@@ -439,6 +445,7 @@ pub(super) fn project_row(row: &SqliteRow, visible: bool) -> ProjectResult<Sessi
         title: row.try_get("title")?,
         revision: row.try_get("revision")?,
         last_seq: row.try_get("last_seq")?,
+        activity: None,
         archived: row.try_get("archived")?,
         shared_revision: row.try_get("shared_revision")?,
         execution: if visible {

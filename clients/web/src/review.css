@@ -1,0 +1,184 @@
+.review-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 0 0 min(500px, 35vw);
+  border-left: 1px solid light-dark(#cfc9bf, #555659);
+  padding: 0 2.2vw 22px 21px;
+  overflow-wrap: anywhere;
+}
+.review-pane a {
+  text-decoration: none;
+  color: inherit;
+}
+.pane-tabs,
+.pane-title,
+.review-pane form,
+.review-pane footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pane-tabs {
+  font-size: 14px;
+  color: var(--muted);
+  min-height: 54px;
+}
+.pane-tabs a,
+.pane-tabs strong {
+  padding: 12px 8px;
+}
+.pane-tabs strong,
+.pane-tabs a:hover,
+.review-pane footer a:hover {
+  color: var(--action);
+}
+.pane-back {
+  margin-left: auto;
+}
+.pane-back span:first-child {
+  font-size: 24px;
+  line-height: 1;
+}
+.pane-back span:last-child {
+  display: none;
+}
+.pane-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 3px;
+  scrollbar-width: thin;
+}
+.pane-title {
+  margin: 10px 10px 20px;
+  min-height: 26px;
+}
+.pane-title small {
+  color: var(--action);
+  background: var(--tint);
+  padding: 5px 8px;
+  margin-left: auto;
+  border-radius: 5px;
+}
+.review-pane input {
+  flex: 1;
+  margin: 0;
+  background: var(--panel);
+}
+.review-pane .review-list:not(:empty),
+.pane-diff {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  margin: 12px 0;
+  background: var(--panel);
+  overflow: hidden;
+}
+.review-pane .review-list:has([aria-current]) {
+  position: relative;
+  max-height: 28dvh;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.review-pane .review-list a {
+  display: block;
+  padding: 13px 15px;
+  min-height: 46px;
+  line-height: 1.45;
+  outline-offset: -3px;
+}
+.review-pane .review-list a + a {
+  border-top: 1px solid var(--line);
+}
+.review-pane .review-list a:hover,
+.review-pane [aria-current] {
+  background: var(--tint);
+  color: var(--action);
+}
+.review-pane [aria-current] {
+  font-weight: 600;
+}
+.review-pane .review-list small {
+  float: right;
+  margin-left: 8px;
+}
+.review-pane pre {
+  background: var(--soft);
+  font-size: 13px;
+  border-radius: 9px;
+  padding: 12px;
+  tab-size: 4;
+}
+.review-pane pre strong {
+  color: var(--action);
+}
+.pane-diff p {
+  color: var(--ink);
+  padding: 0 14px;
+}
+.pane-diff pre {
+  background: none;
+  margin: 0 0 10px;
+  padding: 0;
+  border-radius: 0;
+  outline-offset: -3px;
+}
+.pane-diff span {
+  display: block;
+  padding: 1px 14px;
+}
+.pane-diff .added {
+  background: light-dark(#e3f4e8, #223f33);
+  color: light-dark(#125f40, #a3eac4);
+}
+.pane-diff .deleted {
+  background: light-dark(#fae8e5, #512e2e);
+  color: light-dark(#a7322c, #ffaca9);
+}
+.review-pane footer {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 18px;
+}
+.review-pane footer a {
+  padding: 10px;
+  font-size: 14px;
+}
+@media (max-width: 900px) {
+  .review-pane {
+    border: 0;
+    padding: 0 12px 16px;
+    flex: 1;
+    font-size: 14px;
+  }
+  .pane-tabs {
+    font-size: 13px;
+    gap: 0;
+    min-height: 46px;
+  }
+  .review-pane .pane-back {
+    order: -1;
+    margin-right: auto;
+    margin-left: 0;
+    color: var(--action);
+  }
+  .pane-back span:first-child {
+    display: none;
+  }
+  .pane-back span:last-child {
+    display: inline;
+  }
+  .review-pane .review-list a {
+    padding: 10px 12px;
+    min-height: 40px;
+  }
+  .review-pane pre {
+    font-size: 12px;
+  }
+}
+.review-pane .review-list svg {
+  margin-right: 8px;
+  vertical-align: middle;
+}

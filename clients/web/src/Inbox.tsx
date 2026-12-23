@@ -249,7 +249,7 @@ export function Inbox({ user, t, open, expired }: Props) {
   const unread = data?.items.filter((item) => !item.read).length;
   return (
     <>
-      <button className="inbox-toggle" onClick={launch}>
+      <button id="site-inbox" className="inbox-toggle" onClick={launch}>
         {t("Notifications", "通知")}
         {!!unread && !cursor && " · " + unread + (data?.next ? "+" : "")}
       </button>

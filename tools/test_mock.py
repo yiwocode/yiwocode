@@ -1280,6 +1280,12 @@ class MockTests(unittest.TestCase):
         approval, = state["approvals"]
         prompt, = state["inputs"]
         rev = state["revision"]
+        def summary(headers):
+            cards = self.request(self.address, "sessions", 200, headers)[0]["items"]
+            return next(card for card in cards if card["id"] == self.session)
+
+        self.assertEqual(summary(self.member).get("activity"), "waiting_approval")
+        self.assertNotIn("activity", summary(peer))
         observer = self.follow(self.member, state["throughSeq"])
         self.assertEqual(approval["options"], ["allow", "deny"])
         self.assertEqual(self.snapshot(peer)["approvals"], [])
@@ -1329,6 +1335,7 @@ class MockTests(unittest.TestCase):
         while self.snapshot(self.member)["activeTurn"] and time.monotonic() < deadline:
             time.sleep(.08)
         final = self.snapshot(self.member)
+        self.assertNotIn("activity", summary(self.member))
         self.assertIsNone(final["activeTurn"])
         self.assertFalse(final["inputs"] or final["approvals"])
         delivered = self.until(observer, "turn.interrupted" if winner else "turn.completed")

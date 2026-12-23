@@ -134,6 +134,7 @@ export async function createNative(
   native: Native,
   profile: Profile,
   signal: AbortSignal,
+  title = "",
 ) {
   check(
     available(native, profile) &&
@@ -149,7 +150,7 @@ export async function createNative(
     user,
     target.workspaceId,
     { id, model, revision },
-    { effort, title: project + " · " + started + " UTC" },
+    { effort, title: title.trim() || project + " · " + started + " UTC" },
     signal,
   );
   signal.throwIfAborted();
