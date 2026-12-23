@@ -1,0 +1,36 @@
+//! Replay distinguishes an omitted exit code from a real zero.
+use super::*;
+use sqlx::Connection;
+
+#[tokio::test]
+async fn tool_timeline_distinguishes_missing_exit_from_zero_and_rechecks_access() -> sqlx::Result<()>
+{
+    let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+    for code in [None, Some(0), Some(12)] {
+        let row = sqlx::query(
+            "SELECT 'tool.completed' AS kind, 'turn-tool-1' AS item_id, ? AS exit_code,
+            'request' AS request_id, 'turn' AS turn_id, 1 AS revision, 'web' AS client,
+            'owner' AS user_id, 'binding' AS binding_id, 'codex' AS profile_id, 1 AS profile_revision,
+            '0123456789abcdef0123456789abcdef' AS session_id, '0123456789abcdef0123456789abcdef' AS workspace_id,
+            'Test' AS title, 1 AS last_seq, 0 AS archived, NULL AS shared_revision, 'model' AS model",
+        )
+        .bind(code)
+        .fetch_one(&mut db)
+        .await?;
+        let mut session = super::super::sessions::project_row(&row, true).unwrap();
+        let result = body(&session, &row, None, false).unwrap().unwrap();
+        assert_eq!(result.item.as_deref(), Some("turn-tool-1"));
+        assert_eq!(result.kind, "tool.completed");
+        match result.activity {
+            Some(Activity::Exit(value)) => assert_eq!(Some(value), code),
+            None => assert_eq!(code, None),
+            _ => panic!("unexpected activity"),
+        }
+        session.shared_revision = Some(1);
+        assert!(body(&session, &row, None, false).unwrap().is_none());
+        session.shared_revision = None;
+        session.execution = None;
+        assert!(body(&session, &row, None, false).unwrap().is_none());
+    }
+    db.close().await
+}

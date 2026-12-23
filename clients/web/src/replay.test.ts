@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { applyPage, initial } from "./replay";
+import { expect, test, vi } from "vitest";
+import { advance, applyPage, hasEvidence, initial } from "./replay";
 import { parseSnapshot } from "./sessions";
 
 const scope = { serverId: "a", sessionId: "s", epoch: "e" };
@@ -549,3 +549,199 @@ test("only a verified private RPi profile opens a native conversation", () => {
   ])
     expect(() => read(change)).toThrow();
 });
+
+test("a completed file tool has no invented exit status", () => {
+  const result = applyPage(base, "a", {
+    ...page,
+    items: [{ ...first, type: "tool.completed", payload: {} }, redacted],
+  });
+  expect(result.events[0]?.detail).toBe("");
+  for (const exitCode of [null, "0", 1.5])
+    expect(() =>
+      applyPage(base, "a", {
+        ...page,
+        items: [
+          { ...first, type: "tool.completed", payload: { exitCode } },
+          redacted,
+        ],
+      }),
+    ).toThrow();
+});
+
+function nativeTimeline() {
+  return initial(
+    parseSnapshot(
+      {
+        ...scope,
+        binding: {
+          profileId: "codex",
+          profileRevision: 1,
+          bindingId: "b",
+          provider: "codex",
+          host: "worker",
+          root: "repo",
+          model: "sample",
+          effort: "low",
+        },
+        throughSeq: 0,
+        revision: 1,
+        activeTurn: null,
+        recentItems: [],
+        openItems: [],
+      },
+      "a",
+      "s",
+    ),
+  );
+}
+
+test("live message bodies survive while their activity and reading anchors are retained", () => {
+  let timeline = nativeTimeline();
+  for (let i = 0; i < 33; i++) {
+    const turnId = "turn-" + i;
+    const items: object[] = [];
+    function event(
+      type: string,
+      payload: object = { revision: 1 },
+      itemId = "",
+    ) {
+      items.push({
+        ...first,
+        seq: timeline.through + items.length + 1,
+        turnId,
+        itemId,
+        type,
+        payload,
+      });
+    }
+    event("turn.accepted");
+    event("turn.started");
+    for (const role of ["user", "assistant"]) {
+      const id = role + i;
+      event("message.started", { role }, id);
+      event("message.delta", { text: id }, id);
+      event("message.completed", {}, id);
+    }
+    event("turn.completed");
+    const highSeq = timeline.through + items.length;
+    timeline = applyPage(timeline, "a", {
+      ...scope,
+      highSeq,
+      throughSeq: highSeq,
+      items,
+    });
+  }
+  expect(timeline.activity[0]?.seq).toBe(1);
+  expect(timeline.messages[0]?.text).toBe("user0");
+  expect(timeline.messages).toHaveLength(66);
+});
+
+test("large tool output retains bounded text and the actual final state", () => {
+  const history = [
+    { type: "tool.started", payload: { name: "Command" } },
+    ...Array.from({ length: 18 }, () => ({
+      type: "tool.delta",
+      payload: { text: "é".repeat(64 * 1024) },
+    })),
+    { type: "tool.completed", payload: { exitCode: 5 } },
+  ].map((entry, index) => ({ ...first, ...entry, seq: index + 1 }));
+  const highSeq = history.length;
+  const timeline = applyPage(
+    { ...nativeTimeline(), through: highSeq },
+    "a",
+    { ...scope, throughSeq: highSeq, highSeq, items: history },
+    true,
+  );
+  const output = timeline.activity.filter((e) => e.type === "tool.delta");
+  expect(
+    output.reduce((n, e) => n + new TextEncoder().encode(e.detail).length, 0),
+  ).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(output.filter((e) => e.omitted)).toHaveLength(2);
+  for (const row of timeline.events.filter((e) => e.type === "tool.delta")) {
+    expect(row.detail).toBe("");
+    expect(row.label).toBe("tool.delta");
+  }
+  expect(timeline.activity.at(-1)?.detail).toBe("5");
+});
+
+test.each(["idle", "unknown"])(
+  "an oversized replay retries shorter reads without publishing a partial cursor (%s)",
+  async (mode) => {
+    const user = {
+      state: "authenticated" as const,
+      serverId: "a",
+      username: "reader",
+      deviceId: "b",
+      csrfToken: "test",
+    };
+    const sid = "f".repeat(32);
+    const native = nativeTimeline();
+    const items = Array.from({ length: 20 }, (_, i) => ({
+      ...first,
+      sessionId: sid,
+      seq: i + 1,
+      type: "tool.delta",
+      payload: { text: "x".repeat(225 * 1024) },
+    }));
+    const through = items.length;
+    const activeTurn =
+      mode === "unknown" ? { turnId: "t", state: mode, attribution } : null;
+    const state = {
+      ...native,
+      sid,
+      through,
+      high: through,
+      active: activeTurn ? { turnId: "t", state: mode, source: "a/cli" } : null,
+    };
+    const requests: number[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      const path = new URL(url, "http://localhost/");
+      const target = { ...scope, sessionId: sid };
+      if (path.pathname.endsWith("/snapshot"))
+        return Response.json({
+          ...target,
+          throughSeq: through,
+          binding: {
+            ...state.native,
+            profileId: "codex",
+            profileRevision: 1,
+            bindingId: "b",
+          },
+          revision: 1,
+          activeTurn,
+          openItems: [],
+          recentItems: [],
+        });
+      const after = Number(path.searchParams.get("afterSeq"));
+      const limit = Number(path.searchParams.get("limit"));
+      requests.push(limit);
+      if (mode === "unknown" && after < through && limit > 3)
+        return new Response(null, { status: 413 });
+      const page = items.slice(after, after + limit);
+      return Response.json({
+        ...target,
+        highSeq: through,
+        throughSeq: after + page.length,
+        items: page,
+      });
+    });
+    try {
+      let { next } = await advance(user, state);
+      expect(requests.length).toBeGreaterThan(1);
+      expect(requests[1]!).toBeLessThan(requests[0]!);
+      if (mode === "unknown") {
+        expect(hasEvidence(next)).toBe(false);
+        for (let i = 0; i < 3 && !hasEvidence(next); i++) {
+          const before = next.events.length;
+          next = (await advance(user, next)).next;
+          expect(next.events.length).toBeGreaterThan(before);
+        }
+      }
+      expect(hasEvidence(next)).toBe(true);
+      expect(next.through).toBe(through);
+      expect(state.activity).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

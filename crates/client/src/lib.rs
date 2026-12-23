@@ -175,6 +175,9 @@ pub enum Error {
     /// Unexpected response status.
     #[error("service returned HTTP {0}")]
     Status(u16),
+    /// A bounded event read may be retried with a smaller cursor range.
+    #[error("event page exceeds response limit")]
+    EventPageLimit,
     /// Reject invalid or oversized responses.
     #[error("invalid service response")]
     Protocol,

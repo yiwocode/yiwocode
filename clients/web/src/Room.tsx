@@ -85,6 +85,7 @@ function BoundRoom({
   const [working, pause] = useState(false);
   const [state, set] = useState(() => initial(room));
   const latest = useRef(state);
+  const older = useRef(Infinity);
   const configurable = /^mock(-[a-z0-9]{1,24})?$/.test(state.profile);
   const [saved] = useState(() => drafts.open(room));
   useLayoutEffect(() => saved.activate(), [saved]);
@@ -172,7 +173,11 @@ function BoundRoom({
         return;
       }
       try {
-        const { next, display } = await advance(user, latest.current);
+        const target = Math.min(
+          older.current,
+          Number(saved.data.reading?.seq) || Infinity,
+        );
+        const { next, display } = await advance(user, latest.current, target);
         if (!live) return;
         if (
           next.bindingId !== room.bindingId ||
@@ -403,6 +408,14 @@ function BoundRoom({
   if (state.native)
     return (
       <NativeSession
+        loadEarlier={(seq) => {
+          older.current = seq;
+        }}
+        display={
+          connection && !working && !state.archived
+            ? connection.display
+            : undefined
+        }
         hash={hash}
         seen={seen}
         retain={retain}

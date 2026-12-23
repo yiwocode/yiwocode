@@ -11,6 +11,7 @@ use super::{
 };
 use crate::domain::native::{safe_label, valid_effort, valid_model};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{num::NonZeroU64, path::Path, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
@@ -35,6 +36,8 @@ pub(crate) struct Live {
     interrupt: bool,
     acknowledged: bool,
     message_started: bool,
+    window: (u16, Option<u64>),
+    diff: Option<(u32, [u8; 32])>,
     frames: usize,
     bytes_left: usize,
 }
@@ -128,6 +131,8 @@ impl Live {
             interrupt: false,
             acknowledged: false,
             message_started: false,
+            window: (0, None),
+            diff: None,
             frames: 0,
             bytes_left: 16 * 1024 * 1024,
         })
@@ -354,6 +359,11 @@ impl Live {
         }
     }
 
+    /// A model capacity, never the thread total or a guess at occupancy.
+    pub(crate) fn window(&self) -> Option<(u16, Option<u64>)> {
+        (self.adapter.phase == Phase::Active && self.window.0 > 0).then_some(self.window)
+    }
+
     fn event(&mut self, frame: Value) -> Result<Option<Event>> {
         let p = &frame["params"];
         let Some(method) = frame["method"].as_str() else {
@@ -406,6 +416,26 @@ impl Live {
             return Err(CodexError::Protocol.into());
         }
         match method {
+            "thread/tokenUsage/updated" => {
+                if self.adapter.phase == Phase::Active && p["turnId"] == self.adapter.turn {
+                    let usage = &p["tokenUsage"];
+                    let limit = if self.adapter.update_usage(usage).is_ok() {
+                        usage["modelContextWindow"]
+                            .as_u64()
+                            .filter(|n| (1..=crate::domain::display::MAX).contains(n))
+                    } else {
+                        // A malformed optional reading invalidates the previous snapshot.
+                        self.adapter.usage.clear();
+                        None
+                    };
+                    // Reserve the final serial for a clear if a peer churns limits.
+                    let (revision, previous) = self.window;
+                    if limit != previous && revision < 1024 {
+                        self.window = (revision + 1, if revision == 1023 { None } else { limit });
+                    }
+                }
+                return Ok(None);
+            }
             "item/started"
             | "item/completed"
             | "item/agentMessage/delta"
@@ -415,9 +445,20 @@ impl Live {
                     return Err(CodexError::Protocol.into());
                 }
                 if method == "turn/diff/updated" {
-                    return Ok(Some(Event::Diff(
-                        p["diff"].as_str().ok_or(CodexError::Protocol)?.into(),
-                    )));
+                    // Turn diffs are complete snapshots. Repeated notifications
+                    // for the same contents do not represent a second edit.
+                    let text = p["diff"].as_str().ok_or(CodexError::Protocol)?;
+                    let digest: [u8; 32] = Sha256::digest(text).into();
+                    let revision = match self.diff {
+                        Some((_, previous)) if previous == digest => return Ok(None),
+                        Some((n, _)) => n.checked_add(1).ok_or(CodexError::Limit)?,
+                        None => 1,
+                    };
+                    self.diff = Some((revision, digest));
+                    return Ok(Some(Event::Diff {
+                        revision,
+                        text: text.into(),
+                    }));
                 }
                 if self.tools.handles(method, p)? {
                     return self.tools.update(&mut self.adapter, method, p);
@@ -426,6 +467,11 @@ impl Live {
             "turn/completed" => {}
             _ => return Ok(None),
         }
+        let totals = if method == "turn/completed" {
+            crate::infrastructure::coding::NativeTotals::codex(self.adapter.thread_usage())
+        } else {
+            None
+        };
         Ok(match self.adapter.notify(method, p)? {
             // The platform has one assistant item per turn. Keep native
             // commentary and final answers separate in the persisted text.
@@ -441,7 +487,7 @@ impl Live {
                 Some(Event::Text(separator.into()))
             }
             Some(CodexEvent::Stream(StreamEvent::Text(s))) => Some(Event::Text(s)),
-            Some(CodexEvent::Stream(StreamEvent::TurnCompleted)) => Some(Event::Completed),
+            Some(CodexEvent::Stream(StreamEvent::TurnCompleted)) => Some(Event::Completed(totals)),
             Some(CodexEvent::Stream(StreamEvent::TurnFailed)) => Some(Event::Failed),
             Some(CodexEvent::Stream(StreamEvent::TurnInterrupted)) => Some(Event::Interrupted),
             _ => None,

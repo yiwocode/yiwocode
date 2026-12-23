@@ -1,4 +1,4 @@
-import { historicalUsage } from "./display";
+import { historicalReadings, usageText, type Reading } from "./display";
 import { parseDisplay, type Display } from "./display";
 import { Failure, record, request, text, type Identity } from "./api";
 import {
@@ -20,10 +20,18 @@ export type Activity = {
   itemId: string;
   detail: string;
   refusedRequest?: string;
+  agentId?: string;
+  usage?: Reading[];
 };
 export type Timeline = Snapshot & {
   events: Activity[];
-  activity: (Activity & { length: number })[];
+  activity: (Activity & {
+    length: number;
+    source: string;
+    fragment: string;
+    toolBytes?: number;
+    omitted?: boolean;
+  })[];
   high: number;
 };
 export function initial(room: Snapshot): Timeline {
@@ -81,6 +89,7 @@ function frame(item: Data, sid: string) {
       ? text(item.itemId)
       : "";
   let detail = "";
+  let usage: Reading[] | undefined;
   switch (type) {
     case "tool.started":
       detail = text(payload.name);
@@ -89,6 +98,7 @@ function frame(item: Data, sid: string) {
       detail = text(payload.text);
       break;
     case "tool.completed":
+      if (payload.exitCode === undefined) break;
       check(Number.isSafeInteger(payload.exitCode));
       detail = String(payload.exitCode);
       break;
@@ -136,7 +146,8 @@ function frame(item: Data, sid: string) {
       break;
     case "turn.completed":
       sequence(payload.revision);
-      detail = historicalUsage(payload.usage, item.attribution, turnId);
+      usage = historicalReadings(payload.usage, item.attribution, turnId);
+      detail = usageText(usage);
       break;
     case "session.updated":
     case "turn.accepted":
@@ -161,6 +172,7 @@ function frame(item: Data, sid: string) {
     turnId,
     itemId,
     timestamp,
+    usage,
     label: [type, detail, itemId || turnId, actor].filter(Boolean).join(" · "),
   };
 }
@@ -246,18 +258,63 @@ function project(next: Timeline, event: ReturnType<typeof frame>) {
 // A single answer can span several tools and several pages. Retain offsets
 // into the authorized message body instead of a second copy of the text.
 const activityLimit = 512;
+export function earlier(state: Timeline) {
+  const first = state.activity[0];
+  if (!first || first.seq === 1 || state.activity.length >= activityLimit)
+    return;
+  return Math.max(1, first.seq - 256);
+}
+// Keep the latest output within the same text budget as the TUI. Drop
+// complete chunks, retaining tool identity and its independent final status.
+function activityWindow(items: Timeline["activity"]) {
+  const kept = items.slice(-activityLimit);
+  let remaining = 2 * 1024 * 1024;
+  for (let i = kept.length - 1; i >= 0; i--) {
+    const entry = kept[i]!;
+    if (!entry.toolBytes) continue;
+    remaining -= entry.toolBytes;
+    if (remaining < 0)
+      kept[i] = { ...entry, detail: "", toolBytes: 0, omitted: true };
+  }
+  return kept;
+}
 function appendActivity(
   items: Timeline["activity"],
   entry: Timeline["activity"][number],
 ) {
   const prior = items.at(-1);
   if (
-    entry.length &&
-    prior?.length &&
-    prior.itemId === entry.itemId &&
-    prior.turnId === entry.turnId
+    !prior ||
+    prior.itemId !== entry.itemId ||
+    prior.turnId !== entry.turnId ||
+    prior.source !== entry.source
   ) {
-    items[items.length - 1] = { ...prior, length: prior.length + entry.length };
+    items.push(entry);
+    return;
+  }
+  // Legacy Codex records shared one turn-wide tool ID and carried
+  // independent text. Item-scoped output is a continuous byte stream.
+  if (
+    prior.toolBytes &&
+    entry.toolBytes &&
+    prior.type === "tool.delta" &&
+    entry.type === "tool.delta" &&
+    entry.itemId !== entry.turnId + "-tool" &&
+    prior.detail.length + entry.detail.length <= 65536
+  ) {
+    items[items.length - 1] = {
+      ...prior,
+      detail: prior.detail + entry.detail,
+      toolBytes: prior.toolBytes + entry.toolBytes,
+    };
+    return;
+  }
+  if (prior.length && entry.length) {
+    items[items.length - 1] = {
+      ...prior,
+      length: prior.length + entry.length,
+      fragment: prior.fragment + entry.fragment,
+    };
   } else items.push(entry);
 }
 
@@ -267,6 +324,7 @@ export function applyPage(
   server: string,
   data: Data,
   history = false,
+  limit = 64,
 ) {
   check(
     data.serverId === server &&
@@ -312,10 +370,20 @@ export function applyPage(
       turnId: event.turnId,
       itemId: event.itemId,
     };
-    next.events.push(entry);
+    const output = next.native && entry.type === "tool.delta";
+    if (output) entry.label = entry.type;
+    next.events.push(output ? { ...entry, detail: "" } : entry);
     if (next.native) {
       const length =
         entry.type === "message.delta" ? text(event.payload.text).length : 0;
+      // Snapshot bodies already include their deltas. Retain text only for
+      // earlier messages discovered beyond that authorized window.
+      const fragment =
+        history &&
+        length &&
+        !next.messages.some((m) => m.itemId === entry.itemId)
+          ? text(event.payload.text)
+          : "";
       const refused =
         next.native.provider === "rpi" &&
         event.type === "turn.failed" &&
@@ -324,6 +392,15 @@ export function applyPage(
       appendActivity(next.activity, {
         ...entry,
         length,
+        source: event.actor,
+        ...(output && {
+          toolBytes: new TextEncoder().encode(entry.detail).length,
+        }),
+        fragment,
+        ...("usage" in event && event.usage?.length && { usage: event.usage }),
+        ...(entry.type.startsWith("agent.") && {
+          agentId: text(event.payload.agentId),
+        }),
         ...(refused && { refusedRequest: refused }),
       });
     }
@@ -332,43 +409,72 @@ export function applyPage(
   if (history)
     check(
       through === previous.through &&
-        frames.length === Math.min(previous.through, 64),
+        frames.length === Math.min(previous.through, limit),
     );
   else check(frames.length > 0 || high === previous.through);
   next.events = next.events.slice(-64);
-  next.activity = next.activity.slice(-activityLimit);
-  next.messages = next.messages.slice(-64);
+  next.activity = activityWindow(next.activity);
+  // A native answer may still be anchored in activity after the recent
+  // message window advances. Keep its sole body until its start leaves too.
+  if (next.messages.length > 64) {
+    const retained = new Set(
+      next.activity
+        .filter((e) => e.type === "message.started")
+        .map((e) => e.itemId),
+    );
+    next.messages = next.messages.filter(
+      (m, i) =>
+        m.open || i >= next.messages.length - 64 || retained.has(m.itemId),
+    );
+  }
   return next;
 }
 
 async function page(user: Identity, state: Timeline, history = false) {
-  const after = history ? Math.max(0, state.through - 64) : state.through;
-  const url =
+  const base =
     "sessions/" +
     state.sid +
     "/events?epoch=" +
-    encodeURIComponent(state.epoch) +
-    "&afterSeq=" +
-    after +
-    "&limit=" +
-    (history ? state.through - after : 100);
-  return applyPage(state, user.serverId, await request(url, user), history);
+    encodeURIComponent(state.epoch);
+  let limit = history ? Math.min(state.through, 64) : 100;
+  for (;;) {
+    const after = history ? state.through - limit : state.through;
+    const url = base + "&afterSeq=" + after + "&limit=" + limit;
+    try {
+      return applyPage(
+        state,
+        user.serverId,
+        await request(url, user),
+        history,
+        limit,
+      );
+    } catch (error) {
+      if (!(error instanceof Failure) || error.status !== 413 || limit <= 1)
+        throw error;
+      // Only the request size changes. Neither cursor moves on a refusal.
+      limit = Math.floor(limit / 2);
+    }
+  }
 }
 
 // Backfill the conversation through the oldest visible message. Bound each
 // poll so long, heavily streamed turns cannot block current activity.
-async function backfill(user: Identity, state: Timeline) {
+async function backfill(user: Identity, state: Timeline, target: number) {
   const oldest = state.messages[0];
-  if (!state.native || !oldest || state.shared) return state;
+  if (!state.native || state.shared) return state;
   for (let pageIndex = 0; pageIndex < 4; pageIndex++) {
     const first = state.activity[0];
     if (
       !first ||
       first.seq === 1 ||
       state.activity.length >= activityLimit ||
-      state.activity.some(
-        (e) => e.type === "message.started" && e.itemId === oldest.itemId,
-      )
+      (hasEvidence(state) &&
+        first.seq <= target &&
+        (!Number.isFinite(target) || !first.fragment) &&
+        (!oldest ||
+          state.activity.some(
+            (e) => e.type === "message.started" && e.itemId === oldest.itemId,
+          )))
     )
       break;
     const prior = await page(
@@ -381,7 +487,8 @@ async function backfill(user: Identity, state: Timeline) {
     state = {
       ...state,
       high: prior.high,
-      activity: activity.slice(-activityLimit),
+      activity: activityWindow(activity),
+      events: [...prior.events, ...state.events].slice(-64),
     };
   }
   return state;
@@ -410,6 +517,7 @@ async function pollSnapshot(user: Identity, sid: string) {
 export async function advance(
   user: Identity,
   state: Timeline,
+  target = Infinity,
 ): Promise<{ next: Timeline; display?: Display | undefined }> {
   try {
     // A grant can narrow after a decision without moving either cursor.
@@ -422,12 +530,16 @@ export async function advance(
     const history =
       state.through > 0 &&
       (!state.events.length ||
-        (state.active?.state === "unknown" && !hasEvidence(state)) ||
+        // Native backfill resumes from the first retained row. Replacing
+        // the page here would repeat the first batch after a size retry.
+        (!state.native &&
+          state.active?.state === "unknown" &&
+          !hasEvidence(state)) ||
         recheck);
     let next = history
       ? await page(user, { ...state, events: [], activity: [] }, true)
       : await page(user, state);
-    next = await backfill(user, next);
+    next = await backfill(user, next, target);
     if (next.through === state.through && next.high > state.through) {
       next = await page(user, next);
       check(next.through > state.through);

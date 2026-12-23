@@ -1,6 +1,10 @@
 //! Keep the active target, latest output and draft on the same screen.
-use super::{Focus, Frame, Key, Room, Snapshot, editor::wrapped, review, rpi, tr, wrap};
-use crate::connections::Reading;
+use super::{
+    Focus, Frame, Key, Room, Snapshot,
+    history::{self, Entry},
+    markdown, review, rpi, tr, wrap,
+};
+use crate::{connections::Reading, tui::screen::Tone};
 use std::{collections::VecDeque, sync::Arc};
 use unicode_width::UnicodeWidthStr;
 
@@ -15,6 +19,10 @@ fn label(state: &Snapshot, last: Option<&str>) -> &'static str {
             _ => tr("Outcome unknown", "结果未知"),
         };
     }
+    outcome(last)
+}
+
+fn outcome(last: Option<&str>) -> &'static str {
     match last {
         Some("turn.interrupted") => tr("Interrupted", "已中断"),
         Some("turn.completed") => tr("Completed", "已完成"),
@@ -72,6 +80,36 @@ fn shortcuts(width: usize, active: bool, tools: bool, reading: bool) -> String {
 }
 
 impl Room {
+    pub(super) fn still_visible(&self, block: &super::clipboard::Block) -> bool {
+        let mut rows = Rows::new();
+        if let Some(message) = messages(self.snapshot(), &self.activity.history)
+            .into_iter()
+            .find(|m| !m.user && m.id == &*block.item)
+        {
+            message.body(
+                &mut rows,
+                self.snapshot(),
+                &self.activity.history,
+                77,
+                false,
+            );
+        }
+        rows.iter()
+            .any(|line| line.block.as_ref() == Some(&block.code))
+    }
+
+    pub(in crate::tui) fn draw_editor(&self, frame: Frame) -> std::io::Result<()> {
+        let editor = &self.coding;
+        let tones = editor
+            .rows
+            .iter()
+            .skip(editor.start)
+            .take(editor.shown)
+            .map(|line| line.tone)
+            .collect::<Vec<_>>();
+        frame.draw_editor(self.caret_row(), &tones)
+    }
+
     pub(super) fn scroll_output(&mut self, key: Key, through: u64) {
         let editor = &self.coding;
         let page = editor.shown.saturating_sub(1).max(1);
@@ -80,20 +118,19 @@ impl Room {
         } else {
             editor.start + page
         };
+        if key == Key::PageUp && next == 0 {
+            self.activity.history.older();
+        }
         let reading = if self.position.expanded {
             &mut self.position.tools_reading
         } else {
+            self.position.tools_reading = None;
             &mut self.position.reading
         };
         if key == Key::PageDown && next + editor.shown >= editor.rows.len() {
             *reading = None;
         } else if let Some(line) = editor.rows.get(next) {
-            *reading = Some(Reading {
-                item: line.item.to_string(),
-                row: line.row,
-                through: reading.as_ref().map_or(through, |r| r.through),
-                offset: line.offset,
-            });
+            *reading = Some(line.anchor(reading.as_ref().map_or(through, |r| r.through)));
         }
     }
 
@@ -124,6 +161,12 @@ impl Room {
         );
         frame.title = format!("{status} / {title} {id} / {host} / {root}");
         let width = frame.width.max(5);
+        if let Focus::Tool(reader) = &mut self.coding.focus {
+            return reader.render(frame, &self.activity.history);
+        }
+        if let Focus::Copy(selection) = &mut self.coding.focus {
+            return selection.render(frame);
+        }
         if let Focus::Review(r) = &mut self.coding.focus {
             return r.render(frame, state);
         }
@@ -223,7 +266,36 @@ impl Room {
                 .into(),
             );
         } else if review::interruptible(state) {
-            footer.push(tr("  Tab → s to review interruption", "  Tab → s 核对中断目标").into());
+            let tool = self
+                .activity
+                .history
+                .entries
+                .iter()
+                .rev()
+                .find_map(|entry| match entry {
+                    Entry::Tool {
+                        turn,
+                        name: Some(name),
+                        result: None,
+                        ..
+                    } if state
+                        .active_turn
+                        .as_ref()
+                        .is_some_and(|t| t.turn_id.as_str() == turn) =>
+                    {
+                        Some(name)
+                    }
+                    _ => None,
+                });
+            let hint = tr("  Tab → s to review interruption", "  Tab → s 核对中断目标");
+            footer.push(if let Some(name) = tool {
+                clipped(
+                    &ui_format!("{hint} · Current: {name}", "{hint} · 本轮工具：{name}"),
+                    width,
+                )
+            } else {
+                hint.into()
+            });
         } else if state
             .active_turn
             .as_ref()
@@ -243,6 +315,15 @@ impl Room {
             tr("Message", "输入消息")
         };
         let expanded = self.position.expanded;
+        if expanded {
+            footer.push(
+                tr(
+                    "  Ctrl+O fold tools · F2 long lines · Read only",
+                    "  Ctrl+O 收起工具 · F2 查看长行 · 只读",
+                )
+                .into(),
+            );
+        }
         let reading = if expanded {
             self.position.tools_reading.as_ref()
         } else {
@@ -254,6 +335,9 @@ impl Room {
                 "  Reading   /   {count} new events   /   End latest",
                 "  回看中   /   下方 {count} 条新动态   /   End 跳到最新"
             ));
+        }
+        if let Some(summary) = self.readings.coding_summary(&self.position.display, state) {
+            footer.push(clipped(&summary, width));
         }
         let profile = if rpi(state) {
             ui_format!(
@@ -283,20 +367,42 @@ impl Room {
             if editor.rows.len() > ROWS {
                 editor.rows.pop_front();
                 if let Some(first) = editor.rows.front_mut() {
+                    *first = Line::new("", 0);
                     first.text = tr("… Older output omitted", "… 更早的输出已省略").into();
                 }
             }
             editor.cached = Some(key);
         }
         let anchor = reading.and_then(|reading| {
-            editor.rows.iter().rposition(|line| {
-                line.item.as_ref() == reading.item
-                    && line.row == reading.row
-                    && line.offset <= reading.offset
-            })
+            editor
+                .rows
+                .iter()
+                .rposition(|line| {
+                    line.item.as_ref() == reading.item
+                        && line.row == reading.row
+                        && line.offset <= reading.offset
+                })
+                .or_else(|| {
+                    if reading.item.starts_with("tool:") {
+                        editor
+                            .rows
+                            .iter()
+                            .position(|line| line.item.as_ref() == reading.item && line.row == 0)
+                    } else if reading.item.is_empty() {
+                        Some(0)
+                    } else {
+                        None
+                    }
+                })
         });
         if reading.is_some() && anchor.is_none() {
-            footer.push(tr("! Older output unavailable", "! 更早的输出已不可用").into());
+            self.activity.history.older();
+            let notice = if self.activity.history.pending() {
+                tr("Loading older output…", "正在加载历史…")
+            } else {
+                tr("! Older output unavailable", "! 更早的输出已不可用")
+            };
+            footer.push(notice.into());
         }
 
         // Keep at least one output line and the caret when space is tight.
@@ -350,18 +456,39 @@ impl Room {
 
 // Keep only bounded rendered text. A saved reading position contains identifiers
 // and offsets only, so restoring it always uses the new authorized projection.
-const ROWS: usize = 8192;
+pub(super) const ROWS: usize = 8192;
 pub(super) type Rows = VecDeque<Line>;
 
+#[derive(Clone, Default)]
 pub(super) struct Line {
-    item: Arc<str>,
-    // Sender, message and spacer use 0..=2. Tool snippets follow them.
+    pub(super) item: Arc<str>,
     row: usize,
-    offset: usize,
-    text: String,
+    pub(super) offset: usize,
+    pub(super) text: String,
+    pub(super) tone: Tone,
+    pub(super) block: Option<Arc<str>>,
 }
 
-fn push(rows: &mut Rows, line: Line) {
+impl Line {
+    pub(super) fn anchor(&self, through: u64) -> Reading {
+        Reading {
+            item: self.item.to_string(),
+            row: self.row,
+            through,
+            offset: self.offset,
+        }
+    }
+
+    pub(super) fn new(item: &str, row: usize) -> Self {
+        Self {
+            item: item.into(),
+            row,
+            ..Self::default()
+        }
+    }
+}
+
+pub(super) fn push(rows: &mut Rows, line: Line) {
     // One overflow row signals truncation without repeatedly allocating a notice.
     if rows.len() > ROWS {
         rows.pop_front();
@@ -370,52 +497,18 @@ fn push(rows: &mut Rows, line: Line) {
 }
 
 fn lines(rows: &mut Rows, item: &str, row: usize, text: &str, width: usize) {
-    let item: Arc<str> = item.into();
-    for range in wrapped(text, width) {
-        push(
-            rows,
-            Line {
-                item: item.clone(),
-                row,
-                offset: range.start,
-                // Even a single combining sequence can be arbitrarily long.
-                text: if range.len() > width * ROWS {
-                    tr("… Oversized row omitted", "… 过长的行已省略").into()
-                } else {
-                    text[range].to_owned()
-                },
-            },
-        );
-    }
+    markdown::append(rows, Line::new(item, row), text, width);
 }
 
 fn history(
     state: &Snapshot,
-    log: &super::history::History,
+    log: &history::History,
     target: &str,
     width: usize,
     expanded: bool,
 ) -> Rows {
     let mut rows = Rows::new();
-    if expanded {
-        lines(
-            &mut rows,
-            "",
-            0,
-            tr("Recent tools and diff", "最近的工具与差异"),
-            width,
-        );
-        for (index, (turn, text)) in log.tools().enumerate() {
-            lines(&mut rows, turn, index, text, width);
-        }
-        return rows;
-    }
-    let mut items = state
-        .recent_items
-        .iter()
-        .chain(&state.open_items)
-        .peekable();
-    if items.peek().is_none() && state.through_seq == 0 {
+    if state.through_seq == 0 {
         let help = if rpi(state) {
             tr(
                 "  Ask a question. Text only · No tools.",
@@ -441,39 +534,280 @@ fn history(
             lines(&mut rows, "", index, text, width);
         }
     }
-    while let Some(item) = items.next() {
-        let id = item.item_id.as_str();
-        let user = item.role.as_ref().is_some_and(|r| r.as_str() == "user");
-        let sender = if user {
-            tr("You", "你")
-        } else if rpi(state) {
-            "RPi"
-        } else {
-            "Codex"
-        };
-        lines(&mut rows, id, 0, sender, width);
-        if user {
-            lines(&mut rows, id, 1, &item.text, width);
-        }
-        if items.peek().is_none_or(|next| next.turn_id != item.turn_id) {
-            let mut output = Rows::new();
-            for (index, (_, text)) in log
-                .tools()
-                .filter(|(turn, _)| *turn == item.turn_id.as_str())
-                .enumerate()
-            {
-                lines(&mut output, id, index + 3, text, width - 2);
-            }
-            let tail = output.len().saturating_sub(7);
-            for mut line in output.into_iter().skip(tail) {
-                line.text.insert_str(0, "  ");
-                push(&mut rows, line);
-            }
-        }
-        if !user {
-            lines(&mut rows, id, 1, &item.text, width);
-        }
-        lines(&mut rows, id, 2, "", width);
+    if log.truncated {
+        lines(
+            &mut rows,
+            "",
+            0,
+            tr("… Older output omitted", "… 更早的输出已省略"),
+            width,
+        );
     }
+    if expanded {
+        lines(
+            &mut rows,
+            "",
+            1,
+            tr("Recent tools and diff", "最近的工具与差异"),
+            width,
+        );
+    }
+    timeline(&mut rows, state, log, width, expanded);
     rows
+}
+
+struct Message<'a> {
+    turn: &'a str,
+    id: &'a str,
+    user: bool,
+    sender: String,
+    text: Option<&'a str>,
+}
+
+impl Message<'_> {
+    // Only use event boundaries when every segment agrees with the snapshot.
+    // An incomplete page must never replace or duplicate authoritative text.
+    fn ordered(&self, log: &history::History) -> bool {
+        let Some(mut remaining) = self.text else {
+            return true;
+        };
+        let mut started = false;
+        for entry in &log.entries {
+            if let Entry::Message {
+                turn,
+                id,
+                sender,
+                text,
+            } = entry
+                && turn == self.turn
+                && id == self.id
+            {
+                started |= sender.is_some();
+                let Some(rest) = remaining.strip_prefix(text) else {
+                    return false;
+                };
+                remaining = rest;
+            }
+        }
+        started && remaining.is_empty()
+    }
+
+    fn body(
+        &self,
+        rows: &mut Rows,
+        state: &Snapshot,
+        log: &history::History,
+        width: usize,
+        expanded: bool,
+    ) {
+        let ordered = !self.user && self.ordered(log);
+        let mut offset = 0;
+        for entry in &log.entries {
+            match entry {
+                Entry::Message { turn, id, text, .. }
+                    if ordered && turn == self.turn && id == self.id =>
+                {
+                    let section = if offset == 0 {
+                        &**text
+                    } else {
+                        text.trim_start_matches(['\r', '\n'])
+                    };
+                    offset += text.len();
+                    markdown::message(rows, self.id, section, width, offset - section.len());
+                }
+                Entry::Tool { turn, .. } | Entry::Agent { turn, .. } if turn == self.turn => {
+                    tool(rows, state, entry, width, expanded);
+                }
+                _ => (),
+            }
+        }
+        if !self.user
+            && !ordered
+            && let Some(text) = self.text
+        {
+            markdown::message(rows, self.id, text, width, 0);
+        }
+    }
+}
+
+fn messages<'a>(state: &'a Snapshot, log: &'a history::History) -> Vec<Message<'a>> {
+    let snapshot = || state.recent_items.iter().chain(&state.open_items);
+    let mut messages = Vec::new();
+    for entry in &log.entries {
+        if let Entry::Message {
+            turn,
+            id,
+            sender: Some((user, sender)),
+            text,
+        } = entry
+            && !snapshot().any(|m| m.item_id.as_str() == id)
+        {
+            messages.push(Message {
+                turn,
+                id,
+                user: *user,
+                sender: sender.clone(),
+                text: user.then_some(text.as_str()),
+            });
+        }
+    }
+    for item in snapshot() {
+        let user = item.role.as_ref().is_some_and(|r| r.as_str() == "user");
+        messages.push(Message {
+            turn: item.turn_id.as_str(),
+            id: item.item_id.as_str(),
+            user,
+            sender: history::sender(state, user, item.attribution.as_ref()),
+            text: Some(&item.text),
+        });
+    }
+    messages
+}
+
+fn timeline(
+    rows: &mut Rows,
+    state: &Snapshot,
+    log: &history::History,
+    width: usize,
+    expanded: bool,
+) {
+    let mut messages = messages(state, log).into_iter().peekable();
+    while let Some(m) = messages.next() {
+        let last = messages.peek().is_none_or(|next| next.turn != m.turn);
+        let mut heading = Line::new(m.id, 0);
+        heading.tone = Tone::Heading;
+        markdown::append(rows, heading, &m.sender, width);
+        if m.user {
+            for (i, text) in m.text.unwrap_or_default().split('\n').enumerate() {
+                lines(rows, m.id, 1 + i, text, width);
+            }
+        }
+        if last || !m.user {
+            m.body(rows, state, log, width, expanded);
+        }
+        if last
+            && let Some(Entry::Outcome { kind, usage, .. }) = log
+                .entries
+                .iter()
+                .rev()
+                .find(|e| matches!(e,Entry::Outcome{turn,..} if turn==m.turn))
+        {
+            let mut text = outcome(Some(kind)).to_string();
+            if let Some(usage) = usage {
+                text.push_str(&ui_format!(
+                    " · Historical usage · {usage}",
+                    " · 历史用量 · {usage}"
+                ));
+            }
+            let mut detail = Line::new(m.id, usize::MAX);
+            detail.tone = Tone::Detail;
+            markdown::append(rows, detail, &text, width);
+        }
+        lines(rows, m.id, usize::MAX - 1, "", width);
+    }
+}
+
+fn tool(rows: &mut Rows, state: &Snapshot, entry: &Entry, width: usize, expanded: bool) {
+    let (turn, seq, name, text, result, truncated) = match entry {
+        Entry::Tool {
+            turn,
+            seq,
+            name,
+            text,
+            result,
+            truncated,
+            ..
+        } => (
+            turn,
+            seq,
+            name.as_deref().unwrap_or(tr("Tool", "工具")).to_owned(),
+            text.as_str(),
+            result,
+            *truncated,
+        ),
+        Entry::Agent {
+            turn,
+            seq,
+            id,
+            result,
+        } => (
+            turn,
+            seq,
+            ui_format!("Subagent · {id}", "子 Agent · {id}"),
+            "",
+            result,
+            false,
+        ),
+        _ => return,
+    };
+    let current = state
+        .active_turn
+        .as_ref()
+        .is_some_and(|t| t.turn_id.as_str() == turn);
+    let phase = if current {
+        tr("Current", "本轮")
+    } else {
+        tr("History", "历史")
+    };
+    let marker = if text.is_empty() {
+        ""
+    } else if expanded {
+        "[-]"
+    } else {
+        "[+]"
+    };
+    let status = result.as_deref().unwrap_or_else(|| {
+        if current {
+            label(state, None)
+        } else {
+            tr("Outcome unknown", "结果未知")
+        }
+    });
+    let key = format!("tool:{seq}");
+    let mut title = Line::new(&key, 0);
+    title.tone = Tone::Heading;
+    let hint = if text.is_empty() { "" } else { "  Ctrl+O" };
+    let header = format!("  {marker} {phase} · {name} · {status}{hint}");
+    markdown::append(rows, title, &header, width);
+    if text.is_empty() {
+        return;
+    }
+    let start = if expanded {
+        0
+    } else {
+        text.rmatch_indices('\n').nth(2).map_or(0, |(at, _)| at + 1)
+    };
+    let mut offset = start;
+    // A stream of very short lines must not evict the whole conversation.
+    let mut remaining = 1024;
+    let mut clipped_rows = false;
+    for chunk in text[start..].split_inclusive('\n') {
+        let raw = chunk.trim_end_matches(['\r', '\n']);
+        let mut row = Line::new(&key, 1 + offset);
+        row.tone = match raw.as_bytes().first() {
+            Some(b'+') => Tone::Add,
+            Some(b'-') => Tone::Remove,
+            _ => Tone::Detail,
+        };
+        let line = if expanded {
+            raw.into()
+        } else {
+            clipped(raw, width.saturating_sub(4))
+        };
+        if !markdown::bounded(rows, row, &format!("    {line}"), width, &mut remaining) {
+            clipped_rows = true;
+            break;
+        }
+        offset += chunk.len();
+    }
+    if truncated || clipped_rows {
+        let notice = tr("Output truncated", "输出已截断");
+        lines(
+            rows,
+            &key,
+            usize::MAX,
+            &format!("    … {notice} · {status}"),
+            width,
+        );
+    }
 }

@@ -279,6 +279,7 @@ impl Wire {
         status: u16,
         reading_error: &mut bool,
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let event_read = request.method() == "GET" && request.uri().path().ends_with("/events");
         let io = TokioIo::new(stream);
         let (mut client, connection) = http1::Builder::new()
             .max_buf_size(32 * 1024)
@@ -309,7 +310,11 @@ impl Wire {
             {
                 let bytes = frame?.into_data().map_err(|_| Error::Protocol)?;
                 if buffer.len() + bytes.len() > limit {
-                    return Err(Error::Protocol);
+                    return Err(if event_read && !*reading_error {
+                        Error::EventPageLimit
+                    } else {
+                        Error::Protocol
+                    });
                 }
                 buffer.extend_from_slice(&bytes);
             }

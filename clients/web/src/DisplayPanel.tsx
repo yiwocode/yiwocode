@@ -61,7 +61,15 @@ function title(key: string, t: Copy) {
   ]);
   return names.get(key) ?? key;
 }
-function scope(item: Reading, t: Copy) {
+function scope(item: Reading, t: Copy, active?: string | null) {
+  if (active !== undefined) {
+    if (item.scope === "turn")
+      return item.turnId === active
+        ? t("Current turn", "当前轮次")
+        : t("Previous turn", "先前轮次");
+    if (item.scope === "binding" && item.key.startsWith("usage."))
+      return t("Binding total", "当前绑定累计");
+  }
   return item.scope === "turn"
     ? t("Turn", "轮次")
     : item.scope === "binding"
@@ -88,7 +96,29 @@ function reading(item: Reading, t: Copy) {
     (item.windowMs ? " · " + item.windowMs + " ms" : "")
   );
 }
-export function DisplayPanel({ view, t }: { view: Display; t: Copy }) {
+export function Usage({ items, t }: { items: Reading[]; t: Copy }) {
+  return (
+    <details>
+      <summary>{t("Usage", "用量")}</summary>
+      {items.map((item) => (
+        <div key={identity(item)}>
+          {title(item.key, t)} · {scope(item, t)} ·{" "}
+          <bdi>{reading(item, t)}</bdi>
+        </div>
+      ))}
+    </details>
+  );
+}
+
+export function DisplayPanel({
+  view,
+  t,
+  active,
+}: {
+  view: Display;
+  t: Copy;
+  active?: string | null;
+}) {
   const [prefs, set] = useState(preferences);
   const focus = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
@@ -112,6 +142,7 @@ export function DisplayPanel({ view, t }: { view: Display; t: Copy }) {
     })
     .sort((a, b) => a.rank - b.rank);
   const visible = rows.filter((r) => !r.hidden);
+  const count = active !== undefined ? 1 : 3;
   const coverage = composition(
     visible.map((r) => r.item),
     rows.some((r) => r.hidden && r.item.key.startsWith("context.part."))
@@ -153,16 +184,16 @@ export function DisplayPanel({ view, t }: { view: Display; t: Copy }) {
               : t("Unknown · awaiting readings", "未知 · 等待读数")}
           </span>
         )}
-        {visible.slice(0, 3).map(({ item }) => (
+        {visible.slice(0, count).map(({ item }) => (
           <span
             className={item.value === undefined ? "display-excerpt" : undefined}
             key={identity(item)}
           >
-            {title(item.key, t)} · {scope(item, t)} ·{" "}
+            {scope(item, t, active)} · {title(item.key, t)} ·{" "}
             <bdi>{reading(item, t)}</bdi>
           </span>
         ))}
-        {visible.length > 3 && <span>+{visible.length - 3}</span>}
+        {visible.length > count && <span>+{visible.length - count}</span>}
       </summary>
       <p>
         {t(
@@ -181,7 +212,7 @@ export function DisplayPanel({ view, t }: { view: Display; t: Copy }) {
       </p>
       <ul>
         {rows.map(({ item, id, hidden }, index) => {
-          const caption = title(item.key, t) + " · " + scope(item, t);
+          const caption = title(item.key, t) + " · " + scope(item, t, active);
           const name = caption + (item.turnId ? " " + item.turnId : "");
           const action = hidden ? t("Show", "显示") : t("Hide", "隐藏");
           return (

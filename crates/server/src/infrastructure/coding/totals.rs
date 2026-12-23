@@ -1,0 +1,125 @@
+//! Durable, allowlisted completion facts. No provider text, current context,
+//! cost or elapsed time can cross this boundary.
+use crate::domain::display::{
+    Content, Item, MAX,
+    Measurement::Native,
+    Scope, project,
+    usage::{TurnMeter, Usage},
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub(crate) enum NativeTotals {
+    Rpi {
+        input: Option<u64>,
+        output: Option<u64>,
+    },
+    Codex {
+        input: u64,
+        output: u64,
+        reasoning: u64,
+        cache_read: u64,
+        cache_write: Option<u64>,
+        total: u64,
+    },
+}
+
+impl NativeTotals {
+    pub(crate) fn rpi(report: Usage) -> Option<Self> {
+        let input = report.input.map(|c| c.tokens);
+        let output = report.output.map(|c| c.tokens);
+        (input.is_some() || output.is_some()).then_some(Self::Rpi { input, output })
+    }
+
+    /// Copy the adapter's verified thread snapshot before it closes.
+    pub(crate) fn codex(items: &[Item]) -> Option<Self> {
+        let counter = |key: &str| {
+            let Content::Metric {
+                value,
+                scope: Scope::Binding,
+                source: Native,
+                ..
+            } = items.iter().find(|i| i.key == key)?.content
+            else {
+                return None;
+            };
+            ((0.0..=MAX as f64).contains(&value) && value.fract() == 0.).then_some(value as u64)
+        };
+        Some(Self::Codex {
+            input: counter("usage.input")?,
+            output: counter("usage.output")?,
+            reasoning: counter("usage.reasoning")?,
+            cache_read: counter("usage.cache_read")?,
+            cache_write: counter("usage.cache_write"),
+            total: counter("usage.total")?,
+        })
+    }
+
+    pub(crate) fn metrics(self, provider: &str, turn: &str) -> Option<Vec<Item>> {
+        let items = match (provider, self) {
+            ("rpi", Self::Rpi { input, output }) => {
+                let mut meter = TurnMeter::dispatch(turn, 0).ok()?;
+                let count = |tokens| crate::domain::display::usage::Count {
+                    tokens,
+                    source: Native,
+                };
+                meter
+                    .report(
+                        1,
+                        Usage {
+                            input: input.map(count),
+                            output: output.map(count),
+                            ..Usage::default()
+                        },
+                        None,
+                    )
+                    .ok()?;
+                meter.items()
+            }
+            (
+                "codex",
+                Self::Codex {
+                    input,
+                    output,
+                    reasoning,
+                    cache_read,
+                    cache_write,
+                    total,
+                },
+            ) => {
+                let mut items = Vec::new();
+                for (key, tokens) in [
+                    ("usage.input", Some(input)),
+                    ("usage.output", Some(output)),
+                    ("usage.reasoning", Some(reasoning)),
+                    ("usage.cache_read", Some(cache_read)),
+                    ("usage.cache_write", cache_write),
+                    ("usage.total", Some(total)),
+                ] {
+                    let Some(value) = tokens else { continue };
+                    if value > MAX {
+                        return None;
+                    }
+                    items.push(Item {
+                        key: key.into(),
+                        content: Content::Metric {
+                            value: value as f64,
+                            unit: "tokens".into(),
+                            source: Native,
+                            scope: Scope::Binding,
+                            window_ms: None,
+                            label: None,
+                        },
+                    });
+                }
+                items
+            }
+            _ => return None,
+        };
+        if items.is_empty() {
+            return None;
+        }
+        project(items.iter())
+    }
+}

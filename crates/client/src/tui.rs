@@ -483,8 +483,7 @@ impl Desk {
             && room.coding()
             && room.editor_active()
         {
-            let caret = room.caret_row();
-            frame.draw_focused(caret..caret.saturating_add(1))?;
+            room.draw_editor(frame)?;
         } else if matches!(
             self.panel,
             Panel::Home

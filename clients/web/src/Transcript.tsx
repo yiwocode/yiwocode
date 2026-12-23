@@ -1,0 +1,410 @@
+import { Usage } from "./DisplayPanel";
+import type { SessionDraft } from "./drafts";
+import { memo, useState, useRef, type RefObject } from "react";
+import { printable, Markdown } from "./Markdown";
+import type { Copy } from "./Access";
+import type { Activity, Timeline } from "./replay";
+
+function result(event: Activity, t: Copy, agent: string) {
+  switch (event.type) {
+    case "turn.interrupted":
+      if (agent === "RPi") return t("Turn interrupted.", "轮次已中断。");
+      return t(
+        "Turn interrupted. Check for partial changes.",
+        "轮次已中断。请检查已产生的变更。",
+      );
+    case "turn.failed":
+      if (event.refusedRequest)
+        return t(
+          "Message not sent to RPi. Check the model and session history on the host before sending again.",
+          "消息未发送给 RPi。请在主机上核对模型和会话历史后再发送。",
+        );
+      if (agent === "RPi")
+        return t(
+          "Turn failed. Check the RPi model and access on the host before continuing.",
+          "轮次失败。请核对主机上的 RPi 模型和访问权限后再继续。",
+        );
+      return t(
+        "Turn failed. Check Codex on the host and inspect any changes.",
+        "轮次失败。请检查主机上的 Codex 和已产生的变更。",
+      );
+    case "turn.completed":
+      return t("Completed", "已完成");
+    case "approval.expired":
+      return t("Approval expired", "审批已过期");
+    case "approval.invalidated":
+      return t("Request no longer active", "请求已失效");
+    case "approval.resolved":
+      return t("Decision received", "已收到决定");
+  }
+}
+type Stream = Timeline["activity"][number];
+type Message = Timeline["messages"][number];
+type Tool = {
+  start: Stream;
+  output: string;
+  finish?: Stream;
+  omitted?: boolean;
+};
+type Row = { seq: number; timestamp: string } & (
+  { message: Message } | { tool: Tool } | { agent: Stream } | { event: Stream }
+);
+
+// Outside recentItems a complete, consistently attributed event sequence
+// is the only source of an older message. Never reuse a snapshot from a
+// previous connection to fill a hole in the newly authorized history.
+function bodies(messages: Message[], activity: Stream[]) {
+  const all = new Map(messages.map((m) => [m.itemId, m]));
+  const pending = new Map<string, Message>();
+  for (const e of activity) {
+    const { itemId, turnId, source } = e;
+    if (all.has(itemId) || !e.type.startsWith("message.")) continue;
+    if (e.type === "message.started") {
+      pending.set(itemId, {
+        itemId,
+        turnId,
+        source,
+        text: "",
+        role: e.detail,
+        open: false,
+      });
+      continue;
+    }
+    const m = pending.get(itemId);
+    if (
+      !m ||
+      m.source !== source ||
+      m.turnId !== turnId ||
+      e.length !== e.fragment.length
+    ) {
+      pending.delete(itemId);
+      continue;
+    }
+    if (e.type === "message.delta") m.text += e.fragment;
+    else all.set(itemId, m);
+  }
+  return all;
+}
+
+// Split text only around visible activity. A cancellation or the start of
+// the first available page in the middle of a line is not a new answer.
+function transcript(messages: Message[], activity: Stream[]) {
+  const remaining = bodies(messages, activity);
+  const rows: Row[] = [];
+  function prepend(message: Message, seq: number, timestamp: string) {
+    if (!message.text) return;
+    const prior = rows.at(-1);
+    if (
+      prior &&
+      "message" in prior &&
+      prior.message.itemId === message.itemId
+    ) {
+      prior.message = { ...message, text: message.text + prior.message.text };
+      prior.seq = seq;
+      prior.timestamp = timestamp;
+    } else rows.push({ message, seq, timestamp });
+  }
+  for (const event of activity.toReversed()) {
+    const { seq, itemId, length, timestamp } = event;
+    if (!length) {
+      if (event.type !== "turn.cancelling")
+        rows.push({ event, seq, timestamp });
+      continue;
+    }
+    const item = remaining.get(itemId);
+    if (!item || item.turnId !== event.turnId) continue;
+    prepend({ ...item, text: item.text.slice(-length) }, seq, timestamp);
+    remaining.set(itemId, { ...item, text: item.text.slice(0, -length) });
+  }
+  for (const message of [...remaining.values()].reverse())
+    prepend(message, 0, "");
+  const output: Row[] = [];
+  const tools = new Map<string, Tool>();
+  const agents = new Map<string, { agent: Stream }>();
+  for (const row of rows.reverse()) {
+    if (!("event" in row)) {
+      output.push(row);
+      continue;
+    }
+    const { event: e, seq, timestamp } = row;
+    if (e.type.startsWith("tool.")) {
+      const id = JSON.stringify([e.turnId, e.itemId]);
+      let tool = tools.get(id);
+      if (!tool || e.type === "tool.started") {
+        tool = { start: e, output: "" };
+        output.push({ seq, timestamp, tool });
+        tools.set(id, tool);
+      }
+      if (e.type === "tool.delta") {
+        if (e.omitted) tool.omitted = true;
+        // Legacy unstructured results are standalone records.
+        if (e.itemId === e.turnId + "-tool" && tool.output) tool.output += "\n";
+        tool.output += e.detail;
+      }
+      if (e.type === "tool.completed" || e.type === "tool.failed") {
+        tool.finish = e;
+        tools.delete(id);
+      }
+    } else if (e.agentId) {
+      const id = JSON.stringify([e.turnId, e.agentId]);
+      const prior = agents.get(id);
+      if (prior && e.type === "agent.completed") {
+        prior.agent = e;
+        agents.delete(id);
+      } else {
+        const entry = { seq, timestamp, agent: e };
+        output.push(entry);
+        agents.set(id, entry);
+      }
+    } else output.push(row);
+  }
+  return output;
+}
+
+type Composer = RefObject<HTMLTextAreaElement | null>;
+
+function ToolResult({
+  tool,
+  active,
+  t,
+  saved,
+  composer,
+}: {
+  tool: Tool;
+  active: boolean;
+  t: Copy;
+  saved: SessionDraft;
+  composer: Composer;
+}) {
+  const { start, finish, output } = tool;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const selection = useRef<HTMLTextAreaElement>(null);
+
+  const [open, expand] = useState(
+    () => saved.data.expanded?.includes(start.seq) ?? false,
+  );
+  const visible = open ? printable(output) : "";
+  const started = start.type === "tool.started";
+  const name = started ? printable(start.detail) : t("Tool output", "工具输出");
+  const preview = printable(output.slice(0, 320)).split("\n");
+  const heading = preview.find((line) => line.startsWith("$ ")) ?? preview[0];
+  const state =
+    finish?.type === "tool.failed"
+      ? t("Tool failed", "工具执行失败")
+      : finish?.detail
+        ? t("Exit code ", "退出码 ") + finish.detail
+        : finish
+          ? t("Completed", "已完成")
+          : started
+            ? active
+              ? t("Running…", "运行中…")
+              : t("Outcome unknown", "结果未知")
+            : "";
+  return (
+    <details
+      className="tool-output"
+      data-seq={start.seq}
+      open={open}
+      onToggle={(e) => {
+        const next = e.currentTarget.open;
+        if (next === open) return;
+        expand(next);
+        const others = (saved.data.expanded ?? []).filter(
+          (n) => n !== start.seq,
+        );
+        saved.save({
+          expanded: next ? [start.seq, ...others].slice(0, 64) : others,
+        });
+      }}
+    >
+      <summary>
+        <bdi>
+          {name}
+          {heading && !open && (
+            <>
+              {" "}
+              · <bdi>{heading}</bdi>
+            </>
+          )}
+        </bdi>
+        <small>{state}</small>
+      </summary>
+      {tool.omitted && (
+        <p>
+          {t(
+            "Earlier output omitted · 2 MiB limit",
+            "已省略较早的输出 · 2 MiB 上限",
+          )}
+        </p>
+      )}
+      {open &&
+        (output ? (
+          <>
+            <button
+              type="button"
+              className="select-output"
+              onClick={() => {
+                const field = selection.current;
+                if (!field || !dialog.current) return;
+                // Preserve the chosen text and selection while output streams.
+                field.value = visible;
+                dialog.current.showModal();
+                field.focus();
+                field.select();
+              }}
+            >
+              {t("More · Select to copy", "更多 · 选中复制")}
+            </button>
+            <pre tabIndex={0}>{visible}</pre>
+            <dialog
+              ref={dialog}
+              className="tool-selection"
+              aria-label={t("Read-only tool output", "只读工具输出")}
+              onClose={() => {
+                if (selection.current) selection.current.value = "";
+                composer.current?.focus({ preventScroll: true });
+              }}
+            >
+              <strong>
+                {t("Read-only · Select to copy", "只读 · 选中复制")}
+              </strong>
+              <textarea
+                ref={selection}
+                readOnly
+                spellCheck={false}
+                aria-label={t("Tool output", "工具输出")}
+              />
+              <footer>
+                <button
+                  type="button"
+                  onClick={() => selection.current?.select()}
+                >
+                  {t("Select all", "全选")}
+                </button>
+                <button type="button" onClick={() => dialog.current?.close()}>
+                  {t("Close", "关闭")}
+                </button>
+              </footer>
+            </dialog>
+          </>
+        ) : (
+          !tool.omitted && <p>{t("No output yet", "暂无输出")}</p>
+        ))}
+    </details>
+  );
+}
+
+function childState(event: Stream, active: boolean, t: Copy) {
+  if (event.type === "agent.spawned")
+    return active ? t("Running…", "运行中…") : t("Outcome unknown", "结果未知");
+  const state = event.detail.slice((event.agentId?.length ?? 0) + 1);
+  if (state === "completed") return t("Completed", "已完成");
+  if (state === "interrupted") return t("Interrupted", "已中断");
+  if (state === "failed") return t("Failed", "失败");
+  return printable(state);
+}
+const clock = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+export const Messages = memo(function Messages({
+  messages,
+  activity,
+  agent,
+  t,
+  activeTurn,
+  model,
+  origin,
+  saved,
+  composer,
+}: Pick<Timeline, "messages" | "activity"> & {
+  agent: string;
+  t: Copy;
+  activeTurn: string | undefined;
+  model: string;
+  origin: string;
+  saved: SessionDraft;
+  composer: Composer;
+}) {
+  const labeled = new Set<string>();
+  return (
+    <div data-testid="messages">
+      {transcript(messages, activity).map((row) => {
+        const { seq, timestamp } = row;
+        if ("tool" in row)
+          return (
+            <ToolResult
+              key={seq}
+              tool={row.tool}
+              active={activeTurn === row.tool.start.turnId}
+              t={t}
+              saved={saved}
+              composer={composer}
+            />
+          );
+        if ("agent" in row)
+          return (
+            <div key={seq} data-seq={seq} className="agent-result">
+              {t("Subagent", "子 Agent")} ·{" "}
+              <bdi>{printable(row.agent.agentId!)}</bdi> ·{" "}
+              {childState(row.agent, activeTurn === row.agent.turnId, t)}
+            </div>
+          );
+        if ("event" in row) {
+          const value = result(row.event, t, agent);
+          return value ? (
+            <div key={seq} className="turn-result" data-seq={seq}>
+              {value}
+              {row.event.usage && <Usage items={row.event.usage} t={t} />}
+            </div>
+          ) : null;
+        }
+        const m = row.message;
+        const first = !labeled.has(m.itemId);
+        labeled.add(m.itemId);
+        const own = m.role === "user";
+        const provider = m.source?.split(" · ")[2];
+        const label =
+          provider === "rpi"
+            ? "RPi"
+            : provider === "codex"
+              ? "Codex"
+              : (provider ?? t("Assistant", "助手"));
+        return (
+          <section
+            key={first ? "m-" + m.itemId : seq}
+            data-item={first ? m.itemId : undefined}
+            data-seq={seq}
+            className={own ? "user-message" : "answer"}
+          >
+            {first && !own && (
+              <div className="answer-by">
+                <i aria-hidden="true">‹/›</i>
+                <strong>{label}</strong>
+                {timestamp && (
+                  <time dateTime={timestamp}>
+                    {clock.format(new Date(timestamp))}
+                  </time>
+                )}
+                {m.source?.endsWith(origin) && <small>{model}</small>}
+              </div>
+            )}
+            {own ? (
+              <div>{printable(m.text)}</div>
+            ) : (
+              <Markdown value={m.text} t={t} />
+            )}
+            {first && m.source && (
+              <details>
+                <summary>{t("Source", "来源")}</summary>
+                {m.source}
+              </details>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+});

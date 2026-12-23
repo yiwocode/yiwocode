@@ -161,12 +161,9 @@ export async function request(
     typeof target === "string"
       ? target
       : "sessions/" + id(target.liveSnapshot) + "/snapshot";
-  if (
-    !write &&
-    session?.state === "authenticated" &&
-    path.startsWith("sessions/") &&
-    path.includes("/events?")
-  )
+  const eventRead =
+    !write && path.startsWith("sessions/") && path.includes("/events?");
+  if (eventRead && session?.state === "authenticated")
     headers.set("Yiwo-Display-Kinds", "metric");
   if (typeof target !== "string") {
     if (write || session?.state !== "authenticated") throw new Failure(0);
@@ -244,6 +241,19 @@ export async function request(
     reply.status !== (mutation.returnsBody ? 200 : 204)
   )
     throw new Failure(0);
+  if (eventRead && reply.body) {
+    // Count decoded bytes before buffering JSON, including compressed or
+    // chunked responses. Replay can retry a smaller contiguous event range.
+    let remaining = 4 * 1024 * 1024;
+    const limit = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, stream) {
+        remaining -= chunk.byteLength;
+        if (remaining < 0) throw new Failure(413);
+        stream.enqueue(chunk);
+      },
+    });
+    return record(await new Response(reply.body.pipeThrough(limit)).json());
+  }
   return reply.status === 204 ? {} : record(await reply.json());
 }
 async function bootstrap(): Promise<Login> {

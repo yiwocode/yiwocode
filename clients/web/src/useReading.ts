@@ -67,6 +67,25 @@ export function useReading(
       placed = el.scrollTop;
       setUnread(!!reading && through.current > reading.through);
     }
+    // Opening a long tool result may increase the scroll range without
+    // firing a scroll event. Pin its heading before the next live update.
+    function unfold(event: MouseEvent) {
+      const row =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>(".tool-output:not([open])")
+          : null;
+      if (!el || !row || saved.data.reading) return;
+      saved.save({
+        reading: {
+          item: "",
+          seq: row.dataset.seq ?? "",
+          offset:
+            row.getBoundingClientRect().top - el.getBoundingClientRect().top,
+          top: Math.max(0, el.scrollTop),
+          through: through.current,
+        },
+      });
+    }
     function scroll() {
       if (
         !el ||
@@ -126,6 +145,7 @@ export function useReading(
     const observer = new ResizeObserver(position);
     observer.observe(el);
     el.addEventListener("scroll", scroll);
+    el.addEventListener("click", unfold, true);
     el.addEventListener("focus", onLog);
     input.addEventListener("focus", onComposer);
     input.addEventListener("selectionchange", caret);
@@ -134,6 +154,7 @@ export function useReading(
     return () => {
       observer.disconnect();
       el.removeEventListener("scroll", scroll);
+      el.removeEventListener("click", unfold, true);
       el.removeEventListener("focus", onLog);
       input.removeEventListener("focus", onComposer);
       input.removeEventListener("selectionchange", caret);

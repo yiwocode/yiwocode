@@ -2646,6 +2646,9 @@ class TerminalTests(unittest.TestCase):
     def test_coding_session_replay(self):
         self.coding_session_replay(False)
 
+    def test_coding_oversized_page(self):
+        self.coding_session_replay(False, oversized=True)
+
     def test_coding_burst_denial(self):
         self.coding_session_replay(True)
 
@@ -2655,7 +2658,7 @@ class TerminalTests(unittest.TestCase):
     def test_rpi_refused_draft(self):
         self.coding_session_replay(False, rpi=True, refusal=True)
 
-    def coding_session_replay(self, deny, rpi=False, refusal=False):
+    def coding_session_replay(self, deny, rpi=False, refusal=False, oversized=False):
         # Controlled HTTP projections exercise the full-screen client only.
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from urllib.parse import parse_qs, urlsplit
@@ -2747,8 +2750,18 @@ class TerminalTests(unittest.TestCase):
                 elif body["type"] == "approval.respond":
                     snap.update(activeTurn=None, approvals=[], recentItems=snap["openItems"], openItems=[])
                     snap["recentItems"][0]["text"] = "Checking tests\n\nFixed test"
+                    if oversized:
+                        # Individual frames are valid. The aggregate exceeds one HTTP read.
+                        event("tool.started", name="Build")
+                        for _ in range(20):
+                            event("tool.delta", text="log " * 55000)
+                        # The result arrives beyond six reduced pages. There
+                        # is no later cursor movement to trigger another poll.
+                        for _ in range(76):
+                            event("tool.delta", text="tail")
+                        event("tool.completed", exitCode=0)
                     event("tool.delta", text="@@ -1 +1 @@\n-return false\n+return true")
-                    if not deny:
+                    if not deny and not oversized:
                         # Streaming a single answer must not evict a previous diff.
                         for _ in range(550):
                             event("message.delta", text="x")
@@ -2988,7 +3001,26 @@ class TerminalTests(unittest.TestCase):
                 listing = self.expect("Enter reopen", b"l")
                 self.assertIn(session["title"].encode(), listing)
                 self.assertIn(sid[:8].encode(), listing)
-                self.expect("> next", b"\r")
+                restored = self.expect("> next", b"\r")
+                if oversized:
+                    self.assertIn(b"Output truncated", restored)
+                    self.assertIn((2, 100), ranges)
+                    self.assertIn((2, 12), ranges)
+                    self.assertIn((74, 28), ranges)
+                    self.assertIn((52, 50), ranges)
+                    # Never skip a gap while a draft is open. Reopen from
+                    # authorized state without repeating the accepted command.
+                    event("turn.completed")
+                    events[-1]["seq"] += 1
+                    self.expect("Reconnect and check history before retrying")
+                    events[-1]["seq"] -= 1
+                    self.choose(cached=True)
+                    self.expect("Enter reopen", b"l")
+                    recovered = self.expect("> next", b"\r")
+                    self.assertIn(b"+return true", recovered)
+                    self.assertEqual(len(posted), 3)
+                    self.stop(b"\x03")
+                    return
                 self.expect("Recent tools and diff", b"\x0f")
                 self.expect("+return true")
                 self.expect("Esc home", b"\x1b")

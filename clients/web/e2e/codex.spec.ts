@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { preview } from "vite";
 
+test.use({ hasTouch: true });
+
 test("Codex creation, streamed results, decisions and interruption stay bound to the displayed target", async ({
   page,
 }) => {
@@ -251,12 +253,12 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
     event(
       "tool.delta",
       { text: "Diff\ndiff --git a/test b/test\n-old\n+fixed" },
-      "test",
+      "first-tool",
     );
     event(
       "tool.delta",
       { text: "Command completed · exit 0\nsubtotal passed" },
-      "test",
+      "first-tool",
     );
     event("message.delta", { text: "**Tests** " }, "reply");
     event("message.delta", { text: "`passed`." }, "reply");
@@ -270,7 +272,13 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
       text: "Testing…**Tests** `passed`.",
     });
     const order = /Testing….*\+fixed.*exit 0.*subtotal passed.*Tests passed\./s;
+    const output = page.locator(".tool-output");
+    await expect(output).toHaveCount(1);
+    await expect(output).toContainText("Diff");
+    await expect(draft).toBeFocused();
+    await output.locator("summary").press("Enter");
     await expect(page.getByTestId("messages")).toHaveText(order);
+    await draft.focus();
     await expect(page.locator(".answer code")).toHaveText("passed");
     state = "waiting_approval";
     approvalId = "first-approval";
@@ -314,6 +322,88 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
       type: "approval.respond",
       payload: { approvalId: "only-deny", decision: "deny" },
     });
+    event("tool.started", { name: "Command" }, "one");
+    const line = "cache/项目/".repeat(35) + "output.log";
+    const initialOutput =
+      "worker\n$ test one\n" + line + "\n" + "progress\n".repeat(70);
+    event("tool.delta", { text: initialOutput }, "one");
+    event("agent.spawned", { agentId: "reader" });
+    event("tool.started", { name: "File change" }, "two");
+    event("tool.delta", { text: "File edits" }, "two");
+    await expect(output).toHaveCount(3);
+    await expect(output.nth(1)).toContainText("Running");
+    await expect(output.nth(1)).toContainText("$ test one");
+    await expect(page.locator(".agent-result")).toContainText(
+      "reader · Running",
+    );
+    await output.nth(1).locator("summary").click();
+    const toolText = output.nth(1).locator("pre");
+    await expect(toolText).toContainText("progress");
+    const activity = page.locator(".thread-log");
+    const top = () => toolText.evaluate((el) => el.getBoundingClientRect().top);
+    const startTop = await top();
+    await draft.focus();
+    await draft.press("ArrowLeft");
+    event("tool.delta", { text: "partial" }, "one");
+    await expect(toolText).toContainText("partial");
+    await expect.poll(top).toBe(startTop);
+    await activity.evaluate((el) => (el.scrollTop += 500));
+    const reading = await top();
+    expect(reading).toBeLessThan(startTop);
+    event("tool.completed", {}, "two");
+    event("agent.completed", { agentId: "reader", state: "interrupted" });
+    event("tool.delta", { text: " line\n\u001b[31m<img>" }, "one");
+    event("tool.completed", { exitCode: 0 }, "one");
+    await expect(output.nth(1).locator("pre")).toHaveText(
+      initialOutput + "partial line\n\\u001b[31m<img>",
+    );
+    await expect.poll(top).toBe(reading);
+    await expect(output.nth(1)).toContainText("Exit code 0");
+    await expect(output.nth(2)).toContainText("Completed");
+    await expect(output.nth(2)).not.toContainText("Exit code");
+    await expect(page.locator(".agent-result")).toHaveCount(1);
+    await expect(page.locator(".agent-result")).toContainText(
+      "reader · Interrupted",
+    );
+    await expect(draft).toBeFocused();
+    expect(
+      await draft.evaluate((el: HTMLTextAreaElement) => el.selectionStart),
+    ).toBe("Next question".length - 1);
+    expect(
+      await toolText.evaluate((el) => el.scrollWidth > el.clientWidth),
+    ).toBe(true);
+    await output
+      .nth(1)
+      .getByRole("button", { name: "More · Select to copy" })
+      .tap({ timeout: 3500 });
+    const more = page.getByRole("dialog", { name: "Read-only tool output" });
+    const source = more.getByRole("textbox");
+    await expect(source).not.toBeEditable();
+    await expect(source).toBeInViewport({ ratio: 1 });
+    expect(
+      await source.evaluate(
+        (el: HTMLTextAreaElement) => el.scrollWidth <= el.clientWidth,
+      ),
+    ).toBe(true);
+    await source.evaluate((el: HTMLTextAreaElement) => {
+      const start = el.value.indexOf("cache/");
+      el.setSelectionRange(start, el.value.indexOf("\n", start));
+    });
+    await page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"]);
+    await source.press("Control+c");
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe(line);
+    await more.getByRole("button", { name: "Close" }).tap();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue("Next question");
+    expect(
+      await draft.evaluate((el: HTMLTextAreaElement) => el.selectionStart),
+    ).toBe("Next question".length - 1);
+    await output.nth(1).locator("summary").press("Enter");
+    await expect(output.nth(1).locator("pre")).not.toBeVisible();
     await button("Interrupt").click();
     await button("Cancel").click();
     expect(commands).toHaveLength(3);
@@ -355,7 +445,7 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
     await expect(page.getByTestId("messages")).toContainText(answer);
     await page.reload();
     await expect(page.getByTestId("messages")).toHaveText(order);
-    await expect(page.locator(".tool-output")).toHaveCount(2);
+    await expect(output).toHaveCount(3);
     await expect(page.locator('[data-item="follow"]')).toHaveCount(1);
     const finalAnswer = page.getByText(/End of follow-up/);
     await expect(finalAnswer).toBeInViewport({ ratio: 1 });
@@ -367,15 +457,36 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
     }
     await button("Interrupt").click();
     state = "";
-    event("turn.completed", { revision: ++revision });
+    event("turn.completed", {
+      revision: ++revision,
+      usage: {
+        bindingId: binding.bindingId,
+        items: [
+          {
+            kind: "metric",
+            scope: "turn",
+            turnId,
+            key: "usage.output",
+            source: "native",
+            unit: "tokens",
+            value: 0,
+          },
+        ],
+      },
+    });
     turnId = "third";
     state = "running";
     event("turn.accepted", { revision: ++revision });
     event("turn.started");
     await expect(button("Confirm interrupt")).toHaveCount(0);
     await expect(button("Interrupt")).toBeEnabled();
+    await page.locator(".turn-result summary").click();
+    await expect(page.locator(".turn-result details")).toContainText(
+      "Output · Turn · Native · 0 tokens",
+    );
     shared = true;
     await expect(draft).toBeDisabled();
+    await expect(page.locator(".turn-result")).toHaveCount(0);
     await expect(button("Interrupt")).toBeDisabled();
     await expect(page.getByText(/projects\/atlas/)).toHaveCount(0);
     revoked = true;

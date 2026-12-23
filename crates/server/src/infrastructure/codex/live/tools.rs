@@ -1,6 +1,7 @@
 //! Item-scoped command and patch projections. Original JSON-RPC identifiers
 //! and the right to answer a request never leave this process owner.
 use super::*;
+use crate::infrastructure::coding::ToolStage;
 use std::{
     collections::{HashMap, HashSet},
     sync::atomic::{AtomicU64, Ordering},
@@ -11,6 +12,7 @@ pub(super) struct Tools {
     items: HashMap<String, Tool>,
     seen: HashSet<String>,
     pending: HashMap<u64, Ticket>,
+    started: u16,
     reported_proposal: bool,
     reported_cancel: bool,
 }
@@ -18,8 +20,9 @@ pub(super) struct Tools {
 struct Tool {
     command: Option<(String, String)>,
     changes: String,
-    streamed: bool,
-    proposed: bool,
+    // Proposals get an ordinal only when the native item actually starts.
+    ordinal: Option<u16>,
+    streamed_newline: Option<bool>,
     decision: Option<bool>,
 }
 
@@ -69,7 +72,7 @@ fn changes(item: &Value) -> Result<String> {
 
 impl Tools {
     pub(super) fn pending(&self) -> bool {
-        !self.pending.is_empty() || self.items.values().any(|item| item.proposed)
+        !self.pending.is_empty() || self.items.values().any(|item| item.ordinal.is_none())
     }
 
     pub(super) fn request(
@@ -112,8 +115,8 @@ impl Tools {
                 Tool {
                     command: Some((command.into(), location.into())),
                     changes: String::new(),
-                    streamed: false,
-                    proposed: true,
+                    ordinal: None,
+                    streamed_newline: None,
                     decision: None,
                 },
             );
@@ -269,44 +272,62 @@ impl Tools {
             let tool = self
                 .items
                 .get_mut(field(&p["itemId"])?)
-                .filter(|t| t.command.is_some() && !t.proposed)
+                .filter(|t| t.command.is_some())
                 .ok_or(CodexError::Protocol)?;
-            tool.streamed = true;
-            return Ok(Some(Event::Tool(field(&p["delta"])?.into())));
+            let ordinal = tool.ordinal.ok_or(CodexError::Protocol)?;
+            let delta = field(&p["delta"])?;
+            tool.streamed_newline = Some(delta.ends_with('\n'));
+            return Ok(Some(Event::Tool {
+                ordinal,
+                stage: ToolStage::Output,
+                text: delta.into(),
+            }));
         }
         let item = &p["item"];
         let id = field(&item["id"])?;
         if method == "item/started" {
             adapter.notify(method, p)?;
-            let (command, changes, detail) = if item["type"] == "commandExecution" {
+            let (command, changes, name, text) = if item["type"] == "commandExecution" {
                 let cmd = field(&item["command"])?;
                 let cwd = field(&item["cwd"])?;
                 (
                     Some((cmd.into(), cwd.into())),
                     String::new(),
-                    format!("{cwd}\n$ {cmd}"),
+                    "Command",
+                    format!("{cwd}\n$ {cmd}\n"),
                 )
             } else {
-                (None, changes(item)?, String::from("Applying file changes"))
+                (
+                    None,
+                    changes(item)?,
+                    "File change",
+                    String::from("Applying file changes\n"),
+                )
             };
+            // The adapter admits at most 256 distinct items per turn.
+            self.started += 1;
             if let Some(tool) = self.items.get_mut(id) {
-                if !tool.proposed || tool.command != command {
+                if tool.ordinal.is_some() || tool.command != command {
                     return Err(CodexError::Protocol.into());
                 }
-                tool.proposed = false;
-                return Ok(Some(Event::Tool(detail)));
+                tool.ordinal = Some(self.started);
+            } else {
+                self.items.insert(
+                    id.into(),
+                    Tool {
+                        command,
+                        changes,
+                        ordinal: Some(self.started),
+                        streamed_newline: None,
+                        decision: None,
+                    },
+                );
             }
-            self.items.insert(
-                id.into(),
-                Tool {
-                    command,
-                    changes,
-                    streamed: false,
-                    proposed: false,
-                    decision: None,
-                },
-            );
-            return Ok(Some(Event::Tool(detail)));
+            return Ok(Some(Event::Tool {
+                ordinal: self.started,
+                stage: ToolStage::Started(name),
+                text,
+            }));
         }
         if method != "item/completed"
             || !p["completedAtMs"].is_i64()
@@ -315,6 +336,7 @@ impl Tools {
             return Err(CodexError::Protocol.into());
         }
         let tool = self.items.remove(id).ok_or(CodexError::Protocol)?;
+        let ordinal = tool.ordinal.ok_or(CodexError::Protocol)?;
         let status = field(&item["status"])?;
         if !matches!(status, "completed" | "failed" | "declined")
             || (tool.decision == Some(false) && status == "completed")
@@ -326,21 +348,45 @@ impl Tools {
         {
             return Err(CodexError::Protocol.into());
         }
-        adapter.close_live_tool(item)?;
-        let mut result = if tool.command.is_some() {
-            format!("Command {status}")
+        let mut text = String::new();
+        let mut exit = None;
+        if tool.command.is_some() {
+            if !item["exitCode"].is_null() {
+                exit = Some(
+                    item["exitCode"]
+                        .as_i64()
+                        .and_then(|n| i32::try_from(n).ok())
+                        .ok_or(CodexError::Protocol)?,
+                );
+            }
+            // Only use the aggregate when the peer sent no output deltas.
+            // Preserve native chunk boundaries and separate the status line.
+            if tool.streamed_newline.is_none()
+                && let Some(output) = item["aggregatedOutput"].as_str()
+            {
+                text.push_str(output);
+            }
+            if tool.streamed_newline == Some(false) || (!text.is_empty() && !text.ends_with('\n')) {
+                text.push('\n');
+            }
+            text.push_str("Command ");
         } else {
-            format!("File change {status}")
+            text.push_str("File change ");
+        }
+        text.push_str(status);
+        if let Some(code) = exit {
+            text.push_str(&format!(" · exit {code}"));
+        }
+        adapter.close_live_tool(item)?;
+        let stage = if status == "completed" {
+            ToolStage::Completed(exit)
+        } else {
+            ToolStage::Failed
         };
-        if let Some(code) = item["exitCode"].as_i64() {
-            result.push_str(&format!(" · exit {code}"));
-        }
-        if !tool.streamed
-            && let Some(output) = item["aggregatedOutput"].as_str()
-        {
-            result.push('\n');
-            result.push_str(output);
-        }
-        Ok(Some(Event::Tool(result)))
+        Ok(Some(Event::Tool {
+            ordinal,
+            stage,
+            text,
+        }))
     }
 }

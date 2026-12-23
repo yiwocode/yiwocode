@@ -1,5 +1,8 @@
+import { printable } from "./Markdown";
+import { Messages } from "./Transcript";
+import { DisplayPanel } from "./DisplayPanel";
+import type { Display } from "./display";
 import {
-  memo,
   useEffect,
   useCallback,
   useRef,
@@ -18,12 +21,14 @@ import { useReading } from "./useReading";
 import type { Drafts, SessionDraft } from "./drafts";
 import { errorHint } from "./locale";
 import { agentNames } from "./native";
-import type { Activity, Timeline } from "./replay";
+import { earlier, type Timeline } from "./replay";
 import { library, type Library } from "./sessions";
 import "./conversation.css";
 
 type Props = {
   state: Timeline;
+  display: Display | undefined;
+  loadEarlier: (n: number) => void;
   target: NonNullable<Timeline["native"]>;
   t: Copy;
   user: Identity;
@@ -54,38 +59,6 @@ type Props = {
   children: ReactNode;
 };
 
-function printable(value: string) {
-  return value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, (c) =>
-    c === "\n" || c === "\t"
-      ? c
-      : "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
-  );
-}
-
-// Format common answer markup as inert text. Commands, diffs and decisions
-// are shown verbatim, and model output can never create links or HTML.
-function answer(value: string) {
-  const text = printable(value);
-  if (text.length > 32768) return text;
-  return text.split("```").map((part, index) =>
-    index % 2 ? (
-      <pre key={index}>{part}</pre>
-    ) : (
-      part
-        .replace(/^- /gm, "• ")
-        .split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g)
-        .map((word, position) => {
-          if (position % 2 === 0) return word;
-          return word.startsWith("`") ? (
-            <code key={position}>{word.slice(1, -1)}</code>
-          ) : (
-            <strong key={position}>{word.slice(2, -2)}</strong>
-          );
-        })
-    ),
-  );
-}
-
 const preference = "yiwo.sidebar";
 function isCollapsed() {
   try {
@@ -94,117 +67,6 @@ function isCollapsed() {
     return false;
   }
 }
-
-function result(event: Activity, t: Copy, agent: string) {
-  switch (event.type) {
-    case "tool.started":
-      return "‹/› " + printable(event.detail);
-    case "tool.delta":
-      return printable(event.detail);
-    case "tool.completed":
-      return t("Exit code ", "退出码 ") + event.detail;
-    case "tool.failed":
-      return t("Tool failed", "工具执行失败");
-    case "turn.interrupted":
-      if (agent === "RPi") return t("Turn interrupted.", "轮次已中断。");
-      return t(
-        "Turn interrupted. Check for partial changes.",
-        "轮次已中断。请检查已产生的变更。",
-      );
-    case "turn.failed":
-      if (event.refusedRequest)
-        return t(
-          "Message not sent to RPi. Check the model and session history on the host before sending again.",
-          "消息未发送给 RPi。请在主机上核对模型和会话历史后再发送。",
-        );
-      if (agent === "RPi")
-        return t(
-          "Turn failed. Check the RPi model and access on the host before continuing.",
-          "轮次失败。请核对主机上的 RPi 模型和访问权限后再继续。",
-        );
-      return t(
-        "Turn failed. Check Codex on the host and inspect any changes.",
-        "轮次失败。请检查主机上的 Codex 和已产生的变更。",
-      );
-    case "turn.completed":
-      return t("Completed", "已完成");
-    case "approval.expired":
-      return t("Approval expired", "审批已过期");
-    case "approval.invalidated":
-      return t("Request no longer active", "请求已失效");
-    case "approval.resolved":
-      return t("Decision received", "已收到决定");
-  }
-}
-
-const Messages = memo(function Messages({
-  messages,
-  activity,
-  agent,
-  t,
-}: Pick<Timeline, "messages" | "activity"> & { t: Copy; agent: string }) {
-  // Work backwards from the authorized message bodies. A reopened event
-  // window may start in the middle of a message, or omit earlier ones.
-  const remaining = new Map(messages.map((m) => [m.itemId, m]));
-  const entries: (
-    | { seq: number; message: Timeline["messages"][number] }
-    | { seq: number; event: Activity }
-  )[] = [];
-  for (const event of activity.toReversed()) {
-    const { seq, itemId, length } = event;
-    if (!length) {
-      entries.push({ seq, event });
-      continue;
-    }
-    const item = remaining.get(itemId);
-    if (!item || item.turnId !== event.turnId) continue;
-    entries.push({ seq, message: { ...item, text: item.text.slice(-length) } });
-    remaining.set(itemId, { ...item, text: item.text.slice(0, -length) });
-  }
-  for (const message of [...remaining.values()].reverse())
-    if (message.text) entries.push({ seq: 0, message });
-  entries.reverse();
-  return (
-    <div data-testid="messages">
-      {entries.map((entry) => {
-        if ("event" in entry) {
-          const value = result(entry.event, t, agent);
-          if (!value) return null;
-          const tool = entry.event.type.startsWith("tool.");
-          return (
-            <pre
-              key={entry.seq}
-              className={tool ? "tool-output" : "turn-result"}
-              data-seq={entry.seq}
-            >
-              {value}
-            </pre>
-          );
-        }
-        const { message: m } = entry;
-        if (!m.text) return null;
-        const own = m.role === "user";
-        return (
-          <section
-            key={"m-" + m.itemId + "-" + entry.seq}
-            data-item={m.itemId}
-            data-seq={entry.seq}
-            className={own ? "user-message" : "answer"}
-          >
-            {!own && <strong>‹/› {agent}</strong>}
-            <div>{own ? printable(m.text) : answer(m.text)}</div>
-            {m.source && (
-              <details>
-                <summary>{t("Source", "来源")}</summary>
-                {m.source}
-              </details>
-            )}
-          </section>
-        );
-      })}
-    </div>
-  );
-});
 
 type Controls = Pick<
   Props,
@@ -393,6 +255,7 @@ export function NativeSession(props: Props) {
     submit,
   } = props;
   const { active, shared, archived, sid } = state;
+  const prior = earlier(state);
   const agent = agentNames[target.provider];
   const readOnly = shared || archived;
   const [catalog, setCatalog] = useState<Library>();
@@ -587,6 +450,15 @@ export function NativeSession(props: Props) {
             tabIndex={0}
             aria-label={t("Activity", "活动")}
           >
+            {prior && (
+              <button
+                className="older"
+                disabled={!connected}
+                onClick={() => props.loadEarlier(prior)}
+              >
+                {t("Load older activity", "加载更早的活动")}
+              </button>
+            )}
             {empty ? (
               <div>
                 <span>{t("Private session", "私有会话")}</span>
@@ -604,6 +476,15 @@ export function NativeSession(props: Props) {
                 messages={state.messages}
                 activity={state.activity}
                 agent={agent}
+                activeTurn={
+                  connected && active?.state !== "unknown"
+                    ? active?.turnId
+                    : undefined
+                }
+                model={target.model}
+                origin={` · ${state.profile}@${state.profileRevision} · ${target.provider} · ${state.bindingId}`}
+                composer={composer}
+                saved={props.saved}
                 t={t}
               />
             )}
@@ -675,6 +556,13 @@ export function NativeSession(props: Props) {
                 </details>
               </div>
             ))}
+          {props.display && (
+            <DisplayPanel
+              active={active?.turnId ?? null}
+              view={props.display}
+              t={t}
+            />
+          )}
           <div className="composer">
             <textarea
               ref={composer}

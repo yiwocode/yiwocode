@@ -279,7 +279,7 @@ impl Room {
         // A command revision conflict alone says nothing about access. Only
         // invalidate cached content when a fresh snapshot changes its scope.
         self.invalidated = previous.epoch != state.epoch
-            || previous.binding.binding_id != state.binding.binding_id
+            || previous.binding != state.binding
             || previous.shared != state.shared
             || (self.coding() && !coding::enabled(state));
         if previous.epoch == state.epoch
@@ -334,7 +334,10 @@ impl Room {
             || previous.revision != state.revision;
         // Shared decision visibility can change without a new event or
         // pending prompt. Recheck the authorized window before retaining it.
-        if changed || self.activity.history.pending() || (state.shared && self.activity.decisions) {
+        if changed
+            || (self.coding() && self.activity.history.needs_refresh(state.through_seq))
+            || (state.shared && self.activity.decisions)
+        {
             let history = std::mem::take(&mut self.activity.history);
             let rows = Self::recent(wire, token, state, history).await?;
             changed |= rows != self.activity;
@@ -366,11 +369,18 @@ impl Room {
     }
 
     pub(super) fn render(&mut self, frame: &mut Frame) -> bool {
+        if self.readings.open {
+            return self.readings.render(
+                frame,
+                &self.position.display,
+                self.snapshot()
+                    .active_turn
+                    .as_ref()
+                    .map(|t| t.turn_id.as_str()),
+            );
+        }
         if self.coding() {
             return self.render_coding(frame);
-        }
-        if self.readings.open {
-            return self.readings.render(frame, &self.position.display);
         }
         if let Some(panel) = &self.transfer {
             return panel.render(frame, self.replay.snapshot());
@@ -783,16 +793,18 @@ impl Room {
         confirmed: bool,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
+        if self.readings.open {
+            if let Event::Key(key) = event
+                && key.kind == crossterm::event::KeyEventKind::Press
+            {
+                self.readings.input(key.code, &mut self.position.display);
+            }
+            return Ok(());
+        }
         if self.coding() {
             return self
                 .coding_input(wire, token, event, confirmed, prompts)
                 .await;
-        }
-        if self.readings.open {
-            if let Event::Key(key) = event {
-                self.readings.input(key.code, &mut self.position.display);
-            }
-            return Ok(());
         }
         if let Some(panel) = &mut self.transfer {
             use super::handoff::Action;

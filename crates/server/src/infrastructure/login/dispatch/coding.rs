@@ -351,6 +351,19 @@ impl Preparing {
 }
 
 impl Running {
+    pub(in crate::infrastructure::login) fn window(
+        &self,
+        command: &str,
+    ) -> Option<(u16, Option<u64>)> {
+        if command != self.job.command || self.stopping.is_some() {
+            return None;
+        }
+        match &self.process {
+            Live::Codex(live) => live.window(),
+            Live::Rpi(_) => None,
+        }
+    }
+
     async fn release(&self, tx: &mut Transaction<'_, Sqlite>) -> ProjectResult<()> {
         one(sqlx::query("UPDATE native_leases SET binding_id=NULL,holder=NULL WHERE namespace=?
             AND native_id=? AND generation=? AND holder=? AND binding_id=(SELECT binding_id FROM commands WHERE command_id=?)")

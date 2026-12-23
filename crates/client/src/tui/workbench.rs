@@ -30,6 +30,7 @@ impl Desk {
             _ => return None,
         };
         match (key.code, key.modifiers) {
+            (Key::F(2), KeyModifiers::NONE) if editor.is_some_and(|r| r.tools_expanded()) => None,
             (Key::Char('p'), KeyModifiers::CONTROL) | (Key::F(2), KeyModifiers::NONE)
                 if !matches!(self.panel, Panel::Home) || key.code == Key::Char('p') =>
             {

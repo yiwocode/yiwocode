@@ -1,8 +1,11 @@
 //! A private, server-bound coding session. Only the editor consumes text.
 //! An active turn never changes an editing key into a queue or approval action.
+mod clipboard;
 mod editor;
 pub(super) mod history;
+mod markdown;
 mod review;
+mod tool_reader;
 mod view;
 
 use super::{
@@ -49,6 +52,8 @@ enum Focus {
     Draft,
     Menu,
     Review(Review),
+    Copy(clipboard::Selection),
+    Tool(tool_reader::Reader),
     Stale,
 }
 
@@ -69,6 +74,7 @@ enum Command {
     Back,
     Send,
     Interrupt(String),
+    Copy(clipboard::Block),
     Respond(Control),
     Refresh,
 }
@@ -82,7 +88,7 @@ impl Editor {
         matches!(self.focus, Focus::Menu)
     }
     pub(super) fn reviewing(&self) -> bool {
-        matches!(self.focus, Focus::Review(_))
+        matches!(self.focus, Focus::Review(_) | Focus::Copy(_))
     }
     pub(super) fn at_editor(&self) -> bool {
         matches!(self.focus, Focus::Draft)
@@ -111,7 +117,11 @@ impl Editor {
 
 impl Room {
     pub(in crate::tui) fn editor_active(&self) -> bool {
-        self.coding.at_editor()
+        !self.readings.open && self.coding.at_editor()
+    }
+
+    pub(in crate::tui) fn tools_expanded(&self) -> bool {
+        self.position.expanded
     }
 
     pub(in crate::tui) fn menu_flags(&self) -> (bool, bool, bool, bool) {
@@ -177,6 +187,32 @@ impl Room {
         }
     }
 
+    fn copy_preview(&mut self) {
+        if let Some(selection) = clipboard::Selection::visible(&self.coding) {
+            self.coding.focus = Focus::Copy(selection);
+        } else {
+            self.coding.focus = Focus::Draft;
+            self.notice = tr(
+                "No complete, safe code block in view. Select text manually.",
+                "当前没有可复制的完整安全代码块，请手动选择文本。",
+            )
+            .into();
+        }
+    }
+
+    fn toggle_tools(&mut self) {
+        self.position.expanded = !self.position.expanded;
+        if self.position.expanded && self.position.tools_reading.is_none() {
+            self.position
+                .tools_reading
+                .clone_from(&self.position.reading);
+        } else if !self.position.expanded {
+            self.position
+                .reading
+                .clone_from(&self.position.tools_reading);
+        }
+    }
+
     fn edit_coding(&mut self, event: Event, confirmed: bool) -> Command {
         let state = self.replay.snapshot();
         let editor = &mut self.coding;
@@ -201,6 +237,8 @@ impl Room {
         }
         match &mut editor.focus {
             Focus::Review(r) => return r.input(key.code, confirmed, state),
+            Focus::Copy(s) => return s.input(key.code, confirmed),
+            Focus::Tool(reader) => return reader.input(key.code, &self.activity.history),
             Focus::Stale => {
                 if key.code == Key::Esc {
                     return Command::Back;
@@ -208,6 +246,11 @@ impl Room {
             }
             Focus::Menu => match key.code {
                 Key::Esc | Key::Tab | Key::F(2) => return Command::Back,
+                Key::Char('u') => {
+                    self.readings.open = true;
+                    return Command::Back;
+                }
+                Key::Char('y') => self.copy_preview(),
                 Key::Char('a') => editor.review(state, Kind::Approve),
                 Key::Char('s') => editor.review(state, Kind::Interrupt),
                 Key::Char('r') => return Command::Refresh,
@@ -228,35 +271,49 @@ impl Room {
                     return Command::Back;
                 }
                 Key::Char('o') if !rpi(state) => {
-                    self.position.expanded = !self.position.expanded;
-                    self.position.tools_reading = None;
+                    self.toggle_tools();
                     return Command::Back;
                 }
                 Key::Enter if state.active_turn.is_none() && confirmed => return Command::Send,
                 _ => (),
             },
             Focus::Draft if key.modifiers == KeyModifiers::CONTROL && press => match key.code {
+                Key::Char('y') => self.copy_preview(),
                 Key::Char('j') => self.insert_coding("\n"),
                 Key::Char('s') => return Command::Send,
                 Key::Char('r') => return Command::Refresh,
                 Key::Char('o') if !rpi(state) => {
-                    self.position.expanded = !self.position.expanded;
-                    self.position.tools_reading = None;
+                    self.toggle_tools();
                 }
                 _ => (),
             },
             Focus::Draft => match key.code {
+                Key::F(2) if ordinary && press && self.position.expanded => {
+                    if self.position.tools_reading.is_none()
+                        && state.active_turn.is_some()
+                        && let Some(top) = editor.rows.get(editor.start)
+                    {
+                        self.position.tools_reading = Some(top.anchor(state.through_seq));
+                    }
+                    editor.focus =
+                        Focus::Tool(tool_reader::Reader::open(editor, &self.activity.history));
+                }
                 Key::Tab | Key::F(2) if ordinary && press => editor.open_menu(),
                 Key::PageUp | Key::PageDown => {
                     self.scroll_output(key.code, state.through_seq);
                 }
-                Key::End if self.position.expanded => self.position.tools_reading = None,
+                Key::End if self.position.expanded => {
+                    self.position.reading = None;
+                    self.position.tools_reading = None;
+                }
                 Key::Esc if self.position.expanded => {
                     self.position.tools_reading = None;
                     self.position.expanded = false;
                 }
-                Key::End if self.position.reading.is_some() => self.position.reading = None,
-                Key::Esc => self.position.reading = None,
+                Key::End | Key::Esc if self.position.reading.is_some() => {
+                    self.position.reading = None;
+                    self.position.tools_reading = None;
+                }
                 Key::Enter if ordinary && press => return Command::Send,
                 Key::Left
                 | Key::Right
@@ -297,6 +354,31 @@ impl Room {
         let state = self.snapshot();
         let intent = match &action {
             Command::Stay | Command::Back => return Ok(()),
+            Command::Copy(code) => {
+                // Recheck authorization and binding before exporting any content.
+                prompts.check().await?;
+                self.refresh(wire, token, true).await?;
+                if !self.still_visible(code) {
+                    self.notice = tr(
+                        "Code changed or no longer available. Nothing copied.",
+                        "代码已变更或不可用，未复制。",
+                    )
+                    .into();
+                    return Ok(());
+                }
+                self.notice = match clipboard::write(&code.code) {
+                    Ok(()) => tr(
+                        "Copy requested. If OSC 52 is disabled, select text manually.",
+                        "已请求复制。若终端不支持 OSC 52，请手动选择。",
+                    ),
+                    Err(_) => tr(
+                        "Clipboard unavailable. Select text manually.",
+                        "剪贴板不可用，请手动选择文本。",
+                    ),
+                }
+                .into();
+                return Ok(());
+            }
             Command::Refresh => {
                 self.notice = tr(
                     "Session refreshed. No requests repeated.",
@@ -427,7 +509,7 @@ mod tests {
     use serde_json::json;
     use yiwocode_protocol::events::{Replay, Stream};
 
-    fn room(through: u64, reply: &str) -> Room {
+    pub(super) fn room(through: u64, reply: &str) -> Room {
         let state = json!({
             "serverId":"server","sessionId":"session","epoch":"epoch","throughSeq":through,
             "state":"active","revision":1,
@@ -464,7 +546,7 @@ mod tests {
         }
     }
 
-    fn render(room: &mut Room, width: usize, height: usize) -> Frame {
+    pub(super) fn render(room: &mut Room, width: usize, height: usize) -> Frame {
         let mut frame = Frame {
             width,
             height,
@@ -644,5 +726,204 @@ mod tests {
         prior.position.scope = Some(("other".into(), "b".into()));
         changed.resume(&prior.draft, prior.position);
         assert!(changed.draft.is_empty() && changed.position.reading.is_none());
+    }
+
+    #[test]
+    fn markdown_and_expanded_output_share_the_current_editor() {
+        let mut room = room(11, "## Result\n- **Fixed**\n```rust\nfn example() {}\n```");
+        room.insert_coding("abc");
+        key(&mut room, Key::Left);
+        let lines = render(&mut room, 77, 20).rows;
+        assert!(lines.iter().any(|row| row == "Result"));
+        assert!(lines.iter().any(|row| row == "• Fixed"));
+        let toggle = KeyEvent::new(Key::Char('o'), KeyModifiers::CONTROL);
+        room.edit_coding(Event::Key(toggle), false);
+        let frame = render(&mut room, 77, 20);
+        assert!(frame.rows.iter().any(|row| row.contains("fn example() {}")));
+        assert_eq!(frame.rows[room.caret_row()], "> ab▏c");
+    }
+
+    #[test]
+    fn readings_are_reachable_from_coding_without_changing_the_draft() {
+        let mut room = room(1, "");
+        room.insert_coding("draft");
+        room.open_menu();
+        let input = Event::Key(KeyEvent::new(Key::Char('u'), KeyModifiers::NONE));
+        room.edit_coding(input, false);
+        assert!(room.readings.open);
+        assert!(!room.editor_active());
+        assert_eq!(room.draft, "draft");
+    }
+
+    #[test]
+    fn only_a_fresh_key_can_copy_a_complete_visible_code_block() {
+        let mut room = room(
+            7,
+            "\u{1b} unsafe preamble\n~~~rs\nfn demo() { /* 世界 */ }\n~~~\n```sh\npartial",
+        );
+        room.insert_coding("draft");
+        render(&mut room, 77, 20);
+        assert!(
+            room.coding
+                .rows
+                .iter()
+                .any(|r| r.tone == crate::tui::screen::Tone::Code)
+        );
+        let preview = Event::Key(KeyEvent::new(Key::Char('y'), KeyModifiers::CONTROL));
+        room.edit_coding(preview, false);
+        assert!(matches!(room.coding.focus, Focus::Copy(_)));
+        let enter = KeyEvent::new(Key::Enter, KeyModifiers::NONE);
+        let repeat = KeyEvent {
+            kind: KeyEventKind::Repeat,
+            ..enter
+        };
+        for (input, ready) in [
+            (Event::Key(enter), false),
+            (Event::Key(repeat), true),
+            (Event::Paste("\r".into()), true),
+        ] {
+            assert!(matches!(room.edit_coding(input, ready), Command::Stay));
+        }
+        let Command::Copy(code) = room.edit_coding(Event::Key(enter), true) else {
+            panic!("expected a copy request")
+        };
+        assert_eq!(&*code.code, "fn demo() { /* 世界 */ }\n");
+        assert!(room.still_visible(&code));
+        assert!(!self::room(8, "redacted").still_visible(&code));
+        assert_eq!(room.draft, "draft");
+    }
+
+    #[test]
+    fn unsafe_incomplete_and_oversized_blocks_cannot_request_a_clipboard_write() {
+        for block in [
+            "```sh\npartial".to_owned(),
+            "```\n\x1b]52;c;eA==\x07\n```".into(),
+            "```\na\u{202e}b\n```".into(),
+            format!("```\n{}\n```", "z".repeat(32769)),
+        ] {
+            let mut room = room(1, &block);
+            let frame = render(&mut room, 77, 20);
+            assert!(
+                !frame
+                    .rows
+                    .iter()
+                    .any(|r| r.contains(['\x07', '\x1b', '\u{202e}']))
+            );
+            let preview = Event::Key(KeyEvent::new(Key::Char('y'), KeyModifiers::CONTROL));
+            room.edit_coding(preview, false);
+            assert!(room.editor_active());
+        }
+    }
+
+    #[test]
+    fn expanded_tool_reading_survives_new_output_and_earlier_pages() {
+        let output = (0..75).map(|n| format!("step {n}\n")).collect::<String>();
+        let mut room = room(16, "answer");
+        room.insert_coding("draft");
+        key(&mut room, Key::Left);
+        let tool = |seq, text| history::Entry::Tool {
+            turn: "turn".into(),
+            id: format!("tool-{seq}"),
+            seq,
+            name: Some("Command".into()),
+            text,
+            truncated: false,
+            result: None,
+        };
+        room.activity.history.entries = vec![tool(8, output.clone())];
+        render(&mut room, 77, 20);
+        room.toggle_tools();
+        render(&mut room, 77, 20);
+        key(&mut room, Key::PageUp);
+        let before = render(&mut room, 77, 20);
+        assert!(before.rows[0].contains("step"));
+        room.activity.history.entries =
+            vec![tool(3, "older".into()), tool(8, format!("{output}more\n"))];
+        room.coding.cached = None;
+        let after = render(&mut room, 77, 20);
+        assert_eq!(before.rows[0], after.rows[0]);
+        assert_eq!(after.rows[room.caret_row()], "> draf▏t");
+        room.toggle_tools();
+        let folded = render(&mut room, 77, 20);
+        assert!(!folded.rows.contains(&before.rows[0]));
+        assert!(folded.rows[0].contains("Command"));
+        assert!(
+            folded
+                .rows
+                .iter()
+                .any(|r| r.contains(tr("Reading", "回看中")))
+        );
+        room.toggle_tools();
+        assert_eq!(render(&mut room, 77, 20).rows[0], before.rows[0]);
+        key(&mut room, Key::End);
+        let latest = render(&mut room, 77, 20);
+        assert!(latest.rows.iter().any(|r| r.contains("more")));
+    }
+
+    #[test]
+    fn scrolling_after_expanding_keeps_message_anchor_when_folding() {
+        let text = (0..65).map(|n| format!("body {n}\n")).collect::<String>();
+        let mut room = room(15, &text);
+        room.insert_coding("draft");
+        key(&mut room, Key::Left);
+        render(&mut room, 77, 20);
+        room.toggle_tools();
+        for _ in 0..2 {
+            render(&mut room, 77, 20);
+            key(&mut room, Key::PageUp);
+        }
+        let before = render(&mut room, 77, 20);
+        assert!(before.rows[0].starts_with("body"));
+        room.toggle_tools();
+        let after = render(&mut room, 77, 20);
+        assert_eq!(before.rows[0], after.rows[0]);
+        assert!(
+            after
+                .rows
+                .iter()
+                .any(|r| r.contains(tr("Reading", "回看中")))
+        );
+        assert_eq!(after.rows[room.caret_row()], "> draf▏t");
+    }
+
+    #[test]
+    fn expanded_f2_reads_long_tool_lines_without_editing_the_draft() {
+        let mut room = room(4, "Answer");
+        room.activity.history.entries.push(history::Entry::Tool {
+            turn: "turn".into(),
+            id: "tool".into(),
+            seq: 1,
+            name: Some("Inspect".into()),
+            result: None,
+            text: format!("short\n{}END\x1b]52;c;never\x07", "界".repeat(60)),
+            truncated: false,
+        });
+        room.insert_coding("draft");
+        key(&mut room, Key::Left);
+        room.toggle_tools();
+        render(&mut room, 77, 20);
+        key(&mut room, Key::PageUp);
+        let before = render(&mut room, 77, 20);
+        key(&mut room, Key::F(2));
+        let panel = render(&mut room, 77, 20);
+        assert!(panel.title.contains(tr("Read only", "只读")));
+        assert!(matches!(
+            room.edit_coding(Event::Paste("test\r".into()), true),
+            Command::Stay
+        ));
+        key(&mut room, Key::Enter);
+        key(&mut room, Key::Right);
+        let panel = render(&mut room, 77, 20);
+        assert!(panel.rows.iter().any(|s| s.contains("END")));
+        assert!(!panel.rows.iter().any(|s| s.contains(['\x1b', '\x07'])));
+        assert!(matches!(
+            room.edit_coding(
+                Event::Key(KeyEvent::new(Key::Esc, KeyModifiers::NONE)),
+                false
+            ),
+            Command::Back
+        ));
+        room.coding.focus = Focus::Draft;
+        assert_eq!(render(&mut room, 77, 20).rows, before.rows);
     }
 }
