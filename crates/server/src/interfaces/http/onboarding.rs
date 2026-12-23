@@ -89,6 +89,7 @@ pub(super) fn reply(catalog: Catalog) -> String {
         Status::Ready => "ready",
         Status::Missing => "missing",
         Status::SignedOut => "signedOut",
+        Status::UnsupportedLogin => "unsupportedLogin",
         Status::Unsupported => "unsupported",
         Status::Unavailable => "unavailable",
     };

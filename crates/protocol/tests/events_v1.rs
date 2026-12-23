@@ -339,3 +339,31 @@ fn handoff_attempts_only_identify_uncertain_owner_snapshots() {
     snapshot["handoff"]["state"] = json!("previewed");
     assert!(parse(&snapshot).is_err());
 }
+
+#[test]
+fn native_session_recovery_rejects_malformed_scope_and_decision_details() {
+    let mut snapshot = fixtures()["snapshot"].clone();
+    snapshot["binding"] = json!({
+        "bindingId":"b_1","profileId":"codex-1","profileRevision":2,
+        "provider":"codex","host":"host","root":"app","model":"test","effort":"high"
+    });
+    snapshot["approvals"] = json!([{
+        "approvalId":"a","turnId":"t","canRespond":true,"options":["deny"],
+        "detail":"test operation"
+    }]);
+    let decode = |v: &Value| Replay::from_snapshot(1, SOURCE, &bytes(v), 4096);
+    assert!(decode(&snapshot).is_ok());
+    for (pointer, invalid) in [
+        ("/binding/host", json!(false)),
+        ("/binding/root", json!(null)),
+        ("/binding/model", json!("")),
+        ("/binding/effort", json!(1)),
+        ("/binding/provider", json!([])),
+        ("/approvals/0/detail", json!({})),
+        ("/approvals/0/detail", json!("")),
+    ] {
+        let mut bad = snapshot.clone();
+        *bad.pointer_mut(pointer).unwrap() = invalid;
+        assert!(decode(&bad).is_err(), "invalid snapshot field {pointer}");
+    }
+}

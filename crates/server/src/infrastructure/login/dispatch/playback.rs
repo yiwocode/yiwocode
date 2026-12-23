@@ -191,7 +191,7 @@ impl PlaybackStore for Store {
     }
 }
 
-struct Context<'a> {
+pub(super) struct Context<'a> {
     mock: bool,
     correlated: bool,
     steer: bool,
@@ -201,8 +201,20 @@ struct Context<'a> {
     now: i64,
 }
 
-impl Context<'_> {
-    async fn append(
+impl<'a> Context<'a> {
+    pub(super) fn coding(session: &'a str, turn: &'a str, command: &'a str, now: i64) -> Self {
+        Self {
+            mock: false,
+            correlated: false,
+            steer: false,
+            session,
+            turn,
+            command,
+            now,
+        }
+    }
+
+    pub(super) async fn append(
         &self,
         tx: &mut Transaction<'_, Sqlite>,
         kind: &str,
@@ -303,7 +315,7 @@ impl Context<'_> {
         self.message(tx, "user", Some(&text)).await
     }
 
-    async fn project(
+    pub(super) async fn project(
         &self,
         tx: &mut Transaction<'_, Sqlite>,
         event: StreamEvent,
@@ -428,7 +440,9 @@ impl Context<'_> {
     }
 }
 
-pub(super) fn command_text(raw: &[u8]) -> ProjectResult<Zeroizing<String>> {
+pub(in crate::infrastructure::login) fn command_text(
+    raw: &[u8],
+) -> ProjectResult<Zeroizing<String>> {
     let value: Value =
         serde_json::from_slice(raw).map_err(|error| Failure::Storage(Box::new(error)))?;
     let mut text = Zeroizing::new(String::new());

@@ -11,12 +11,22 @@ import {
 } from "./sessions";
 
 type Data = Record<string, unknown>;
+export type Activity = {
+  seq: number;
+  timestamp: string;
+  label: string;
+  type: string;
+  turnId: string;
+  itemId: string;
+  detail: string;
+};
 export type Timeline = Snapshot & {
-  events: { seq: number; timestamp: string; label: string; type: string }[];
+  events: Activity[];
+  activity: (Activity & { length: number })[];
   high: number;
 };
 export function initial(room: Snapshot): Timeline {
-  return { ...room, events: [], high: room.through };
+  return { ...room, events: [], activity: [], high: room.through };
 }
 
 function validTimestamp(value: string) {
@@ -50,6 +60,7 @@ function frame(item: Data, sid: string) {
       seq,
       timestamp,
       label: type,
+      detail: "",
       type,
       payload,
       actor: "",
@@ -141,6 +152,7 @@ function frame(item: Data, sid: string) {
   return {
     seq,
     type,
+    detail,
     payload,
     actor,
     turnId,
@@ -228,6 +240,24 @@ function project(next: Timeline, event: ReturnType<typeof frame>) {
   }
 }
 
+// A single answer can span several tools and several pages. Retain offsets
+// into the authorized message body instead of a second copy of the text.
+const activityLimit = 512;
+function appendActivity(
+  items: Timeline["activity"],
+  entry: Timeline["activity"][number],
+) {
+  const prior = items.at(-1);
+  if (
+    entry.length &&
+    prior?.length &&
+    prior.itemId === entry.itemId &&
+    prior.turnId === entry.turnId
+  ) {
+    items[items.length - 1] = { ...prior, length: prior.length + entry.length };
+  } else items.push(entry);
+}
+
 // Validate the entire page before publishing a cursor or any visible changes.
 export function applyPage(
   previous: Timeline,
@@ -244,6 +274,13 @@ export function applyPage(
     high = sequence(data.highSeq);
   const frames = rows(data.items).map((item) => frame(item, previous.sid));
   check(frames.length <= 100 && through <= high && high >= previous.high);
+  if (
+    !history &&
+    !frames.length &&
+    through === previous.through &&
+    high === through
+  )
+    return previous;
   let last = 0;
   const next: Timeline = {
     ...previous,
@@ -251,6 +288,7 @@ export function applyPage(
     active: previous.active && { ...previous.active },
     messages: previous.messages.map((m) => ({ ...m })),
     events: [...previous.events],
+    activity: [...previous.activity],
   };
   for (const event of frames) {
     check(!last || event.seq === last + 1);
@@ -262,12 +300,21 @@ export function applyPage(
       project(next, event);
       next.through = last;
     }
-    next.events.push({
+    const entry = {
       seq: last,
       timestamp: event.timestamp,
       label: event.label,
       type: event.type,
-    });
+      detail: event.detail,
+      turnId: event.turnId,
+      itemId: event.itemId,
+    };
+    next.events.push(entry);
+    if (next.codex) {
+      const length =
+        entry.type === "message.delta" ? text(event.payload.text).length : 0;
+      appendActivity(next.activity, { ...entry, length });
+    }
   }
   check(through === (last || previous.through));
   if (history)
@@ -277,6 +324,7 @@ export function applyPage(
     );
   else check(frames.length > 0 || high === previous.through);
   next.events = next.events.slice(-64);
+  next.activity = next.activity.slice(-activityLimit);
   next.messages = next.messages.slice(-64);
   return next;
 }
@@ -293,6 +341,38 @@ async function page(user: Identity, state: Timeline, history = false) {
     "&limit=" +
     (history ? state.through - after : 100);
   return applyPage(state, user.serverId, await request(url, user), history);
+}
+
+// Backfill the conversation through the oldest visible message. Bound each
+// poll so long, heavily streamed turns cannot block current activity.
+async function backfill(user: Identity, state: Timeline) {
+  const oldest = state.messages[0];
+  if (!state.codex || !oldest || state.shared) return state;
+  for (let pageIndex = 0; pageIndex < 4; pageIndex++) {
+    const first = state.activity[0];
+    if (
+      !first ||
+      first.seq === 1 ||
+      state.activity.length >= activityLimit ||
+      state.activity.some(
+        (e) => e.type === "message.started" && e.itemId === oldest.itemId,
+      )
+    )
+      break;
+    const prior = await page(
+      user,
+      { ...state, through: first.seq - 1, events: [], activity: [] },
+      true,
+    );
+    const activity = prior.activity;
+    for (const entry of state.activity) appendActivity(activity, entry);
+    state = {
+      ...state,
+      high: prior.high,
+      activity: activity.slice(-activityLimit),
+    };
+  }
+  return state;
 }
 // A replacement snapshot has matching cursors before any events are read.
 // Review requires the validated, continuous window ending at that snapshot.
@@ -333,8 +413,9 @@ export async function advance(
         (state.active?.state === "unknown" && !hasEvidence(state)) ||
         recheck);
     let next = history
-      ? await page(user, { ...state, events: [] }, true)
+      ? await page(user, { ...state, events: [], activity: [] }, true)
       : await page(user, state);
+    next = await backfill(user, next);
     if (next.through === state.through && next.high > state.through) {
       next = await page(user, next);
       check(next.through > state.through);
@@ -349,6 +430,7 @@ export async function advance(
       visible.bindingId !== next.bindingId ||
       visible.profile !== next.profile ||
       visible.profileRevision !== next.profileRevision ||
+      JSON.stringify(visible.codex) !== JSON.stringify(next.codex) ||
       visible.messages.some((m) =>
         next.messages.some(
           (old) => old.itemId === m.itemId && old.source !== m.source,

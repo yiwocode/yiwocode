@@ -1,0 +1,436 @@
+//! Native scheduling shares the service authority fence with revocations.
+//! Preparation and reads yield immediately. Only bounded writes retain the
+//! fence after committing an attempt. Unknown delivery is never retried.
+mod events;
+use super::{
+    Clock, Failure, Job, ProjectResult, SessionId, Step, Store, commit, device_role, full,
+    interactions, one, playback, transition, writers,
+};
+use crate::{
+    application::login::{playback::Reply, projects::Error, writers::WriterLease},
+    domain::authorization::ProjectId,
+    infrastructure::{
+        codex::live::{Event, Live},
+        login::{coding::native_error, membership},
+    },
+};
+use futures_util::FutureExt;
+use sqlx::{Connection, Row, Sqlite, SqliteConnection, Transaction};
+use std::{
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    time::{Duration, Instant},
+};
+use zeroize::Zeroizing;
+
+type Task = Pin<Box<dyn Future<Output = ProjectResult<Live>> + Send>>;
+type Scope = crate::domain::login::Exposure;
+type Root = crate::infrastructure::roots::Parent;
+
+#[derive(PartialEq, Eq)]
+struct Target {
+    thread: String,
+    model: String,
+    effort: String,
+    directory: PathBuf,
+    turn: String,
+}
+
+pub(in crate::infrastructure::login) struct Preparing {
+    job: Job,
+    target: Target,
+    pending: Task,
+    opening: bool,
+}
+
+pub(in crate::infrastructure::login) struct Running {
+    job: Job,
+    target: Target,
+    lease: WriterLease,
+    process: Live,
+    native: Option<String>,
+    decision: Option<(u64, bool)>,
+    touched: Instant,
+    stopping: Option<Instant>,
+    text: bool,
+}
+
+async fn target(
+    db: &mut SqliteConnection,
+    job: &Job,
+    now: i64,
+    scope: Scope,
+    parent: Option<&Root>,
+) -> ProjectResult<Option<Target>> {
+    let Some(parent) = parent else {
+        return Ok(None);
+    };
+    let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
+        b.model,b.native_id,x.effort,p.root,p.root_identity,t.turn_id
+        FROM commands c JOIN dispatch_grants g USING(command_id)
+        JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
+        JOIN workspaces w ON w.workspace_id=s.workspace_id AND w.is_default=1
+        JOIN projects p ON p.project_id=w.project_id AND p.removed=0 AND p.parent_identity=?
+        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace='codex-native'
+        JOIN coding_opens x ON x.session_id=c.session_id AND x.owner_id=c.user_id AND x.workspace_id=w.workspace_id
+         AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
+        JOIN turns t ON t.command_id=c.command_id AND t.session_id=c.session_id AND t.turn_id=c.turn_id
+        JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
+         AND f.device_id=c.device_id AND f.client=c.client
+        WHERE c.command_id=? AND c.session_id=? AND c.login_id=? AND c.operation='turn.start'
+        AND c.server_id=(SELECT server_id FROM server_meta WHERE singleton=1)
+        AND f.revoked_at IS NULL AND f.created_at<=? AND f.expires_at>? AND c.recorded_at<=?
+        AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)
+        AND NOT EXISTS(SELECT 1 FROM membership_audit a WHERE a.project_id=w.project_id
+          AND a.target_id=c.user_id AND a.acl_revision>g.acl_revision
+          AND (a.action='project.revoke' OR a.scope IN ('view','gitWrite')))")
+        .bind(&parent.identity).bind(&job.command).bind(job.session.encode()).bind(&job.login).bind(now).bind(now).bind(now)
+        .fetch_optional(&mut *db).await? else {return Ok(None)};
+    let Some(role) = device_role(db, &row, now, scope).await? else {
+        return Ok(None);
+    };
+    let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
+    let access = match membership::workspace(db, row.try_get("user_id")?, role, project).await {
+        Ok(a) => a,
+        Err(Error::Forbidden | Error::Missing) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !access.execute || access.id != row.try_get::<&str, _>("workspace_id")? {
+        return Ok(None);
+    }
+    let Ok(directory) = parent.coding_path(row.try_get("root")?, row.try_get("root_identity")?)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Target {
+        thread: row.try_get("native_id")?,
+        model: row.try_get("model")?,
+        effort: row.try_get("effort")?,
+        directory,
+        turn: row.try_get("turn_id")?,
+    }))
+}
+
+pub(in crate::infrastructure::login) async fn poll(
+    store: &mut Store,
+    clock: &Clock,
+    limits: crate::MockLimits,
+) -> ProjectResult<(bool, bool)> {
+    if !store.4.idle.is_empty() {
+        let policy = super::super::settings::current(&mut store.0).await?;
+        store.4.idle.retain(|r| {
+            !policy.reclaim_idle(
+                0,
+                r.since.elapsed().as_secs().try_into().unwrap_or(i64::MAX),
+            )
+        });
+        let budget = usize::from(limits.resolve(&policy).residents())
+            .saturating_sub(store.4.active.len() + usize::from(store.4.pending.is_some()));
+        let excess = store.4.idle.len().saturating_sub(budget);
+        store.4.idle.drain(..excess);
+    }
+    let mut changed = false;
+    for i in (0..store.4.active.len()).rev() {
+        let mut running = store.4.active.swap_remove(i);
+        let (visible, done) = running.advance(store, clock).await?;
+        changed |= visible;
+        if !done {
+            store.4.active.push(running);
+        }
+    }
+    if let Some(mut p) = store.4.pending.take() {
+        if let Some(result) = p.pending.as_mut().now_or_never() {
+            changed |= p.launch(store, clock, result, limits).await?;
+        } else {
+            store.4.pending = Some(p);
+        }
+    } else {
+        changed |= schedule(store, clock).await?;
+    }
+    Ok((
+        changed,
+        store.4.pending.is_some() || !store.4.active.is_empty(),
+    ))
+}
+
+async fn schedule(store: &mut Store, clock: &Clock) -> ProjectResult<bool> {
+    let Some((id,command,login))=sqlx::query_as::<_,(String,String,Vec<u8>)>(
+        "SELECT session_id,command_id,login_id FROM ready_dispatch WHERE namespace='codex-native' ORDER BY arrival LIMIT 1")
+        .fetch_optional(&mut store.0).await? else {return Ok(false)};
+    let session = SessionId::decode(&id).ok_or(Failure::InvalidState)?;
+    let job = Job {
+        session,
+        command,
+        login,
+    };
+    let scope = store.exposure();
+    let mut tx = store.0.begin().await?;
+    let now = clock()?;
+    let target = target(&mut tx, &job, now, scope, store.2.as_deref()).await?;
+    tx.rollback().await?;
+    let Some(target) = target else {
+        let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
+        transition(&mut tx, &job, Step::Cancel, now).await?;
+        commit(tx).await?;
+        return Ok(true);
+    };
+    let (pending, opening): (Task, bool) =
+        if let Some(index) = store.4.idle.iter().position(|r| r.session == session) {
+            let live = store.4.idle.swap_remove(index).live;
+            (Box::pin(async move { Ok(live) }), false)
+        } else {
+            (
+                Box::pin(async { Live::prepare().await.map_err(native_error) }),
+                true,
+            )
+        };
+    store.4.pending = Some(Preparing {
+        job,
+        target,
+        pending,
+        opening,
+    });
+    Ok(false)
+}
+
+impl Preparing {
+    async fn launch(
+        mut self,
+        store: &mut Store,
+        clock: &Clock,
+        result: ProjectResult<Live>,
+        limits: crate::MockLimits,
+    ) -> ProjectResult<bool> {
+        let scope = store.exposure();
+        let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
+        let now = clock()?;
+        let job = &self.job;
+        let Some(raw) = sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT c.canonical FROM ready_dispatch d JOIN commands c USING(command_id,session_id)
+            WHERE d.command_id=? AND d.session_id=? AND d.namespace='codex-native'",
+        )
+        .bind(&job.command)
+        .bind(job.session.encode())
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Ok(false);
+        };
+        let text = playback::command_text(&Zeroizing::new(raw))?;
+        if target(&mut tx, job, now, scope, store.2.as_deref())
+            .await?
+            .as_ref()
+            != Some(&self.target)
+        {
+            transition(&mut tx, job, Step::Cancel, now).await?;
+            commit(tx).await?;
+            return Ok(true);
+        }
+        let Ok(mut live) = result else {
+            // The host refused setup before any prompt or attempt.
+            let sid = job.session.encode();
+            playback::Context::coding(&sid, &self.target.turn, &job.command, now)
+                .project(
+                    &mut tx,
+                    crate::application::stream::StreamEvent::TurnFailed,
+                    vec![],
+                )
+                .await?;
+            commit(tx).await?;
+            return Ok(true);
+        };
+        if self.opening {
+            tx.rollback().await?;
+            let result = live
+                .open(
+                    &self.target.directory,
+                    &self.target.model,
+                    Some(&self.target.thread),
+                )
+                .await;
+            self.opening = false;
+            self.pending = Box::pin(async move {
+                result.map_err(native_error)?;
+                live.opened().await.map_err(native_error)?;
+                Ok(live)
+            });
+            store.4.pending = Some(self);
+            return Ok(false);
+        }
+        if full(&mut tx, limits, false).await? {
+            self.pending = Box::pin(async move { Ok(live) });
+            store.4.pending = Some(self);
+            return Ok(false);
+        }
+        let lease = match writers::reserve(&mut tx, job.session, job.login.clone()).await {
+            Ok(lease) => lease,
+            Err(Error::Conflict) => {
+                transition(&mut tx, job, Step::Cancel, now).await?;
+                commit(tx).await?;
+                return Ok(true);
+            }
+            Err(e) => return Err(e),
+        };
+        sqlx::query(
+            "INSERT INTO dispatch_claims(command_id,generation,holder,claimed_at) VALUES(?,?,?,?)",
+        )
+        .bind(&job.command)
+        .bind(lease.generation)
+        .bind(lease.holder.as_slice())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        transition(&mut tx, job, Step::Claim, now).await?;
+        sqlx::query(
+            "INSERT INTO dispatch_attempts(command_id,generation,attempt_id,attempted_at)
+            VALUES(?,?,lower(hex(randomblob(16))),?)",
+        )
+        .bind(&job.command)
+        .bind(lease.generation)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        transition(&mut tx, job, Step::Attempt, now).await?;
+        commit(tx).await?;
+        let sent = live.start(&text, &self.target.effort).await;
+        let running = Running {
+            job: self.job,
+            target: self.target,
+            lease,
+            process: live,
+            native: None,
+            decision: None,
+            touched: Instant::now(),
+            stopping: None,
+            text: false,
+        };
+        if sent.is_err() {
+            running.unknown(store, clock).await?;
+        } else {
+            store.4.active.push(running);
+        }
+        Ok(true)
+    }
+}
+
+impl Running {
+    async fn release(&self, tx: &mut Transaction<'_, Sqlite>) -> ProjectResult<()> {
+        one(sqlx::query("UPDATE native_leases SET binding_id=NULL,holder=NULL WHERE namespace='codex-native'
+            AND native_id=? AND generation=? AND holder=? AND binding_id=(SELECT binding_id FROM commands WHERE command_id=?)")
+            .bind(&self.target.thread).bind(self.lease.generation).bind(self.lease.holder.as_slice()).bind(&self.job.command)
+            .execute(&mut **tx).await?.rows_affected())?;
+        Ok(())
+    }
+
+    async fn unknown(&self, store: &mut Store, clock: &Clock) -> ProjectResult<(bool, bool)> {
+        let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
+        self.release(&mut tx).await?;
+        transition(&mut tx, &self.job, Step::Unknown, clock()?).await?;
+        commit(tx).await?;
+        Ok((true, true))
+    }
+
+    async fn advance(&mut self, store: &mut Store, clock: &Clock) -> ProjectResult<(bool, bool)> {
+        if (self.native.is_none() && self.touched.elapsed() > Duration::from_secs(15))
+            || (self.decision.is_none_or(|(_, sent)| sent)
+                && self.touched.elapsed() > Duration::from_secs(600))
+            || self
+                .stopping
+                .is_some_and(|start| start.elapsed() > Duration::from_secs(15))
+        {
+            return self.unknown(store, clock).await;
+        }
+        let scope = store.exposure();
+        let mut tx = store.0.begin().await?;
+        let now = clock()?;
+        let state:String=sqlx::query_scalar("SELECT t.state FROM turns t JOIN outbox o USING(command_id)
+            JOIN dispatch_attempts a USING(command_id) JOIN dispatch_claims d USING(command_id,generation)
+            JOIN commands c USING(command_id) JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=t.session_id
+            JOIN native_leases n ON n.native_id=b.native_id AND n.namespace=b.namespace AND n.binding_id=b.binding_id
+             AND n.generation=d.generation AND n.holder=d.holder
+            WHERE t.command_id=? AND t.turn_id=? AND t.session_id=? AND o.state='attempting' AND n.generation=? AND n.holder=?")
+            .bind(&self.job.command).bind(&self.target.turn).bind(self.job.session.encode()).bind(self.lease.generation)
+            .bind(self.lease.holder.as_slice()).fetch_one(&mut *tx).await?;
+        let current = target(&mut tx, &self.job, now, scope, store.2.as_deref()).await?;
+        let mut stop = state == "cancelling" || current.as_ref() != Some(&self.target);
+        // Observe an already-buffered withdrawal or terminal result before
+        // accepting the queued reply. A revocation has priority over both.
+        let buffered = if !stop {
+            self.process.next().now_or_never()
+        } else {
+            None
+        };
+        if buffered.is_none()
+            && !stop
+            && state == "waiting_approval"
+            && let Some((key, false)) = self.decision
+        {
+            match interactions::prepare(&mut tx, &self.job.command, now, scope).await? {
+                interactions::Action::Cancel => stop = true,
+                interactions::Action::Send(Reply::Approval(allow)) => {
+                    commit(tx).await?;
+                    if self.process.decide(key, allow).await.is_err() {
+                        return self.unknown(store, clock).await;
+                    }
+                    self.touched = Instant::now();
+                    self.decision = Some((key, true));
+                    return Ok((true, false));
+                }
+                interactions::Action::Send(Reply::Input(_)) => {
+                    return Err(Failure::InvalidState.into());
+                }
+                _ => {}
+            }
+        }
+        if stop
+            && self.stopping.is_none()
+            && let Some(id) = self.native.as_deref()
+        {
+            interactions::invalidate(&mut tx, &self.job.command, now).await?;
+            if state != "cancelling" {
+                one(
+                    sqlx::query("UPDATE turns SET state='cancelling' WHERE command_id=?")
+                        .bind(&self.job.command)
+                        .execute(&mut *tx)
+                        .await?
+                        .rows_affected(),
+                )?;
+                let sid = self.job.session.encode();
+                playback::Context::coding(&sid, &self.target.turn, &self.job.command, now)
+                    .append(
+                        &mut tx,
+                        "turn.cancelling",
+                        None,
+                        serde_json::json!({}),
+                        true,
+                    )
+                    .await?;
+            }
+            commit(tx).await?;
+            if self.process.interrupt(id).await.is_err() {
+                return self.unknown(store, clock).await;
+            }
+            self.stopping = Some(Instant::now());
+            return Ok((true, false));
+        }
+        let Some(event) = buffered.or_else(|| self.process.next().now_or_never()) else {
+            tx.rollback().await?;
+            return Ok((false, false));
+        };
+        let Ok(event) = event else {
+            tx.rollback().await?;
+            return self.unknown(store, clock).await;
+        };
+        self.touched = Instant::now();
+        let Some(done) = self.record(&mut tx, now, event).await? else {
+            tx.rollback().await?;
+            return self.unknown(store, clock).await;
+        };
+        if done {
+            self.release(&mut tx).await?;
+        }
+        commit(tx).await?;
+        Ok((true, done))
+    }
+}

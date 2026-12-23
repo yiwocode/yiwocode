@@ -2602,6 +2602,237 @@ class TerminalTests(unittest.TestCase):
         self.assertNotIn(b"Example", self.expect("No matches", b"/"))
         self.stop(b"\x03")
 
+    def test_coding_session_replay(self):
+        self.coding_session_replay(False)
+
+    def test_coding_burst_denial(self):
+        self.coding_session_replay(True)
+
+    def coding_session_replay(self, deny):
+        # Controlled HTTP projections exercise the full-screen client only.
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from urllib.parse import parse_qs, urlsplit
+        import fcntl
+        import struct
+        import termios
+        import threading
+
+        def fresh_enter(marker):
+            # As in the Git test, a PTY can echo a marker before drawing
+            # finishes. The UI deliberately ignores queued confirmations.
+            time.sleep(0.05)
+            return self.expect(marker, b"\r")
+
+        server, sid, project, ws, turn, prompt = (c * 32 for c in "abcdef")
+        posted, events, receipts, selections, ranges = [], [], [], [], []
+        model, effort = ("second", "low") if deny else ("first", "high")
+        binding = dict(bindingId="1" * 32, profileId="codex", profileRevision=1,
+                       provider="codex", host="host", root="demo", model=model, effort=effort)
+        snap = dict(serverId=server, sessionId=sid, epoch="e_1", throughSeq=0, revision=1,
+                    state="active", activeTurn=None, handoff=None, openItems=[], recentItems=[],
+                    approvals=[], inputs=[], queue=[], dispatches=[], binding=binding)
+        session = dict(id=sid, workspaceId=ws, title="Example", profileId="codex", profileRevision=1,
+                       model=model, revision=1, lastSeq=0, state="active")
+
+        def event(kind, **payload):
+            snap["throughSeq"] += 1
+            events.append(dict(version=1, kind="event", sessionId=sid, turnId=turn, seq=len(events)+1,
+                               itemId="answer" if kind.startswith("message.") else "tool",
+                               type=kind, timestamp="2026-01-01T00:00:00Z", payload=payload))
+
+        class Fixture(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, obj=None):
+                body = json.dumps(obj).encode() if obj else b""
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path.endswith("/auth/login"):
+                    expiry = "2030-01-01T00:00:00Z"
+                    return self.reply(200, dict(state="authenticated", clientKind="cli", deviceId="device",
+                                                accessToken="token", refreshToken="refresh", accessExpiresAt=expiry,
+                                                refreshExpiresAt=expiry))
+                posted.append(body)
+                if self.path.endswith("/sessions"):
+                    session["title"] = body["title"]
+                    return self.reply(201, session)
+                if not self.path.endswith("/commands"):
+                    return self.reply(400)
+                snap["revision"] += 1
+                ack = dict(version=1, kind="ack", status="accepted", requestId=body["id"],
+                           revision=snap["revision"], turnId=turn)
+                if body["type"] == "turn.start":
+                    if not events:
+                        event("turn.started")
+                        event("message.started", role="assistant")
+                        snap["activeTurn"] = dict(turnId=turn, state="waiting_approval",
+                            attribution=dict(actor=dict(actorId="owner", clientKind="cli")))
+                        snap["approvals"] = [dict(approvalId=prompt, turnId=turn, canRespond=True,
+                            options=["allow", "deny"], detail="Run tests\npython test.py\nMay write cache")]
+                        snap["openItems"] = [dict(turnId=turn, itemId="answer", kind="message",
+                                                  role="assistant", text="Checking tests")]
+                        receipts.append(dict(ack=ack, operation="turn.start", state="accepted"))
+                        return  # Drop the acknowledgement after recording the request.
+                    snap["activeTurn"] = dict(turnId=turn, state="running")
+                    event("turn.started")
+                elif body["type"] == "approval.respond":
+                    snap.update(activeTurn=None, approvals=[], recentItems=snap["openItems"], openItems=[])
+                    snap["recentItems"][0]["text"] = "Checking tests\n\nFixed test"
+                    event("tool.delta", text="@@ -1 +1 @@\n-return false\n+return true")
+                    if not deny:
+                        # Streaming a single answer must not evict a previous diff.
+                        for _ in range(550):
+                            event("message.delta", text="x")
+                        event("message.completed")
+                    event("turn.completed")
+                elif body["type"] == "turn.interrupt":
+                    snap["activeTurn"] = None
+                    event("turn.interrupted")
+                self.reply(202, ack)
+
+            def do_PUT(self):
+                selections.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                if deny and len(selections) == 1:
+                    return self.reply(422)
+                self.do_GET()
+
+            def do_GET(self):
+                if self.path.endswith("/auth/target"):
+                    return self.reply(204)
+                if self.path.endswith("/server"):
+                    return self.reply(200, dict(serverId=server, epoch="e_1"))
+                if self.path.endswith("/notifications"):
+                    return self.reply(200, dict(items=[], nextCursor=None))
+                if "/projects?limit=" in self.path:
+                    return self.reply(200, dict(items=[dict(id=project, workspaceId=ws, name="Example",
+                                                           revision=1, aclRevision=1)]))
+                if self.path.endswith("/workspaces"):
+                    return self.reply(200, dict(items=[dict(id=ws, execute=True)]))
+                if self.path.endswith("/native"):
+                    return self.reply(200, dict(workspaceId=ws, host="host", root="demo", git=True,
+                        canManage=True, status="ready", models=[
+                            dict(id="first", inputs=["text"], efforts=["high"], defaultEffort="high"),
+                            dict(id="second", inputs=["text"], efforts=["low"], defaultEffort="low")
+                        ], profiles=[]))
+                if self.path.endswith("/sessions?limit=100"):
+                    return self.reply(200, dict(items=[session]))
+                if self.path.endswith("/snapshot"):
+                    return self.reply(200, snap)
+                if "/events?" in self.path:
+                    params = parse_qs(urlsplit(self.path).query)
+                    after, limit = int(params["afterSeq"][0]), int(params["limit"][0])
+                    ranges.append((after, limit))
+                    page = events[after:after+limit]
+                    return self.reply(200, dict(serverId=server, sessionId=sid, epoch="e_1",
+                        throughSeq=after+len(page), highSeq=len(events), items=page))
+                if receipts and self.path.endswith("/commands/" + receipts[0]["ack"]["requestId"]):
+                    return self.reply(200, receipts.pop())
+                self.reply(400)
+
+        with HTTPServer(("127.0.0.1", 0), Fixture) as fixture:
+            loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
+            loop.start()
+            try:
+                subprocess.run([CLI, "connection", "add", "test", "http://%s:%s" % fixture.server_address,
+                                server, "admin"], env=self.env, check=True, capture_output=True, timeout=5)
+                self.start()
+                self.choose()
+                fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+                self.expect("\x1b[24;2H")
+                self.expect("Enter project", b"p")
+                setup = self.expect("Enter select", b"\r")
+                self.expect("r recheck  Esc")
+                self.assertFalse(posted)
+                if deny:
+                    self.assertIn(b"c create private session", setup)
+                    self.assertIn(b"second", self.expect("Enter select", b"\x1b[C"))
+                    time.sleep(0.05)
+                    self.expect("Check the profile name", b"c")
+                    self.assertFalse(posted)
+                    time.sleep(0.05)
+                    self.expect("Enter send", b"c")
+                else:
+                    fresh_enter("Enter create private session")
+                    self.assertFalse(posted)
+                    fresh_enter("Enter send")
+                choice = dict(action="select", slot=0, revision=0, name="Codex",
+                              model=model, effort=effort, workspaceId=ws)
+                self.assertEqual(selections, [choice, choice] if deny else [choice])
+                self.assertRegex(session["title"], r"^Example · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$")
+                self.assertEqual(posted, [dict(workspaceId=ws, title=session["title"], profileId="codex",
+                                               profileRevision=1, model=model, effort=effort)])
+                self.expect("> iqv", b"iqv")
+                self.expect("> fix", b"\x1b[200~\nfix\x1b[201~")
+                self.assertEqual(len(posted), 1)
+                self.expect("Approval pending", b"\r")
+                self.assertFalse(receipts)
+                self.assertEqual(posted[1]["payload"]["content"][0]["text"], "iqv\nfix")
+                self.assertIn(b"Checking tests", self.expect("> next", b"next"))
+                self.expect("Draft kept", b"\r")
+                self.expect("Review approval", b"\t")
+                preview = self.expect("> Later", b"a")
+                for value in [b"You (session owner)", b"Terminal", b"owner", b"host / demo",
+                              b"python test.py", b"May write cache"]:
+                    self.assertIn(value, preview)
+                fresh_enter("> next")
+                self.assertEqual(len(posted), 2)
+                self.expect("> Later", b"\ta")
+                if deny:
+                    # Two navigation keys arriving together must reach Deny.
+                    os.write(self.master, b"jj")
+                    time.sleep(0.13)
+                    denial = self.expect("Completed", b"\r")
+                    self.assertIn(b"> Deny", denial)
+                    self.assertEqual(posted[2]["payload"], dict(approvalId=prompt, decision="deny"))
+                    self.assertEqual(len(posted), 3)
+                    self.stop(b"\x03")
+                    return
+                # A queued Enter cannot accept a newly highlighted choice.
+                self.expect("> Allow once", b"j\r")
+                self.expect("> Allow once")
+                self.expect("Enter decide")
+                self.assertEqual(len(posted), 2)
+                fresh_enter("Completed")
+                self.assertEqual(posted[2]["payload"], dict(approvalId=prompt, decision="allow"))
+                done = self.expect("Enter send")
+                self.assertIn(b"+return true", done)
+                self.assertIn(b"Checking tests", done)
+                self.assertIn(b"Fixed test", done)
+                self.assertIn(b"> next", done)
+                self.expect("s switch", b"\x1b")
+                listing = self.expect("Enter reopen", b"l")
+                self.assertIn(session["title"].encode(), listing)
+                self.assertIn(sid[:8].encode(), listing)
+                self.expect("> next", b"\r")
+                self.expect("Recent tools and diff", b"\x0f")
+                self.expect("+return true")
+                self.expect("Enter send", b"\x1b")
+                previous, cursor = len(ranges), len(events)
+                self.expect("Running", b"\r")
+                self.assertEqual(posted[3]["payload"]["content"][0]["text"], "next")
+                self.expect("> Cancel", b"\ts")
+                self.expect("Draft only", b"\x1b")
+                self.assertEqual(len(posted), 4)
+                self.expect("> Cancel", b"\ts")
+                self.expect("> Interrupt this turn", b"j")
+                fresh_enter("Interrupted")
+                self.assertNotIn(b"Stop requested", self.expect("Enter send"))
+                self.expect("Recent tools and diff", b"\x0f")
+                self.expect("+return true")
+                self.assertEqual(ranges[previous:], [(cursor, 1), (cursor+1, 1)])
+                self.assertEqual(posted[4]["payload"], dict(turnId=turn))
+                self.assertEqual(len(posted), 5)
+                self.stop(b"\x03")
+            finally:
+                fixture.shutdown()
+                loop.join(timeout=3)
+
     def test_native_profile_replay(self):
         # A controlled stdio peer proves TUI wiring only. It has no account or credentials.
         binary = self.root / "codex"
@@ -2623,7 +2854,8 @@ def answer(method, result=None):
         print(json.dumps(dict(id=frame["id"],result=result)),flush=True)
 answer("initialize",dict(userAgent="yiwocode/0.179.0"))
 answer("initialized")
-account = dict(type="chatgpt") if Path(__file__).with_name("ready").exists() else None
+login = Path(__file__).with_name("login")
+account = dict(type=login.read_text()) if login.exists() else None
 answer("account/read",dict(account=account,requiresOpenaiAuth=True))
 answer("model/list",dict(data=[model("first"),model("second")]))
 """)
@@ -2633,8 +2865,16 @@ answer("model/list",dict(data=[model("first"),model("second")]))
         self.start()
         self.choose()
         self.expect("Enter project", b"p")
-        self.assertIn(b"Sign in with Codex", self.expect("r recheck", b"\r"))
-        (self.root / "ready").touch()
+        self.assertIn(b"Sign in to Codex with ChatGPT on the host", self.expect("r recheck", b"\r"))
+        login = self.root / "login"
+        login.write_text("apiKey")
+        for key in (b"r", b"c", b"\r"):
+            blocked = self.expect("r recheck", key)
+            self.assertIn(b"Unsupported login", blocked)
+            self.assertIn(b"Sign in to Codex with ChatGPT on the host", blocked)
+            self.assertNotIn(b"create private session", blocked)
+        self.assertFalse(self.sessions())
+        login.write_text("chatgpt")
         profile = self.expect("Enter select", b"r")
         self.assertIn(b"first", profile)
         self.assertIn(b"text, image", profile)
@@ -2648,9 +2888,8 @@ answer("model/list",dict(data=[model("first"),model("second")]))
         self.expect("s save profile", b"\x1b[D")
         self.expect("Saved.", b"s")
         self.expect("Enter select")
-        selected = self.expect("Enter select", b"\r")
+        selected = self.expect("Enter create private session", b"\r")
         self.assertIn(b"Selected", selected)
-        self.assertIn(b"No project or tool access granted", selected)
         self.assertIn(b"Nothing sent", selected)
         native = "projects/" + project["id"] + "/native"
         settings = self.request(self.address, native, 200, self.admin)[0]

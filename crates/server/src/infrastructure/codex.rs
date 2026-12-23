@@ -1,6 +1,8 @@
 //! Native Codex 0.179.0 app-server stdio. One explicit thread and turn per
-//! instance. No native credentials, automatic retries or approval grants.
+//! instance. Public replay remains decline-only. The internal live process
+//! path requires a separately authorized decision for each one-time reply.
 mod items;
+pub(crate) mod live;
 pub(crate) mod probe;
 mod readings;
 #[cfg(test)]
@@ -19,6 +21,10 @@ type Result<T> = std::result::Result<T, CodexError>;
 const MAX_FRAME: usize = 256 * 1024;
 const MAX_TEXT: usize = 65536;
 const VERSION: &str = "0.179.0";
+
+pub(super) fn valid_prompt(text: &str) -> bool {
+    text.len() <= MAX_TEXT && !text.trim().is_empty()
+}
 
 /// Failures omit native error payloads and user data. On transport loss
 /// the host closes the instance and reconciles any uncertain delivery.
@@ -145,11 +151,15 @@ impl Codex {
 
     /// Start a stable protocol handshake, without experimental capabilities.
     pub fn initialize(&mut self) -> Result<Zeroizing<Vec<u8>>> {
+        line(self.initialize_request()?)
+    }
+
+    fn initialize_request(&mut self) -> Result<Value> {
         if self.phase != Phase::Fresh {
             return Err(CodexError::State);
         }
         self.phase = Phase::Initializing;
-        line(
+        Ok(
             json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"yiwocode","version":crate::VERSION}}}),
         )
     }
@@ -179,7 +189,7 @@ impl Codex {
 
     /// Consume one authorized, durably recorded text dispatch. Write once.
     pub fn start(&mut self, text: &str) -> Result<Zeroizing<Vec<u8>>> {
-        if self.phase != Phase::Ready || text.trim().is_empty() || text.len() > MAX_TEXT {
+        if self.phase != Phase::Ready || !valid_prompt(text) {
             return Err(CodexError::State);
         }
         let bytes = line(

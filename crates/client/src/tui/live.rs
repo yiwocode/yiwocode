@@ -1,5 +1,7 @@
 //! Refresh a bounded, authorized projection atomically. Activity lines are
 //! descriptive. Only the validated snapshot controls writes and revision.
+mod coding;
+
 use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire, navigation::command_id};
 use super::{
     actions::{Actions, Pending},
@@ -22,6 +24,7 @@ use yiwocode_protocol::events::{
 
 pub(super) struct Room {
     replay: Replay,
+    coding: coding::Editor,
     readings: super::readings::Panel,
     activity: Activity,
     tools: Option<Settings>,
@@ -55,6 +58,7 @@ fn source(origin: Option<&Attribution>) -> String {
 #[derive(Default, PartialEq)]
 struct Activity {
     rows: Vec<String>,
+    history: coding::history::History,
     decisions: bool,
     evidence: Vec<Evidence>,
 }
@@ -102,9 +106,12 @@ fn activity(events: &[Value]) -> Result<Activity, Error> {
             | "tool.failed" | "dispatch.unknown" => "",
             _ => continue,
         };
-        activity
-            .rows
-            .push(format!("#{seq} {kind} {detail}  {time}"));
+        let mut lines = detail.split('\n');
+        activity.rows.push(format!(
+            "#{seq} {kind} {}  {time}",
+            lines.next().unwrap_or_default()
+        ));
+        activity.rows.extend(lines.take(256).map(str::to_owned));
     }
     Ok(activity)
 }
@@ -112,15 +119,19 @@ fn activity(events: &[Value]) -> Result<Activity, Error> {
 impl Room {
     pub(super) fn can_review_files(&self) -> bool {
         !self.replay.snapshot().shared
-            && !self.editing
+            && (!self.editing || self.coding.menu())
             && !self.readings.open
             && self.tools.is_none()
             && self.transfer.is_none()
             && self.inputs.is_none()
             && self.actions.as_ref().is_none_or(Actions::reviewing_unknown)
     }
-    pub(super) fn reviewing_transfer(&self) -> bool {
-        self.transfer.is_some()
+    pub(super) fn reviewing_decision(&self) -> bool {
+        self.transfer.is_some() || self.coding.reviewing()
+    }
+
+    pub(super) fn coding(&self) -> bool {
+        coding::enabled(self.snapshot())
     }
 
     pub(super) fn snapshot(&self) -> &Snapshot {
@@ -141,7 +152,8 @@ impl Room {
         readings.replace(view, true);
         let state = replay.snapshot();
         let mut room = Box::new(Self {
-            activity: Self::recent(wire, token, state).await?,
+            activity: Self::recent(wire, token, state, Default::default()).await?,
+            editing: coding::enabled(state),
             replay,
             readings,
             tools: None,
@@ -149,7 +161,7 @@ impl Room {
             transfer: None,
             actions: None,
             position: Position::default(),
-            editing: false,
+            coding: coding::Editor::default(),
             notice: String::new(),
             recovery_notice: None,
             draft: String::new(),
@@ -161,7 +173,18 @@ impl Room {
         Ok(room)
     }
 
-    async fn recent(wire: &Wire, token: &str, state: &Snapshot) -> Result<Activity, Error> {
+    async fn recent(
+        wire: &Wire,
+        token: &str,
+        state: &Snapshot,
+        history: coding::history::History,
+    ) -> Result<Activity, Error> {
+        if coding::enabled(state) {
+            return Ok(Activity {
+                history: history.update(wire, token, state).await?,
+                ..Activity::default()
+            });
+        }
         activity(&wire.event_window(token, state, true).await?)
     }
 
@@ -201,8 +224,12 @@ impl Room {
             }
             panel.stale(state);
         }
-        let switched =
-            !crate::inputs::same_binding(state, previous) || previous.epoch != state.epoch;
+        let switched = state.binding != previous.binding || previous.epoch != state.epoch;
+        if (self.coding() || coding::enabled(state))
+            && (switched || self.coding() != coding::enabled(state))
+        {
+            return Err(Error::Conflict);
+        }
         if let Some(panel) = &mut self.inputs {
             if state.state.as_str() != "active" {
                 return Err(Error::Conflict);
@@ -226,12 +253,14 @@ impl Room {
             || previous.revision != state.revision;
         // Shared decision visibility can change without a new event or
         // pending prompt. Recheck the authorized window before retaining it.
-        if changed || (state.shared && self.activity.decisions) {
-            let rows = Self::recent(wire, token, state).await?;
+        if changed || self.activity.history.pending() || (state.shared && self.activity.decisions) {
+            let history = std::mem::take(&mut self.activity.history);
+            let rows = Self::recent(wire, token, state, history).await?;
             changed |= rows != self.activity;
             if let Some(actions) = &mut self.actions {
                 actions.refresh(state, &mut self.position);
             }
+            self.coding.refresh(previous, state);
             self.activity = rows;
             self.replay = replay;
             if self.read_only() || switched {
@@ -250,9 +279,13 @@ impl Room {
         state.shared
             || state.state.as_str() == "archived"
             || state.binding.profile_id.as_str() == "rpi-history"
+            || (coding::profile(state) && !self.coding())
     }
 
-    pub(super) fn render(&self, frame: &mut Frame) -> bool {
+    pub(super) fn render(&mut self, frame: &mut Frame) -> bool {
+        if self.coding() {
+            return self.render_coding(frame);
+        }
         if self.readings.open {
             return self.readings.render(frame, &self.position.display);
         }
@@ -346,6 +379,8 @@ impl Room {
                 tr("Shared view", "共享查看")
             } else if state.state.as_str() == "archived" {
                 tr("Archived", "已归档")
+            } else if coding::profile(state) {
+                tr("Execution target unavailable", "执行目标不可用")
             } else {
                 tr("Imported history", "导入历史")
             };
@@ -529,7 +564,9 @@ impl Room {
     async fn refresh_after_write(&mut self, wire: &Wire, token: &str) -> Result<(), Error> {
         // A failed refresh discards the room before its result can be drawn.
         // Preserve only the command notice, never the message or prompt.
-        self.recovery_notice = Some(self.notice.clone());
+        if !self.notice.is_empty() {
+            self.recovery_notice = Some(self.notice.clone());
+        }
         self.refresh(wire, token, true).await?;
         self.recovery_notice = None;
         Ok(())
@@ -663,6 +700,11 @@ impl Room {
         confirmed: bool,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
+        if self.coding() {
+            return self
+                .coding_input(wire, token, event, confirmed, prompts)
+                .await;
+        }
         if self.readings.open {
             if let Event::Key(key) = event {
                 self.readings.input(key.code, &mut self.position.display);
@@ -826,7 +868,7 @@ impl Desk {
         let result = match event {
             None => room.refresh(&wire, token, false).await,
             Some(Event::Key(k))
-                if !room.editing
+                if (!room.editing || room.coding() && room.coding.at_editor())
                     && !room.readings.open
                     && room.transfer.is_none()
                     && room.inputs.is_none()
@@ -865,4 +907,15 @@ impl Desk {
     pub(super) fn quitting(&self) -> bool {
         matches!(&self.panel,Panel::Room(room) if !room.editing && room.transfer.is_none() && room.inputs.is_none() && room.actions.is_none() && !room.tools.as_ref().is_some_and(Settings::typing))
     }
+}
+
+#[test]
+fn multiline_tool_diff_preserves_complete_lines() {
+    let log = activity(&[serde_json::json!({
+        "seq":1, "timestamp":"2026-01-01T00:00:00Z", "type":"tool.delta",
+        "payload":{"text":"@@ -1 +1 @@\n-return false\n+return true"}
+    })])
+    .unwrap();
+    assert!(log.rows.iter().any(|row| row.starts_with("+return true")));
+    assert!(log.rows.iter().all(|row| !row.contains('\n')));
 }

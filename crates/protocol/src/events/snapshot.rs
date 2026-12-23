@@ -44,7 +44,7 @@ pub struct Attribution {
 }
 
 /// Binding at the snapshot position.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
     /// Current binding.
@@ -53,6 +53,21 @@ pub struct Binding {
     pub profile_id: Id,
     /// Current profile version.
     pub profile_revision: u64,
+    /// Authorized execution target when exposed by the server.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub provider: Option<Id>,
+    /// Execution host label.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub host: Option<Text<512>>,
+    /// Registered directory relative to the host's project parent.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub root: Option<Text<4096>>,
+    /// Session model.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub model: Option<Text<512>>,
+    /// Session reasoning effort.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub effort: Option<Text<512>>,
 }
 
 /// Active turn at the snapshot position.
@@ -104,6 +119,9 @@ pub struct Approval {
     /// Choices visible only to an eligible responder.
     #[serde(default, deserialize_with = "crate::value::present")]
     pub options: Option<Vec<Text>>,
+    /// Authorized operation and scope. Treat native text as untrusted.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub detail: Option<Text>,
 }
 
 /// Pending ordinary input.

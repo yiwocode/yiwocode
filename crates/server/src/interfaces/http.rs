@@ -122,6 +122,28 @@ where
         }
     }
 
+    pub(super) async fn coding(&self) -> crate::application::login::projects::ProjectResult<()> {
+        let Some(state) = &self.state else {
+            return std::future::pending().await;
+        };
+        let mut changes = self.changes.subscribe();
+        loop {
+            let (changed, active) = {
+                let mut guard = state.lock().await;
+                let flow = &mut guard.flow;
+                flow.store.poll_coding(&*flow.clock, flow.limits).await?
+            };
+            if changed {
+                self.changes.send_replace(());
+            }
+            if active {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            } else {
+                let _ = timeout(Duration::from_secs(2), changes.changed()).await;
+            }
+        }
+    }
+
     pub(super) async fn playback(
         &self,
         open: crate::application::login::playback::Open,
@@ -207,10 +229,11 @@ where
         stopping: tokio::sync::watch::Receiver<()>,
     ) {
         let upgrade = std::cell::Cell::new(None);
+        let extended = std::cell::Cell::new(false);
         let service = service_fn(|request: Request<Incoming>| async {
             let write = request.method() != Method::GET;
             let mut reply = self
-                .route(request, endpoint, peer, &upgrade)
+                .route(request, endpoint, peer, &upgrade, &extended)
                 .await
                 .unwrap_or_else(response::error);
             if !matches!(endpoint, super::Endpoint::Local(..))
@@ -241,7 +264,14 @@ where
         let connection = builder
             .serve_connection(TokioIo::new(stream), service)
             .with_upgrades();
-        if let Ok(Ok(())) = timeout(CONNECTION_LIMIT, connection).await
+        // Only an authenticated native open with a checked target can
+        // extend the ordinary connection deadline for the host handshake.
+        tokio::pin!(connection);
+        let result = match timeout(CONNECTION_LIMIT, &mut connection).await {
+            Err(_) if extended.get() => timeout(Duration::from_secs(36), connection).await,
+            result => result,
+        };
+        if let Ok(Ok(())) = result
             && let Some(upgrade) = upgrade.take()
             && let Some(state) = &self.state
         {
@@ -255,6 +285,7 @@ where
         endpoint: super::Endpoint<'_>,
         peer: IpAddr,
         upgrade: &std::cell::Cell<Option<socket::Upgrade>>,
+        extended: &std::cell::Cell<bool>,
     ) -> Result<Reply> {
         let (parts, body) = request.into_parts();
         let mut request = Request::from_parts(parts, ());
@@ -619,7 +650,42 @@ where
                     return commands::handle(service, &session, &request, path, &data).await;
                 }
                 if path == "sessions" || path.starts_with("sessions/") {
+                    use crate::application::login::{
+                        coding::Plan,
+                        sessions::{Operation, Output},
+                    };
                     let op = sessions::decode(&request, path, &data)?;
+                    if let Operation::Coding(selection) = op {
+                        let plan = state
+                            .flow
+                            .plan_coding(&session, &selection)
+                            .await
+                            .map_err(projects::error)?;
+                        let created = match plan {
+                            Plan::Existing(existing) => existing,
+                            Plan::New(target) => {
+                                drop(state);
+                                extended.set(true);
+                                let process = S::prepare(&target).await.map_err(projects::error)?;
+                                let attempt = {
+                                    let mut guard = service.lock().await;
+                                    let flow = &mut guard.flow;
+                                    flow.store
+                                        .begin(&session, &selection, target, process, &*flow.clock)
+                                        .await
+                                        .map_err(projects::error)?
+                                };
+                                let opened = S::observe(attempt).await.map_err(projects::error)?;
+                                let mut guard = service.lock().await;
+                                let flow = &mut guard.flow;
+                                flow.store
+                                    .bind(&session, selection, opened, &*flow.clock)
+                                    .await
+                                    .map_err(projects::error)?
+                            }
+                        };
+                        return sessions::reply(Output::Created(created));
+                    }
                     return state
                         .flow
                         .sessions(&session, op)

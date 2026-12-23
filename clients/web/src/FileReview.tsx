@@ -15,18 +15,27 @@ import {
   type Review,
 } from "./workspace";
 
-type Props = { user: Identity; target: Target; t: Copy };
+type Props = { user: Identity; target: Target; t: Copy; tabs?: boolean };
 type Navigate = (query: Query) => void;
 const root = { kind: "tree", path: "" } as const;
 
 export function FileReview(props: Props) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<Query>();
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)}>
-        {props.t("Browse workspace files", "浏览工作区文件")}
+      <button type="button" onClick={() => setOpen(root)}>
+        {props.tabs
+          ? props.t("Files", "文件")
+          : props.t("Browse workspace files", "浏览工作区文件")}
       </button>
-      {open && <Browser {...props} close={() => setOpen(false)} />}
+      {props.tabs && (
+        <button type="button" onClick={() => setOpen({ kind: "git" })}>
+          {props.t("Changes", "变更")}
+        </button>
+      )}
+      {open && (
+        <Browser {...props} initial={open} close={() => setOpen(undefined)} />
+      )}
     </>
   );
 }
@@ -35,12 +44,13 @@ function Browser({
   user,
   target: input,
   t,
+  initial,
   close,
-}: Props & { close: () => void }) {
+}: Props & { initial: Query; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [target] = useState(input);
   const [scope, setScope] = useState("");
-  const [query, navigate] = useState<Query>(root);
+  const [query, navigate] = useState<Query>(initial);
   const [search, edit] = useState("");
   const [page, show] = useState<Review>();
   const [error, fail] = useState<number>();

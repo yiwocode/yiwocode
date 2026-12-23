@@ -530,7 +530,7 @@ async fn mfa_recovery_rolls_back_and_concurrent_devices_consume_once() -> sqlx::
         &sqlx::sqlite::SqliteConnectOptions::new().filename(root.0.join("yiwocode.sqlite3")),
     )
     .await?;
-    let mut rival = Store(
+    let mut rival = Store::new(
         db,
         Some(Protection {
             exposure: Exposure::Public,

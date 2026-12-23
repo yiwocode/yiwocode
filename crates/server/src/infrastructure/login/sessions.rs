@@ -121,6 +121,7 @@ impl SessionStore for Store {
             Operation::Share(input) => access.share(&mut tx, &server, now, input).await?,
             Operation::Members(id) => access.members(&mut tx, id).await?,
             Operation::Transition(input) => access.transition(&mut tx, &server, now, input).await?,
+            Operation::Coding(_) => return Err(Error::Unsupported),
             Operation::Create(input) => {
                 Output::Created(access.create(&mut tx, &server, now, input).await?)
             }
@@ -236,6 +237,16 @@ impl Access<'_> {
         }
         let settings = input.overrides.unwrap_or_default();
         let key = Sha256::digest(input.key.as_bytes());
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM coding_opens WHERE owner_id=? AND create_key=?)",
+        )
+        .bind(&self.actor.user)
+        .bind(key.as_slice())
+        .fetch_one(&mut *db)
+        .await?
+        {
+            return Err(Error::Key);
+        }
         if let Some(previous) = sqlx::query(
             "SELECT session_id,workspace_id,title,profile_id,profile_revision,model
                 FROM sessions WHERE owner_id=? AND create_key=?",
@@ -369,6 +380,7 @@ impl Access<'_> {
                     )
                     .is_ok_and(|catalog| {
                         managed
+                            || super::coding::codex(profile)
                             || (profile == "rpi-history"
                                 && model == "model-a"
                                 && revision == 1
@@ -419,7 +431,7 @@ impl Access<'_> {
     }
 }
 
-fn project_row(row: &SqliteRow, visible: bool) -> ProjectResult<Session> {
+pub(super) fn project_row(row: &SqliteRow, visible: bool) -> ProjectResult<Session> {
     Ok(Session {
         id: SessionId::decode(row.try_get("session_id")?).ok_or(Failure::InvalidState)?,
         workspace: WorkspaceId::decode(row.try_get("workspace_id")?)

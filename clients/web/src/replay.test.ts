@@ -448,3 +448,60 @@ test("valid leap days and lowercase UTC retain their timestamp", () => {
     }).events[0]?.timestamp,
   ).toBe(timestamp);
 });
+
+test("Codex approval scope and choices come from the current binding and turn", () => {
+  const binding = {
+    provider: "codex",
+    profileId: "codex-2",
+    profileRevision: 3,
+    bindingId: "b",
+    host: "worker",
+    root: "projects/atlas",
+    model: "example",
+    effort: "high",
+  };
+  const approval = {
+    turnId: "t",
+    approvalId: "a",
+    canRespond: true,
+    options: ["deny"],
+    detail: "Run the tests\nmake test",
+  };
+  function read(changes = {}, target = {}) {
+    return parseSnapshot(
+      {
+        ...scope,
+        binding: { ...binding, ...target },
+        revision: 6,
+        throughSeq: 3,
+        activeTurn: { turnId: "t", state: "waiting_approval", attribution },
+        approvals: [{ ...approval, ...changes }],
+        openItems: [],
+        recentItems: [],
+      },
+      "a",
+      "s",
+    );
+  }
+  expect(read()).toMatchObject({
+    codex: { host: "worker", root: "projects/atlas", model: "example" },
+    controls: { approval: "a", detail: approval.detail, canAllow: false },
+  });
+  const options = ["allow", "deny"];
+  expect(read({ options }).controls).toMatchObject({ canAllow: true });
+  for (const change of [
+    { options: ["allow"] },
+    { options: ["allow", "always"] },
+    { options, detail: "" },
+    { options, turnId: "old" },
+    { options, canRespond: false },
+  ])
+    expect(() => read(change)).toThrow();
+  for (const change of [
+    { provider: "other" },
+    { host: "wrong\nhost" },
+    { root: undefined },
+    { model: "" },
+  ])
+    expect(() => read({ options }, change)).toThrow();
+});

@@ -31,7 +31,7 @@ pub(crate) struct Event {
 }
 
 pub(crate) enum Activity {
-    Interaction(String),
+    Interaction(String, bool),
     ToolName(String),
     Exit(i32),
     Child { id: String, state: Option<String> },
@@ -80,6 +80,8 @@ pub(crate) struct Prompt {
     pub id: String,
     pub turn: String,
     pub approval: bool,
+    pub detail: Option<String>,
+    pub allow: bool,
 }
 
 pub(crate) struct Handoff {
@@ -92,10 +94,18 @@ pub(crate) enum HoldState {
     Unknown(String),
 }
 
+pub(crate) struct CodingTarget {
+    pub host: String,
+    pub root: String,
+    pub model: String,
+    pub effort: String,
+}
+
 pub(crate) enum Data {
     Snapshot {
         follow_up: Option<Box<super::dispatch::Attempt>>,
         prompts: Vec<Prompt>,
+        coding: Option<Box<CodingTarget>>,
         queue: Vec<Queued>,
         archived: bool,
         shared: bool,

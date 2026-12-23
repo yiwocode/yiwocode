@@ -165,13 +165,15 @@ pub(crate) async fn serve<
             probe,
         );
         let expiry = api.expire_previews();
-        tokio::pin!(worker, expiry, stop);
+        let coding = api.coding();
+        tokio::pin!(worker, expiry, coding, stop);
         loop {
             tokio::select! {
                 biased;
                 _ = &mut stop => break,
                 _ = interrupt.recv() => break,
                 _ = terminate.recv() => break,
+                result=&mut coding=>return result.map_err(ListenerError::Playback),
                 result=&mut expiry=>return result.map_err(ListenerError::Playback),
                 result=&mut worker, if auto_mock=>return result.map_err(ListenerError::Playback),
                 Some(()) = clients.next(), if !clients.is_empty() => {}

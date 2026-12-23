@@ -15,7 +15,29 @@ pub(crate) struct Parent {
     pub(crate) identity: String,
 }
 
+fn identity_at(path: &Path) -> io::Result<String> {
+    #[cfg(unix)]
+    {
+        identity(&fs::File::open(path)?)
+    }
+    #[cfg(windows)]
+    {
+        windows_identity(path)
+    }
+}
+
 impl Parent {
+    pub(crate) fn coding_path(&self, root: &str, expected: &str) -> io::Result<std::path::PathBuf> {
+        if !crate::domain::workspace::valid_path(root) || self.identify(root)? != expected {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let path = self.location.join(root);
+        if fs::canonicalize(&path)? != path || identity_at(&path)? != expected {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(path)
+    }
+
     pub(crate) fn open(path: &Path, data: &Path) -> io::Result<Arc<Self>> {
         let path = fs::canonicalize(path)?;
         let data = fs::canonicalize(data)?;

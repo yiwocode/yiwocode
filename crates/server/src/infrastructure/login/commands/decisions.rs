@@ -92,6 +92,24 @@ pub(super) async fn respond(
             WHERE d.command_id=l.command_id AND a.kind='approval' AND a.state IN ('pending','accepted')
             AND d.expires_at<=?)")
         .bind(&id).bind(prompt).bind(kind).bind(now).fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;
+    if let Some(row) =
+        sqlx::query("SELECT allow_once,expires_at FROM coding_approvals WHERE request_id=?")
+            .bind(prompt)
+            .fetch_optional(&mut *db)
+            .await?
+    {
+        let decision: serde_json::Value =
+            serde_json::from_slice(input.canonical.as_slice()).map_err(|_| Error::Invalid)?;
+        if row
+            .try_get::<Option<i64>, _>("expires_at")?
+            .is_some_and(|end| now >= end)
+        {
+            return Err(Error::Conflict);
+        }
+        if !row.try_get::<bool, _>("allow_once")? && decision["payload"]["decision"] != "deny" {
+            return Err(Error::Forbidden);
+        }
+    }
     let (revision,seq):(i64,i64)=sqlx::query_as(
         "UPDATE sessions SET revision=revision+1,last_seq=last_seq+1
          WHERE session_id=? AND revision=? AND revision<9007199254740991 AND last_seq<9007199254740991

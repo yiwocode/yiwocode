@@ -243,11 +243,17 @@ impl Wire {
             auth.set_sensitive(true);
             request = request.header(AUTHORIZATION, auth);
         }
+        // Opening a private session can include a bounded native startup.
+        let deadline = if path == "sessions" && post.is_some() {
+            Duration::from_secs(45)
+        } else {
+            Duration::from_secs(7)
+        };
         let request = request
             .body(post.unwrap_or_default())
             .map_err(|_| Error::Protocol)?;
         let mut reading_error = false;
-        let result = timeout(Duration::from_secs(7), async {
+        let result = timeout(deadline, async {
             let socket = TcpStream::connect(self.socket).await?;
             if let Some(trust) = &self.trust {
                 let tls = trust.connect(self.socket.ip(), socket).await?;

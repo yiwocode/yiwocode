@@ -1,4 +1,4 @@
-//! Select a verified Codex profile for a new session. This view cannot create or send.
+//! Select a Codex profile, then explicitly create a private session without a task.
 use super::{Action, Error, Event, Frame, Key, Project, Wire, edit, key, projects, tr, wrap};
 use crate::tui::navigation::command_id;
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,7 @@ enum Status {
     Ready,
     Missing,
     SignedOut,
+    UnsupportedLogin,
     Unsupported,
     #[serde(other)]
     Unavailable,
@@ -116,8 +117,12 @@ impl Catalog {
         match self.status {
             Status::Ready => tr("Signed in", "已登录"),
             Status::SignedOut => tr(
-                "Sign in with Codex on the host, then press r to recheck.",
-                "请在执行主机上完成 Codex 原生登录，再按 r 重新检测。",
+                "Sign in to Codex with ChatGPT on the host, then press r to recheck.",
+                "请在执行主机上使用 ChatGPT 登录 Codex，再按 r 重新检测。",
+            ),
+            Status::UnsupportedLogin => tr(
+                "Unsupported login. Sign in to Codex with ChatGPT on the host, then press r to recheck.",
+                "当前登录方式不受支持。请在执行主机上使用 ChatGPT 登录 Codex，再按 r 重新检测。",
             ),
             Status::Missing => tr(
                 "Codex not found. Install Codex on the host and recheck.",
@@ -189,6 +194,68 @@ impl Setup {
         self.selected = None;
     }
 
+    fn verified(&self) -> Option<&Profile> {
+        self.selected.as_ref().filter(|row| {
+            self.view == View::Session
+                && self.choice.as_ref() == Some(row)
+                && self.data.supports(row)
+        })
+    }
+
+    async fn create(&mut self, wire: &Wire, token: &str) -> Result<Option<Action>, Error> {
+        let row = self.verified().ok_or(Error::Conflict)?;
+        let (profile, revision) = match row.slot {
+            0 => ("codex", 1),
+            1 => ("codex-1", row.revision),
+            2 => ("codex-2", row.revision),
+            _ => return Err(Error::Protocol),
+        };
+        let id = command_id()?;
+        let selected = crate::sessions::Selection {
+            model: &row.model,
+            revision,
+            effort: Some(&row.effort),
+        };
+        // Leave room for the timestamp under the server's 128-character limit.
+        // Do not put any part of a later prompt into session metadata.
+        let project: String = self.project.name.chars().take(100).collect();
+        let now = time::OffsetDateTime::now_utc();
+        let title = format!(
+            "{project} · {} {:02}:{:02}:{:02} UTC",
+            now.date(),
+            now.hour(),
+            now.minute(),
+            now.second()
+        );
+        match wire
+            .create(
+                token,
+                &self.data.workspace_id,
+                profile,
+                Some(selected),
+                Some(&title),
+                &id,
+            )
+            .await
+        {
+            Ok(result) => {
+                let session = result["id"].as_str().ok_or(Error::Protocol)?;
+                return Ok(Some(Action::Attach(session.into())));
+            }
+            Err(e @ (Error::Denied | Error::Status(404))) => return Err(e),
+            Err(Error::Conflict | Error::Status(400 | 422)) => self.stale(tr(
+                "Profile or login changed. Recheck and choose again.",
+                "配置或登录已改变。请重新检测并选择。",
+            )),
+            Err(error) => self.stale(&ui_format!(
+                "Creation uncertain. Check Home → Sessions before retrying. {}  {id}",
+                "创建结果未知。请先返回首页核对会话列表。{}  {id}",
+                error.localized()
+            )),
+        }
+        Ok(None)
+    }
+
     async fn submit(&mut self, wire: &Wire, token: &str) -> Result<(), Error> {
         let Some(choice) = &self.choice else {
             return Ok(());
@@ -248,8 +315,8 @@ impl Setup {
                     self.selected = Some(choice.clone());
                     self.view = View::Session;
                     self.message = tr(
-                        "Selected · No project or tool access granted. No session. Nothing sent.",
-                        "已选用 · 未授权访问项目或工具、未创建会话、未发送消息。",
+                        "Selected · Nothing sent. Enter creates a private session only.",
+                        "已选用 · 未发送消息。按 Enter 仅创建私有会话。",
                     )
                     .into();
                 }
@@ -459,6 +526,18 @@ impl Setup {
             Key::Char('e') if editing => self.view = View::Name(String::new()),
             Key::Left | Key::Right | Key::Char('m') => self.change(true, pressed != Key::Left),
             Key::Char('[' | ']') => self.change(false, pressed == Key::Char(']')),
+            Key::Char('c') if ready && !editing => {
+                // Use only the result of this selection check. A rejected check
+                // must never fall through to an earlier verified profile.
+                self.selected = None;
+                self.submit(wire, token).await?;
+                if self.verified().is_some() {
+                    return self.create(wire, token).await;
+                }
+            }
+            Key::Enter if ready && self.verified().is_some() => {
+                return self.create(wire, token).await;
+            }
             Key::Enter if ready && !editing => self.submit(wire, token).await?,
             Key::Char('s') if ready && editing => self.submit(wire, token).await?,
             _ => (),
@@ -513,7 +592,7 @@ impl Setup {
             return false;
         }
         let version = data.version.as_deref().unwrap_or_default();
-        let status = if self.view == View::Stale {
+        let status = if self.view == View::Stale && data.status == Status::Ready {
             tr("Recheck required", "需要重新检测")
         } else {
             data.description()
@@ -667,8 +746,8 @@ impl Setup {
                 frame.rows.push(String::new());
                 frame.rows.push(
                     tr(
-                        "  Selection only. No project or tool access granted. Nothing sent.",
-                        "  仅选择配置。不会授权访问项目或工具、创建会话或发送消息。",
+                        "  Create starts a private Codex thread without sending a task.",
+                        "  创建私有 Codex 会话，不会发送任务。",
                     )
                     .into(),
                 );
@@ -682,10 +761,15 @@ impl Setup {
                 " e name   s save profile   Esc cancel ",
                 " e 名称   s 保存配置   Esc 取消 ",
             )
+        } else if self.verified().is_some() {
+            tr(
+                " Enter create private session   Tab profiles   r recheck   Esc back ",
+                " Enter 创建私有会话   Tab 配置   r 重新检测   Esc 返回 ",
+            )
         } else {
             tr(
-                " j/k move   Tab profiles   r recheck   Enter select   Esc back ",
-                " j/k 选择   Tab 配置   r 重新检测   Enter 选用   Esc 返回 ",
+                " c create private session  Enter select  j/k  Tab profiles  r recheck  Esc",
+                " c 创建私有会话  Enter 选用  j/k 选择  Tab 配置  r 重新检测  Esc 返回 ",
             )
         }
         .into();

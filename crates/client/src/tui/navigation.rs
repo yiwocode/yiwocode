@@ -203,8 +203,8 @@ impl Menu {
 }
 
 impl Desk {
-    pub(super) fn navigation(&self, frame: &mut Frame) -> bool {
-        match &self.panel {
+    pub(super) fn navigation(&mut self, frame: &mut Frame) -> bool {
+        match &mut self.panel {
             Panel::Projects(list) => list.render(frame),
             Panel::ReadOnly(project) => {
                 frame.title = tr("Read-only workspace", "只读工作区").into();
@@ -494,7 +494,11 @@ impl Wire {
                         token,
                         &choice.project.workspace_id,
                         &choice.profile,
-                        Some((&choice.model, choice.revision)),
+                        Some(crate::sessions::Selection {
+                            model: &choice.model,
+                            revision: choice.revision,
+                            effort: None,
+                        }),
                         None,
                         &command_id()?,
                     )
@@ -523,10 +527,13 @@ impl Wire {
                     } else {
                         ""
                     };
-                    menu.entries.push((
-                        format!("{label}{sid}   {profile}   {title}"),
-                        Action::Attach(sid.into()),
-                    ));
+                    let row = if matches!(profile, "codex" | "codex-1" | "codex-2") {
+                        let short = sid.get(..8).ok_or(Error::Protocol)?;
+                        format!("{label}{short}   {title}   {profile}")
+                    } else {
+                        format!("{label}{sid}   {profile}   {title}")
+                    };
+                    menu.entries.push((row, Action::Attach(sid.into())));
                 }
                 menu
             }

@@ -1,4 +1,4 @@
-import { request, text, type Identity } from "./api";
+import { current, Failure, record, request, text, type Identity } from "./api";
 import { check, sequence, type Snapshot } from "./sessions";
 import type { TurnOptions } from "./profiles";
 
@@ -45,14 +45,56 @@ export async function sendCommand(
         action.payload.attemptId === state.controls.resolution?.attemptId,
     );
   }
-  const reply = await request("sessions/" + state.sid + "/commands", user, {
-    version: 1,
-    kind: "command",
-    id,
-    sessionId: state.sid,
-    expectedRevision: state.revision,
-    ...action,
-  });
+  if (state.codex) {
+    check(!state.shared && !state.archived);
+    if (action.type === "approval.respond")
+      check(
+        state.active?.state === "waiting_approval" &&
+          state.controls.approval === action.payload.approvalId &&
+          state.controls.detail &&
+          (action.payload.decision === "deny" || state.controls.canAllow),
+      );
+    if (action.type === "turn.interrupt")
+      check(action.payload.turnId === state.active?.turnId);
+  }
+  const route = "sessions/" + state.sid + "/commands";
+  try {
+    const reply = await request(route, user, {
+      version: 1,
+      kind: "command",
+      id,
+      sessionId: state.sid,
+      expectedRevision: state.revision,
+      ...action,
+    });
+    return accepted(reply, state, id, action);
+  } catch (error) {
+    if (
+      !state.codex ||
+      (error instanceof Failure && error.status >= 400 && error.status < 500)
+    )
+      throw error;
+    // A lost acknowledgement must never cause a second dispatch. Read only
+    // the receipt for this exact request, after confirming the device.
+    await current(user);
+    const receipt = await request(route + "/" + id, user).catch(
+      (failure: unknown) => {
+        if (failure instanceof Failure && failure.status === 404)
+          throw new Failure(0);
+        throw failure;
+      },
+    );
+    check(receipt.operation === action.type);
+    return accepted(record(receipt.ack), state, id, action);
+  }
+}
+
+function accepted(
+  reply: Record<string, unknown>,
+  state: Snapshot,
+  id: string,
+  action: Action,
+) {
   check(
     reply.kind === "ack" &&
       reply.version === 1 &&

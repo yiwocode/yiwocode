@@ -1,0 +1,91 @@
+//! A native open has a durable attempt and a separate verified result.
+//! The service serializes revocation through the bounded write, never
+//! through process startup or the response from the native host.
+use super::{
+    Clock, LoginFlow, PasswordSession,
+    projects::{Error, ProjectResult},
+    sessions::{Create, Session},
+};
+use crate::domain::native::{valid_effort, valid_model};
+
+pub(crate) struct Selection {
+    pub input: Create,
+    pub effort: String,
+}
+
+impl Selection {
+    pub fn validate(&self) -> ProjectResult<()> {
+        let c = &self.input;
+        let valid = match c.profile.as_str() {
+            "codex" => c.profile_revision == Some(1),
+            "codex-1" | "codex-2" => c
+                .profile_revision
+                .is_some_and(|r| (1..=9_007_199_254_740_991).contains(&r)),
+            _ => false,
+        };
+        if !valid
+            || c.overrides.is_some()
+            || !c.model.as_deref().is_some_and(valid_model)
+            || !valid_effort(&self.effort)
+            || c.title.trim().is_empty()
+            || c.title.chars().count() > 128
+            || c.title.chars().any(char::is_control)
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) enum Plan<T> {
+    Existing(Session),
+    New(T),
+}
+
+pub(crate) trait CodingStore: super::LoginStore {
+    type Target;
+    type Process;
+    type Attempt;
+    type Opened;
+    async fn plan(
+        &mut self,
+        actor: &PasswordSession,
+        selection: &Selection,
+        clock: &Clock,
+    ) -> ProjectResult<Plan<Self::Target>>;
+    async fn prepare(target: &Self::Target) -> ProjectResult<Self::Process>;
+    async fn begin(
+        &mut self,
+        actor: &PasswordSession,
+        selection: &Selection,
+        target: Self::Target,
+        process: Self::Process,
+        clock: &Clock,
+    ) -> ProjectResult<Self::Attempt>;
+    async fn observe(attempt: Self::Attempt) -> ProjectResult<Self::Opened>;
+    async fn bind(
+        &mut self,
+        actor: &PasswordSession,
+        selection: Selection,
+        opened: Self::Opened,
+        clock: &Clock,
+    ) -> ProjectResult<Session>;
+    /// Return (visible changes, work still in flight).
+    async fn poll_coding(
+        &mut self,
+        clock: &Clock,
+        limits: crate::MockLimits,
+    ) -> ProjectResult<(bool, bool)>;
+}
+
+impl<S: CodingStore> LoginFlow<S> {
+    pub(crate) async fn plan_coding(
+        &mut self,
+        actor: &PasswordSession,
+        selection: &Selection,
+    ) -> ProjectResult<Plan<S::Target>> {
+        self.require_access(actor, actor.binding)?;
+        selection.validate()?;
+        self.store.plan(actor, selection, &*self.clock).await
+    }
+}

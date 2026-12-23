@@ -1,0 +1,563 @@
+//! Scripted peer. Does not open a native thread, run commands or contact a model.
+use super::*;
+use tokio::io::{DuplexStream, duplex, split};
+
+struct Peer {
+    input: BufReader<DuplexStream>,
+}
+
+impl Peer {
+    async fn receive(&mut self) -> Value {
+        let mut bytes = Vec::new();
+        timeout(
+            Duration::from_secs(1),
+            self.input.read_until(b'\n', &mut bytes),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn send(&mut self, frame: Value) {
+        timeout(
+            Duration::from_secs(1),
+            self.input.get_mut().write_all(&line(frame).unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+}
+
+fn connected() -> (Live, Peer) {
+    let (client, server) = duplex(65536);
+    let (read, write) = split(client);
+    let mut live = Live::connected(Box::new(read), Box::new(write), None).unwrap();
+    live.adapter.phase = Phase::Idle;
+    (
+        live,
+        Peer {
+            input: BufReader::new(server),
+        },
+    )
+}
+
+fn response() -> Value {
+    json!({"id":3,"result":{
+        "approvalPolicy":policy(),"approvalsReviewer":"user",
+        "sandbox":{"type":"workspaceWrite","writableRoots":[],"excludeTmpdirEnvVar":true,"excludeSlashTmp":true,"networkAccess":false},
+        "model":"gpt","modelProvider":"openai","cwd":workspace(),"runtimeWorkspaceRoots":[workspace()],
+        "thread":{"id":"thread","status":{"type":"idle"},"cwd":workspace(),"modelProvider":"openai","ephemeral":false,"turns":[]}
+    }})
+}
+
+fn workspace() -> &'static Path {
+    if cfg!(windows) {
+        Path::new(r"C:\work")
+    } else {
+        Path::new("/work")
+    }
+}
+
+#[tokio::test]
+async fn create_sends_no_prompt_and_never_accepts_more_writable_roots() {
+    let (mut live, mut peer) = connected();
+    live.open(workspace(), "gpt", None).await.unwrap();
+    let frame = peer.receive().await;
+    assert_eq!(frame["method"], "thread/start");
+    assert_eq!(frame["params"]["sandbox"], "workspace-write");
+    assert_eq!(
+        frame["params"]["approvalPolicy"]["granular"]["sandbox_approval"],
+        false
+    );
+    assert!(frame["params"].get("input").is_none());
+    let mut invalid = response();
+    invalid["result"]["sandbox"]["writableRoots"] = json!(["/private"]);
+    peer.send(invalid).await;
+    assert!(live.opened().await.is_err());
+    assert!(live.start("never", "low").await.is_err());
+}
+
+async fn next(live: &mut Live) -> Event {
+    timeout(Duration::from_secs(1), live.next())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn active() -> (Live, Peer) {
+    let (mut live, mut peer) = connected();
+    live.open(workspace(), "gpt", Some("thread")).await.unwrap();
+    let resume = peer.receive().await;
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(resume["params"]["threadId"], "thread");
+    assert_eq!(resume["params"]["excludeTurns"], true);
+    peer.send(response()).await;
+    assert_eq!(live.opened().await.unwrap(), "thread");
+    live.start("fix", "low").await.unwrap();
+    assert!(live.start("second", "low").await.is_err());
+    let start = peer.receive().await;
+    assert_eq!(
+        start["params"]["input"],
+        json!([{"type":"text","text":"fix"}])
+    );
+    assert_eq!(
+        start["params"]["sandboxPolicy"],
+        response()["result"]["sandbox"]
+    );
+    let turn = json!({"id":"turn","status":"inProgress","items":[]});
+    peer.send(json!({"method":"turn/started","params":{"threadId":"thread","turn":turn}}))
+        .await;
+    peer.send(json!({"id":4,"result":{"turn":turn}})).await;
+    assert!(matches!(next(&mut live).await,Event::Started(t) if t=="turn"));
+    (live, peer)
+}
+
+fn done(status: &str) -> Value {
+    json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":status,"itemsView":"notLoaded","items":[]}}})
+}
+
+fn item(method: &str, item: Value) -> Value {
+    json!({"method":method,"params":{"threadId":"thread","turnId":"turn","startedAtMs":1,"completedAtMs":2,"item":item}})
+}
+
+fn command(status: &str) -> Value {
+    json!({"id":"tool","type":"commandExecution","status":status,"cwd":workspace(),"command":"check","commandActions":[]})
+}
+
+fn approval() -> Value {
+    json!({"id":"9","method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn",
+        "environmentId":"local","itemId":"tool","startedAtMs":1,"command":"check","cwd":workspace(),"reason":"review changes",
+        "availableDecisions":["accept","acceptForSession","decline"]}})
+}
+
+async fn pending(live: &mut Live, peer: &mut Peer, request: Value, expected: bool) -> u64 {
+    peer.send(item("item/started", command("inProgress"))).await;
+    assert!(matches!(next(live).await, Event::Tool(s) if s.contains("check")));
+    peer.send(request).await;
+    let Event::Approval { key, detail, allow } = next(live).await else {
+        panic!("missing decision")
+    };
+    assert_eq!(allow, expected);
+    assert!(detail.contains("check") && detail.contains("review changes"));
+    key
+}
+
+#[tokio::test]
+async fn grants_once_and_correlates_output_diff_and_terminal_text() {
+    let (mut live, mut peer) = active().await;
+    let key = pending(&mut live, &mut peer, approval(), true).await;
+    live.decide(key, true).await.unwrap();
+    assert_eq!(
+        peer.receive().await,
+        json!({"id":"9","result":{"decision":"accept"}})
+    );
+    assert!(live.decide(key, false).await.is_err());
+    peer.send(
+        json!({"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":"9"}}),
+    )
+    .await;
+    assert!(matches!(next(&mut live).await, Event::Resolved(k) if k==key));
+    let mut result = command("completed");
+    result["exitCode"] = json!(0);
+    result["aggregatedOutput"] = json!("passed");
+    peer.send(item("item/completed", result)).await;
+    assert!(
+        matches!(next(&mut live).await, Event::Tool(s) if s.contains("exit 0") && s.contains("passed"))
+    );
+    peer.send(json!({"method":"turn/diff/updated","params":{"threadId":"thread","turnId":"turn","diff":"+ok"}})).await;
+    assert!(matches!(next(&mut live).await,Event::Diff(s) if s=="+ok"));
+    let mut message = json!({"id":"msg","type":"agentMessage","text":""});
+    peer.send(item("item/started", message.clone())).await;
+    peer.send(json!({"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":"msg","delta":"done"}})).await;
+    assert!(matches!(next(&mut live).await,Event::Text(s) if s=="done"));
+    message["text"] = json!("done");
+    peer.send(item("item/completed", message.clone())).await;
+    let mut terminal = done("completed");
+    terminal["params"]["turn"]["itemsView"] = json!("summary");
+    terminal["params"]["turn"]["items"] = json!([message]);
+    peer.send(terminal).await;
+    assert!(matches!(next(&mut live).await, Event::Completed));
+    assert!(live.interrupt("turn").await.is_err());
+}
+
+#[tokio::test]
+async fn separate_commentary_and_final_answer() {
+    let (mut live, mut peer) = active().await;
+    for (id, text) in [("a", "working"), ("b", "finished")] {
+        let mut message = json!({"id":id,"type":"agentMessage","text":""});
+        peer.send(item("item/started", message.clone())).await;
+        peer.send(json!({"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":id,"delta":text}})).await;
+        if id == "b" {
+            assert!(matches!(next(&mut live).await, Event::Text(s) if s=="\n\n"));
+        }
+        assert!(matches!(next(&mut live).await, Event::Text(s) if s==text));
+        message["text"] = json!(text);
+        peer.send(item("item/completed", message)).await;
+    }
+}
+
+#[tokio::test]
+async fn out_of_scope_requests_can_only_be_declined() {
+    for (field, value) in [
+        ("approvalId", json!("retry")),
+        ("environmentId", json!("remote")),
+        ("availableDecisions", json!(["decline", "acceptForSession"])),
+        ("cwd", json!("/private")),
+        ("command", json!("changed check")),
+        ("networkApprovalContext", json!({"host":"outside"})),
+        ("additionalPermissions", json!({"network":{"enabled":true}})),
+    ] {
+        let (mut live, mut peer) = active().await;
+        let mut request = approval();
+        request["params"][field] = value;
+        let key = pending(&mut live, &mut peer, request, false).await;
+        assert!(live.decide(key, true).await.is_err());
+        live.decide(key, false).await.unwrap();
+        assert_eq!(
+            peer.receive().await,
+            json!({"id":"9","result":{"decision":"decline"}})
+        );
+        assert!(live.decide(key, false).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn stale_withdrawn_or_disconnected_requests_never_receive_a_reply() {
+    let (mut first, mut first_peer) = active().await;
+    let (mut second, mut second_peer) = active().await;
+    let key = pending(&mut first, &mut first_peer, approval(), true).await;
+    let other = pending(&mut second, &mut second_peer, approval(), true).await;
+    assert!(second.decide(key, true).await.is_err());
+    first_peer.send(json!({"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":"9"}})).await;
+    assert!(matches!(next(&mut first).await,Event::Resolved(k) if k==key));
+    assert!(first.decide(key, true).await.is_err());
+    drop(second_peer);
+    assert!(
+        timeout(Duration::from_secs(1), second.next())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(second.decide(other, true).await.is_err());
+}
+
+#[tokio::test]
+async fn interrupt_ack_does_not_report_a_stop_or_lose_half_a_frame() {
+    for status in ["completed", "interrupted", "failed"] {
+        let (mut live, mut peer) = active().await;
+        assert!(live.interrupt("later").await.is_err());
+        live.interrupt("turn").await.unwrap();
+        assert_eq!(
+            peer.receive().await,
+            json!({"id":5,"method":"turn/interrupt","params":{"threadId":"thread","turnId":"turn"}})
+        );
+        assert!(live.interrupt("turn").await.is_err());
+        peer.send(json!({"id":5,"result":{}})).await;
+        let end = line(done(status)).unwrap();
+        peer.input.get_mut().write_all(&end[..10]).await.unwrap();
+        assert!(
+            timeout(Duration::from_millis(10), live.next())
+                .await
+                .is_err()
+        );
+        peer.input.get_mut().write_all(&end[10..]).await.unwrap();
+        assert!(matches!(
+            (status, next(&mut live).await),
+            ("completed", Event::Completed)
+                | ("interrupted", Event::Interrupted)
+                | ("failed", Event::Failed)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn resume_cannot_switch_identity_or_expand_authority() {
+    for (pointer, value) in [
+        ("/runtimeWorkspaceRoots", json!([workspace(), "/outside"])),
+        ("/thread/id", json!("other")),
+        ("/thread/cwd", json!("/private")),
+        ("/cwd", json!("/private")),
+        ("/thread/status/type", json!("active")),
+        ("/model", json!("other")),
+        ("/thread/modelProvider", json!("remote")),
+        ("/approvalsReviewer", json!("guardian_subagent")),
+        ("/approvalPolicy/granular/sandbox_approval", json!(true)),
+        ("/sandbox/networkAccess", json!(true)),
+        ("/sandbox/excludeSlashTmp", json!(false)),
+        ("/sandbox/excludeTmpdirEnvVar", json!(false)),
+    ] {
+        let (mut live, mut peer) = connected();
+        live.open(workspace(), "gpt", Some("thread")).await.unwrap();
+        let mut reply = response();
+        *reply["result"].pointer_mut(pointer).unwrap() = value;
+        peer.send(reply).await;
+        assert!(live.opened().await.is_err());
+        assert!(live.start("never", "low").await.is_err());
+        assert!(live.open(workspace(), "gpt", None).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn file_grant_shows_the_actual_change_and_never_expands_write_scope() {
+    let (mut live, mut peer) = active().await;
+    let mut file = json!({"id":"patch","type":"fileChange","status":"inProgress",
+        "changes":[{"path":"before.rs","kind":{"type":"update","movePath":"after.rs"},"diff":"-old\n+new"}]});
+    peer.send(item("item/started", file.clone())).await;
+    assert!(matches!(next(&mut live).await, Event::Tool(_)));
+    peer.send(
+        json!({"id":9,"method":"item/fileChange/requestApproval","params":{
+        "threadId":"thread","turnId":"turn","itemId":"patch","startedAtMs":1,"grantRoot":"/other",
+        "reason":"review\u{1b}change","private":"redaction-marker"}}),
+    )
+    .await;
+    let Event::Approval {
+        key,
+        detail,
+        allow: false,
+    } = next(&mut live).await
+    else {
+        panic!("expected denial only")
+    };
+    assert!(
+        detail.contains("before.rs")
+            && detail.contains("after.rs")
+            && detail.contains("-old\n+new")
+    );
+    assert!(
+        detail.contains("/other")
+            && !detail.contains('\u{1b}')
+            && !detail.contains("redaction-marker")
+    );
+    assert!(live.decide(key, true).await.is_err());
+    live.decide(key, false).await.unwrap();
+    assert_eq!(
+        peer.receive().await,
+        json!({"id":9,"result":{"decision":"decline"}})
+    );
+    peer.send(
+        json!({"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":9}}),
+    )
+    .await;
+    assert!(matches!(next(&mut live).await,Event::Resolved(k) if k==key));
+    file["status"] = json!("declined");
+    peer.send(item("item/completed", file)).await;
+    assert!(matches!(next(&mut live).await,Event::Tool(s) if s.contains("declined")));
+    peer.send(done("completed")).await;
+    assert!(matches!(next(&mut live).await, Event::Completed));
+}
+
+#[tokio::test]
+async fn lost_or_conflicting_start_acknowledgements_do_not_send_a_second_turn() {
+    for malformed in [false, true] {
+        let (mut live, mut peer) = connected();
+        live.open(workspace(), "gpt", None).await.unwrap();
+        peer.receive().await;
+        peer.send(response()).await;
+        live.opened().await.unwrap();
+        live.start("one", "low").await.unwrap();
+        assert_eq!(peer.receive().await["method"], "turn/start");
+        if malformed {
+            peer.send(json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"a","status":"inProgress","items":[]}}})).await;
+            peer.send(
+                json!({"id":4,"result":{"turn":{"id":"b","status":"inProgress","items":[]}}}),
+            )
+            .await;
+        } else {
+            peer.input.get_mut().write_all(b"{\"id\":4,").await.unwrap();
+        }
+        peer.input.get_mut().shutdown().await.unwrap();
+        assert!(
+            timeout(Duration::from_secs(1), live.next())
+                .await
+                .unwrap()
+                .is_err()
+        );
+        assert!(live.start("one", "low").await.is_err());
+        assert!(live.interrupt("a").await.is_err());
+        drop(live);
+        assert_eq!(
+            timeout(
+                Duration::from_secs(1),
+                peer.input.read_to_end(&mut Vec::new())
+            )
+            .await
+            .unwrap()
+            .unwrap(),
+            0
+        );
+    }
+}
+
+#[test]
+fn only_live_initialization_negotiates_granular_approval_support() {
+    let mut replay = Codex::new(NonZeroU64::MIN, VERSION).unwrap();
+    let stable: Value = serde_json::from_slice(&replay.initialize().unwrap()).unwrap();
+    assert!(stable["params"].get("capabilities").is_none());
+    let mut live = Live::connected(
+        Box::new(tokio::io::empty()),
+        Box::new(tokio::io::sink()),
+        None,
+    )
+    .unwrap();
+    let mut frame: Value = serde_json::from_slice(&live.initialize().unwrap()).unwrap();
+    assert_eq!(
+        frame["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("capabilities"),
+        Some(json!({"experimentalApi":true}))
+    );
+    assert_eq!(frame, stable);
+    assert!(live.initialize().is_err());
+}
+
+#[tokio::test]
+async fn cancel_as_only_native_refusal_is_previewed_and_consumed_once() {
+    for allow in [true, false] {
+        let (mut live, mut peer) = active().await;
+        peer.send(item("item/started", command("inProgress"))).await;
+        assert!(matches!(next(&mut live).await, Event::Tool(_)));
+        let mut request = approval();
+        request["params"]["availableDecisions"] = json!(["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["check"]}},"cancel"]);
+        peer.send(request).await;
+        let Event::Approval {
+            key,
+            detail,
+            allow: true,
+        } = next(&mut live).await
+        else {
+            panic!("missing command")
+        };
+        assert!(detail.contains("Declining also stops this turn."));
+        live.decide(key, allow).await.unwrap();
+        let decision = if allow { "accept" } else { "cancel" };
+        assert_eq!(
+            peer.receive().await,
+            json!({"id":"9","result":{"decision":decision}})
+        );
+        assert!(live.decide(key, allow).await.is_err());
+        peer.send(json!({"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":"9"}})).await;
+        assert!(matches!(next(&mut live).await,Event::Resolved(k) if k==key));
+        if !allow {
+            peer.send(done("interrupted")).await;
+            assert!(matches!(next(&mut live).await, Event::Interrupted));
+        }
+    }
+}
+
+#[tokio::test]
+async fn proposal_before_start_requires_exact_item_and_command_when_it_starts() {
+    for conflict in [false, true] {
+        let (mut live, mut peer) = active().await;
+        peer.send(approval()).await;
+        let Event::Approval {
+            key, allow: true, ..
+        } = next(&mut live).await
+        else {
+            panic!("expected command proposal")
+        };
+        live.decide(key, true).await.unwrap();
+        assert_eq!(
+            peer.receive().await,
+            json!({"id":"9","result":{"decision":"accept"}})
+        );
+        peer.send(json!({"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":"9"}})).await;
+        assert!(matches!(next(&mut live).await,Event::Resolved(k) if k==key));
+        let mut started = command("inProgress");
+        if conflict {
+            started["command"] = json!("different");
+        }
+        peer.send(item("item/started", started)).await;
+        if conflict {
+            assert!(
+                timeout(Duration::from_secs(1), live.next())
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+        } else {
+            assert!(matches!(next(&mut live).await, Event::Tool(_)));
+            peer.send(item("item/completed", command("completed")))
+                .await;
+            assert!(matches!(next(&mut live).await,Event::Tool(s) if s.contains("completed")));
+            peer.send(done("completed")).await;
+            assert!(matches!(next(&mut live).await, Event::Completed));
+        }
+    }
+}
+
+#[tokio::test]
+async fn proposal_identity_cannot_be_reused_by_another_item_kind() {
+    let (mut live, mut peer) = active().await;
+    peer.send(approval()).await;
+    let Event::Approval { key, .. } = next(&mut live).await else {
+        panic!("expected command proposal")
+    };
+    peer.send(item(
+        "item/started",
+        json!({"type":"reasoning","id":"tool"}),
+    ))
+    .await;
+    peer.send(done("interrupted")).await;
+    assert!(
+        timeout(Duration::from_secs(1), live.next())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert!(live.decide(key, true).await.is_err());
+}
+
+#[tokio::test]
+async fn unsupported_refusal_diagnostics_do_not_reveal_native_payloads() {
+    let (mut live, mut peer) = active().await;
+    let mut request = approval();
+    request["params"]["availableDecisions"] = json!(["accept", "private marker"]);
+    request["params"]["reason"] = json!("private marker");
+    peer.send(request).await;
+    let Err(error) = timeout(Duration::from_secs(1), live.next()).await.unwrap() else {
+        panic!("missing refusal must fail")
+    };
+    assert!(matches!(error, Error::NoRefusal));
+    assert!(!format!("{error:?} {error}").contains("private marker"));
+    assert_eq!(
+        failure_stage(&json!({"method":"private marker"})),
+        "unsupported native request"
+    );
+}
+
+#[tokio::test]
+async fn paragraph_breaks_share_the_assistant_text_limit() {
+    let (mut live, _peer) = active().await;
+    for id in ["first", "second"] {
+        let start = item(
+            "item/started",
+            json!({"id":id,"type":"agentMessage","text":""}),
+        );
+        let event = live.event(start).unwrap();
+        if id == "first" {
+            assert!(event.is_none());
+        } else {
+            assert!(matches!(event, Some(Event::Text(s)) if s == "\n\n"));
+        }
+        let text = "a".repeat(super::super::MAX_TEXT / 2 - 1);
+        let delta = json!({"method":"item/agentMessage/delta","params":{"threadId":"thread","turnId":"turn","itemId":id,"delta":text}});
+        assert!(matches!(live.event(delta), Ok(Some(Event::Text(s))) if s == text));
+        live.event(item(
+            "item/completed",
+            json!({"id":id,"type":"agentMessage","text":text}),
+        ))
+        .unwrap();
+    }
+    assert_eq!(live.adapter.remaining, 0);
+    let third = item(
+        "item/started",
+        json!({"id":"third","type":"agentMessage","text":""}),
+    );
+    assert!(matches!(
+        live.event(third),
+        Err(Error::Protocol(CodexError::Limit))
+    ));
+}

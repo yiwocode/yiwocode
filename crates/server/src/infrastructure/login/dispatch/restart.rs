@@ -30,8 +30,9 @@ pub(super) async fn recover(
                 break;
             };
         let profile: &str = row.try_get("profile_id")?;
-        if row.try_get::<&str, _>("namespace")? != "mock-local"
-            || (profile != "mock" && !profile.starts_with("mock-"))
+        let namespace: &str = row.try_get("namespace")?;
+        if !((namespace == "mock-local" && (profile == "mock" || profile.starts_with("mock-")))
+            || (namespace == "codex-native" && super::super::coding::codex(profile)))
         {
             return Err(Failure::InvalidState.into());
         }
@@ -53,10 +54,18 @@ pub(super) async fn recover(
             _ => return Err(Failure::InvalidState.into()),
         };
         // Release exactly the old claim. A different holder is not ours.
-        one(sqlx::query("UPDATE native_leases SET holder=NULL,binding_id=NULL
-            WHERE namespace='mock-local' AND native_id=? AND binding_id=? AND generation=? AND holder=?")
-            .bind(row.try_get::<&str,_>("native_id")?).bind(row.try_get::<&str,_>("binding_id")?).bind(generation)
-            .bind(row.try_get::<&[u8],_>("holder")?).execute(&mut *tx).await?.rows_affected())?;
+        one(sqlx::query(
+            "UPDATE native_leases SET holder=NULL,binding_id=NULL
+            WHERE namespace=? AND native_id=? AND binding_id=? AND generation=? AND holder=?",
+        )
+        .bind(namespace)
+        .bind(row.try_get::<&str, _>("native_id")?)
+        .bind(row.try_get::<&str, _>("binding_id")?)
+        .bind(generation)
+        .bind(row.try_get::<&[u8], _>("holder")?)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected())?;
         transition(&mut tx, &job, step, clock()?).await?;
         commit(tx).await?;
     }
@@ -74,7 +83,7 @@ pub(super) async fn recover(
             "INSERT INTO history_holds(session_id,turn_id)
             SELECT DISTINCT c.session_id,c.turn_id FROM outbox o JOIN commands c USING(command_id)
             JOIN bindings b USING(binding_id,session_id)
-            WHERE b.namespace='mock-local' AND o.state='queued'
+            WHERE b.namespace IN ('mock-local','codex-native') AND o.state='queued'
             AND c.operation IN ('turn.start','queue.add','queue.update')
             AND NOT EXISTS(SELECT 1 FROM dispatch_attempts a WHERE a.command_id=c.command_id)",
         )

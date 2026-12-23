@@ -52,7 +52,7 @@ async fn atomic_projection_failure_and_duplicate_race() -> sqlx::Result<()> {
         &sqlx::sqlite::SqliteConnectOptions::new().filename(root.0.join("yiwocode.sqlite3")),
     )
     .await?;
-    let mut rival = Store(db, None, None, None);
+    let mut rival = Store::new(db, None, None, None);
     let (a, b) = tokio::join!(
         service.flow.submit(&actor, &input),
         rival.receipt(

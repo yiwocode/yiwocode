@@ -182,12 +182,23 @@ impl CommandStore for Store {
             let digest = Sha256::digest(body.as_slice());
             let (binding, profile): (String, String) = sqlx::query_as(
                 "SELECT binding_id,profile_id FROM active_bindings
-                WHERE session_id=? AND (profile_id IN ('mock','rpi-probe') OR (profile_id GLOB 'mock-*' AND namespace='mock-local'))",
+                WHERE session_id=? AND (namespace='codex-native' OR profile_id IN ('mock','rpi-probe') OR (profile_id GLOB 'mock-*' AND namespace='mock-local'))",
             )
             .bind(&id)
             .fetch_optional(&mut *tx)
             .await?
             .ok_or(Error::Unsupported)?;
+            let coding = super::coding::codex(&profile);
+            if coding && overrides.is_some() {
+                return Err(Error::Unsupported);
+            }
+            if coding
+                && !super::super::codex::valid_prompt(&super::dispatch::command_text(
+                    body.as_slice(),
+                )?)
+            {
+                return Err(Error::Invalid);
+            }
             if profile == "rpi-probe" {
                 if overrides.is_some() {
                     return Err(Error::Unsupported);
@@ -243,7 +254,7 @@ impl CommandStore for Store {
                 .bind(input.device_bound).bind(client(actor.binding)).bind(&actor.login_id)
                 .bind(binding).bind(digest.as_slice()).bind(body.as_slice()).bind(revision).bind(&turn).bind(now)
                 .fetch_one(&mut *tx).await?;
-            if profile != "rpi-probe" {
+            if !coding && profile != "rpi-probe" {
                 let (launch, _) =
                     parameters::resolve(&mut tx, &id, overrides.unwrap_or_default()).await?;
                 parameters::snapshot(&mut tx, &command, launch).await?;

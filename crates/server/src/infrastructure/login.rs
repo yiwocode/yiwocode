@@ -4,6 +4,7 @@ mod accounts;
 mod administration;
 mod audit;
 mod authorization;
+mod coding;
 mod commands;
 mod delivery;
 mod device;
@@ -55,9 +56,19 @@ pub(crate) struct Store(
     pub(crate) Option<Protection>,
     pub(crate) Option<std::sync::Arc<super::roots::Parent>>,
     pub(crate) Option<crate::domain::profiles::Fixture>,
+    coding::Pool,
 );
 
 impl Store {
+    pub(crate) fn new(
+        db: SqliteConnection,
+        protection: Option<Protection>,
+        parent: Option<std::sync::Arc<super::roots::Parent>>,
+        fixture: Option<crate::domain::profiles::Fixture>,
+    ) -> Self {
+        Self(db, protection, parent, fixture, Default::default())
+    }
+
     fn exposure(&self) -> Exposure {
         self.1.as_ref().map_or(Exposure::Local, |p| p.exposure)
     }

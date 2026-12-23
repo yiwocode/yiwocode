@@ -152,13 +152,13 @@ impl Frame {
         let mut out = io::stdout().lock();
         let preferences = current();
         let rgb = |r, g, b| Color::Rgb { r, g, b };
-        let accent = rgb(255, 142, 73);
-        let ink = rgb(37, 39, 41);
-        let paper = rgb(252, 249, 244);
+        let accent = rgb(255, 140, 71);
+        let ink = rgb(37, 38, 41);
+        let paper = rgb(252, 250, 245);
         let palette = match (preferences.plain, preferences.theme) {
             (true, _) | (_, Theme::System) => None,
             (_, Theme::Light) if setup => Some((ink, paper)),
-            (_, Theme::Dark) if setup => Some((paper, ink)),
+            (_, Theme::Dark) if setup => Some((paper, rgb(39, 40, 42))),
             (_, Theme::Light) => Some((Color::Black, Color::White)),
             (_, Theme::Dark) => Some((Color::White, Color::Black)),
         };
@@ -230,13 +230,13 @@ impl Frame {
                 }
             }
             let focus = setup && line.starts_with("> ");
-            if setup && (focus || i == 0 || line.starts_with("! ")) {
+            if setup && (focus || i == 0 || line.starts_with("! ") || line.starts_with("─  ")) {
                 queue!(out, SetAttribute(Attribute::Bold))?;
                 if palette.is_some() {
                     let (text, highlight) = if preferences.theme == Theme::Light {
-                        (rgb(165, 61, 0), rgb(255, 235, 216))
+                        (rgb(153, 64, 8), rgb(255, 236, 217))
                     } else {
-                        (accent, rgb(80, 54, 33))
+                        (rgb(255, 156, 93), rgb(81, 54, 34))
                     };
                     queue!(out, SetForegroundColor(text))?;
                     if focus {

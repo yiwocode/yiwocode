@@ -366,6 +366,7 @@ export function Settings({ user, t }: { user: Identity; t: Copy }) {
   return (
     <>
       <button
+        id="server-settings"
         onClick={() => {
           modal.current?.showModal();
           void run();

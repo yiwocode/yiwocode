@@ -1,0 +1,296 @@
+//! Each key can start at most one thread. The durable attempt precedes the
+//! native write. A lost response cannot create an executable binding.
+use super::{Store, authorization::current_authority, membership, step_up::one};
+use crate::{
+    application::login::{
+        Clock, Failure, PasswordSession,
+        coding::{CodingStore, Plan, Selection},
+        projects::{Error, ProjectResult},
+        sessions::Session,
+    },
+    domain::{
+        authorization::{ProjectId, SessionId},
+        login::Exposure,
+    },
+    infrastructure::{
+        codex::{live::Live, probe::probe},
+        roots::Parent,
+    },
+};
+use sha2::{Digest, Sha256};
+use sqlx::{Connection, Row, SqliteConnection};
+use std::{path::PathBuf, time::Instant};
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct Target {
+    server: String,
+    path: PathBuf,
+    identity: String,
+    model: String,
+    effort: String,
+    acl: i64,
+}
+
+pub(crate) struct Opening {
+    id: SessionId,
+    target: Target,
+    live: Live,
+}
+
+pub(crate) struct Opened(Opening, String);
+
+pub(super) struct Resident {
+    pub session: SessionId,
+    pub live: Live,
+    pub since: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct Pool {
+    pub idle: Vec<Resident>,
+    pub pending: Option<super::dispatch::coding::Preparing>,
+    pub active: Vec<super::dispatch::coding::Running>,
+}
+
+pub(super) fn native_error(e: impl std::error::Error + Send + Sync + 'static) -> Error {
+    Failure::Native(Box::new(e)).into()
+}
+
+pub(super) fn codex(profile: &str) -> bool {
+    matches!(profile, "codex" | "codex-1" | "codex-2")
+}
+
+async fn target(
+    db: &mut SqliteConnection,
+    parent: &Parent,
+    actor: &PasswordSession,
+    selection: &Selection,
+    now: i64,
+    exposure: Exposure,
+) -> ProjectResult<Target> {
+    let (server, role) = current_authority(db, actor, now, exposure).await?;
+    let input = &selection.input;
+    let row=sqlx::query("SELECT w.project_id,p.root,p.root_identity,
+        coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id AND target_id=?),1) AS acl
+        FROM workspaces w JOIN projects p USING(project_id)
+        WHERE w.workspace_id=? AND w.is_default=1 AND p.parent_identity=? AND p.removed=0")
+        .bind(&actor.user).bind(input.workspace.encode()).bind(&parent.identity)
+        .fetch_optional(&mut *db).await?.ok_or(Error::Missing)?;
+    let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
+    let grant = membership::workspace(db, &actor.user, role, project).await?;
+    if !grant.execute || grant.id != input.workspace.encode() {
+        return Err(Error::Forbidden);
+    }
+    let model = input.model.as_deref().ok_or(Error::Invalid)?;
+    let effort = &selection.effort;
+    let slot = match input.profile.as_str() {
+        "codex" => None,
+        "codex-1" => Some(1),
+        "codex-2" => Some(2),
+        _ => return Err(Error::Invalid),
+    };
+    if let Some(slot) = slot {
+        let current: Option<(i64, String, String)> = sqlx::query_as(
+            "SELECT revision,model,effort FROM native_profile_edits
+            WHERE project_id=? AND slot=? ORDER BY revision DESC LIMIT 1",
+        )
+        .bind(project.encode())
+        .bind(slot)
+        .fetch_optional(&mut *db)
+        .await?;
+        if !current.is_some_and(|(r, m, e)| {
+            Some(r) == input.profile_revision && m == model && &e == effort
+        }) {
+            return Err(Error::Conflict);
+        }
+    }
+    let identity: String = row.try_get("root_identity")?;
+    let path = parent
+        .coding_path(row.try_get("root")?, &identity)
+        .map_err(Error::Worktree)?;
+    Ok(Target {
+        server,
+        path,
+        identity,
+        model: model.into(),
+        effort: effort.clone(),
+        acl: row.try_get("acl")?,
+    })
+}
+
+impl CodingStore for Store {
+    type Target = Target;
+    type Process = Live;
+    type Attempt = Opening;
+    type Opened = Opened;
+    async fn plan(
+        &mut self,
+        actor: &PasswordSession,
+        selection: &Selection,
+        clock: &Clock,
+    ) -> ProjectResult<Plan<Target>> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin().await?;
+        let now = clock()?;
+        let input = &selection.input;
+        let key = Sha256::digest(input.key.as_bytes());
+        let expected = target(
+            &mut tx,
+            self.2.as_deref().ok_or(Error::Missing)?,
+            actor,
+            selection,
+            now,
+            exposure,
+        )
+        .await?;
+        if let Some(row)=sqlx::query("SELECT s.*,o.effort,EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id) AS archived,NULL AS shared_revision
+            FROM sessions s LEFT JOIN coding_opens o USING(session_id) WHERE s.owner_id=? AND s.create_key=?")
+            .bind(&actor.user).bind(key.as_slice()).fetch_optional(&mut *tx).await? {
+            if row.try_get::<&str,_>("workspace_id")?!=input.workspace.encode() ||
+               row.try_get::<&str,_>("title")?!=input.title || row.try_get::<&str,_>("profile_id")?!=input.profile ||
+               row.try_get::<Option<i64>,_>("profile_revision")?!=input.profile_revision ||
+               row.try_get::<&str,_>("model")?!=expected.model || row.try_get::<Option<&str>,_>("effort")?!=Some(&expected.effort) {
+                return Err(Error::Key);
+            }
+            return Ok(Plan::Existing(super::sessions::project_row(&row,true)?));
+        }
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM coding_opens WHERE owner_id=? AND create_key=?)",
+        )
+        .bind(&actor.user)
+        .bind(key.as_slice())
+        .fetch_one(&mut *tx)
+        .await?
+        {
+            return Err(Error::Conflict);
+        }
+        tx.commit().await.map_err(super::commit_failure)?;
+        Ok(Plan::New(expected))
+    }
+
+    async fn prepare(t: &Target) -> ProjectResult<Live> {
+        let result = probe().await;
+        if result.status != crate::domain::native::Status::Ready
+            || !result
+                .models
+                .iter()
+                .any(|m| m.id == t.model && m.efforts.contains(&t.effort))
+        {
+            return Err(Error::Conflict);
+        }
+        Live::prepare().await.map_err(native_error)
+    }
+
+    async fn begin(
+        &mut self,
+        actor: &PasswordSession,
+        selection: &Selection,
+        expected: Target,
+        mut live: Live,
+        clock: &Clock,
+    ) -> ProjectResult<Opening> {
+        let exposure = self.exposure();
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let now = clock()?;
+        if target(
+            &mut tx,
+            self.2.as_deref().ok_or(Error::Missing)?,
+            actor,
+            selection,
+            now,
+            exposure,
+        )
+        .await?
+            != expected
+        {
+            return Err(Error::Conflict);
+        }
+        let input = &selection.input;
+        let key = Sha256::digest(input.key.as_bytes());
+        let raw:String=sqlx::query_scalar("INSERT INTO coding_opens(session_id,owner_id,device_id,create_key,
+             workspace_id,profile_id,profile_revision,model,effort,acl_revision,attempted_at)
+             SELECT lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?
+             WHERE NOT EXISTS(SELECT 1 FROM coding_opens WHERE owner_id=? AND create_key=?)
+             AND NOT EXISTS(SELECT 1 FROM sessions WHERE owner_id=? AND create_key=?) RETURNING session_id")
+            .bind(&actor.user).bind(actor.binding.device.as_slice()).bind(key.as_slice()).bind(input.workspace.encode())
+            .bind(&input.profile).bind(input.profile_revision).bind(&expected.model).bind(&expected.effort).bind(expected.acl).bind(now)
+            .bind(&actor.user).bind(key.as_slice()).bind(&actor.user).bind(key.as_slice())
+            .fetch_optional(&mut *tx).await?.ok_or(Error::Conflict)?;
+        let id = SessionId::decode(&raw).ok_or(Failure::InvalidState)?;
+        tx.commit().await.map_err(super::commit_failure)?;
+        live.open(&expected.path, &expected.model, None)
+            .await
+            .map_err(native_error)?;
+        Ok(Opening {
+            id,
+            target: expected,
+            live,
+        })
+    }
+
+    async fn observe(mut attempt: Opening) -> ProjectResult<Opened> {
+        let thread = attempt.live.opened().await.map_err(native_error)?;
+        Ok(Opened(attempt, thread))
+    }
+
+    async fn bind(
+        &mut self,
+        actor: &PasswordSession,
+        selection: Selection,
+        opened: Opened,
+        clock: &Clock,
+    ) -> ProjectResult<Session> {
+        let Opened(
+            Opening {
+                id,
+                target: expected,
+                live,
+            },
+            thread,
+        ) = opened;
+        let exposure = self.exposure();
+        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let now = clock()?;
+        if target(
+            &mut tx,
+            self.2.as_deref().ok_or(Error::Missing)?,
+            actor,
+            &selection,
+            now,
+            exposure,
+        )
+        .await?
+            != expected
+        {
+            return Err(Error::Conflict);
+        }
+        let row=sqlx::query("INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
+            SELECT session_id,owner_id,workspace_id,?,profile_id,profile_revision,model,?,create_key
+            FROM coding_opens WHERE session_id=? AND owner_id=? AND device_id=?
+            RETURNING session_id,workspace_id,title,profile_id,profile_revision,model,revision,last_seq,0 AS archived,NULL AS shared_revision")
+            .bind(&selection.input.title).bind(now).bind(id.encode()).bind(&actor.user).bind(actor.binding.device.as_slice()).fetch_one(&mut *tx).await?;
+        let session = super::sessions::project_row(&row, true)?;
+        one(sqlx::query("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
+            SELECT lower(hex(randomblob(16))),session_id,profile_id,profile_revision,model,'codex-native',?
+            FROM sessions WHERE session_id=?").bind(thread).bind(id.encode()).execute(&mut *tx).await?.rows_affected())?;
+        one(sqlx::query("INSERT INTO session_creation_audit(session_id,event_id,request_id,recorded_at,server_id,user_id,device_id,action,outcome,reason)
+            VALUES(?,randomblob(16),randomblob(16),?,?,?,?,'session.create','success','private')")
+            .bind(id.encode()).bind(now).bind(expected.server).bind(&actor.user).bind(actor.binding.device.as_slice())
+            .execute(&mut *tx).await?.rows_affected())?;
+        tx.commit().await.map_err(super::commit_failure)?;
+        self.4.idle.push(Resident {
+            session: id,
+            live,
+            since: Instant::now(),
+        });
+        Ok(session)
+    }
+
+    async fn poll_coding(
+        &mut self,
+        clock: &Clock,
+        limits: crate::MockLimits,
+    ) -> ProjectResult<(bool, bool)> {
+        super::dispatch::coding::poll(self, clock, limits).await
+    }
+}
