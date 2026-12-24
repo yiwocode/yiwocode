@@ -92,7 +92,9 @@ impl SessionStore for Store {
         let exposure = self.exposure();
         let mut tx = if matches!(
             op,
-            Operation::TurnChanges(..)
+            Operation::List { .. }
+                | Operation::Detail(_)
+                | Operation::TurnChanges(..)
                 | Operation::Changes(..)
                 | Operation::Recovery(..)
                 | Operation::Display(..)

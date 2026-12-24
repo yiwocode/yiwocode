@@ -1188,3 +1188,32 @@ async fn native_inbox_upgrade_checks_visibility_and_preserves_recovery() -> sqlx
     assert!(super::check_identity_schema(&mut db).await.is_err());
     db.close().await
 }
+
+#[tokio::test]
+async fn history_upgrade_indexes_only_completed_turns_and_preserves_recovery() -> sqlx::Result<()> {
+    let fixture = Fixture::new("history-reads");
+    fixture.run(&super::PLAN[..50]).await.unwrap();
+    let original = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let data = fixture.0.join("data");
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    assert!(original == fs::read(data.join("yiwocode.v50.recovery")).unwrap());
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        "EXPLAIN QUERY PLAN SELECT e.turn_id FROM events e JOIN commands c
+         ON c.command_id=e.command_id AND c.session_id=e.session_id
+         WHERE e.session_id=? AND e.kind='turn.completed' ORDER BY e.seq DESC LIMIT 1",
+    )
+    .bind("history")
+    .fetch_all(&mut db)
+    .await?;
+    assert!(
+        plan.iter()
+            .any(|row| row.3.contains("completed_turns_by_session"))
+    );
+    db.execute("DROP INDEX completed_turns_by_session").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await
+}

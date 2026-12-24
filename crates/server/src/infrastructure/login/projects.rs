@@ -117,7 +117,11 @@ impl ProjectStore for Store {
             None
         };
         let exposure = self.exposure();
-        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = if matches!(op, Operation::List { .. }) {
+            self.0.begin().await?
+        } else {
+            self.0.begin_with("BEGIN IMMEDIATE").await?
+        };
         let now = clock()?;
         let (server, role) = current_authority(&mut tx, actor, now, exposure).await?;
         op.authorize(role)?;
