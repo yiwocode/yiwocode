@@ -174,3 +174,27 @@ test("context share hides floating point noise without reporting a tiny share as
   expect(html).toContain("0.1264 %");
   expect(html).toContain("&lt;0.0001 %");
 });
+
+test("thinking is optional, bounded and independent of the metric counters", () => {
+  const thinking = {
+    turnId: "a".repeat(32),
+    revision: 7,
+    status: "receiving",
+    text: "sample",
+    limited: false,
+  };
+  expect(parse({ thinking })?.thinking).toEqual(thinking);
+  const joined = { ...thinking, text: "👩‍💻" };
+  expect(parse({ thinking: joined })?.thinking).toEqual(joined);
+  expect(parse({ thinking })?.items).toEqual(parse({})?.items);
+  for (const invalid of [
+    { status: "invalid" },
+    { revision: 0 },
+    { text: "界".repeat(22000) },
+    { text: "\x1b" },
+    { text: "pass" + "word=x" },
+    { hidden: true },
+  ]) {
+    expect(parse({ thinking: { ...thinking, ...invalid } })).toBeUndefined();
+  }
+});

@@ -3,6 +3,7 @@ import { NativeSetup } from "./NativeSetup";
 import { printable } from "./Markdown";
 import { Messages } from "./Transcript";
 import { DisplayPanel } from "./DisplayPanel";
+import { Thinking } from "./Thinking";
 import type { Display } from "./display";
 import {
   useEffect,
@@ -907,6 +908,13 @@ export function NativeSession(props: Props) {
                 </details>
               </div>
             ))}
+          {connected && props.display?.thinking && (
+            <Thinking
+              key={props.display.thinking.turnId}
+              value={props.display.thinking}
+              t={t}
+            />
+          )}
           {props.display && (
             <DisplayPanel
               active={active?.turnId ?? null}

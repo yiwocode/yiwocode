@@ -1123,6 +1123,7 @@ impl Desk {
                         && room.coding.at_editor()
                         && room.position.reading.is_none()
                         && !room.position.expanded)
+                    && !room.thinking_focused()
                     && !room.readings.open
                     && room.transfer.is_none()
                     && room.inputs.is_none()

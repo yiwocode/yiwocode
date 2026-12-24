@@ -28,8 +28,13 @@ impl Desk {
                 tr("Language", "语言"),
                 tr("Appearance", "外观"),
                 tr("Terminal colors", "终端颜色"),
+                tr("Thinking display", "思考显示"),
             ];
-            for (i, (label, field)) in labels.into_iter().zip(value.fields()).enumerate() {
+            for (i, (label, field)) in labels
+                .into_iter()
+                .zip(value.fields().into_iter().chain([value.thinking.label()]))
+                .enumerate()
+            {
                 let mark = if i == selected { ">" } else { " " };
                 frame.rows.push(format!("{mark} {label}   {field}"));
             }
@@ -76,13 +81,17 @@ impl Desk {
             match key.code {
                 Key::Esc => return Ok(false),
                 Key::Up | Key::Char('k') => selected = selected.saturating_sub(1),
-                Key::Down | Key::Char('j') => selected = (selected + 1).min(2),
+                Key::Down | Key::Char('j') => selected = (selected + 1).min(3),
                 Key::Left | Key::Char('h') if selected == 1 => {
                     value.theme = match value.theme {
                         Theme::System => Theme::Dark,
                         Theme::Dark => Theme::Light,
                         Theme::Light => Theme::System,
                     }
+                }
+                Key::Left | Key::Char('h') if selected == 3 => {
+                    value.cycle(5);
+                    value.cycle(5);
                 }
                 Key::Left | Key::Right | Key::Char('h' | 'l') => value.cycle(selected as u8 + 2),
                 Key::F(n @ 2..=4) => value.cycle(n),

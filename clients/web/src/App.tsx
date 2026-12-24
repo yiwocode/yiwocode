@@ -1,4 +1,9 @@
-import { EnterSends, Preferences, usePresentation } from "./Preferences";
+import {
+  ThinkingPreference,
+  EnterSends,
+  Preferences,
+  usePresentation,
+} from "./Preferences";
 import { displayName } from "./administration";
 import { FactorSettings } from "./FactorSettings";
 import { Settings } from "./SettingsEditor";
@@ -148,7 +153,7 @@ export function App() {
     session?.state === "authenticated"
       ? JSON.stringify([session.serverId, session.username])
       : "";
-  const { value, choose, save } = usePresentation(owner);
+  const { value, choose, save, ready } = usePresentation(owner);
   const { zh, theme } = value;
   const t: Copy = (en, cn) => (zh ? cn : en);
   const [blocked, setBlocked] = useState(false);
@@ -442,27 +447,31 @@ export function App() {
           busy && <p role="status">{t("Connecting…", "正在连接…")}</p>
         ) : session.state === "authenticated" ? (
           !hideDesk && (
-            <EnterSends.Provider value={value.enter}>
-              <Desk
-                links={links}
-                expired={() => {
-                  clearDrafts();
-                  if (factorChange.current) {
-                    factorChange.current.expired = true;
-                    setHideDesk(true);
-                    return;
-                  }
-                  listener.current = null;
-                  setSession(undefined);
-                  setBusy(false);
-                  setFailed("");
-                }}
-                key={session.deviceId}
-                user={session}
-                t={t}
-                busy={busy}
-              />
-            </EnterSends.Provider>
+            <ThinkingPreference.Provider
+              value={ready ? value.thinking : "status"}
+            >
+              <EnterSends.Provider value={value.enter}>
+                <Desk
+                  links={links}
+                  expired={() => {
+                    clearDrafts();
+                    if (factorChange.current) {
+                      factorChange.current.expired = true;
+                      setHideDesk(true);
+                      return;
+                    }
+                    listener.current = null;
+                    setSession(undefined);
+                    setBusy(false);
+                    setFailed("");
+                  }}
+                  key={session.deviceId}
+                  user={session}
+                  t={t}
+                  busy={busy}
+                />
+              </EnterSends.Provider>
+            </ThinkingPreference.Provider>
           )
         ) : (
           <div className="signin">

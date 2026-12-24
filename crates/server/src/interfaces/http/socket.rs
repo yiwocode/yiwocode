@@ -158,7 +158,7 @@ async fn authenticate<S: AuthorizationStore>(
         let server = state.flow.server_id(&actor).await?;
         (actor, server)
     };
-    let response = json!({"type":"auth.authenticated", "version":http::VERSION,"displayKinds":["metric","status","widget","progress"],
+    let response = json!({"type":"auth.authenticated", "version":http::VERSION,"displayKinds":["metric","status","widget","progress","thinking"],
         "connectionId":hex(&random::<16>().map_err(|_|End::Rejected)?), "serverId":server, "heartbeatMs":HEARTBEAT.as_millis()});
     ws.send(Message::text(response.to_string())).await?;
     Ok(actor)
@@ -178,7 +178,7 @@ pub(super) async fn run<S: CommandStore>(
         .write_buffer_size(0)
         .max_frame_size(Some(MAX_BODY))
         .max_message_size(Some(MAX_BODY))
-        .max_write_buffer_size(2 * MAX_BODY);
+        .max_write_buffer_size(160 * 1024);
     let mut ws =
         WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(config)).await;
     let actor = tokio::select! {

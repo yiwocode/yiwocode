@@ -12,7 +12,16 @@ impl Grok {
             return Err(GrokError::Protocol);
         }
         match v["type"].as_str() {
-            Some("thought") if self.phase == Phase::Streaming && v["data"].is_string() => Ok(()),
+            Some("thought") if self.phase == Phase::Streaming => {
+                let part = v["data"].as_str().ok_or(GrokError::Protocol)?;
+                if self.live && !part.is_empty() {
+                    self.pending
+                        .push_back(super::super::coding::Event::Thinking(
+                            crate::domain::display::thinking::Signal::Delta(part.into()),
+                        ));
+                }
+                Ok(())
+            }
             Some("available_commands") => Ok(()),
             Some("usage") => self.counters.observe(&v["usage"], false),
             Some("text") if self.phase == Phase::Streaming => {
@@ -21,6 +30,10 @@ impl Grok {
                     return Err(GrokError::Limit);
                 }
                 self.text.push_str(part);
+                if self.live && !part.is_empty() {
+                    self.pending
+                        .push_back(super::super::coding::Event::Text(part.into()));
+                }
                 Ok(())
             }
             Some("tool_call")
@@ -36,6 +49,12 @@ impl Grok {
                     })
                     .ok_or(GrokError::Protocol)?;
                 self.phase = Phase::Pending(id.into());
+                if self.live {
+                    self.pending
+                        .push_back(super::super::coding::Event::Thinking(
+                            crate::domain::display::thinking::Signal::Transition,
+                        ));
+                }
                 Ok(())
             }
             Some("tool_call_update") => self.update(v),

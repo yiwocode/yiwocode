@@ -32,9 +32,12 @@ async fn fixture(ending: &str) -> Live {
 }
 
 #[tokio::test]
-async fn truncated_stdout_streams_only_public_text_and_refuses_resume() {
+async fn truncated_stdout_separates_thought_from_answer_and_refuses_resume() {
     let mut live = fixture(r#"{"type":"end","requestId":"cut"#).await;
     assert!(matches!(live.next().await,Ok(Event::Started(id)) if id=="one"));
+    assert!(
+        matches!(live.next().await,Ok(Event::Thinking(crate::domain::display::thinking::Signal::Delta(text))) if text=="internal")
+    );
     assert!(matches!(live.next().await,Ok(Event::Text(text)) if text=="answer"));
     assert!(matches!(
         live.next().await,
@@ -55,4 +58,24 @@ async fn unexpected_model_rejects_completion_and_stale_interrupt() {
         .unwrap();
     assert!(reader.feed(1, format!("{frame}\n").as_bytes()).is_err());
     assert!(live.completed.is_none());
+}
+
+#[tokio::test]
+async fn pending_tool_interrupts_inferred_thinking_without_an_answer() {
+    let mut live = fixture("").await;
+    let reader = live.reader.as_mut().unwrap();
+    reader
+        .feed(1, b"{\"type\":\"thought\",\"data\":\"visible\"}\n")
+        .unwrap();
+    reader.feed(1, br#"{"type":"tool_call","kind":"write","toolName":"write","status":"pending","toolCallId":"one"}
+"#).unwrap();
+    use crate::domain::display::thinking::Signal;
+    assert!(matches!(
+        reader.pending.pop_front(),
+        Some(Event::Thinking(Signal::Delta(_)))
+    ));
+    assert!(matches!(
+        reader.pending.pop_front(),
+        Some(Event::Thinking(Signal::Transition))
+    ));
 }

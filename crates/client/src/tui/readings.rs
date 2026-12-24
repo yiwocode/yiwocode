@@ -90,6 +90,10 @@ fn value(item: &Item) -> String {
 }
 
 impl Panel {
+    pub fn thinking(&self) -> Option<&crate::display::Thinking> {
+        self.view.as_ref()?.thinking.as_ref()
+    }
+
     pub fn replace(&mut self, view: Option<View>, reset: bool) -> bool {
         if reset {
             self.serial = 0;

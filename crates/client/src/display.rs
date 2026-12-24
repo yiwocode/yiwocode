@@ -9,9 +9,16 @@ fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Optio
     T::deserialize(d).map(Some)
 }
 
+pub(crate) use yiwocode_protocol::display::Thinking;
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct View {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub thinking: Option<Thinking>,
     version: u64,
     kind: String,
     r#type: String,
@@ -95,6 +102,9 @@ impl View {
         if items.len() > 128 || !items.iter().all(serde_json::Value::is_object) {
             return None;
         }
+        if raw.get("thinking").is_some_and(|value| !value.is_object()) {
+            return None;
+        }
         let Ok(view) = serde_json::from_value::<View>(raw) else {
             return None;
         };
@@ -114,6 +124,10 @@ impl View {
             || self.binding_id != binding
             || self.through_seq != through
             || !(1..=MAX).contains(&self.serial)
+            || self
+                .thinking
+                .as_ref()
+                .is_some_and(|t| !t.valid() || (!t.text.is_empty() && !eligible(&t.text)))
             || self.items.len() > 128
             || !matches!(
                 self.context_coverage.as_deref(),

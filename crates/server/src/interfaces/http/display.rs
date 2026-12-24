@@ -23,6 +23,7 @@ pub(super) fn kinds(names: &[String]) -> Result<Vec<Kind>> {
             return Err(InvalidArgument);
         }
         match name.as_str() {
+            yiwocode_protocol::display::THINKING => kinds.push(Kind::Thinking),
             "metric" => kinds.push(Kind::Metric),
             "status" => kinds.push(Kind::Status),
             "widget" => kinds.push(Kind::Widget),
@@ -35,6 +36,7 @@ pub(super) fn kinds(names: &[String]) -> Result<Vec<Kind>> {
 
 fn name(kind: Kind) -> &'static str {
     match kind {
+        Kind::Thinking => yiwocode_protocol::display::THINKING,
         Kind::Metric => "metric",
         Kind::Status => "status",
         Kind::Widget => "widget",
@@ -105,8 +107,36 @@ pub(super) fn frame(r: &Recovery) -> Result<Value> {
             Coverage::Complete => "complete",
         });
     }
+    if let Some(t) = &view.thinking {
+        use yiwocode_protocol::display::{Thinking, ThinkingStatus};
+        let view = Thinking {
+            turn_id: t.turn.clone(),
+            revision: t.revision,
+            status: if t.inferred {
+                ThinkingStatus::Receiving
+            } else if t.active {
+                ThinkingStatus::Active
+            } else if t.ended {
+                ThinkingStatus::Ended
+            } else {
+                ThinkingStatus::Idle
+            },
+            text: t.text.clone(),
+            limited: t.limited,
+        };
+        if !view.valid() {
+            return Err(StorageUnavailable);
+        }
+        frame["thinking"] = json!(view);
+    }
     Ok(frame)
 }
 
 #[cfg(test)]
 mod adapters;
+
+#[test]
+fn thinking_requires_its_own_negotiation() {
+    assert_eq!(names(&kinds(&["thinking".into()]).unwrap()), ["thinking"]);
+    assert_eq!(names(&kinds(&["status".into()]).unwrap()), ["status"]);
+}

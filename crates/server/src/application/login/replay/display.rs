@@ -1,5 +1,5 @@
 //! Project only the display facts authorized by this recovery
-//! transaction. No provider text, account IDs or dispatch details are copied.
+//! transaction. No raw provider frames, account IDs or dispatch details are copied.
 use super::{Data, Recovery};
 use crate::domain::display::{
     Content, Item, Kind, MAX,
@@ -84,6 +84,7 @@ pub(crate) enum Reading {
 }
 
 pub(crate) struct Frame {
+    pub thinking: Option<crate::domain::display::thinking::Reading>,
     progress_command: Option<String>,
     reading_command: Option<String>,
     pub serial: u64,
@@ -295,6 +296,7 @@ impl Recovery {
             }
         }
         Some(Frame {
+            thinking: None,
             progress_command,
             reading_command,
             serial: self.display_serial()?,

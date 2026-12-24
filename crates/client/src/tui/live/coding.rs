@@ -7,6 +7,7 @@ pub(super) mod history;
 mod markdown;
 mod recovery;
 mod review;
+mod thinking;
 mod tool_reader;
 mod view;
 mod work;
@@ -143,6 +144,7 @@ enum Focus {
 
 #[derive(Default)]
 pub(super) struct Editor {
+    thinking: thinking::Viewport,
     focus: Focus,
     waiting_to_send: bool,
     size_hint: Option<&'static str>,
@@ -319,6 +321,10 @@ impl Room {
         }
     }
 
+    pub(super) fn thinking_focused(&self) -> bool {
+        self.coding.thinking.focused
+    }
+
     fn edit_coding(&mut self, event: Event, confirmed: bool) -> Command {
         let state = self.replay.snapshot();
         let editor = &mut self.coding;
@@ -340,6 +346,12 @@ impl Room {
         };
         let press = key.kind == KeyEventKind::Press;
         let ordinary = key.modifiers.is_empty();
+        if matches!(editor.focus, Focus::Draft)
+            && ordinary
+            && editor.thinking.input(key.code, self.readings.thinking())
+        {
+            return Command::Stay;
+        }
         if !matches!(editor.focus, Focus::Draft) && !(ordinary && press) {
             return Command::Stay;
         }

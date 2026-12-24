@@ -481,3 +481,16 @@ fn closed_acp_session_cannot_start_another_prompt() {
     a.close();
     assert!(a.prompt(ACTIVE, "next", None).is_err());
 }
+
+#[test]
+fn thinking_respects_chunk_audience_and_never_enters_messages() {
+    let mut a = running();
+    let mut value = update("visible");
+    value["params"]["update"]["sessionUpdate"] = json!("agent_thought_chunk");
+    value["params"]["update"]["content"]["annotations"] = json!({"audience":["assistant"]});
+    assert!(send(&mut a, ACTIVE, value.clone()).unwrap().is_none());
+    assert!(a.thought.is_none());
+    value["params"]["update"]["content"]["annotations"] = json!({"audience":["user"]});
+    assert!(send(&mut a, ACTIVE, value).unwrap().is_none());
+    assert_eq!(a.thought.unwrap().as_str(), "visible");
+}

@@ -24,6 +24,9 @@ impl Running {
         if let super::Live::Acp(peer) = &self.process {
             cx.permission_denied = peer.denied();
         }
+        if !matches!(event, Event::Thinking(_)) {
+            self.thinking.transition();
+        }
         let stream = match event {
             Event::Started(id) if self.native.is_none() => {
                 let recorded = sqlx::query(
@@ -67,6 +70,12 @@ impl Running {
                 let mut cx = Context::coding(&sid, &self.target.turn, &source, now);
                 cx.extra = true;
                 cx.message(tx, "user", Some(&text)).await?;
+                return Ok(Some(false));
+            }
+            Event::Thinking(signal) => {
+                if self.stopping.is_none() {
+                    self.thinking.apply(signal);
+                }
                 return Ok(Some(false));
             }
             Event::Text(text) => {

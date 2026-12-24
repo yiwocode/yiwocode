@@ -176,6 +176,8 @@ impl SessionStore for Store {
                 let mut recovery =
                     super::replay::read(&mut tx, server, session, page, &actor.user, kinds, now)
                         .await?;
+                super::replay::display::thinking(&mut tx, &mut recovery, &actor.user, now, &self.4)
+                    .await?;
                 if let Some(frame) = &mut recovery.display {
                     frame
                         .attach_reading(|command| {

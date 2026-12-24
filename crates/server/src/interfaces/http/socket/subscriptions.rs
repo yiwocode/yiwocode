@@ -102,7 +102,8 @@ struct Cursor {
     owner_access_loss: i64,
     last_transition: i64,
     kinds: Vec<Kind>,
-    sent: Option<(u64, bool)>,
+    sent: Option<(u64, bool, Option<u64>)>,
+    delivered: u64,
     ready: bool,
 }
 
@@ -209,6 +210,7 @@ impl Subscriptions {
             last_transition: view.last_transition,
             kinds: view.kinds,
             sent: None,
+            delivered: 0,
             ready: true,
         });
         send(ws, ack.to_string()).await
@@ -301,17 +303,26 @@ impl Cursor {
             || f.items
                 .iter()
                 .any(|item| matches!(item.kind(), Kind::Widget | Kind::Progress));
-        if let Some((last, prior)) = self.sent {
+        let revision = f.thinking.as_ref().map(|t| t.revision);
+        if let Some((last, prior, previous)) = self.sent {
             if f.serial < last || (f.serial == last && private != prior) {
                 return Err(End::Rejected);
             }
-            if f.serial == last {
+            if f.serial == last && revision == previous {
                 return Ok(());
             }
         }
-        let value = display::frame(&r).map_err(|_| End::Rejected)?;
+        // Live thinking can change between two durable events. The socket
+        // serial must still increase for every replacement, including clears.
+        let mut value = display::frame(&r).map_err(|_| End::Rejected)?;
+        let serial = f.serial.max(self.delivered + 1);
+        if serial > crate::domain::display::MAX {
+            return Err(End::Rejected);
+        }
+        value["serial"] = json!(serial);
+        self.delivered = serial;
         send(ws, value.to_string()).await?;
-        self.sent = Some((f.serial, private));
+        self.sent = Some((f.serial, private, revision));
         Ok(())
     }
 }

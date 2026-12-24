@@ -105,6 +105,7 @@ fn peer() -> (Live, tokio::io::DuplexStream) {
             file: PathBuf::new(),
             effort: "max".into(),
             turn: String::new(),
+            thinking: Blocks::default(),
             terminal: None,
             verify: Zeroizing::default(),
         },
@@ -143,10 +144,25 @@ async fn verify_interruption(drift: bool) {
         json!({"type":"turn_start"}),
         json!({"type":"message_start","message":{"role":"assistant","model":"model-v1.0","provider":"test-local"}}),
         json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"secret"}}),
+        json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":0,"partial":{"content":[{"type":"thinking","redacted":true}]}}}),
+        json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"partial":{"content":[{"type":"thinking","redacted":true}]},"delta":"hidden"}}),
+        json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"hidden"}}),
+        json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":0}}),
+        json!({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":1,"partial":{"content":[{},{"type":"thinking"}]},"delta":"visible"}}),
     ] {
         send(&mut peer, frame).await;
     }
     assert!(matches!(live.next().await,Ok(Event::Started(id)) if id=="rpi-turn"));
+    use crate::domain::display::thinking::Signal;
+    assert!(matches!(
+        live.next().await,
+        Ok(Event::Thinking(Signal::Start))
+    ));
+    assert!(matches!(
+        live.next().await,
+        Ok(Event::Thinking(Signal::End))
+    ));
+    assert!(matches!(live.next().await, Ok(Event::Thinking(Signal::Delta(s))) if s=="visible"));
     peer.write_all(br#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","#)
         .await
         .unwrap();
@@ -196,4 +212,29 @@ async fn verify_interruption(drift: bool) {
         commands,
         ["get_state", "get_messages", "prompt", "abort", "get_state"]
     );
+}
+
+#[test]
+fn thinking_visibility_is_bound_to_the_verified_index() {
+    use crate::domain::display::thinking::Signal;
+    let mut blocks = Blocks::default();
+    let start = json!({"assistantMessageEvent":{"type":"thinking_start","contentIndex":0}});
+    let delta = json!({"assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"example"}});
+    let hidden = json!({"assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"hidden","partial":{"content":[{"type":"thinking","redacted":true}]}}});
+    assert!(blocks.observe(&delta).is_none());
+    assert!(matches!(blocks.observe(&start), Some(Signal::Start)));
+    assert!(matches!(blocks.observe(&delta), Some(Signal::Delta(_))));
+    assert!(blocks.observe(&hidden).is_none());
+    assert!(
+        blocks
+            .observe(&json!({"assistantMessageEvent":{"type":"text_start","contentIndex":1}}))
+            .is_none()
+    );
+    assert!(blocks.observe(&start).is_none());
+    assert!(blocks.observe(&delta).is_none());
+    assert!(matches!(
+        blocks.observe(&json!({"assistantMessageEvent":{"type":"thinking_end","contentIndex":0}})),
+        Some(Signal::End)
+    ));
+    assert!(blocks.observe(&delta).is_none());
 }

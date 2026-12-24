@@ -93,6 +93,7 @@ pub struct Grok {
     identity: GrokResume,
     resumed: bool,
     live: bool,
+    pending: std::collections::VecDeque<super::coding::Event>,
     phase: Phase,
     line: Zeroizing<Vec<u8>>,
     text: Zeroizing<String>,
@@ -121,6 +122,7 @@ impl Grok {
     fn from_identity(identity: GrokResume) -> Self {
         Self {
             live: false,
+            pending: Default::default(),
             resumed: identity.request.is_some(),
             identity,
             phase: Phase::Fresh,
