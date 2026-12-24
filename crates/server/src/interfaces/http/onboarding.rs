@@ -39,6 +39,7 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> R
                 Some(("provider", "acp")) if provider.is_none() => provider = Some(Provider::Acp),
                 Some(("provider", "pi")) if provider.is_none() => provider = Some(Provider::Pi),
                 Some(("provider", "agy")) if provider.is_none() => provider = Some(Provider::Agy),
+                Some(("provider", "grok")) if provider.is_none() => provider = Some(Provider::Grok),
                 Some(("provider", "claude")) if provider.is_none() => {
                     provider = Some(Provider::Claude)
                 }

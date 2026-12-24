@@ -51,6 +51,16 @@ function result(event: Stream, t: Copy, agent: string) {
               "ACP stopped without completing. Check the reply and host.",
               "ACP 未完成任务，请核对回复和主机状态。",
             );
+      if (agent === "Grok")
+        return event.refusedRequest
+          ? t(
+              "Not sent to Grok. Check host login and history. If either changed, start a new session.",
+              "未发送给 Grok。请检查主机登录和历史，若已变化请新建会话。",
+            )
+          : t(
+              "Grok stopped. Check the host and any partial reply.",
+              "Grok 已停止，请核对主机与部分回答。",
+            );
       if (agent === "AGY")
         return event.refusedRequest
           ? t(
@@ -452,15 +462,17 @@ export const Messages = memo(function Messages({
             ? "ACP"
             : provider === "pi"
               ? "Pi"
-              : provider === "agy"
-                ? "AGY"
-                : provider === "claude"
-                  ? "Claude Code"
-                  : provider === "rpi"
-                    ? "RPi"
-                    : provider === "codex"
-                      ? "Codex"
-                      : (provider ?? t("Assistant", "助手"));
+              : provider === "grok"
+                ? "Grok"
+                : provider === "agy"
+                  ? "AGY"
+                  : provider === "claude"
+                    ? "Claude Code"
+                    : provider === "rpi"
+                      ? "RPi"
+                      : provider === "codex"
+                        ? "Codex"
+                        : (provider ?? t("Assistant", "助手"));
         return (
           <section
             key={first ? "m-" + m.itemId : seq}

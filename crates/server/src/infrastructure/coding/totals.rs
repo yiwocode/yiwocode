@@ -17,6 +17,14 @@ pub(crate) enum NativeTotals {
         cache_read: Option<u64>,
         cache_write: Option<u64>,
     },
+    Grok {
+        input: Option<u64>,
+        output: Option<u64>,
+        reasoning: Option<u64>,
+        cache_read: Option<u64>,
+        cache_write: Option<u64>,
+        total: Option<u64>,
+    },
     Pi {
         input: u64,
         output: u64,
@@ -36,6 +44,16 @@ pub(crate) enum NativeTotals {
 }
 
 impl NativeTotals {
+    pub(crate) fn grok(report: Usage) -> Self {
+        Self::Grok {
+            input: report.input.map(|c| c.tokens),
+            output: report.output.map(|c| c.tokens),
+            reasoning: report.reasoning.map(|c| c.tokens),
+            cache_read: report.cache_read.map(|c| c.tokens),
+            cache_write: report.cache_write.map(|c| c.tokens),
+            total: report.total.map(|c| c.tokens),
+        }
+    }
     pub(crate) fn claude(report: Usage) -> Self {
         Self::Claude {
             input: report.input.map(|c| c.tokens),
@@ -77,6 +95,39 @@ impl NativeTotals {
 
     pub(crate) fn metrics(self, provider: &str, turn: &str) -> Option<Vec<Item>> {
         let items = match (provider, self) {
+            (
+                "grok",
+                Self::Grok {
+                    input,
+                    output,
+                    cache_read,
+                    cache_write,
+                    reasoning,
+                    total,
+                },
+            ) => {
+                let mut meter = TurnMeter::dispatch(turn, 0).ok()?;
+                let count = |tokens| crate::domain::display::usage::Count {
+                    tokens,
+                    source: Native,
+                };
+                meter
+                    .report(
+                        1,
+                        Usage {
+                            cost: None,
+                            input: input.map(count),
+                            output: output.map(count),
+                            cache_read: cache_read.map(count),
+                            cache_write: cache_write.map(count),
+                            reasoning: reasoning.map(count),
+                            total: total.map(count),
+                        },
+                        None,
+                    )
+                    .ok()?;
+                meter.items()
+            }
             (
                 "claude",
                 Self::Claude {

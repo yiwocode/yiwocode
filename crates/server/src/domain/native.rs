@@ -1,4 +1,5 @@
 //! Host observations have no authority to create sessions or dispatch a turn.
+pub(crate) const GROK_MODEL: &str = "grok-4.7";
 pub(crate) const AGY_MODEL: &str = "gemini-4-neon-low";
 pub(crate) const CLAUDE_MODEL: &str = "claude-sonnet-4-6";
 pub(crate) const DEEPSEEK_MODEL: &str = "deepseek-v4.1-flash-1214";
@@ -18,6 +19,7 @@ pub(crate) enum Provider {
     Claude,
     Pi,
     Agy,
+    Grok,
     Acp,
 }
 

@@ -46,7 +46,7 @@ impl Counters {
         self.0.iter().any(Option::is_some)
     }
 
-    fn usage(self) -> Option<Usage> {
+    pub(super) fn usage(self) -> Option<Usage> {
         if !self.observed() {
             return None;
         }

@@ -1,5 +1,6 @@
 //! Grok Build 1.0.116 local streaming-json. One process per submission.
 //! The host verifies the binding, version, permissions and process identity.
+pub(crate) mod live;
 mod readings;
 mod records;
 pub use readings::GrokReport;
@@ -91,6 +92,7 @@ enum Phase {
 pub struct Grok {
     identity: GrokResume,
     resumed: bool,
+    live: bool,
     phase: Phase,
     line: Zeroizing<Vec<u8>>,
     text: Zeroizing<String>,
@@ -118,6 +120,7 @@ impl Grok {
     }
     fn from_identity(identity: GrokResume) -> Self {
         Self {
+            live: false,
             resumed: identity.request.is_some(),
             identity,
             phase: Phase::Fresh,

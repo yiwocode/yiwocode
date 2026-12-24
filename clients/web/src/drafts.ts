@@ -336,6 +336,7 @@ export class Drafts {
         (room.native?.provider === "rpi" ||
           room.native?.provider === "acp" ||
           room.native?.provider === "pi" ||
+          room.native?.provider === "grok" ||
           room.native?.provider === "agy" ||
           room.native?.provider === "claude" ||
           sent.inputs) &&

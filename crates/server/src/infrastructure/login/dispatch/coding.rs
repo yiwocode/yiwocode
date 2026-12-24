@@ -3,6 +3,7 @@
 //! fence after committing an attempt. Unknown delivery is never retried.
 mod agy;
 mod events;
+mod grok;
 mod history;
 mod pi;
 mod residents;
@@ -97,7 +98,7 @@ async fn target(
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
         JOIN workspaces w ON w.workspace_id=s.workspace_id
         JOIN projects p ON p.project_id=w.project_id AND p.removed=0 AND p.parent_identity=?
-        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' WHEN 'claude' THEN 'claude-native' WHEN 'pi' THEN 'pi-native' WHEN 'agy' THEN 'agy-native' WHEN 'acp' THEN 'acp-native' ELSE 'codex-native' END
+        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' WHEN 'claude' THEN 'claude-native' WHEN 'pi' THEN 'pi-native' WHEN 'grok' THEN 'grok-native' WHEN 'agy' THEN 'agy-native' WHEN 'acp' THEN 'acp-native' ELSE 'codex-native' END
         JOIN active_coding x ON x.session_id=c.session_id AND x.owner_id=c.user_id AND x.workspace_id=w.workspace_id
          AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
         JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
@@ -216,7 +217,7 @@ async fn schedule(
         .slots_full(&mut store.0, limits, false, false)
         .await?;
     let Some((id,command,login))=sqlx::query_as::<_,(String,String,Vec<u8>)>(
-        "SELECT session_id,command_id,login_id FROM ready_dispatch WHERE namespace IN ('codex-native','rpi-native','claude-native','pi-native','agy-native','acp-native') AND (NOT ? OR namespace='acp-native') ORDER BY arrival LIMIT 1").bind(acp_only)
+        "SELECT session_id,command_id,login_id FROM ready_dispatch WHERE namespace IN ('codex-native','rpi-native','claude-native','pi-native','grok-native','agy-native','acp-native') AND (NOT ? OR namespace='acp-native') ORDER BY arrival LIMIT 1").bind(acp_only)
         .fetch_optional(&mut store.0).await? else {return Ok(false)};
     let session = SessionId::decode(&id).ok_or(Failure::InvalidState)?;
     let job = Job {
@@ -228,10 +229,12 @@ async fn schedule(
     let mut tx = store.0.begin().await?;
     let now = clock()?;
     let target = target(&mut tx, &job, now, scope, store.2.as_ref()).await?;
-    if target
-        .as_ref()
-        .is_some_and(|t| matches!(t.namespace.as_str(), "agy-native" | "pi-native"))
-        && full(&mut tx, limits, false).await?
+    if target.as_ref().is_some_and(|t| {
+        matches!(
+            t.namespace.as_str(),
+            "grok-native" | "agy-native" | "pi-native"
+        )
+    }) && full(&mut tx, limits, false).await?
     {
         tx.rollback().await?;
         return Ok(false);
@@ -256,6 +259,8 @@ async fn schedule(
     }
     let (pending, opening): (Task, bool) = if target.namespace == "pi-native" {
         (pi::prepare(store, &target).await?, false)
+    } else if target.namespace == "grok-native" {
+        (grok::prepare(store, &target).await?, false)
     } else if target.namespace == "agy-native" {
         (agy::prepare(store, &target).await?, false)
     } else if target.namespace == "claude-native" {
@@ -374,7 +379,7 @@ impl Preparing {
         let job = &self.job;
         let Some((raw, queued)) = sqlx::query_as::<_, (Vec<u8>, bool)>(
             "SELECT c.canonical,d.position IS NOT NULL FROM ready_dispatch d JOIN commands c USING(command_id,session_id)
-            WHERE d.command_id=? AND d.session_id=? AND d.namespace IN ('codex-native','rpi-native','claude-native','pi-native','agy-native','acp-native')",
+            WHERE d.command_id=? AND d.session_id=? AND d.namespace IN ('codex-native','rpi-native','claude-native','pi-native','grok-native','agy-native','acp-native')",
         )
         .bind(&job.command)
         .bind(job.session.encode())
@@ -449,7 +454,7 @@ impl Preparing {
             return Ok(false);
         }
         if resident.is_none() && full(&mut tx, limits, false).await? {
-            if matches!(live, Live::Agy(_) | Live::Pi(_)) {
+            if matches!(live, Live::Grok(_) | Live::Agy(_) | Live::Pi(_)) {
                 // Never retain a preverified native login across a capacity wait.
                 tx.rollback().await?;
                 return Ok(false);
@@ -497,6 +502,12 @@ impl Preparing {
             Err(e) => return Err(e),
         };
         if let Live::Pi(peer) = &live
+            && peer.generation != lease.generation
+        {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        if let Live::Grok(peer) = &live
             && peer.generation != lease.generation
         {
             tx.rollback().await?;
@@ -578,7 +589,7 @@ impl Running {
                 let (revision, step) = live.reading();
                 Some((revision, Reading::Step(step)))
             }
-            Live::Rpi(_) | Live::Claude(_) => None,
+            Live::Grok(_) | Live::Rpi(_) | Live::Claude(_) => None,
         }
     }
 

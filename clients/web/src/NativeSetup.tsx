@@ -133,7 +133,15 @@ export function NativeSetup({
   const rpi = provider === "rpi" || provider === "pi";
   const fixed = provider !== "codex";
   const name = agentNames[provider];
-  const agents: Provider[] = ["codex", "rpi", "pi", "claude", "agy", "acp"];
+  const agents: Provider[] = [
+    "codex",
+    "rpi",
+    "pi",
+    "claude",
+    "agy",
+    "grok",
+    "acp",
+  ];
   const [native, setNative] = useState<Native>();
   const [profile, setProfile] = useState<Profile>();
   const [editing, setEditing] = useState<Profile>();
@@ -379,23 +387,30 @@ export function NativeSetup({
           "Check the peer and its model on the host and recheck.",
           "请检查主机上的 ACP 对端与模型，再重新检测。",
         )
-      : provider === "agy"
+      : provider === "grok"
         ? t(
-            "Sign in with agy login on the service host, then recheck. Keep credentials on the host.",
-            "请在服务主机运行 agy login 登录后重新检测。凭据留在主机上。",
+            "Run grok login on the service host, then recheck. Keep credentials on the host.",
+            "请在服务主机运行 grok login 登录后重新检测。凭据留在主机上。",
           )
-        : provider === "claude"
+        : provider === "agy"
           ? t(
-              "Ask the service administrator to configure Claude Code API access on the host, then recheck. Keep credentials on the host.",
-              "请让服务管理员在主机上配置 Claude Code API 访问权限，再重新检测。凭据留在主机上。",
+              "Sign in with agy login on the service host, then recheck. Keep credentials on the host.",
+              "请在服务主机运行 agy login 登录后重新检测。凭据留在主机上。",
             )
-          : t(
-              "Run codex login on the execution host as the service account, sign in with ChatGPT, then select Recheck here. Keep credentials on that host.",
-              "请以服务账号在执行主机运行 codex login，选择使用 ChatGPT 登录，然后回到此处点击“重新检测”。凭据留在主机上。",
-            );
+          : provider === "claude"
+            ? t(
+                "Ask the service administrator to configure Claude Code API access on the host, then recheck. Keep credentials on the host.",
+                "请让服务管理员在主机上配置 Claude Code API 访问权限，再重新检测。凭据留在主机上。",
+              )
+            : t(
+                "Run codex login on the execution host as the service account, sign in with ChatGPT, then select Recheck here. Keep credentials on that host.",
+                "请以服务账号在执行主机运行 codex login，选择使用 ChatGPT 登录，然后回到此处点击“重新检测”。凭据留在主机上。",
+              );
   const status = {
     ready:
-      rpi || provider === "acp" ? t("Ready", "就绪") : t("Signed in", "已登录"),
+      rpi || provider === "grok" || provider === "acp"
+        ? t("Ready", "就绪")
+        : t("Signed in", "已登录"),
     missingModel: t(
       `No model available. Configure a model for ${name} on the execution host as the service account, then select Recheck.`,
       `没有可用模型。请以服务账号在执行主机上为 ${name} 配置模型，然后点击“重新检测”。`,
@@ -727,25 +742,30 @@ export function NativeSetup({
                     "Pi SDK · Steer and Follow-up are available during a turn. Tools and extensions are disabled.",
                     "Pi SDK · 运行期间可引导或追加后续输入。工具与扩展已停用。",
                   )
-                : provider === "agy"
+                : provider === "grok"
                   ? t(
-                      "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
-                      "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
+                      "No tool approval. If the login or history changes, start a new session.",
+                      "不授予工具权限。登录或历史发生变化后请新建会话。",
                     )
-                  : provider === "claude"
+                  : provider === "agy"
                     ? t(
-                        "Text input. One new file per turn with approval. Start a new session after a server restart.",
-                        "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
+                        "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
+                        "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
                       )
-                    : rpi
+                    : provider === "claude"
                       ? t(
-                          `${name} tools are disabled. Creating a session sends no message.`,
-                          `已禁用 ${name} 工具。创建会话不会发送消息。`,
+                          "Text input. One new file per turn with approval. Start a new session after a server restart.",
+                          "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
                         )
-                      : t(
-                          "Setup sends no message and grants no file or tool access.",
-                          "设置不会发送消息，也不会授予文件或工具访问权限。",
-                        )}
+                      : rpi
+                        ? t(
+                            `${name} tools are disabled. Creating a session sends no message.`,
+                            `已禁用 ${name} 工具。创建会话不会发送消息。`,
+                          )
+                        : t(
+                            "Setup sends no message and grants no file or tool access.",
+                            "设置不会发送消息，也不会授予文件或工具访问权限。",
+                          )}
           </p>
         )}
         {ready && createAllowed && !manage && !editing && (

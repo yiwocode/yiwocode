@@ -224,7 +224,12 @@ async fn profile_picker_help_matches_recovery_actions() {
             let mut frame = compact();
             assert!(!form.render(&mut frame));
             assert!(frame.keys.contains("r recheck"));
-            assert!(frame.keys.contains("p RPi"));
+            assert!(
+                frame
+                    .rows
+                    .iter()
+                    .any(|row| row.contains("p RPi") && row.contains("b Grok"))
+            );
             assert!(frame.keys.contains("Esc back"), "{}", frame.keys);
             for key in ['f', 'h', 't'] {
                 assert!(!frame.keys.contains(&format!(" {key} ")));
@@ -269,4 +274,27 @@ async fn profile_picker_help_matches_recovery_actions() {
             .is_none()
     );
     assert!(form.choosing);
+}
+
+#[test]
+fn grok_shortcut_preserves_project_actions_in_compact_setup() {
+    for width in [77, 87, 117] {
+        for status in [Status::Ready, Status::SignedOut] {
+            let mut form = setup(Agent::Codex);
+            form.data.status = status;
+            let mut frame = compact();
+            frame.width = width;
+            form.render(&mut frame);
+            assert!(frame.rows.len() <= frame.height);
+            let shortcuts = frame
+                .rows
+                .iter()
+                .chain([&frame.keys])
+                .filter(|line| line.contains("b Grok") || line.contains("f fixtures"))
+                .collect::<Vec<_>>();
+            assert_eq!(shortcuts.len(), 2);
+            assert!(shortcuts.iter().all(|row| row.width() <= width));
+            assert!(shortcuts.iter().any(|row| row.contains("h histories")));
+        }
+    }
 }

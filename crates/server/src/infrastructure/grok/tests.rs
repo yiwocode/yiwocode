@@ -150,3 +150,13 @@ fn large_then_small_records_obey_the_same_cumulative_budget() {
     send(&mut g, end("end_turn")).unwrap();
     assert!(matches!(g.finish(true), Ok(GrokOutcome::Completed { .. })));
 }
+
+#[test]
+fn private_thoughts_are_validated_and_excluded_from_visible_text() {
+    let mut g = open();
+    send(&mut g, json!({"type":"thought","data":"private"})).unwrap();
+    send(&mut g, json!({"type":"text","data":"public"})).unwrap();
+    send(&mut g, end("end_turn")).unwrap();
+    assert!(matches!(g.finish(true), Ok(GrokOutcome::Completed {text,..}) if text=="public"));
+    assert!(send(&mut open(), json!({"type":"thought","data":{}})).is_err());
+}

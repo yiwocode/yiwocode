@@ -44,6 +44,7 @@ pub(crate) enum Prepared {
     Acp(Box<Acp>),
     Pi,
     Agy,
+    Grok,
     Claude,
 }
 
@@ -80,6 +81,7 @@ pub(super) fn namespace(profile: &str) -> Option<&'static str> {
         "acp" => Some("acp-native"),
         "pi" => Some("pi-native"),
         "agy" => Some("agy-native"),
+        "grok" => Some("grok-native"),
         "claude" => Some("claude-native"),
         "rpi" => Some("rpi-native"),
         _ => None,
@@ -111,7 +113,7 @@ async fn target(
     let model = input.model.as_deref().ok_or(Error::Invalid)?;
     let effort = &selection.effort;
     let slot = match input.profile.as_str() {
-        "codex" | "rpi" | "claude" | "pi" | "agy" | "acp" => None,
+        "codex" | "rpi" | "claude" | "pi" | "agy" | "grok" | "acp" => None,
         "codex-1" => Some(1),
         "codex-2" => Some(2),
         _ => return Err(Error::Invalid),
@@ -151,6 +153,7 @@ async fn target(
             "acp" => Provider::Acp,
             "pi" => Provider::Pi,
             "agy" => Provider::Agy,
+            "grok" => Provider::Grok,
             "claude" => Provider::Claude,
             _ => Provider::Codex,
         },
@@ -226,6 +229,7 @@ impl CodingStore for Store {
             }
             Provider::Pi => crate::infrastructure::pi::live::probe().await,
             Provider::Agy => crate::infrastructure::agy::live::probe().await,
+            Provider::Grok => crate::infrastructure::grok::live::probe().await,
             Provider::Claude => crate::infrastructure::claude::live::probe().await,
             Provider::Codex => probe().await,
         };
@@ -241,6 +245,7 @@ impl CodingStore for Store {
             Provider::Acp => Err(Error::Conflict),
             Provider::Pi => Ok(Prepared::Pi),
             Provider::Agy => Ok(Prepared::Agy),
+            Provider::Grok => Ok(Prepared::Grok),
             Provider::Claude => Ok(Prepared::Claude),
             Provider::Rpi => Ok(Prepared::Rpi(std::path::PathBuf::new())),
             Provider::Codex => Ok(Prepared::Codex(Box::new(
@@ -309,7 +314,7 @@ impl CodingStore for Store {
                 .open(slot.ok_or(Failure::InvalidState)?)
                 .await
                 .map_err(native_error)?,
-            Prepared::Pi | Prepared::Agy | Prepared::Claude => (),
+            Prepared::Pi | Prepared::Grok | Prepared::Agy | Prepared::Claude => (),
             Prepared::Rpi(dir) => *dir = self.2.as_ref().ok_or(Error::Missing)?.rpi_sessions(id),
         }
         Ok(Opening {
@@ -325,6 +330,9 @@ impl CodingStore for Store {
             Prepared::Codex(live) => live.opened().await.map_err(native_error)?,
             Prepared::Acp(live) => live.opened().await.map_err(native_error)?,
             Prepared::Pi => crate::infrastructure::pi::live::create(&t.path, &t.model, &t.effort)
+                .await
+                .map_err(native_error)?,
+            Prepared::Grok => crate::infrastructure::grok::live::create(&t.path)
                 .await
                 .map_err(native_error)?,
             Prepared::Agy => crate::infrastructure::agy::live::create(&t.path)

@@ -132,6 +132,13 @@ impl Catalog {
                                         })
                                 }) && crate::tui::valid_acp_target(&model.id, &model.default_effort)
                             }
+                            Agent::Grok => {
+                                data.version.as_deref() == Some("1.0.116")
+                                    && crate::tui::valid_grok_target(
+                                        &model.id,
+                                        &model.default_effort,
+                                    )
+                            }
                             Agent::Agy => {
                                 data.version.as_deref() == Some("1.5.30")
                                     && crate::tui::valid_agy_target(
@@ -191,6 +198,19 @@ impl Catalog {
                     "Check the host ACP program, peer and model. Press r to recheck.",
                     "请检查主机上的 ACP 程序、对端和模型，按 r 重新检测。",
                 )
+            };
+        }
+        if agent == Agent::Grok {
+            return match self.status {
+                Status::Ready => tr("Ready", "就绪"),
+                Status::SignedOut | Status::UnsupportedLogin => tr(
+                    "Run grok login on the host, then press r.",
+                    "请在主机上运行 grok login，再按 r 重新检测。",
+                ),
+                _ => tr(
+                    "Check Grok 1.0.116 on the host and press r.",
+                    "请检查主机上的 Grok 1.0.116，再按 r 重新检测。",
+                ),
             };
         }
         if agent == Agent::Agy {
@@ -354,6 +374,8 @@ impl Setup {
             query.push(if workspace.default { '?' } else { '&' });
             query.push_str(if agent == Agent::Acp {
                 "provider=acp"
+            } else if agent == Agent::Grok {
+                "provider=grok"
             } else if agent == Agent::Agy {
                 "provider=agy"
             } else if agent == Agent::Pi {
@@ -364,10 +386,12 @@ impl Setup {
                 "provider=rpi"
             });
         }
-        if matches!(agent, Agent::Acp | Agent::Agy) {
+        if matches!(agent, Agent::Acp | Agent::Agy | Agent::Grok) {
             let mut frame = Frame::new()?;
             frame.title = if agent == Agent::Acp {
                 tr("Checking ACP…", "正在检测 ACP…")
+            } else if agent == Agent::Grok {
+                tr("Checking Grok…", "正在检测 Grok…")
             } else {
                 tr("Checking AGY…", "正在检测 AGY…")
             }
@@ -457,6 +481,7 @@ impl Setup {
         let (profile, revision) = match (self.agent, row.slot) {
             (Agent::Acp, 0) => ("acp", row.revision),
             (Agent::Pi, 0) => ("pi", 1),
+            (Agent::Grok, 0) => ("grok", 1),
             (Agent::Agy, 0) => ("agy", 1),
             (Agent::Claude, 0) => ("claude", 1),
             (Agent::Rpi, 0) => ("rpi", 1),
@@ -472,11 +497,13 @@ impl Setup {
             effort: Some(&row.effort),
         };
         let title = self.title.for_creation(&self.project.name);
-        if matches!(self.agent, Agent::Acp | Agent::Agy) {
+        if matches!(self.agent, Agent::Acp | Agent::Agy | Agent::Grok) {
             let mut frame = Frame::new()?;
             self.render(&mut frame);
             frame.title = if self.agent == Agent::Acp {
                 tr("Creating private ACP session…", "正在创建 ACP 私有会话…")
+            } else if self.agent == Agent::Grok {
+                tr("Creating private Grok session…", "正在创建 Grok 私有会话…")
             } else {
                 tr("Creating private AGY session…", "正在创建 AGY 私有会话…")
             }
@@ -753,7 +780,7 @@ impl Setup {
                 self.message.clear();
             }
             Key::Esc => return Ok(Some(Action::Projects)),
-            Key::Char('p' | 'i' | 'l' | 'y' | 'x' | 'r') | Key::Enter
+            Key::Char('p' | 'i' | 'l' | 'y' | 'b' | 'x' | 'r') | Key::Enter
                 if !editing
                     && (pressed != Key::Enter
                         || self.view == View::Stale
@@ -762,10 +789,13 @@ impl Setup {
                 let agent = match (pressed, self.agent) {
                     (Key::Char('x'), _) => Agent::Acp,
                     (Key::Char('i'), _) => Agent::Pi,
+                    (Key::Char('b'), _) => Agent::Grok,
                     (Key::Char('y'), _) => Agent::Agy,
                     (Key::Char('l'), _) => Agent::Claude,
                     (Key::Char('p'), Agent::Codex) => Agent::Rpi,
-                    (Key::Char('p'), Agent::Claude | Agent::Agy | Agent::Acp) => Agent::Codex,
+                    (Key::Char('p'), Agent::Claude | Agent::Agy | Agent::Grok | Agent::Acp) => {
+                        Agent::Codex
+                    }
                     (Key::Char('p'), Agent::Rpi | Agent::Pi) => Agent::Codex,
                     _ => self.agent,
                 };
@@ -941,8 +971,8 @@ impl Setup {
             width,
         );
         let switch = match self.agent {
-            Agent::Codex => "p RPi   i Pi   l Claude Code   y AGY   x ACP",
-            Agent::Claude | Agent::Agy | Agent::Acp => "p Codex",
+            Agent::Codex => "p RPi   i Pi   l Claude Code   y AGY   x ACP   b Grok",
+            Agent::Claude | Agent::Agy | Agent::Grok | Agent::Acp => "p Codex",
             Agent::Rpi | Agent::Pi => "p Codex",
         };
         if !self.message.is_empty() {
@@ -961,22 +991,21 @@ impl Setup {
                 )
                 .into(),
             );
+            wrap(&mut frame.rows, &format!("  {switch}"), width);
             frame.keys = if self.choosing {
-                ui_format!(
-                    " r recheck   {switch}   Esc back ",
-                    " r 重新检测   {switch}   Esc 返回 "
-                )
+                tr(" r recheck   Esc back ", " r 重新检测   Esc 返回 ")
             } else if self.workspace.default {
-                ui_format!(
-                    " r recheck   {switch}   f fixtures   h histories   Esc projects ",
-                    " r 重新检测   {switch}   f 测试环境   h 历史   Esc 项目 "
+                tr(
+                    " r recheck   f fixtures   h histories   Esc projects ",
+                    " r 重新检测   f 测试环境   h 历史   Esc 项目 ",
                 )
             } else {
-                ui_format!(
-                    " r recheck   {switch}   t workspace   Esc back ",
-                    " r 重新检测   {switch}   t 工作树   Esc 返回 "
+                tr(
+                    " r recheck   t workspace   Esc back ",
+                    " r 重新检测   t 工作树   Esc 返回 ",
                 )
-            };
+            }
+            .into();
             return false;
         }
         if self.agent != Agent::Codex {
@@ -1004,6 +1033,11 @@ impl Setup {
                         "  Text · One new file with approval per turn",
                         "  文本 · 每轮经审批可新建一个文件",
                     )
+                } else if self.agent == Agent::Grok {
+                    tr(
+                        "  Text only · No tool approval",
+                        "  仅文本 · 不授予工具权限",
+                    )
                 } else if self.agent == Agent::Acp {
                     tr(
                         "  Text only · Permission requests denied · Model checked at creation",
@@ -1025,8 +1059,8 @@ impl Setup {
                 );
                 frame.rows.push(
                     tr(
-                        "  p Codex   i Pi   l Claude Code   y AGY   x ACP",
-                        "  p Codex   i Pi   l Claude Code   y AGY   x ACP",
+                        "  p Codex   i Pi   l Claude Code   y AGY   x ACP   b Grok",
+                        "  p Codex   i Pi   l Claude Code   y AGY   x ACP   b Grok",
                     )
                     .into(),
                 );
@@ -1056,10 +1090,18 @@ impl Setup {
                     width,
                 );
             }
-            if matches!(self.agent, Agent::Claude | Agent::Agy | Agent::Acp) {
+            if matches!(
+                self.agent,
+                Agent::Claude | Agent::Agy | Agent::Grok | Agent::Acp
+            ) {
                 wrap(
                     &mut frame.rows,
-                    if self.agent == Agent::Acp {
+                    if self.agent == Agent::Grok {
+                        tr(
+                            "  If login or history changes, start a new session.",
+                            "  登录或历史发生变化后请新建会话。",
+                        )
+                    } else if self.agent == Agent::Acp {
                         tr(
                             "  If the peer exits or the service restarts, start a new session.",
                             "  对端退出或服务重启后请新建会话。",
@@ -1198,22 +1240,20 @@ impl Setup {
                     .into(),
                 );
             }
-            frame.rows.push(
-                if self.choosing {
-                    "  p RPi   i Pi   l Claude Code   y AGY   x ACP"
-                } else if self.workspace.default {
-                    tr(
-                        "  p RPi   i Pi   l Claude Code   y AGY   x ACP   t workspace   f fixtures   h histories",
-                        "  p RPi   i Pi   l Claude Code   y AGY   x ACP   t 工作树   f 测试环境   h 历史",
-                    )
-                } else {
-                    tr(
-                        "  p RPi   i Pi   l Claude Code   y AGY   x ACP   t workspace",
-                        "  p RPi   i Pi   l Claude Code   y AGY   x ACP   t 工作树",
-                    )
-                }
-                .into(),
-            );
+            wrap(&mut frame.rows, &format!("  {switch}"), width);
+            if !self.choosing {
+                frame.rows.push(
+                    if self.workspace.default {
+                        tr(
+                            "  t workspace   f fixtures   h histories",
+                            "  t 工作树   f 测试环境   h 历史",
+                        )
+                    } else {
+                        tr("  t workspace", "  t 工作树")
+                    }
+                    .into(),
+                );
+            }
             if self.choosing && self.message.is_empty() {
                 frame.rows.push(
                     tr(
@@ -1223,7 +1263,6 @@ impl Setup {
                     .into(),
                 );
             } else if self.message.is_empty() {
-                frame.rows.push(String::new());
                 frame.rows.push(
                     tr(
                         "  Create starts a private Codex thread without sending a task.",

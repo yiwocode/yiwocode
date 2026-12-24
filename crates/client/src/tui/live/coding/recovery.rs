@@ -95,6 +95,8 @@ impl Room {
         }
         self.notice = if super::acp(self.snapshot()) {
             tr("Not sent. Check the ACP peer on the host. Start a new private session.","未发送。请检查主机上的 ACP 对端并新建私有会话。")
+        } else if super::grok(self.snapshot()) {
+            tr("Not sent to Grok. Check host login and history. If either changed, start a new session.","未发送给 Grok。请检查主机登录和历史，若已变化请新建会话。")
         } else if super::agy(self.snapshot()) {
             tr(
                 "Not sent to AGY. Check host access. Start a new session after a restart.",

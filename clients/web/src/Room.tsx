@@ -229,6 +229,7 @@ function BoundRoom({
           (next.native?.provider === "rpi" ||
             next.native?.provider === "acp" ||
             next.native?.provider === "pi" ||
+            next.native?.provider === "grok" ||
             next.native?.provider === "agy" ||
             next.native?.provider === "claude" ||
             sent.inputs) &&
