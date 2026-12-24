@@ -71,6 +71,7 @@ pub(crate) async fn read(
                  SELECT 1 FROM active_bindings current WHERE current.session_id=e.session_id
                  AND current.binding_id=c.binding_id) END AS current_binding,
              coalesce(json_extract(e.payload,'$.unsupportedQuestion')=1,0) AS unsupported_question,
+             coalesce(json_type(e.payload,'$.permissionDenied')='true',0) AS permission_denied,
              json_extract(e.payload,'$.nativeUsage') AS native_usage,
              json_extract(e.payload,'$.mockOutput') AS output,json_extract(e.payload,'$.mockCumulative') AS cumulative,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
@@ -192,6 +193,7 @@ fn binding_summary(session: &Session, row: &SqliteRow) -> ProjectResult<Option<E
         return Ok(None);
     }
     let provider = match profile.as_str() {
+        "acp" => "acp",
         "agy" => "agy",
         "claude" => "claude",
         "codex" | "codex-1" | "codex-2" => "codex",
@@ -327,6 +329,13 @@ fn body(
         }
         _ => return Ok(None),
     }
+    if matches!(kind, "turn.completed" | "turn.failed" | "turn.interrupted")
+        && activity.is_none()
+        && execution(session, row)?.is_some_and(|e| e.provider == "acp")
+        && row.try_get::<bool, _>("permission_denied")?
+    {
+        activity = Some(Activity::PermissionDenied);
+    }
     Ok(Some(EventBody {
         usage: if metrics
             && kind == "turn.completed"
@@ -428,7 +437,7 @@ async fn snapshot(
     let mut queue = Vec::new();
     if session.shared_revision.is_none() {
         let entries=sqlx::query("SELECT q.entry_id,c.binding_id,c.user_id,c.client,c.revision,b.profile_id,b.profile_revision,o.state,
-             CASE WHEN b.namespace IN ('rpi-native','codex-native','claude-native','agy-native') AND c.binding_id=? AND c.user_id=? THEN c.canonical END AS message
+             CASE WHEN b.namespace IN ('rpi-native','codex-native','claude-native','agy-native','acp-native') AND c.binding_id=? AND c.user_id=? THEN c.canonical END AS message
              FROM queue_entries q JOIN commands c USING(session_id,command_id)
              JOIN bindings b ON b.session_id=q.session_id AND b.binding_id=c.binding_id
              JOIN outbox o USING(command_id)

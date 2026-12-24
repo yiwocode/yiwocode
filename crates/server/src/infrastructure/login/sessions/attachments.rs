@@ -153,7 +153,7 @@ pub(super) async fn audience(
     .await?;
     if matches!(
         namespace.as_str(),
-        "rpi-native" | "claude-native" | "agy-native"
+        "rpi-native" | "claude-native" | "agy-native" | "acp-native"
     ) || (namespace == "codex-native" && !matches!(media, "text/plain" | "image/png"))
     {
         return Err(Error::Unsupported);

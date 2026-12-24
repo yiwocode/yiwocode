@@ -109,6 +109,14 @@ impl SessionStore for Store {
             role,
             fixture: self.3,
         };
+        let release = match &op {
+            Operation::Transition(input)
+                if input.action == crate::application::login::sessions::Action::Archive =>
+            {
+                Some(input.session)
+            }
+            _ => None,
+        };
         let result = match op {
             Operation::LookupUpload(session, key) => {
                 writers::authorize(&mut tx, actor, session, clock, exposure, self.3).await?;
@@ -205,6 +213,9 @@ impl SessionStore for Store {
         tx.commit()
             .await
             .map_err(|e| Failure::Commit(Box::new(e)))?;
+        if let Some(id) = release {
+            self.4.release_acp(id);
+        }
         Ok(result)
     }
 }

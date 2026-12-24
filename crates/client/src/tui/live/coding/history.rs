@@ -42,6 +42,7 @@ pub(super) enum Entry {
         turn: String,
         kind: String,
         usage: Option<String>,
+        permission_denied: bool,
     },
     Refused {
         interrupted: bool,
@@ -311,6 +312,7 @@ pub(super) fn sender(state: &Snapshot, user: bool, origin: Option<&Attribution>)
     let provider = match exec.provider.as_str() {
         "codex" => "Codex",
         "rpi" => "RPi",
+        "acp" => "ACP",
         "agy" => "AGY",
         "claude" => "Claude Code",
         other => other,
@@ -429,6 +431,7 @@ fn entry(event: &Value, kind: &str, state: &Snapshot) -> Result<Entry, Error> {
             Entry::Outcome {
                 turn,
                 kind: kind.into(),
+                permission_denied: super::acp(state) && body["permissionDenied"] == true,
                 usage,
             }
         }

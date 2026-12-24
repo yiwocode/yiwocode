@@ -135,6 +135,8 @@ impl Review {
                 "{:<9} {} / {}",
                 if super::rpi(state) {
                     "RPi"
+                } else if super::acp(state) {
+                    "ACP"
                 } else if super::agy(state) {
                     "AGY"
                 } else if super::claude(state) {
@@ -295,6 +297,23 @@ mod tests {
                           "options":["deny"],"detail":"line\n".repeat(24)+"last\u{1b}"}],
             "handoff":null,"openItems":[],"recentItems":[],"inputs":[],"queue":[],"dispatches":[]
         })).unwrap()
+    }
+
+    #[test]
+    fn archived_acp_preserves_the_transcript_without_enabling_input() {
+        let mut state = pending();
+        state.binding.profile_id = String::from("acp").try_into().unwrap();
+        state.binding.provider = Some(String::from("acp").try_into().unwrap());
+        state.binding.model = Some(String::from("local/model").try_into().unwrap());
+        state.binding.effort = Some(String::from("default").try_into().unwrap());
+        state.active_turn = None;
+        state.approvals.clear();
+        assert!(super::super::enabled(&state));
+        state.state = String::from("archived").try_into().unwrap();
+        assert!(super::super::transcript(&state));
+        assert!(!super::super::enabled(&state));
+        state.shared = true;
+        assert!(!super::super::transcript(&state));
     }
 
     #[test]

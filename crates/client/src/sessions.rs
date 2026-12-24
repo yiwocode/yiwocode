@@ -78,7 +78,12 @@ impl Summary {
         {
             return Err(Error::Protocol);
         }
-        if !self.editable() {
+        let archived_acp = self.state == "archived"
+            && !self.shared
+            && self.profile_id.as_deref() == Some("acp")
+            && self.profile_revision.is_some()
+            && self.model.as_ref().is_some_and(|model| !model.is_empty());
+        if !self.editable() && !archived_acp {
             return Err(Error::Denied);
         }
         Ok(self.title)
@@ -118,8 +123,13 @@ impl Wire {
         token: &str,
         sid: &str,
         root: Option<&str>,
+        state: &str,
     ) -> Result<String, Error> {
-        self.session_summary(token, sid).await?.title_for(sid, root)
+        let item = self.session_summary(token, sid).await?;
+        if item.state != state {
+            return Err(Error::Conflict);
+        }
+        item.title_for(sid, root)
     }
 
     pub(crate) async fn session_summary(&self, token: &str, sid: &str) -> Result<Summary, Error> {
@@ -405,6 +415,19 @@ mod tests {
         };
         let workspace = "2".repeat(32);
         assert_eq!(item(&workspace).title_for(&sid, None).unwrap(), "修复缓存");
+        let archived = |shared| {
+            let mut entry = item(&workspace);
+            entry.profile_id = Some("acp".into());
+            entry.state = "archived".into();
+            entry.shared = shared;
+            entry
+        };
+        assert!(!archived(false).editable());
+        assert_eq!(archived(false).title_for(&sid, None).unwrap(), "修复缓存");
+        assert!(matches!(
+            archived(true).title_for(&sid, None),
+            Err(Error::Denied)
+        ));
         let managed = || {
             let mut summary = item(&workspace);
             summary.project_id = Some("3".repeat(32));

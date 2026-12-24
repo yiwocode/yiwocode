@@ -16,6 +16,9 @@ impl Running {
         let sid = self.job.session.encode();
         let command = &self.job.command;
         let mut cx = Context::coding(&sid, &self.target.turn, command, now);
+        if let super::Live::Acp(peer) = &self.process {
+            cx.permission_denied = peer.denied();
+        }
         let stream = match event {
             Event::Started(id) if self.native.is_none() => {
                 let recorded = sqlx::query(

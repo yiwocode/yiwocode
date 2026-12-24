@@ -1,6 +1,7 @@
 import { id, request, type Identity } from "./api";
 import {
   check,
+  checkAcpTarget,
   checkAgyTarget,
   checkClaudeTarget,
   checkRpiTarget,
@@ -60,6 +61,7 @@ export const agentNames = {
   rpi: "RPi",
   claude: "Claude Code",
   agy: "AGY",
+  acp: "ACP",
 };
 export type Provider = keyof typeof agentNames;
 
@@ -69,6 +71,11 @@ export function parseNative(
   provider: Provider = "codex",
 ) {
   const { status, git, canManage } = data;
+  const revision =
+    provider === "acp" && status === "ready"
+      ? sequence(data.profileRevision)
+      : 0;
+  if (provider === "acp" && status === "ready") check(revision > 0);
   check(
     id(data.workspaceId) === workspaceId &&
       typeof git === "boolean" &&
@@ -123,7 +130,14 @@ export function parseNative(
     if (model) {
       check(model.inputs.length === 1 && model.efforts.length === 1);
       if (provider === "rpi") checkRpiTarget(model.id, model.defaultEffort);
-      else if (provider === "agy") {
+      else if (provider === "acp") {
+        check(
+          typeof data.version === "string" &&
+            data.version.length <= 96 &&
+            /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$/.test(data.version),
+        );
+        checkAcpTarget(model.id, model.defaultEffort);
+      } else if (provider === "agy") {
         check(data.version === "1.5.30");
         checkAgyTarget(model.id, model.defaultEffort);
       } else {
@@ -134,6 +148,7 @@ export function parseNative(
   }
   return {
     provider,
+    revision,
     host: safeText(data.host),
     root: safeText(data.root),
     status,
@@ -161,7 +176,8 @@ export async function createNative(
         matching(native, profile)?.revision === profile.revision),
   );
   const id = profile.slot ? "codex-" + profile.slot : native.provider;
-  const revision = profile.slot ? profile.revision : 1;
+  const revision =
+    profile.slot || native.provider === "acp" ? profile.revision : 1;
   const { model, effort } = profile;
   const project = Array.from(target.name).slice(0, 100).join("");
   const started = new Date().toISOString().slice(0, 19).replace("T", " ");
@@ -192,6 +208,7 @@ export async function createNative(
 export function available(native: Native, profile: Profile) {
   return (
     native.status === "ready" &&
+    (native.provider !== "acp" || native.revision === profile.revision) &&
     native.models.some(
       (m) => m.id === profile.model && m.efforts.includes(profile.effort),
     )

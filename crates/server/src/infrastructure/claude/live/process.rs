@@ -179,6 +179,7 @@ pub(crate) async fn probe() -> Probe {
         _ => Status::Unavailable,
     };
     Probe {
+        profile_revision: None,
         version: matches!(
             status,
             Status::Ready | Status::SignedOut | Status::UnsupportedLogin

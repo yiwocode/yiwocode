@@ -74,9 +74,9 @@ pub(super) async fn change(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(Error::Conflict)?;
-    let (mut binding, native): (String, bool) = sqlx::query_as(
-        "SELECT binding_id,namespace<>'mock-local' FROM active_bindings WHERE session_id=?
-        AND (namespace IN ('codex-native','rpi-native','claude-native','agy-native') OR (namespace='mock-local'
+    let (mut binding, native,acp): (String, bool,bool) = sqlx::query_as(
+        "SELECT binding_id,namespace<>'mock-local',namespace='acp-native' FROM active_bindings WHERE session_id=?
+        AND (namespace IN ('codex-native','rpi-native','claude-native','agy-native','acp-native') OR (namespace='mock-local'
         AND (profile_id='mock' OR profile_id GLOB 'mock-*')))",
     )
     .bind(&id)
@@ -94,6 +94,7 @@ pub(super) async fn change(
         };
         let text = part["text"].as_str().ok_or(Error::Invalid)?;
         if part["type"] != "text"
+            || (acp && text.trim_start().starts_with(['/', '!']))
             || text.len() > 4096
             || !crate::infrastructure::coding::valid_prompt(text)
             || text.trim() == "/compact"

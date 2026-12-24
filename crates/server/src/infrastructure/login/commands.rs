@@ -242,7 +242,7 @@ impl CommandStore for Store {
             let digest = Sha256::digest(body.as_slice());
             let (binding, profile): (String, String) = sqlx::query_as(
                 "SELECT binding_id,profile_id FROM active_bindings
-                WHERE session_id=? AND (namespace IN ('codex-native','rpi-native','claude-native','agy-native') OR profile_id IN ('mock','rpi-probe') OR (profile_id GLOB 'mock-*' AND namespace='mock-local'))",
+                WHERE session_id=? AND (namespace IN ('codex-native','rpi-native','claude-native','agy-native','acp-native') OR profile_id IN ('mock','rpi-probe') OR (profile_id GLOB 'mock-*' AND namespace='mock-local'))",
             )
             .bind(&id)
             .fetch_optional(&mut *tx)
@@ -270,7 +270,10 @@ impl CommandStore for Store {
                 uploads = prepared.uploads;
             } else if coding {
                 let text = super::dispatch::command_text(body)?;
-                if !super::super::coding::valid_prompt(&text) || text.trim() == "/compact" {
+                if (profile == "acp" && text.trim_start().starts_with(['/', '!']))
+                    || !super::super::coding::valid_prompt(&text)
+                    || text.trim() == "/compact"
+                {
                     return Err(Error::Invalid);
                 }
             }
@@ -303,6 +306,9 @@ impl CommandStore for Store {
             .fetch_one(&mut *tx)
             .await?;
             if active
+                || (profile != "acp"
+                    && profile != "rpi-probe"
+                    && self.4.slots_full(&mut tx, limits, true, false).await?)
                 || (profile != "rpi-probe" && super::dispatch::full(&mut tx, limits, true).await?)
             {
                 return Err(Error::Busy);

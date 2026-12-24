@@ -18,7 +18,7 @@ impl Selection {
         let c = &self.input;
         let valid = match c.profile.as_str() {
             "codex" | "rpi" | "claude" | "agy" => c.profile_revision == Some(1),
-            "codex-1" | "codex-2" => c
+            "acp" | "codex-1" | "codex-2" => c
                 .profile_revision
                 .is_some_and(|r| (1..=9_007_199_254_740_991).contains(&r)),
             _ => false,
@@ -26,7 +26,9 @@ impl Selection {
         if !valid
             || c.overrides.is_some()
             || !c.model.as_deref().is_some_and(|model| {
-                if c.profile == "agy" {
+                if c.profile == "acp" {
+                    self.effort == "default" && rpi_target(model, &self.effort).is_some()
+                } else if c.profile == "agy" {
                     model == crate::domain::native::AGY_MODEL && self.effort == "default"
                 } else if c.profile == "claude" {
                     crate::domain::native::claude_model(model).is_some() && self.effort == "default"
@@ -70,6 +72,7 @@ pub(crate) trait CodingStore: super::LoginStore {
         selection: &Selection,
         target: Self::Target,
         process: Self::Process,
+        limits: crate::MockLimits,
         clock: &Clock,
     ) -> ProjectResult<Self::Attempt>;
     async fn observe(attempt: Self::Attempt) -> ProjectResult<Self::Opened>;

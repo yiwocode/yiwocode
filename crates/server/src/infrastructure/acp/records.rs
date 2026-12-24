@@ -148,7 +148,9 @@ impl Acp {
                     history: std::mem::take(&mut self.history),
                 }))
             }
-            (Phase::Prompt | Phase::Cancel, 3) if self.pending.is_none() => {
+            (Phase::Prompt | Phase::Cancel, id)
+                if id == self.prompt_id && self.pending.is_none() =>
+            {
                 let event = match (self.phase, result["stopReason"].as_str()) {
                     (_, Some("cancelled")) => AcpEvent::Interrupted,
                     (Phase::Prompt, Some("end_turn")) => AcpEvent::Completed,

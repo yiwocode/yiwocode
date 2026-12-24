@@ -155,6 +155,7 @@ impl PlaybackStore for Store {
             super::follow_up::finish(&mut tx, &claim.command, queue, now).await?;
         }
         let context = Context {
+            permission_denied: false,
             native_usage: None,
             mock: namespace == "mock-local",
             correlated: stream.native_queue().is_some(),
@@ -193,6 +194,7 @@ impl PlaybackStore for Store {
 }
 
 pub(super) struct Context<'a> {
+    pub(super) permission_denied: bool,
     pub(super) native_usage: Option<crate::infrastructure::coding::NativeTotals>,
     mock: bool,
     correlated: bool,
@@ -206,6 +208,7 @@ pub(super) struct Context<'a> {
 impl<'a> Context<'a> {
     pub(super) fn coding(session: &'a str, turn: &'a str, command: &'a str, now: i64) -> Self {
         Self {
+            permission_denied: false,
             native_usage: None,
             mock: false,
             correlated: false,
@@ -429,7 +432,9 @@ impl<'a> Context<'a> {
             .bind(self.command)
             .execute(&mut **tx)
             .await?;
-        let payload = if self.mock && state == "completed" {
+        let payload = if self.permission_denied {
+            json!({"permissionDenied":true})
+        } else if self.mock && state == "completed" {
             super::super::replay::display::completion(tx, self.session, self.command).await?
         } else if state == "completed"
             && let Some(totals) = &self.native_usage

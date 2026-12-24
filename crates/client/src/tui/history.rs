@@ -54,6 +54,7 @@ pub(super) struct Settings {
     step: Step,
     archived: bool,
     history: bool,
+    acp: bool,
     shareable: bool,
     revision: u64,
 }
@@ -71,6 +72,7 @@ impl Settings {
             step: Step::List,
             archived: state.state.as_str() == "archived",
             history,
+            acp: profile == "acp",
             shareable: history || profile == "mock" || profile.starts_with("mock-"),
             revision: state.revision,
         }
@@ -88,13 +90,20 @@ impl Settings {
         }
     }
 
-    pub(super) fn render(&self, frame: &mut Frame, sid: &str) -> bool {
+    pub(super) fn render(&self, frame: &mut Frame, sid: &str, title: &str) -> bool {
         frame.title = tr("Session settings", "会话设置").into();
+        if self.acp {
+            frame
+                .rows
+                .push(ui_format!("Title    {title}", "标题  {title}"));
+        }
         frame.rows.push(ui_format!("Session  {sid}", "会话  {sid}"));
         match &self.step {
             Step::List => {
                 let state = if self.archived {
                     tr("o reopen", "o 重新打开")
+                } else if self.acp {
+                    tr("a archive and end ACP session", "a 归档并结束 ACP 会话")
                 } else if self.history {
                     tr("a archive   u resume offline", "a 归档   u 恢复离线会话")
                 } else {
@@ -191,7 +200,15 @@ impl Settings {
                     );
                 } else if matches!(change, Change::Archive) {
                     frame.rows.push(
-                        tr("Existing viewers keep access.", "现有查看者保留访问权限。").into(),
+                        if self.acp {
+                            tr(
+                                "Stops ACP permanently. Reopen restores the record only.",
+                                "永久停止 ACP。重新打开仅恢复记录。",
+                            )
+                        } else {
+                            tr("Existing viewers keep access.", "现有查看者保留访问权限。")
+                        }
+                        .into(),
                     );
                 }
                 return confirm(
@@ -199,7 +216,11 @@ impl Settings {
                     ui_format!(
                         " y confirm {}   Esc cancel ",
                         " y 确认 {}   Esc 取消 ",
-                        change.name()
+                        if self.acp && matches!(change, Change::Archive) {
+                            tr("archive", "归档")
+                        } else {
+                            change.name()
+                        }
                     ),
                 );
             }

@@ -35,12 +35,14 @@ enum Agent {
     Rpi,
     Claude,
     Agy,
+    Acp,
 }
 
 impl Agent {
     fn for_profile(profile: &str) -> Option<Self> {
         match profile {
             "codex" | "codex-1" | "codex-2" => Some(Self::Codex),
+            "acp" => Some(Self::Acp),
             "agy" => Some(Self::Agy),
             "claude" => Some(Self::Claude),
             "rpi" => Some(Self::Rpi),
@@ -52,10 +54,15 @@ impl Agent {
         match self {
             Self::Codex => "Codex",
             Self::Rpi => "RPi",
+            Self::Acp => "ACP",
             Self::Agy => "AGY",
             Self::Claude => "Claude Code",
         }
     }
+}
+
+fn valid_acp_target(model: &str, effort: &str) -> bool {
+    effort == "default" && valid_rpi_target(model, effort)
 }
 
 fn valid_agy_target(model: &str, effort: &str) -> bool {
@@ -508,7 +515,7 @@ impl Desk {
                 | Panel::ReadOnly(..)
                 | Panel::Registration(_)
                 | Panel::Setup(_)
-        ) || matches!(&self.panel,Panel::Room(room) if room.coding())
+        ) || matches!(&self.panel,Panel::Room(room) if room.conversation())
         {
             frame.draw_setup()?;
         } else {

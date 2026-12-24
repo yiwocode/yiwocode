@@ -687,7 +687,14 @@ where
                                     let mut guard = service.lock().await;
                                     let flow = &mut guard.flow;
                                     flow.store
-                                        .begin(&session, &selection, target, process, &*flow.clock)
+                                        .begin(
+                                            &session,
+                                            &selection,
+                                            target,
+                                            process,
+                                            flow.limits,
+                                            &*flow.clock,
+                                        )
                                         .await
                                         .map_err(projects::error)?
                                 };

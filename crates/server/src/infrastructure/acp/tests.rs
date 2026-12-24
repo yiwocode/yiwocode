@@ -447,3 +447,37 @@ fn malformed_visibility_invalidates_live_and_staged_output() {
         assert!(send(&mut history, ACTIVE, json!({"id":2,"result":{}})).is_err());
     }
 }
+
+#[test]
+fn resident_acp_continuation_rejects_stale_responses() {
+    let peer = Peer { rich: false };
+    let mut a = new(ALL);
+    peer.handshake(&mut a);
+    peer.start(&mut a);
+    let first = peer.prompt(&mut a);
+    assert!(matches!(
+        send(&mut a, ACTIVE, terminal(first.clone(), "end_turn")).unwrap(),
+        Some(AcpEvent::Completed)
+    ));
+    let other = AcpAccess {
+        session: Some("other"),
+        ..ACTIVE
+    };
+    assert!(a.prompt(other, "next", None).is_err());
+    let next = peer.prompt(&mut a);
+    assert_ne!(first, next);
+    assert!(send(&mut a, ACTIVE, terminal(first, "end_turn")).is_err());
+    assert!(a.prompt(ACTIVE, "again", None).is_err());
+}
+
+#[test]
+fn closed_acp_session_cannot_start_another_prompt() {
+    let peer = Peer { rich: false };
+    let mut a = new(ALL);
+    peer.handshake(&mut a);
+    peer.start(&mut a);
+    let first = peer.prompt(&mut a);
+    send(&mut a, ACTIVE, terminal(first, "end_turn")).unwrap();
+    a.close();
+    assert!(a.prompt(ACTIVE, "next", None).is_err());
+}

@@ -28,6 +28,7 @@ async fn observe(
         .inspect(&plan.grant.root, plan.grant.identity.as_deref())
         .unwrap();
     let probe = Some(Probe {
+        profile_revision: None,
         status: Status::Ready,
         version: Some("0.179.0".into()),
         models: vec![Model {

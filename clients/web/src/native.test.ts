@@ -160,3 +160,45 @@ test("AGY only accepts its host-bound text target", () => {
   ])
     expect(() => read(changes)).toThrow();
 });
+
+test("ACP only accepts its host-bound text target", () => {
+  const target = {
+    id: "local/model",
+    inputs: ["text"],
+    efforts: ["default"],
+    defaultEffort: "default",
+  };
+  const read = (changes: Record<string, unknown>) =>
+    parseNative(
+      {
+        ...report,
+        version: "peer@1.0",
+        profileRevision: 18,
+        models: [target],
+        profiles: [],
+        ...changes,
+      },
+      workspaceId,
+      "acp",
+    );
+  expect(read({}).models).toEqual([target]);
+  expect(
+    available(read({}), {
+      ...profile,
+      slot: 0,
+      model: target.id,
+      effort: "default",
+      revision: 17,
+    }),
+  ).toBe(false);
+  expect(read({ status: "signedOut", models: [] }).models).toEqual([]);
+  for (const changes of [
+    { profileRevision: 0 },
+    { profileRevision: undefined },
+    { version: "other" },
+    { models: [{ ...target, id: "other" }] },
+    { models: [{ ...target, inputs: ["text", "image"] }] },
+    { profiles: [profile] },
+  ])
+    expect(() => read(changes)).toThrow();
+});

@@ -188,6 +188,7 @@ pub(crate) async fn probe() -> Probe {
         _ => (Status::Unavailable, None, vec![]),
     };
     Probe {
+        profile_revision: None,
         status,
         version,
         models,
