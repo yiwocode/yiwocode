@@ -36,6 +36,7 @@ enum Agent {
     Rpi,
     Claude,
     Pi,
+    Grok,
     Agy,
     Acp,
 }
@@ -46,6 +47,7 @@ impl Agent {
             "codex" | "codex-1" | "codex-2" => Some(Self::Codex),
             "acp" => Some(Self::Acp),
             "pi" => Some(Self::Pi),
+            "grok" => Some(Self::Grok),
             "agy" => Some(Self::Agy),
             "claude" => Some(Self::Claude),
             "rpi" => Some(Self::Rpi),
@@ -59,6 +61,7 @@ impl Agent {
             Self::Rpi => "RPi",
             Self::Acp => "ACP",
             Self::Pi => "Pi",
+            Self::Grok => "Grok",
             Self::Agy => "AGY",
             Self::Claude => "Claude Code",
         }
@@ -69,6 +72,9 @@ fn valid_acp_target(model: &str, effort: &str) -> bool {
     effort == "default" && valid_rpi_target(model, effort)
 }
 
+fn valid_grok_target(model: &str, effort: &str) -> bool {
+    model == "grok-4.7" && effort == "default"
+}
 fn valid_agy_target(model: &str, effort: &str) -> bool {
     model == "gemini-4-neon-low" && effort == "default"
 }

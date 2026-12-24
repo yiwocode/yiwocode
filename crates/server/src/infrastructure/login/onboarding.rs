@@ -170,6 +170,7 @@ pub(super) async fn finish(
                 crate::domain::native::Provider::Acp
                     | crate::domain::native::Provider::Pi
                     | crate::domain::native::Provider::Agy
+                    | crate::domain::native::Provider::Grok
                     | crate::domain::native::Provider::Rpi
                     | crate::domain::native::Provider::Claude,
                 _

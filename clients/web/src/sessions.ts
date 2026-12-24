@@ -482,6 +482,9 @@ export function checkAcpTarget(model: string, effort: string) {
   checkRpiTarget(model, effort);
   check(effort === "default");
 }
+export function checkGrokTarget(model: string, effort: string) {
+  check(model === "grok-4.7" && effort === "default");
+}
 export function checkAgyTarget(model: string, effort: string) {
   check(model === "gemini-4-neon-low" && effort === "default");
 }
@@ -508,13 +511,18 @@ function nativeTarget(binding: Data) {
   if (
     !rpi &&
     profile !== "acp" &&
+    profile !== "grok" &&
     profile !== "agy" &&
     profile !== "claude" &&
     !/^codex(?:-[12])?$/.test(profile)
   )
     return null;
-  const provider: "rpi" | "pi" | "codex" | "claude" | "agy" | "acp" =
-    rpi || profile === "acp" || profile === "agy" || profile === "claude"
+  const provider: "rpi" | "pi" | "codex" | "claude" | "grok" | "agy" | "acp" =
+    rpi ||
+    profile === "acp" ||
+    profile === "grok" ||
+    profile === "agy" ||
+    profile === "claude"
       ? profile
       : "codex";
   const revision = sequence(binding.profileRevision);
@@ -527,6 +535,7 @@ function nativeTarget(binding: Data) {
   const model = safeText(binding.model);
   const effort = safeText(binding.effort);
   if (provider === "acp") checkAcpTarget(model, effort);
+  if (provider === "grok") checkGrokTarget(model, effort);
   if (provider === "agy") checkAgyTarget(model, effort);
   if (provider === "claude") checkClaudeTarget(model, effort);
   if (rpi) checkRpiTarget(model, effort);

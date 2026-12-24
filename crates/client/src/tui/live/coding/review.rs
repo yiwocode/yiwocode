@@ -137,6 +137,8 @@ impl Review {
                     if super::pi(state) { "Pi" } else { "RPi" }
                 } else if super::acp(state) {
                     "ACP"
+                } else if super::grok(state) {
+                    "Grok"
                 } else if super::agy(state) {
                     "AGY"
                 } else if super::claude(state) {

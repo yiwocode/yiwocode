@@ -74,9 +74,9 @@ pub(super) async fn change(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(Error::Conflict)?;
-    let (mut binding, native,acp): (String, bool,bool) = sqlx::query_as(
-        "SELECT binding_id,namespace<>'mock-local',namespace='acp-native' FROM active_bindings WHERE session_id=?
-        AND (namespace IN ('codex-native','rpi-native','claude-native','pi-native','agy-native','acp-native') OR (namespace='mock-local'
+    let (mut binding, native, profile): (String, bool, String) = sqlx::query_as(
+        "SELECT binding_id,namespace<>'mock-local',profile_id FROM active_bindings WHERE session_id=?
+        AND (namespace IN ('codex-native','rpi-native','claude-native','pi-native','grok-native','agy-native','acp-native') OR (namespace='mock-local'
         AND (profile_id='mock' OR profile_id GLOB 'mock-*')))",
     )
     .bind(&id)
@@ -84,7 +84,7 @@ pub(super) async fn change(
     .await?
     .ok_or(Error::Unsupported)?;
     if native && !matches!(action, Queue::Cancel { .. }) {
-        validate_text(input, acp)?;
+        validate_text(input, &profile)?;
     }
     let (entry, operation, kind) = match action {
         Queue::Add { binding: target } => {
@@ -186,7 +186,7 @@ pub(super) async fn change(
     })
 }
 
-pub(super) fn validate_text(input: &Submission, acp: bool) -> ProjectResult<()> {
+pub(super) fn validate_text(input: &Submission, profile: &str) -> ProjectResult<()> {
     let command: serde_json::Value =
         serde_json::from_slice(&input.canonical).map_err(|_| Error::Invalid)?;
     let parts = command["payload"]["content"]
@@ -196,12 +196,7 @@ pub(super) fn validate_text(input: &Submission, acp: bool) -> ProjectResult<()> 
         return Err(Error::Invalid);
     };
     let text = part["text"].as_str().ok_or(Error::Invalid)?;
-    if part["type"] != "text"
-        || (acp && text.trim_start().starts_with(['/', '!']))
-        || text.len() > 4096
-        || !crate::infrastructure::coding::valid_prompt(text)
-        || text.trim() == "/compact"
-    {
+    if part["type"] != "text" || text.len() > 4096 || !super::admissible(profile, text) {
         return Err(Error::Invalid);
     }
     Ok(())

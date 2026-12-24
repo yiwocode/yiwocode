@@ -307,6 +307,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
 }
 
 const NATIVE_NOTIFICATION_SCHEMA: &str = include_str!("database/050_native_notifications.sql");
+const GROK_SCHEMA: &str = include_str!("database/053_grok.sql");
 const PI_SCHEMA: &str = include_str!("database/052_pi.sql");
 const HISTORY_READ_SCHEMA: &str = include_str!("database/051_history_reads.sql");
 const NATIVE_TRANSFER_SCHEMA: &str = include_str!("database/049_native_transfers.sql");
@@ -421,6 +422,11 @@ async fn verify_identity_objects(
                 ""
             },
             if devices == RENEWAL_SCHEMA {
+                GROK_SCHEMA
+            } else {
+                ""
+            },
+            if devices == RENEWAL_SCHEMA {
                 PI_SCHEMA
             } else {
                 ""
@@ -501,6 +507,10 @@ async fn verify_identity_objects(
                             || (schema == ACP_SCHEMA
                                 && !ddl.starts_with("CREATE UNIQUE INDEX acp_threads "))
                             || (schema == PI_SCHEMA
+                                && !ddl.starts_with("CREATE UNIQUE INDEX pi_threads ")
+                                && !ddl.starts_with("CREATE TABLE pi_history ")
+                                && !ddl.starts_with("CREATE TRIGGER pi_history_"))
+                            || (schema == GROK_SCHEMA
                                 && (ddl.starts_with("CREATE VIEW active_coding ")
                                     || ddl.starts_with(
                                         "CREATE TRIGGER history_import_no_replace ",
@@ -581,7 +591,7 @@ async fn verify_identity_objects(
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
              'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items',
-             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','coding_opens','active_coding','native_transfers','coding_turns','pi_history','coding_approvals','coding_inputs','native_profile_edits','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','administration_receipts','notifications','notification_access','visible_notifications','retention_batches','attachment_links','attachment_tombstones','compact_items','compact_candidates','retained_events')
+             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','coding_opens','active_coding','native_transfers','coding_turns','pi_history','grok_history','coding_approvals','coding_inputs','native_profile_edits','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','administration_receipts','notifications','notification_access','visible_notifications','retention_batches','attachment_links','attachment_tombstones','compact_items','compact_candidates','retained_events')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -801,6 +811,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 52,
         sql: PI_SCHEMA,
+    },
+    migrations::Migration {
+        version: 53,
+        sql: GROK_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

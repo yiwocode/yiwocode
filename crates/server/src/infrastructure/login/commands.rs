@@ -17,6 +17,14 @@ use crate::domain::authorization::SessionId;
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, Row};
 
+// Reject unsupported wire input before any attempt or queue mutation.
+fn admissible(profile: &str, text: &str) -> bool {
+    super::super::coding::valid_prompt(text)
+        && text.trim() != "/compact"
+        && !(matches!(profile, "acp" | "grok") && text.trim_start().starts_with(['/', '!']))
+        && !(profile == "grok" && text.contains('\0'))
+}
+
 impl CommandStore for Store {
     type Verification = super::composer::Prepared;
 
@@ -260,7 +268,7 @@ impl CommandStore for Store {
             let digest = Sha256::digest(body.as_slice());
             let (binding, profile): (String, String) = sqlx::query_as(
                 "SELECT binding_id,profile_id FROM active_bindings
-                WHERE session_id=? AND (namespace IN ('codex-native','rpi-native','claude-native','pi-native','agy-native','acp-native') OR profile_id IN ('mock','rpi-probe') OR (profile_id GLOB 'mock-*' AND namespace='mock-local'))",
+                WHERE session_id=? AND (namespace IN ('codex-native','rpi-native','claude-native','pi-native','grok-native','agy-native','acp-native') OR profile_id IN ('mock','rpi-probe') OR (profile_id GLOB 'mock-*' AND namespace='mock-local'))",
             )
             .bind(&id)
             .fetch_optional(&mut *tx)
@@ -288,10 +296,7 @@ impl CommandStore for Store {
                 uploads = prepared.uploads;
             } else if coding {
                 let text = super::dispatch::command_text(body)?;
-                if (profile == "acp" && text.trim_start().starts_with(['/', '!']))
-                    || !super::super::coding::valid_prompt(&text)
-                    || text.trim() == "/compact"
-                {
+                if !admissible(&profile, &text) {
                     return Err(Error::Invalid);
                 }
             }

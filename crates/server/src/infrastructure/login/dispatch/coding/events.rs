@@ -218,6 +218,11 @@ impl Running {
                 return Ok(Some(false));
             }
             Event::Completed(totals) => {
+                if let super::Live::Grok(peer) = &self.process
+                    && !super::grok::finish(tx, command, peer).await?
+                {
+                    return Ok(None);
+                }
                 if self.stopping.is_none() {
                     cx.native_usage = totals;
                 }

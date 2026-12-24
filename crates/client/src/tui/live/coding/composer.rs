@@ -83,6 +83,14 @@ impl Room {
             .into();
             return Ok(());
         }
+        if super::grok(access.state) {
+            self.notice = tr(
+                "Grok accepts plain text only. Choose Codex for files and commands.",
+                "Grok 仅接收纯文本。要发送文件或使用命令，请选择 Codex。",
+            )
+            .into();
+            return Ok(());
+        }
         if super::agy(access.state) {
             self.notice = tr(
                 "AGY accepts plain text only. Choose Codex for files and commands.",

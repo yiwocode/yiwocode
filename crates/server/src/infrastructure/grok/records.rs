@@ -12,6 +12,7 @@ impl Grok {
             return Err(GrokError::Protocol);
         }
         match v["type"].as_str() {
+            Some("thought") if self.phase == Phase::Streaming && v["data"].is_string() => Ok(()),
             Some("available_commands") => Ok(()),
             Some("usage") => self.counters.observe(&v["usage"], false),
             Some("text") if self.phase == Phase::Streaming => {
@@ -76,7 +77,11 @@ impl Grok {
             .as_str()
             .filter(|s| uuid(s))
             .ok_or(GrokError::Protocol)?;
-        if v["sessionId"] != self.identity.session
+        if self.live
+            && !v["modelUsage"]
+                .as_object()
+                .is_some_and(|m| m.len() == 1 && m.contains_key(crate::domain::native::GROK_MODEL))
+            || v["sessionId"] != self.identity.session
             || v["cwd"] != self.identity.cwd
             || self
                 .identity

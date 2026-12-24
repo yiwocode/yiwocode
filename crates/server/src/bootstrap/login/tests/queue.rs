@@ -388,3 +388,62 @@ async fn restored_claim_cannot_deliver_or_repeat_an_uncertain_attempt() -> sqlx:
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn grok_rejects_nul_before_accepting_or_replacing_work() -> sqlx::Result<()> {
+    let root = Root::new("grok-text");
+    let mut service = root.open().await;
+    service.seed("$argon2id$fixture").await?;
+    service.db().execute("INSERT INTO projects(project_id,owner_id,name,parent_identity,root,root_identity,create_key)
+        VALUES(printf('%032x',1),'fixture-id','example','parent','root','root','seed');
+        INSERT INTO workspaces VALUES(printf('%032x',2),printf('%032x',1),1);
+        INSERT INTO coding_opens VALUES(printf('%032x',3),'fixture-id',zeroblob(16),randomblob(32),printf('%032x',2),'grok',1,'grok-4.7','default',1,1000);
+        INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
+        SELECT session_id,owner_id,workspace_id,'First',profile_id,profile_revision,model,1000,create_key FROM coding_opens;
+        INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
+        SELECT printf('%032x',4),session_id,profile_id,profile_revision,model,'grok-native','fixture' FROM sessions").await?;
+    let user = actor(&mut service, 1).await;
+    let bad = json!([{"type":"text","text":"a\u{0}b"}]);
+    let binding = format!("{:032x}", 4);
+    let start = request("bad-start", 1, "turn.start", json!({"content":bad}));
+    assert!(matches!(
+        service.flow.submit(&user, &start).await,
+        Err(Error::Invalid)
+    ));
+    service
+        .flow
+        .submit(&user, &super::dispatch::input("valid"))
+        .await
+        .unwrap();
+    let invalid = request(
+        "bad-add",
+        2,
+        "queue.add",
+        json!({"bindingId":binding,"content":bad}),
+    );
+    assert!(matches!(
+        service.flow.submit(&user, &invalid).await,
+        Err(Error::Invalid)
+    ));
+    let pending = service
+        .flow
+        .submit(&user, &add("later", 2, &binding))
+        .await
+        .unwrap();
+    let edit = request(
+        "bad-edit",
+        3,
+        "queue.update",
+        json!({"entryId":pending.turn_id,"content":bad}),
+    );
+    assert!(matches!(
+        service.flow.submit(&user, &edit).await,
+        Err(Error::Invalid)
+    ));
+    let counts:(i64,i64,i64,i64)=sqlx::query_as("SELECT revision,(SELECT count(*) FROM commands),
+        (SELECT count(*) FROM queue_entries),(SELECT count(*) FROM dispatch_attempts) FROM sessions")
+        .fetch_one(service.db()).await?;
+    assert_eq!(counts, (3, 2, 1, 0));
+    service.close().await.unwrap();
+    Ok(())
+}

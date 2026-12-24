@@ -199,7 +199,7 @@ impl Recovery {
         };
         if !matches!(
             binding.provider,
-            "mock" | "rpi" | "claude" | "pi" | "agy" | "acp" | "codex"
+            "mock" | "rpi" | "claude" | "pi" | "grok" | "agy" | "acp" | "codex"
         ) {
             return None;
         }

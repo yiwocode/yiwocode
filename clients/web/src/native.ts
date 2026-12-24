@@ -2,6 +2,7 @@ import { id, request, type Identity } from "./api";
 import {
   check,
   checkAcpTarget,
+  checkGrokTarget,
   checkAgyTarget,
   checkClaudeTarget,
   checkRpiTarget,
@@ -61,6 +62,7 @@ export const agentNames = {
   rpi: "RPi",
   claude: "Claude Code",
   pi: "Pi",
+  grok: "Grok",
   agy: "AGY",
   acp: "ACP",
 };
@@ -88,7 +90,7 @@ export function parseNative(
       (provider !== "rpi" &&
         provider !== "pi" &&
         (status === "signedOut" || status === "unsupportedLogin")) ||
-      ((provider === "rpi" || provider === "pi") &&
+      ((provider === "rpi" || provider === "pi" || provider === "grok") &&
         status === "missingModel") ||
       status === "unsupported" ||
       status === "unavailable",
@@ -143,6 +145,9 @@ export function parseNative(
             /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$/.test(data.version),
         );
         checkAcpTarget(model.id, model.defaultEffort);
+      } else if (provider === "grok") {
+        check(data.version === "1.0.116");
+        checkGrokTarget(model.id, model.defaultEffort);
       } else if (provider === "agy") {
         check(data.version === "1.5.30");
         checkAgyTarget(model.id, model.defaultEffort);

@@ -367,6 +367,11 @@ impl Room {
                         "! Check Pi history on the host. Do not resend.",
                         "! 请在主机上核对 Pi 历史，不要重发。",
                     )
+                } else if super::grok(state) {
+                    tr(
+                        "! Check Grok history on the host. Do not resend.",
+                        "! 请在主机上核对 Grok 历史，不要重发。",
+                    )
                 } else {
                     tr(
                         "! Check AGY history on the host. Do not resend.",
@@ -462,6 +467,8 @@ impl Room {
                 model.as_str(),
                 effort.as_str()
             )
+        } else if super::grok(state) {
+            format!("Grok / {}", model.as_str())
         } else if super::agy(state) {
             format!("AGY / {}", model.as_str())
         } else if super::claude(state) {
@@ -766,6 +773,11 @@ fn history(
             tr(
                 "  Ask a question. Text only · Permission requests denied.",
                 "  输入问题。仅文本 · 自动拒绝权限请求。",
+            )
+        } else if super::grok(state) {
+            tr(
+                "  Ask a question. Text only · No tool approval.",
+                "  输入问题。仅文本 · 不授予工具权限。",
             )
         } else if rpi(state) || super::pi(state) || super::agy(state) {
             tr(

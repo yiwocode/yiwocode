@@ -34,6 +34,9 @@ fn acp(state: &Snapshot) -> bool {
 fn pi(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Pi)
 }
+fn grok(state: &Snapshot) -> bool {
+    Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Grok)
+}
 fn agy(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Agy)
 }
@@ -42,7 +45,7 @@ fn claude(state: &Snapshot) -> bool {
 }
 
 fn frozen(state: &Snapshot) -> bool {
-    (acp(state) || agy(state) || pi(state))
+    (acp(state) || grok(state) || agy(state) || pi(state))
         && state
             .active_turn
             .as_ref()
@@ -52,12 +55,12 @@ fn frozen(state: &Snapshot) -> bool {
 fn has_tool_output(state: &Snapshot) -> bool {
     !matches!(
         Agent::for_profile(state.binding.profile_id.as_str()),
-        Some(Agent::Acp | Agent::Pi | Agent::Agy | Agent::Rpi)
+        Some(Agent::Acp | Agent::Pi | Agent::Grok | Agent::Agy | Agent::Rpi)
     )
 }
 
 fn plain_input(state: &Snapshot) -> bool {
-    pi(state) || rpi(state) || claude(state) || agy(state) || acp(state)
+    pi(state) || rpi(state) || claude(state) || grok(state) || agy(state) || acp(state)
 }
 
 fn rpi(state: &Snapshot) -> bool {
@@ -95,6 +98,11 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
             provider.as_str() == "acp"
                 && (1..=9_007_199_254_740_991).contains(&b.profile_revision)
                 && crate::tui::valid_acp_target(model.as_str(), effort.as_str())
+        }
+        Some(Agent::Grok) => {
+            provider.as_str() == "grok"
+                && b.profile_revision == 1
+                && crate::tui::valid_grok_target(model.as_str(), effort.as_str())
         }
         Some(Agent::Agy) => {
             provider.as_str() == "agy"
@@ -238,7 +246,7 @@ impl Room {
             interrupt: review::interruptible(state),
             swap: self.saved_drafts() > 0,
             tools: has_tool_output(state),
-            plain_native: claude(state) || agy(state) || acp(state),
+            plain_native: claude(state) || grok(state) || agy(state) || acp(state),
             queue: !state.queue.is_empty(),
             active: turn.is_some() && !frozen(state),
             platform: turn.is_some_and(|t| t.platform_queue),
@@ -607,6 +615,14 @@ impl Room {
                 self.notice = tr(
                     "ACP accepts plain text only. Nothing sent.",
                     "ACP 仅接收纯文本。未发送。",
+                )
+                .into();
+                return Ok(());
+            }
+            Command::Compact if grok(state) => {
+                self.notice = tr(
+                    "Grok does not support /compact here. Nothing sent.",
+                    "此处的 Grok 不支持 /compact。未发送。",
                 )
                 .into();
                 return Ok(());
@@ -1120,6 +1136,31 @@ mod tests {
                 .rows
                 .iter()
                 .any(|row| row.contains("Pi history") || row.contains("Pi 历史"))
+        );
+        assert!(!frame.keys.contains("delivery"));
+        assert_eq!(session.draft, "saved");
+    }
+
+    #[test]
+    fn grok_unknown_keeps_drafts_without_delivery_actions() {
+        let mut session = room_with(1, "partial", |state| {
+            state["binding"]["profileId"] = json!("grok");
+            state["binding"]["provider"] = json!("grok");
+            state["binding"]["model"] = json!("grok-4.7");
+            state["binding"]["effort"] = json!("default");
+            state["activeTurn"] = json!({"turnId":"turn","state":"unknown"});
+        });
+        session.insert_coding("saved");
+        session.position.delivery = Some(("turn".into(), Delivery::Changed));
+        assert!(!session.menu_flags().active);
+        assert!(!session.menu_flags().changed);
+        assert!(!session.can_submit_draft());
+        let frame = render(&mut session, 77, 20);
+        assert!(
+            frame
+                .rows
+                .iter()
+                .any(|row| row.contains("Grok history") || row.contains("Grok 历史"))
         );
         assert!(!frame.keys.contains("delivery"));
         assert_eq!(session.draft, "saved");

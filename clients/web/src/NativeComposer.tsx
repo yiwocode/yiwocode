@@ -83,6 +83,7 @@ export function NativeComposer({
   const readOnly = shared || archived;
   const frozen =
     (target.provider === "acp" ||
+      target.provider === "grok" ||
       target.provider === "agy" ||
       target.provider === "pi") &&
     active?.state === "unknown";

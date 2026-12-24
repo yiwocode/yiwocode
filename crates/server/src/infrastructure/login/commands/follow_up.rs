@@ -37,7 +37,7 @@ pub(super) async fn claim(
         return Err(Error::Conflict);
     }
     if pi {
-        super::queue::validate_text(input, false)?;
+        super::queue::validate_text(input, "pi")?;
     }
     let revision:i64=sqlx::query_scalar("UPDATE sessions SET revision=revision+1 WHERE session_id=? AND revision=? AND revision<9007199254740991 RETURNING revision")
         .bind(&id).bind(input.expected_revision).fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;

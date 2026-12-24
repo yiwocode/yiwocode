@@ -144,7 +144,7 @@ impl Projects {
         if self.query.is_none() && !self.help {
             frame
                 .rows
-                .push("  p RPi   i Pi   l Claude Code   y AGY   x ACP".into());
+                .push("  p RPi   i Pi   l Claude Code   y AGY   x ACP   b Grok".into());
         } else {
             frame.rows.push(String::new());
         }
@@ -233,6 +233,9 @@ impl Projects {
                 }
                 Key::Char('i') => {
                     return Some(Action::Workspace(self.current()?.clone(), Agent::Pi));
+                }
+                Key::Char('b') => {
+                    return Some(Action::Workspace(self.current()?.clone(), Agent::Grok));
                 }
                 Key::Char('y') => {
                     return Some(Action::Workspace(self.current()?.clone(), Agent::Agy));

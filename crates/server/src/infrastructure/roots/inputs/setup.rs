@@ -35,6 +35,7 @@ impl Host for SetupHost {
             Provider::Acp => Box::pin(crate::infrastructure::acp::live::probe()),
             Provider::Pi => Box::pin(crate::infrastructure::pi::live::probe()),
             Provider::Agy => Box::pin(crate::infrastructure::agy::live::probe()),
+            Provider::Grok => Box::pin(crate::infrastructure::grok::live::probe()),
             Provider::Claude => Box::pin(crate::infrastructure::claude::live::probe()),
             Provider::Codex => Box::pin(crate::infrastructure::codex::probe::probe()),
         }
