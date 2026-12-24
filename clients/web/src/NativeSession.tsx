@@ -15,6 +15,7 @@ import {
 import type { Copy } from "./Access";
 import type { Identity } from "./api";
 import { fitsCommand, validAnswer, type Action } from "./commands";
+import { restoreTurnFocus, useTurnControl } from "./useTurnControl";
 import { NativeComposer } from "./NativeComposer";
 import { createPortal } from "react-dom";
 import { Navigator, sessionTitle } from "./Navigator";
@@ -249,7 +250,8 @@ function Question({
   );
 }
 
-function Interrupt({ state, target, ready, submit, t }: Controls) {
+function Interrupt({ state, target, ready, submit, t, composer }: Controls) {
+  const turnControl = useTurnControl(composer);
   const modal = useRef<HTMLDialogElement>(null);
   const live = state.active;
   if (
@@ -266,10 +268,18 @@ function Interrupt({ state, target, ready, submit, t }: Controls) {
   const turnId = live.turnId;
   return (
     <>
-      <button disabled={!ready} onClick={() => modal.current?.showModal()}>
+      <button
+        ref={turnControl}
+        disabled={!ready}
+        onClick={() => modal.current?.showModal()}
+      >
         {t("Interrupt", "中断")}
       </button>
-      <dialog ref={modal} aria-labelledby="interrupt-title">
+      <dialog
+        ref={modal}
+        aria-labelledby="interrupt-title"
+        onClose={(e) => restoreTurnFocus(composer, e.currentTarget)}
+      >
         <h2 id="interrupt-title">{t("Interrupt this turn?", "中断本轮？")}</h2>
         <p>
           {agentNames[target.provider]} · {target.host} / {target.root}
@@ -309,10 +319,15 @@ function Interrupt({ state, target, ready, submit, t }: Controls) {
           </p>
         )}
         <footer>
-          <button onClick={() => modal.current?.close()}>
+          <button
+            data-turn-focus
+            ref={turnControl}
+            onClick={() => modal.current?.close()}
+          >
             {t("Cancel", "取消")}
           </button>
           <button
+            ref={turnControl}
             className="primary"
             disabled={!ready}
             onClick={() => {

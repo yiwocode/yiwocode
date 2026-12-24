@@ -1,6 +1,7 @@
+import { useTurnControl } from "./useTurnControl";
 import { EnterSends } from "./Preferences";
-import { useContext } from "react";
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -128,6 +129,7 @@ export function NativeComposer({
   const work = useRef<AbortController | null>(null);
   const enter = useContext(EnterSends);
   const sendButton = useRef<HTMLButtonElement>(null);
+  const sendControl = useTurnControl(composer, sendButton);
   const composing = useRef(false);
   const lastComposition = useRef(-Infinity);
   const picker = useRef<HTMLInputElement>(null);
@@ -151,8 +153,10 @@ export function NativeComposer({
     warn("");
     closeDelivery();
   }
+  const turnControl = useTurnControl(composer);
   const method = !frozen && active && (
     <button
+      ref={turnControl}
       key={"choose-" + active.turnId}
       disabled={busy}
       className={choice ? undefined : "primary"}
@@ -339,6 +343,7 @@ export function NativeComposer({
     <>
       {!readOnly && !frozen && pickerChoice && (
         <DeliveryPicker
+          turnControl={turnControl}
           title={title}
           ready={ready}
           state={state}
@@ -351,6 +356,7 @@ export function NativeComposer({
       )}
       {!readOnly && queueOpen && (
         <QueuePanel
+          turnControl={turnControl}
           title={title}
           ready={ready}
           state={state}
@@ -479,6 +485,7 @@ export function NativeComposer({
           <div className="run-controls">
             <button
               aria-haspopup="dialog"
+              ref={turnControl}
               aria-label={t("Session queue", "会话队列")}
               onClick={() => openQueue(true)}
             >
@@ -490,6 +497,9 @@ export function NativeComposer({
         )}
       <div
         className="composer"
+        role="group"
+        aria-label={t("Message composer", "消息输入区")}
+        tabIndex={-1}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes("Files")) e.preventDefault();
         }}
@@ -847,6 +857,7 @@ export function NativeComposer({
           ) : active ? (
             action && choice ? (
               <button
+                ref={turnControl}
                 key={choice.type + "-" + choice.turnId}
                 className="primary"
                 disabled={
@@ -865,7 +876,7 @@ export function NativeComposer({
           ) : (
             <button
               key="new-turn"
-              ref={sendButton}
+              ref={sendControl}
               className="primary"
               disabled={
                 !ready ||

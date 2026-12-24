@@ -1,9 +1,19 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { preview } from "vite";
 
 test("running delivery, edits, decisions and input stay bound to their original targets", async ({
   page,
 }) => {
+  await runRoom(page, "delivery");
+});
+
+test("turn transitions leave keyboard focus in the active dialog or composer without sending", async ({
+  page,
+}) => {
+  await runRoom(page, "focus");
+});
+
+async function runRoom(page: Page, scenario: "delivery" | "focus") {
   const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
   try {
     const address = server.httpServer.address();
@@ -57,6 +67,7 @@ test("running delivery, edits, decisions and input stay bound to their original 
       state: string;
       attribution: typeof attribution;
     }[] = [];
+    let offline = false;
     function event(type: string, payload: object = {}) {
       events.push({
         version: 1,
@@ -80,7 +91,11 @@ test("running delivery, edits, decisions and input stay bound to their original 
       recordedAt: 1700000000,
       read: false,
     };
-    event("approval.requested", { approvalId, options: ["allow", "deny"] });
+    if (scenario === "focus") {
+      state = "";
+      approvalId = "";
+    } else
+      event("approval.requested", { approvalId, options: ["allow", "deny"] });
     await page.route("**/api/v1/**", async (route) => {
       const request = route.request(),
         url = new URL(request.url()),
@@ -136,6 +151,7 @@ test("running delivery, edits, decisions and input stay bound to their original 
             : [],
         });
       if (path.endsWith("/events")) {
+        if (offline) return route.abort();
         const after = Number(url.searchParams.get("afterSeq")),
           items = events.slice(
             after,
@@ -227,6 +243,122 @@ test("running delivery, edits, decisions and input stay bound to their original 
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`http://127.0.0.1:${address.port}/#session/${sessionId}`);
+    if (scenario === "focus") {
+      const group = page.getByRole("group", { name: "Message composer" });
+      await draft.fill("ordinary draft\n");
+      await draft.press("Control+Home");
+      await draft.press("Shift+ArrowRight");
+      const expectSelection = async () =>
+        expect(
+          await draft.evaluate((input: HTMLTextAreaElement) => [
+            input.selectionStart,
+            input.selectionEnd,
+          ]),
+        ).toEqual([0, 1]);
+      for (const name of [
+        "Choose delivery",
+        "Session queue",
+        "Interrupt",
+        "Confirm interrupt",
+      ]) {
+        turnId = "focus-" + name.replaceAll(" ", "-");
+        state = "running";
+        event("turn.accepted", { revision: ++revision });
+        if (name === "Confirm interrupt") await button("Interrupt").click();
+        await button(name).focus();
+        await expect(button(name)).toBeFocused();
+        state = "";
+        event("turn.completed", { revision: ++revision });
+        await expect(button("Send")).toBeEnabled();
+        await expect(group).toBeFocused();
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Tab");
+        await expect(draft).toBeFocused();
+        await expect(draft).toHaveValue("ordinary draft\n");
+        await expectSelection();
+        expect(commands).toHaveLength(0);
+      }
+      for (const [trigger, name, heading] of [
+        ["Session queue", "Interrupt", "Queue and current task"],
+        ["Session queue", "Confirm interrupt", "Queue and current task"],
+        ["Choose delivery", "Platform queue", "Choose delivery"],
+        ["Choose delivery", "Use this method", "Choose delivery"],
+      ] as const) {
+        turnId = "modal-" + name.replaceAll(" ", "-");
+        state = "running";
+        event("turn.accepted", { revision: ++revision });
+        const dark = name === "Interrupt" || name === "Use this method";
+        await page.emulateMedia({ colorScheme: dark ? "dark" : "light" });
+        await page.setViewportSize(
+          dark ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+        );
+        await button(trigger).press("Enter");
+        const title = page.getByRole("heading", { name: heading, exact: true });
+        if (name === "Confirm interrupt")
+          await button("Interrupt").press("Enter");
+        await button(name).focus();
+        await expect(button(name)).toBeFocused();
+        if (name === "Interrupt") {
+          offline = true;
+          await expect(button(name)).toBeDisabled();
+          await expect(title).toBeFocused();
+          offline = false;
+          await expect(button(name)).toBeEnabled();
+          await button(name).focus();
+        }
+        state = "";
+        event("turn.completed", { revision: ++revision });
+        await expect(title).toBeFocused();
+        await expect(title).toBeInViewport();
+        await expect(title).toHaveCSS("outline-style", "solid");
+        await expect(title).toHaveCSS("outline-width", "3px");
+        await page.keyboard.press("Enter");
+        await expect(title).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(draft).toBeFocused();
+        await expect(draft).toHaveValue("ordinary draft\n");
+        await expectSelection();
+        expect(commands).toHaveLength(0);
+      }
+      const newTurn = button("Send");
+      await newTurn.focus();
+      offline = true;
+      await expect(newTurn).toBeDisabled();
+      await expect(group).toBeFocused();
+      offline = false;
+      await expect(newTurn).toBeEnabled();
+      await newTurn.focus();
+      turnId = "keep-focus";
+      state = "running";
+      event("turn.accepted", { revision: ++revision });
+      await expect(group).toBeFocused();
+      await page.keyboard.press("Enter");
+      await button("Interrupt").focus();
+      offline = true;
+      await expect(button("Interrupt")).toBeDisabled();
+      await expect(group).toBeFocused();
+      await page.keyboard.press("Enter");
+      offline = false;
+      await expect(button("Interrupt")).toBeEnabled();
+      await button("Interrupt").click();
+      await button("Confirm interrupt").focus();
+      offline = true;
+      await expect(button("Confirm interrupt")).toBeDisabled();
+      await expect(button("Cancel")).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(group).toBeFocused();
+      offline = false;
+      await expect(button("Interrupt")).toBeEnabled();
+      await button("Choose delivery").focus();
+      await draft.focus();
+      state = "";
+      event("turn.completed", { revision: ++revision });
+      await expect(button("Send")).toBeEnabled();
+      await expect(draft).toBeFocused();
+      await expectSelection();
+      expect(commands).toHaveLength(0);
+      return;
+    }
     await draft.fill("first request");
     await draft.press("ArrowLeft");
     await choose("Platform queue");
@@ -546,4 +678,4 @@ test("running delivery, edits, decisions and input stay bound to their original 
   } finally {
     await server.close();
   }
-});
+}
