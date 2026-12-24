@@ -53,7 +53,7 @@ pub(super) fn rule(label: &str, width: usize) -> String {
 
 fn shortcuts(
     width: usize,
-    acp: bool,
+    settings: bool,
     active: bool,
     tools: bool,
     files: bool,
@@ -76,15 +76,19 @@ fn shortcuts(
     }
     add(tr("Tab actions", "Tab 操作"));
     add(tr("Ctrl+P switch", "Ctrl+P 会话"));
-    if acp && !active {
+    if settings && !active {
         add(tr("F4 session", "F4 会话设置"));
     }
     if !reading {
         if files {
             add(tr("@ files", "@ 引用"));
         }
-        add(tr("Ctrl+J newline", "Ctrl+J 换行"));
-        add(if width < 90 && tools {
+        add(if settings && width < 90 {
+            tr("^J newline", "Ctrl+J 换行")
+        } else {
+            tr("Ctrl+J newline", "Ctrl+J 换行")
+        });
+        add(if width < 90 && (tools || settings) {
             "PgUp"
         } else {
             tr("PgUp read", "PgUp 回看")
@@ -446,7 +450,7 @@ impl Room {
         };
         frame.keys = shortcuts(
             frame.width,
-            super::acp(state),
+            super::acp(state) || rpi(state),
             active || mode.is_some(),
             super::has_tool_output(state),
             !super::plain_input(state),
@@ -564,6 +568,13 @@ impl Room {
                 " PgUp/PgDn 翻页   End 最新   Ctrl+P 切换会话   Esc 首页 ",
             )
             .into();
+            if rpi(state) {
+                frame.keys = tr(
+                    " F4 reopen   PgUp/PgDn read   Esc home ",
+                    " F4 重新打开   PgUp/PgDn 翻页   Esc 首页 ",
+                )
+                .into();
+            }
             editor.shown = frame.height.saturating_sub(1);
             editor.start = anchor.unwrap_or_else(|| editor.rows.len().saturating_sub(editor.shown));
             frame.rows.extend(
@@ -576,7 +587,11 @@ impl Room {
             );
             frame.rows.resize(editor.shown, String::new());
             frame.rows.push(rule(
-                tr("ACP ended · Read only", "ACP 已结束 · 只读"),
+                if rpi(state) {
+                    tr("Archived · Read only", "已归档 · 只读")
+                } else {
+                    tr("ACP ended · Read only", "ACP 已结束 · 只读")
+                },
                 width,
             ));
             return false;
@@ -697,7 +712,8 @@ fn history(
     expanded: bool,
 ) -> Rows {
     let mut rows = Rows::new();
-    if state.through_seq == 0 && state.state.as_str() == "archived" {
+    if state.through_seq == 0 && state.recent_items.is_empty() && state.state.as_str() == "archived"
+    {
         lines(
             &mut rows,
             "",
@@ -707,7 +723,7 @@ fn history(
         );
         return rows;
     }
-    if state.through_seq == 0 {
+    if state.through_seq == 0 && state.recent_items.is_empty() {
         let help = if super::claude(state) {
             tr(
                 "  Ask a question or request one new file. Review before writing.",

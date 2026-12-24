@@ -256,6 +256,7 @@ impl Desk {
             }
             Panel::Setup(setup) => return setup.render(frame),
             Panel::Registration(form) => return form.render(frame),
+            Panel::Histories(h) => return h.render(frame),
             Panel::Menu(menu) => menu.render(frame),
             Panel::Edit(change) => return change.confirm(frame),
             Panel::Create(choice) => return choice.confirm(frame),
@@ -315,6 +316,10 @@ impl Desk {
                 return Ok(());
             }
 
+            (Panel::Histories(h), key) => match h.input(key, confirmed) {
+                Some(action) => action,
+                None => return Ok(()),
+            },
             (_, Key::Esc) => {
                 self.panel = Panel::Home;
                 return Ok(());
@@ -484,7 +489,13 @@ impl Wire {
                     tr("history", "打开历史"),
                     tr("No authorized histories", "没有已授权的历史"),
                 );
-                for h in self.histories(token, &project.id).await?.items {
+                let items = self.histories(token, &project.id).await?.items;
+                if items.iter().all(|h| !h.fixture) {
+                    return Ok(Panel::Histories(Box::new(super::history::Browser::new(
+                        project, items,
+                    ))));
+                }
+                for h in items {
                     let available = h.state == "available";
                     let label = format!(
                         "{}   {}   {}   {}",

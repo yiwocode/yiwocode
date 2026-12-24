@@ -27,6 +27,9 @@ fn identity_at(path: &Path) -> io::Result<String> {
 }
 
 impl Parent {
+    pub(crate) fn history_root(&self) -> std::path::PathBuf {
+        self.scratch.join("rpi-history")
+    }
     pub(crate) fn coding_path(&self, root: &str, expected: &str) -> io::Result<std::path::PathBuf> {
         if !crate::domain::workspace::valid_path(root) || self.identify(root)? != expected {
             return Err(io::ErrorKind::InvalidInput.into());

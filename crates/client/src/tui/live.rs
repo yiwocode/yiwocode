@@ -358,8 +358,13 @@ impl Room {
             && (switched || self.coding() != coding::enabled(state))
             && !(self.tools.is_some()
                 && !switched
-                && previous.binding.profile_id.as_str() == "acp"
-                && state.state.as_str() == "archived")
+                && !state.shared
+                && !previous.shared
+                && ((previous.binding.profile_id.as_str() == "acp"
+                    && state.state.as_str() == "archived")
+                    || (previous.binding.profile_id.as_str() == "rpi"
+                        && previous.state != state.state
+                        && coding::transcript(state))))
         {
             return Err(Error::Conflict);
         }
@@ -854,17 +859,20 @@ impl Room {
             }
             return Ok(());
         }
+        if self.conversation()
+            && self.tools.is_none()
+            && (self.snapshot().binding.profile_id.as_str() == "rpi"
+                || (self.coding() && self.snapshot().binding.profile_id.as_str() == "acp"))
+            && self.snapshot().active_turn.is_none()
+            && !self.coding.menu()
+            && !self.coding.reviewing()
+            && matches!(&event, Event::Key(key) if key.code == Key::F(4) && key.kind == crossterm::event::KeyEventKind::Press)
+        {
+            let access = wire.members(token, self.id()).await?;
+            self.tools = Some(Settings::new(access, self.snapshot()));
+            return Ok(());
+        }
         if self.coding() && self.tools.is_none() {
-            if self.snapshot().binding.profile_id.as_str() == "acp"
-                && self.snapshot().active_turn.is_none()
-                && !self.coding.menu()
-                && !self.coding.reviewing()
-                && matches!(&event, Event::Key(key) if key.code == Key::F(4) && key.kind == crossterm::event::KeyEventKind::Press)
-            {
-                let access = wire.members(token, self.id()).await?;
-                self.tools = Some(Settings::new(access, self.snapshot()));
-                return Ok(());
-            }
             return self
                 .coding_input(wire, token, event, confirmed, prompts)
                 .await;

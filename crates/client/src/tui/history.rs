@@ -10,9 +10,13 @@ pub(super) struct Import {
 }
 
 pub(super) fn confirm(frame: &mut Frame, keys: String) -> bool {
+    use unicode_width::UnicodeWidthStr;
     let fits = frame.rows.len() <= frame.height
-        && frame.rows.iter().all(|s| s.len() <= frame.width)
-        && keys.len() <= frame.width;
+        && frame
+            .rows
+            .iter()
+            .all(|s| super::screen::clean(s).width() <= frame.width)
+        && keys.width() <= frame.width;
     frame.keys = if fits {
         keys
     } else {
@@ -66,6 +70,7 @@ impl Settings {
     ) -> Self {
         let profile = state.binding.profile_id.as_str();
         let history = profile == "rpi-history";
+        let imported = members.imported;
         Self {
             members,
             index: 0,
@@ -73,7 +78,7 @@ impl Settings {
             archived: state.state.as_str() == "archived",
             history,
             acp: profile == "acp",
-            shareable: history || profile == "mock" || profile.starts_with("mock-"),
+            shareable: imported || history || profile == "mock" || profile.starts_with("mock-"),
             revision: state.revision,
         }
     }
@@ -202,8 +207,8 @@ impl Settings {
                     frame.rows.push(
                         if self.acp {
                             tr(
-                                "Stops ACP permanently. Reopen restores the record only.",
-                                "永久停止 ACP。重新打开仅恢复记录。",
+                                "Stops ACP permanently. The transcript stays read-only.",
+                                "永久停止 ACP。仅保留只读记录。",
                             )
                         } else {
                             tr("Existing viewers keep access.", "现有查看者保留访问权限。")
@@ -273,5 +278,223 @@ impl Settings {
 
     pub(super) fn at_list(&self) -> bool {
         matches!(self.step, Step::List)
+    }
+}
+
+use super::{
+    navigation::Action,
+    screen::{column, wrap},
+};
+use crate::{projects::Project, sessions::history::History};
+
+pub(super) struct Browser {
+    project: Project,
+    items: Vec<History>,
+    query: String,
+    index: usize,
+    pub searching: bool,
+    review: bool,
+}
+
+impl Browser {
+    pub(super) fn new(project: Project, items: Vec<History>) -> Self {
+        Self {
+            project,
+            items,
+            query: String::new(),
+            index: 0,
+            searching: false,
+            review: false,
+        }
+    }
+
+    fn results(&self) -> impl Iterator<Item = &History> {
+        let term = self.query.trim().to_lowercase();
+        self.items.iter().filter(move |h| {
+            h.preview
+                .as_ref()
+                .is_some_and(|p| p.title.to_lowercase().contains(&term))
+        })
+    }
+
+    pub(super) fn render(&self, frame: &mut Frame) -> bool {
+        frame.title = tr("Restore native history", "恢复原生历史").into();
+        let items: Vec<_> = self.results().collect();
+        let selected = items.get(self.index);
+        let source = if selected.is_some_and(|h| h.source == "acp") {
+            "ACP"
+        } else {
+            "RPi"
+        };
+        frame.rows.push(format!(
+            "{}  /  {}    {}",
+            self.project.name,
+            source,
+            tr("Recent history", "近期历史")
+        ));
+        if !self.review {
+            if self.searching || !self.query.is_empty() {
+                frame
+                    .rows
+                    .push(ui_format!("Search   {}", "查找   {}", self.query));
+            }
+            let limit = frame.height.saturating_sub(11).max(1);
+            let offset = (self.index + 1).saturating_sub(limit);
+            for (index, item) in items.iter().enumerate().skip(offset).take(limit) {
+                let Some(p) = &item.preview else { continue };
+                let label = match item.state.as_str() {
+                    "available" => tr("Resumable", "可恢复"),
+                    "external" => tr("Occupied", "占用中"),
+                    "unsupported" => tr("Record only", "仅记录"),
+                    _ => tr("Check host", "待核实"),
+                };
+                let when = if p.updated_at == 0 {
+                    String::new()
+                } else {
+                    crate::presentation::recorded(p.updated_at / 1000)
+                };
+                frame.rows.push(format!(
+                    "{} {}  {}  {}",
+                    if index == self.index { ">" } else { " " },
+                    column(&p.title, frame.width.saturating_sub(46).clamp(8, 38)),
+                    column(label, 13),
+                    when
+                ));
+            }
+        }
+        frame.keys = if self.searching {
+            tr(
+                " Enter finish search   Esc clear ",
+                " Enter 完成查找   Esc 清除 ",
+            )
+        } else {
+            tr(
+                " j/k move   / search   Enter view options   Esc home ",
+                " j/k 选择   / 查找   Enter 查看恢复选项   Esc 首页 ",
+            )
+        }
+        .into();
+        let Some(h) = selected else {
+            frame
+                .rows
+                .push(tr("No matching authorized histories", "没有匹配的已授权历史").into());
+            return false;
+        };
+        let Some(p) = &h.preview else { return false };
+        frame.rows.push(String::new());
+        wrap(&mut frame.rows, &p.title, frame.width);
+        wrap(
+            &mut frame.rows,
+            &ui_format!("  Source   {source}  {}", "  来源   {source}  {}", p.model),
+            frame.width,
+        );
+        wrap(
+            &mut frame.rows,
+            &ui_format!("  Folder   {}", "  目录   {}", p.root),
+            frame.width,
+        );
+        if !p.note.is_empty() {
+            wrap(
+                &mut frame.rows,
+                &ui_format!("  Note     {}", "  摘要   {}", p.note),
+                frame.width,
+            );
+        }
+        frame.rows.push(String::new());
+        let help = match h.state.as_str() {
+            "available" if self.review => tr(
+                "Link once. Only sending runs RPi in the original context.",
+                "重复关联会打开同一会话。发送消息时才在原上下文中运行 RPi。",
+            ),
+            "available" => tr(
+                "Resume keeps the original context. Records are read-only.",
+                "恢复会延续原生上下文。只读记录不支持继续运行。",
+            ),
+            "external" => tr(
+                "Wait for the writer to release this session.",
+                "请等待外部写入者释放会话。",
+            ),
+            "unsupported" => tr(
+                "Archived transcript. This peer cannot resume.",
+                "归档记录。此对端不能续接。",
+            ),
+            _ => tr("Check the history on the host.", "请在主机核对历史。"),
+        };
+        wrap(&mut frame.rows, help, frame.width);
+        if self.review {
+            frame.title = tr("Resume options", "恢复选项").into();
+            return confirm(
+                frame,
+                tr(
+                    " y link and open   Esc cancel ",
+                    " y 关联并打开   Esc 取消 ",
+                )
+                .into(),
+            );
+        }
+        if !self.searching && h.state != "available" {
+            frame.keys = if p.session_id.is_some() {
+                tr(
+                    " j/k move   / search   Enter view record   Esc home ",
+                    " j/k 选择   / 查找   Enter 查看记录   Esc 首页 ",
+                )
+            } else {
+                tr(
+                    " j/k move   / search   Esc home ",
+                    " j/k 选择   / 查找   Esc 首页 ",
+                )
+            }
+            .into();
+        }
+        false
+    }
+
+    pub(super) fn input(&mut self, key: Key, confirmed: bool) -> Option<Action> {
+        if self.searching {
+            match key {
+                Key::Esc => {
+                    self.searching = false;
+                    self.query.clear();
+                }
+                Key::Enter => self.searching = false,
+                Key::Backspace => {
+                    self.query.pop();
+                }
+                Key::Char(c) if !c.is_control() && self.query.len() < 128 => self.query.push(c),
+                _ => (),
+            }
+            self.index = 0;
+        } else if self.review {
+            match key {
+                Key::Esc => self.review = false,
+                Key::Char('y') if confirmed => {
+                    let entry = self.results().nth(self.index)?;
+                    return Some(Action::Import(Import {
+                        project: self.project.id.clone(),
+                        workspace: self.project.workspace_id.clone(),
+                        selector: entry.id.clone(),
+                    }));
+                }
+                _ => (),
+            }
+        } else {
+            match key {
+                Key::Esc => return Some(Action::Home),
+                Key::Char('/') => self.searching = true,
+                Key::Char('j') | Key::Down if self.index + 1 < self.results().count() => {
+                    self.index += 1
+                }
+                Key::Char('k') | Key::Up => self.index = self.index.saturating_sub(1),
+                Key::Enter => {
+                    let entry = self.results().nth(self.index)?;
+                    if let Some(id) = entry.preview.as_ref()?.session_id.clone() {
+                        return Some(Action::Attach(id));
+                    }
+                    self.review = entry.state == "available";
+                }
+                _ => (),
+            }
+        }
+        None
     }
 }

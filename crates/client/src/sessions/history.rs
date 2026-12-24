@@ -21,7 +21,20 @@ pub(crate) struct History {
     pub id: String,
     pub source: String,
     pub state: String,
-    fixture: bool,
+    pub fixture: bool,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Preview>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Preview {
+    pub title: String,
+    pub updated_at: u64,
+    pub root: String,
+    pub note: String,
+    pub model: String,
+    pub session_id: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Histories {
@@ -43,6 +56,8 @@ pub(crate) struct View {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Members {
+    #[serde(default)]
+    pub imported: bool,
     pub acl_revision: u64,
     pub items: Vec<View>,
 }
@@ -142,12 +157,23 @@ impl Wire {
             .await?;
         let list: Histories = yiwocode_protocol::http::decode(1, &raw)?;
         let mut seen = std::collections::HashSet::new();
-        if list.items.len() > 4
+        if list.items.len() > 32
             || list.items.iter().any(|h| {
-                !h.fixture
+                let valid = match (&h.preview, h.source.as_str(), h.fixture) {
+                    (None, "fixture-a" | "fixture-b", true) => list.items.len() <= 4,
+                    (Some(p), "rpi", false) => {
+                        p.session_id.is_none() && h.state != "unsupported" && !p.title.is_empty()
+                    }
+                    (Some(p), "acp", false) => {
+                        p.session_id.as_deref().is_some_and(id)
+                            && h.state == "unsupported"
+                            && !p.title.is_empty()
+                    }
+                    _ => false,
+                };
+                !valid
                     || !selector(&h.id)
                     || !seen.insert(&h.id)
-                    || !matches!(h.source.as_str(), "fixture-a" | "fixture-b")
                     || !matches!(
                         h.state.as_str(),
                         "available" | "external" | "unverified" | "unsupported"
@@ -192,7 +218,7 @@ impl Wire {
         detail.check()?;
         if detail.id != receipt.session_id
             || detail.workspace_id != workspace
-            || detail.profile_id.as_deref() != Some("rpi-history")
+            || !matches!(detail.profile_id.as_deref(), Some("rpi-history" | "rpi"))
             || detail.shared
         {
             return Err(Error::Protocol);

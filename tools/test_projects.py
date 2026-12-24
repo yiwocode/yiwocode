@@ -2024,6 +2024,8 @@ class NativeReplayTests(unittest.TestCase):
         binary.write_text('#!/bin/sh\nexec ' + argv + ' "$@"\n')
         binary.chmod(0o700)
         self.service_settings = {"PATH": str(self.root), self.home_variable: str(self.root / "home")}
+        if self.provider == "rpi":
+            self.service_settings["YIWOCODE_RPI_HISTORY_ACCOUNT"] = "test-owner"
         self.address, self.db = self.instance("--project-root", self.parent)
         self.admin = self.login(self.address, "admin")
         self.member = self.login(self.address, "member")
@@ -2528,6 +2530,99 @@ class RpiReplayTests(NativeReplayTests):
         self.assertEqual(self.received(), ["probe", "open", "empty", "prompt stream", "abort", "hold-ack",
                                            "resume", "resume", "prompt again"])
         self.check_attempts(2)
+
+    @unittest.skipUnless(os.name == "posix", "Host custody and writer contention use POSIX modes and flock")
+    def test_native_history_handoff(self):
+        import fcntl
+        import hashlib
+        import rpi_replay as peer
+
+        project = self.project
+        route = "projects/" + project["id"] + "/histories"
+        root = self.db.parent / "rpi-history" / project["id"] / peer.SESSION
+        history = root / "history"
+        for part in (root.parent.parent, root.parent, root, history):
+            part.mkdir(mode=0o700)
+        path = history / ("fixture_" + peer.SESSION + ".jsonl")
+        system = "Respond to the user in plain text. Tools and workspace access are disabled."
+        rows = [
+            dict(type="session", version=3, cwd=str(self.parent / "repo"), id=peer.SESSION),
+            dict(type="model_change", provider="local", modelId="sample"),
+            dict(type="thinking_level_change", thinkingLevel="low"),
+            dict(type="message", message=dict(role="system", sections=dict(preamble=system), content="")),
+            dict(type="message", message=dict(role="user", timestamp=1000, content=[dict(type="text", text="old")])),
+            dict(type="message", message=dict(peer.ASSISTANT, timestamp=2000, thinkingLevel="low", stopReason="stop",
+                 content=[dict(type="thinking", thinking="private"), dict(type="text", text="answer")]))
+        ]
+        for index, row in enumerate(rows[1:]):
+            row.update(id=str(index), parentId=str(index - 1) if index else None)
+        content = "".join(json.dumps(row) + "\n" for row in rows).encode()
+        path.write_bytes(content)
+        lock = root / "writer.lock"
+        lock.touch()
+        grant = root / "handoff.json"
+        info = dict(version=1, ownerId="first", workspaceId=project["workspaceId"], account="test-owner",
+                    access="exclusive", title="Prior", bytes=len(content), sha256=hashlib.sha256(content).hexdigest())
+        grant.write_text(json.dumps(info))
+        for part in (path, grant, lock):
+            part.chmod(0o600)
+
+        def discover():
+            return self.request(self.address, route, 200, self.admin)[0]["items"]
+
+        other = self.member
+        for field, value in [("account", "other"), ("ownerId", "member"), ("access", "unknown"),
+                             ("workspaceId", "0" * 32), ("sha256", "0" * 64)]:
+            grant.write_text(json.dumps({**info, field: value}))
+            self.assertEqual(discover(), [])
+        grant.write_text(json.dumps(info))
+        alias = root / "alias"
+        alias.hardlink_to(path)
+        self.assertEqual(discover(), [])
+        alias.unlink()
+        entry, = discover()
+        self.assertEqual((entry["source"], entry["state"], entry["fixture"]), ("rpi", "available", False))
+        self.assertNotIn("answer", str(entry))
+        self.assertNotIn(peer.SESSION, str(entry))
+        self.request(self.address, route, 403, other)
+
+        def associate(status=200, key="associate", actor=None):
+            return self.request(self.address, route + "/" + entry["id"], status,
+                                {**(actor or self.admin), "Idempotency-Key": key},
+                                dict(workspaceId=project["workspaceId"]), method="PUT")[0]
+
+        associate(403, actor=other)
+        with lock.open() as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            self.assertEqual(discover()[0]["state"], "external")
+            associate(409)
+        path.write_bytes(content + b"{}\n")
+        associate(409)
+        path.write_bytes(content)
+        receipt = associate()
+        self.assertEqual(associate(key="again"), receipt)
+        self.sid = receipt["sessionId"]
+        self.path = "sessions/" + self.sid
+        self.member = self.admin  # The replay helpers send as this identity.
+        self.assertEqual([i["text"] for i in self.snapshot()["recentItems"]], ["old", "answer"])
+        self.assertNotIn("private", str(self.snapshot()["recentItems"]))
+        path.write_bytes(content.replace(b"answer", b"change"))
+        associate(409)
+        self.check_attempts(0)
+        self.assertEqual([i["text"] for i in self.snapshot()["recentItems"]], ["old", "answer"])
+        path.write_bytes(content)
+        self.assertEqual(associate(), receipt)
+        with lock.open() as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            self.finish("busy", "failed")
+        grant.write_text(json.dumps(dict(info, account="other")))
+        self.finish("changed", "failed")
+        self.check_attempts(0)
+        grant.write_text(json.dumps(info))
+        self.finish("fresh")
+        self.assertEqual(associate(), receipt)
+        self.check_attempts(1)
+        self.assertEqual([event for event in self.received() if event != "probe"], ["resume", "prompt fresh"])
 
     def test_dispatched_resume_requires_original_history(self):
         self.create_session()

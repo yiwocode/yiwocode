@@ -428,7 +428,15 @@ async fn snapshot(
             });
         }
     }
-    if binding.profile == "rpi-history" {
+    if binding.profile == "rpi-history"
+        || (binding.profile == "rpi"
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM history_imports WHERE session_id=?)",
+            )
+            .bind(session.id.encode())
+            .fetch_one(&mut *db)
+            .await?)
+    {
         let mut older = super::imports::recent(db, session.id).await?;
         older.append(&mut recent);
         older.drain(..older.len().saturating_sub(20));

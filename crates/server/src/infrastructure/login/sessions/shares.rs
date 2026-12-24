@@ -38,9 +38,10 @@ impl Access<'_> {
         )
         .bind(id.encode())
         .bind(MAX_VIEWS)
-        .fetch_all(db)
+        .fetch_all(&mut *db)
         .await?;
-        Ok(Output::Members(revision, targets))
+        let imported=self.role.is_admin() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM history_imports h JOIN active_bindings b USING(session_id) WHERE h.session_id=? AND b.namespace='rpi-native')").bind(id.encode()).fetch_one(db).await?;
+        Ok(Output::Members(revision, targets, imported))
     }
 
     pub(super) async fn share(
@@ -122,12 +123,12 @@ impl Access<'_> {
              JOIN users target ON target.user_id=?
              JOIN password_policy tp ON tp.user_id=target.user_id AND tp.disabled=0
              WHERE s.session_id=? AND s.owner_id=? AND p.removed=0
-             AND (s.profile_id IN ('mock','codex','codex-1','codex-2') OR s.profile_id GLOB 'mock-*' OR s.profile_id='rpi-history')
+             AND (s.profile_id IN ('mock','codex','codex-1','codex-2') OR s.profile_id GLOB 'mock-*' OR s.profile_id='rpi-history' OR (s.profile_id='rpi' AND ? AND EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id)))
              AND (p.owner_id=target.user_id OR EXISTS(SELECT 1 FROM project_members m
                    WHERE m.project_id=p.project_id AND m.user_id=target.user_id))",
         ).bind(next).bind(action).bind(key.as_slice()).bind(server)
             .bind(self.actor.binding.device.as_slice()).bind(now).bind(input.target)
-            .bind(&id).bind(&self.actor.user).execute(&mut *db).await?;
+            .bind(&id).bind(&self.actor.user).bind(input.control.is_none() && self.role.is_admin()).execute(&mut *db).await?;
         if change.rows_affected() != 1 {
             return Err(Error::Missing);
         }

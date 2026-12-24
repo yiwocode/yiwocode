@@ -78,8 +78,33 @@ pub(crate) struct Guard {
     worker: JoinHandle<Result<Permit, Error>>,
 }
 
+// Keep custody in the same worker as the process, even if its caller is
+// cancelled between spawn and receiving the pipes.
+struct Custody {
+    writer: Option<std::fs::File>,
+    permit: Permit,
+}
+
+impl Custody {
+    fn quarantine(self) {
+        // Unknown cleanup must not allow another writer before shutdown.
+        self.permit.forget();
+        if let Some(writer) = self.writer {
+            std::mem::forget(writer);
+        }
+    }
+}
+
 impl Owned {
     pub(crate) async fn launch(command: Command, permit: Permit) -> Result<Self, Error> {
+        Self::launch_with_writer(command, permit, None).await
+    }
+
+    pub(crate) async fn launch_with_writer(
+        command: Command,
+        permit: Permit,
+        writer: Option<std::fs::File>,
+    ) -> Result<Self, Error> {
         let (live, cancel) = mpsc::channel();
         let (send, receive) = oneshot::channel();
         let worker = tokio::task::spawn_blocking(move || {
@@ -112,7 +137,7 @@ impl Owned {
                 child.id(),
             );
             let _ = send.send(pipes);
-            supervise(child, cancel, permit)
+            supervise(child, cancel, Custody { permit, writer })
         });
         let Ok((out, input, diagnostic, _id)) = receive.await else {
             drop(worker.await??);
@@ -144,13 +169,13 @@ fn cancelled(cancel: &mpsc::Receiver<Control>) -> bool {
 fn supervise(
     mut child: Box<dyn ChildWrapper>,
     cancel: mpsc::Receiver<Control>,
-    permit: Permit,
+    custody: Custody,
 ) -> Result<Permit, Error> {
     // JobObject spawns suspended and only resumes after assignment. Both
     // try_wait and kill wait for the job, including descendants.
     let cause = loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(permit),
+            Ok(Some(status)) if status.success() => return Ok(custody.permit),
             Ok(Some(_)) => return Err(Error::Rejected),
             Err(e) => break e,
             Ok(None) => {}
@@ -160,7 +185,7 @@ fn supervise(
         }
     };
     if let Err(error) = child.kill() {
-        permit.forget();
+        custody.quarantine();
         return Err(error.into());
     }
     Err(cause.into())
@@ -170,7 +195,7 @@ fn supervise(
 fn supervise(
     mut child: Child,
     cancel: mpsc::Receiver<Control>,
-    permit: Permit,
+    custody: Custody,
 ) -> Result<Permit, Error> {
     let id = Pid::from_child(&child);
     // Do not reap until the whole group has been signalled. Holding the
@@ -185,7 +210,7 @@ fn supervise(
             Err(Errno::INTR) => continue,
             Err(Errno::CHILD) => {
                 // Another waiter invalidated ownership. Never target a stale PID.
-                permit.forget();
+                custody.quarantine();
                 return Err(io::Error::from(Errno::CHILD).into());
             }
             Err(e) => break Err(io::Error::from(e)),
@@ -207,7 +232,7 @@ fn supervise(
     {
         // Group state is unknown. Keep this slot closed even if the
         // direct child can be recovered.
-        permit.forget();
+        custody.quarantine();
         let _ = child.kill();
         child.wait()?;
         return Err(io::Error::from(e).into());
@@ -215,7 +240,7 @@ fn supervise(
     let status = match child.wait() {
         Ok(status) => status,
         Err(error) => {
-            permit.forget();
+            custody.quarantine();
             return Err(error.into());
         }
     };
@@ -226,5 +251,49 @@ fn supervise(
     if !status.success() {
         return Err(Error::Rejected);
     }
-    Ok(permit)
+    Ok(custody.permit)
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn cancelled_child_retains_the_native_writer_until_reaped() {
+    use std::{
+        fs::{File, TryLockError},
+        path::Path,
+        process::Stdio,
+    };
+    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/tmp");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("writer-{}.lock", std::process::id()));
+    let writer = File::create_new(&path).unwrap();
+    writer.try_lock().unwrap();
+    let other = File::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let mut command = Command::new("/bin/sh");
+    command
+        .env_clear()
+        .args(["-c", "exec /bin/sleep 30"])
+        .stdout(Stdio::piped());
+    let child = Owned::launch_with_writer(command, SLOT.try_acquire().unwrap(), Some(writer))
+        .await
+        .unwrap();
+    let id = Pid::from_raw(child.group as i32).unwrap();
+    // Hold the supervisor control channel open after dropping the request.
+    let live = child.guard._live.clone();
+    drop(child);
+    assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
+    drop(live);
+    let _permit = tokio::time::timeout(Duration::from_secs(5), SLOT.acquire())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        waitid(
+            WaitId::Pid(id),
+            Flags::EXITED | Flags::NOHANG | Flags::NOWAIT
+        ),
+        Err(Errno::CHILD)
+    ));
+    other.try_lock().unwrap();
 }
