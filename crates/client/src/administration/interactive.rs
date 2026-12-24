@@ -36,7 +36,14 @@ impl Proposal {
                 scope,
                 revision,
             } => {
-                let action = scope.as_deref().unwrap_or(tr("remove", "移除"));
+                let action = match scope.as_deref() {
+                    Some("view") => tr("view", "只读"),
+                    Some("execute") => tr("execute", "执行"),
+                    Some("gitWrite") => tr("gitWrite", "写 Git"),
+                    Some("executeAndGitWrite") => tr("executeAndGitWrite", "执行并写 Git"),
+                    None => tr("remove", "移除"),
+                    _ => return Err(Error::AdministrationUsage),
+                };
                 ui_format!(
                     "Project {project}   ACL {revision}\r\nUser {user}   {action}\r\nGrants replace existing access. Shared execution requires mutual trust.",
                     "项目 {project}   授权版本 {revision}\r\n账号 {user}   {action}\r\n授权会替换已有权限。共享执行环境要求互相信任。"

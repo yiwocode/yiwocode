@@ -14,9 +14,13 @@
   color: var(--ink);
   background: var(--base);
 }
+.appearance-preview[data-theme="light"],
+.preferences[data-theme="light"],
 :root[data-theme="light"] {
   color-scheme: light;
 }
+.appearance-preview[data-theme="dark"],
+.preferences[data-theme="dark"],
 :root[data-theme="dark"] {
   color-scheme: dark;
 }
@@ -1549,4 +1553,98 @@ main > [role="alert"] {
 }
 .tree-picker select {
   width: 100%;
+}
+.preferences .close-preferences {
+  float: inline-end;
+}
+.preferences .manage-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.preferences select {
+  min-width: 0;
+}
+
+dialog.preferences {
+  color: var(--ink);
+  color-scheme: light dark;
+}
+
+.theme-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.appearance-preview {
+  color-scheme: light dark;
+  background: var(--base);
+  color: var(--ink);
+  padding: 8px 6px;
+}
+.appearance-preview span {
+  display: grid;
+  gap: 5px;
+  border-inline-start: 5px solid var(--orange);
+  padding: 5px;
+  background: var(--panel);
+  margin-bottom: 6px;
+}
+.appearance-preview i {
+  border-radius: 3px;
+  background: var(--muted);
+  height: 4px;
+  width: 60%;
+}
+.appearance-preview i + i {
+  width: 36%;
+}
+.appearance-preview[aria-pressed="true"] {
+  outline: 2px solid var(--orange);
+}
+
+/* Preview the palettes independently of the page's saved appearance. */
+:is(.preferences, .appearance-preview)[data-theme="light"],
+.preferences[data-theme="system"] {
+  --ink: #252629;
+  --muted: #6b6762;
+  --panel: #fffefa;
+  --base: #fcfaf5;
+  --line: #ded9d1;
+  --action: #994008;
+}
+:is(.preferences, .appearance-preview)[data-theme="dark"] {
+  --ink: #fcfaf5;
+  --muted: #c0bcb6;
+  --panel: #303134;
+  --base: #27282a;
+  --line: #49494b;
+  --action: #ff9c5d;
+}
+@media (prefers-color-scheme: dark) {
+  .preferences[data-theme="system"] {
+    --ink: #fcfaf5;
+    --muted: #c0bcb6;
+    --panel: #303134;
+    --base: #27282a;
+    --line: #49494b;
+    --action: #ff9c5d;
+  }
+}
+.appearance-preview[data-theme="system"] span {
+  background: linear-gradient(to right, #fffefa 50%, #303134 50%);
+}
+.appearance-preview[data-theme="system"] i {
+  width: 36%;
+  background: #6b6762;
+  position: relative;
+}
+.appearance-preview[data-theme="system"] i::after {
+  content: "";
+  position: absolute;
+  left: 160%;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: #c0bcb6;
 }

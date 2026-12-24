@@ -41,7 +41,37 @@ function roleLabel(role: Account["role"], t: Copy) {
   }[role];
 }
 
+function ProjectSelect({
+  t,
+  view,
+  select,
+}: {
+  t: Copy;
+  view: Directory;
+  select: (id: string) => void;
+}) {
+  return (
+    <label>
+      {t("Project", "项目")}
+      <select
+        value={view.project?.id ?? ""}
+        onChange={(e) => select(e.target.value)}
+      >
+        <option value="">
+          {t("Choose an owned project", "选择自己创建的项目")}
+        </option>
+        {view.projects.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name} · {p.id}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 function AccountEditor({
+  members,
   view,
   account,
   t,
@@ -49,6 +79,7 @@ function AccountEditor({
   select,
   devices,
 }: {
+  members: boolean;
   view: Directory;
   account: Account;
   t: Copy;
@@ -76,53 +107,44 @@ function AccountEditor({
         <bdi>{account.name}</bdi> · {roleLabel(account.role, t)} ·{" "}
         <code>{account.id}</code>
       </p>
-      <button onClick={devices}>{t("Account devices", "账号设备")}</button>
-      {account.disabled ? (
-        <p>{t("Disabled", "已停用")}</p>
-      ) : (
+      {!members && (
         <>
-          <label>
-            {t("Account role", "账号角色")}
-            <select
-              value={role}
-              onChange={(e) =>
-                setRole(roles.find((r) => r === e.target.value) ?? account.role)
-              }
-            >
-              {roles.map((r) => (
-                <option key={r} value={r}>
-                  {roleLabel(r, t)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button
-            disabled={role === account.role}
-            onClick={() => review({ action: "role", account, role })}
-          >
-            {t("Change role", "更改角色")}
-          </button>
-          <button onClick={() => review({ action: "disable", account })}>
-            {t("Disable account", "停用账号")}
-          </button>
+          <button onClick={devices}>{t("Account devices", "账号设备")}</button>
+          {account.disabled ? (
+            <p>{t("Disabled", "已停用")}</p>
+          ) : (
+            <>
+              <label>
+                {t("Account role", "账号角色")}
+                <select
+                  value={role}
+                  onChange={(e) =>
+                    setRole(
+                      roles.find((r) => r === e.target.value) ?? account.role,
+                    )
+                  }
+                >
+                  {roles.map((r) => (
+                    <option key={r} value={r}>
+                      {roleLabel(r, t)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                disabled={role === account.role}
+                onClick={() => review({ action: "role", account, role })}
+              >
+                {t("Change role", "更改角色")}
+              </button>
+              <button onClick={() => review({ action: "disable", account })}>
+                {t("Disable account", "停用账号")}
+              </button>
+            </>
+          )}
         </>
       )}
-      <label>
-        {t("Project", "项目")}
-        <select
-          value={view.project?.id ?? ""}
-          onChange={(e) => select(e.target.value)}
-        >
-          <option value="">
-            {t("Choose an owned project", "选择自己创建的项目")}
-          </option>
-          {view.projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name} · {p.id}
-            </option>
-          ))}
-        </select>
-      </label>
+      {!members && <ProjectSelect t={t} view={view} select={select} />}
       {view.project && (
         <>
           <p>
@@ -253,6 +275,7 @@ export function AdministrationPanel({ user, t, expired }: Props) {
     heading = useRef<HTMLHeadingElement>(null);
   const task = useRef<AbortController | null>(null),
     composing = useRef(false);
+  const [members, showMembers] = useState(false);
   const [visible, show] = useState(false);
   const [view, setView] = useState<View>();
   const [selected, choose] = useState("");
@@ -276,6 +299,7 @@ export function AdministrationPanel({ user, t, expired }: Props) {
     task.current = null;
     composing.current = false;
     setView(undefined);
+    showMembers(false);
     review(undefined);
     choose("");
     setQuery({ area: "accounts" });
@@ -341,6 +365,7 @@ export function AdministrationPanel({ user, t, expired }: Props) {
       const next = await load(user, target, after, signal);
       if (signal.aborted) return;
       setView(next);
+      if (!next.admin) showMembers(false);
       setStatus(edit ? "saved" : "");
     } catch (error) {
       if (signal.aborted) return;
@@ -382,6 +407,7 @@ export function AdministrationPanel({ user, t, expired }: Props) {
     void run(query, cursor, { plan, credentials });
   }
   const start = () => {
+    showMembers(false);
     choose("");
     void run({ area: "accounts" });
   };
@@ -393,6 +419,7 @@ export function AdministrationPanel({ user, t, expired }: Props) {
   return (
     <>
       <button
+        id="site-admin"
         onClick={() => {
           modal.current?.showModal();
           show(true);
@@ -522,6 +549,20 @@ export function AdministrationPanel({ user, t, expired }: Props) {
             <>
               {view.admin && (
                 <>
+                  <button
+                    onClick={() => void run({ area: "devices", owner: null })}
+                  >
+                    {t("My devices", "我的设备")}
+                  </button>
+                  <button
+                    onClick={() => {
+                      choose("");
+                      showMembers(true);
+                      void run({ area: "accounts" });
+                    }}
+                  >
+                    {t("Project members", "项目成员")}
+                  </button>
                   <button onClick={start}>{t("Accounts", "账号列表")}</button>
                   <button onClick={() => void run({ area: "audit" })}>
                     {t("Audit", "审计")}
@@ -530,28 +571,81 @@ export function AdministrationPanel({ user, t, expired }: Props) {
               )}
               {view.area === "accounts" && (
                 <>
-                  <label>
-                    {t("Account", "账号")}
-                    <select
-                      value={account?.id ?? ""}
-                      onChange={(e) => {
-                        choose(e.target.value);
-                        setStatus("");
-                      }}
-                    >
-                      <option value="">
-                        {t("Select account", "选择账号")}
-                      </option>
-                      {view.items.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name} · {a.id}
+                  {members && (
+                    <>
+                      <h3>{t("Project members", "项目成员")}</h3>
+                      <ProjectSelect
+                        t={t}
+                        view={view}
+                        select={(project) => {
+                          choose("");
+                          void run({ area: "accounts", project });
+                        }}
+                      />
+                      {view.project && (
+                        <>
+                          <p>
+                            {t("Explicit grants", "已授权账号")} ·{" "}
+                            {view.grants.size} · {t("ACL revision", "授权版本")}{" "}
+                            {view.acl}
+                          </p>
+                          <ul>
+                            {view.items.map((a) => {
+                              const scope = view.grants.get(a.id);
+                              return (
+                                scope && (
+                                  <li key={a.id}>
+                                    <button
+                                      aria-pressed={selected === a.id}
+                                      onClick={() => choose(a.id)}
+                                    >
+                                      <bdi>{a.name}</bdi> ·{" "}
+                                      {scopeLabel(scope, t)} · {a.id}
+                                    </button>
+                                  </li>
+                                )
+                              );
+                            })}
+                          </ul>
+                          {(view.next || cursor) && (
+                            <p>
+                              {t(
+                                "Showing grants on this account page.",
+                                "仅列出本页账号的授权。",
+                              )}
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </>
+                  )}
+                  {(!members || view.project) && (
+                    <label>
+                      {members
+                        ? t("Manage access for", "管理以下账号的权限")
+                        : t("Account", "账号")}
+                      <select
+                        value={account?.id ?? ""}
+                        onChange={(e) => {
+                          choose(e.target.value);
+                          setStatus("");
+                        }}
+                      >
+                        <option value="">
+                          {t("Select account", "选择账号")}
                         </option>
-                      ))}
-                    </select>
-                  </label>
+                        {view.items.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name} · {a.id}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                   {account && (
                     <AccountEditor
-                      key={account.id}
+                      members={members}
+                      key={JSON.stringify([account.id, view.acl, members])}
                       view={view}
                       account={account}
                       t={t}

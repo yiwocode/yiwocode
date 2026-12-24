@@ -1,3 +1,4 @@
+import { EnterHelp, openManagement } from "./Preferences";
 import {
   useEffect,
   useLayoutEffect,
@@ -133,7 +134,11 @@ function Badge({ entry, t }: { entry: Entry; t: Copy }) {
 function activate(id: string) {
   // Close the drawer or picker first so a new modal records a live
   // return target and does not capture focus inside the outgoing dialog.
-  requestAnimationFrame(() => document.getElementById(id)?.click());
+  requestAnimationFrame(() => {
+    if (["server-settings", "site-admin", "site-inbox"].includes(id))
+      openManagement(id);
+    else document.getElementById(id)?.click();
+  });
 }
 
 function Sidebar({
@@ -245,7 +250,7 @@ function Sidebar({
         <button onClick={() => open(add)}>
           ＋ {t("Add project", "添加项目")}
         </button>
-        <button onClick={() => open(() => activate("server-settings"))}>
+        <button onClick={() => open(() => activate("workbench-settings"))}>
           {t("Settings", "设置")}
         </button>
       </footer>
@@ -352,6 +357,15 @@ function Palette({
         ]
       : []),
     { id: "switch", label: switchTitle, action: () => show("sessions") },
+    ...(state.native && current?.project && !state.shared && !state.archived
+      ? [
+          {
+            id: "profiles",
+            label: t("Agent and model profiles", "Agent 与模型配置"),
+            action: () => activate("session-profiles"),
+          },
+        ]
+      : []),
     ...(current?.project && !state.shared
       ? [
           {
@@ -379,7 +393,17 @@ function Palette({
     {
       id: "settings",
       label: t("Settings", "设置"),
+      action: () => activate("workbench-settings"),
+    },
+    {
+      id: "policy",
+      label: t("Server policy", "服务端策略"),
       action: () => activate("server-settings"),
+    },
+    {
+      id: "devices",
+      label: t("Devices, members and audit", "设备、成员与审计"),
+      action: () => activate("site-admin"),
     },
     { id: "help", label: shortcuts, action: () => show("help") },
   ];
@@ -466,7 +490,13 @@ function Palette({
             <dt>Esc</dt>
             <dd>{t("Dismiss a menu", "关闭菜单")}</dd>
             <dt>Enter</dt>
-            <dd>{t("Insert a new line in the draft", "草稿换行")}</dd>
+            <dd>
+              {state.native ? (
+                <EnterHelp t={t} />
+              ) : (
+                t("Insert a new line in the draft", "草稿换行")
+              )}
+            </dd>
             {state.native?.provider === "codex" && (
               <>
                 <dt>@</dt>

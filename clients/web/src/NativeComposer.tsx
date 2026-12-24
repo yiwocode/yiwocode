@@ -1,3 +1,5 @@
+import { EnterSends } from "./Preferences";
+import { useContext } from "react";
 import {
   useEffect,
   useLayoutEffect,
@@ -124,6 +126,10 @@ export function NativeComposer({
   }, [submitted?.compact, draft]);
   const { busy, wait } = workState;
   const work = useRef<AbortController | null>(null);
+  const enter = useContext(EnterSends);
+  const sendButton = useRef<HTMLButtonElement>(null);
+  const composing = useRef(false);
+  const lastComposition = useRef(-Infinity);
   const picker = useRef<HTMLInputElement>(null);
   const hasItems = items.length > 0;
   const oversized = !readOnly && !!draft && !fitsTurn(state, draft, inputs);
@@ -689,6 +695,39 @@ export function NativeComposer({
         <textarea
           ref={composer}
           data-after-save
+          onCompositionStart={() => {
+            composing.current = true;
+          }}
+          onCompositionEnd={() => {
+            composing.current = false;
+            lastComposition.current = performance.now();
+          }}
+          onKeyDown={(e) => {
+            if (
+              !enter ||
+              e.key !== "Enter" ||
+              e.ctrlKey ||
+              e.altKey ||
+              e.shiftKey ||
+              e.metaKey ||
+              e.nativeEvent.isComposing ||
+              composing.current ||
+              e.nativeEvent.keyCode === 229 ||
+              performance.now() - lastComposition.current < 100 ||
+              active ||
+              hasItems ||
+              delivery ||
+              submitted ||
+              busy ||
+              e.currentTarget !== document.activeElement ||
+              e.currentTarget.value !== draft ||
+              !e.nativeEvent.isTrusted
+            )
+              return;
+            if (!sendButton.current || sendButton.current.disabled) return;
+            e.preventDefault();
+            if (!e.repeat) sendButton.current.click();
+          }}
           aria-label={t("Message", "消息")}
           placeholder={t("Write a message", "输入消息")}
           value={readOnly ? "" : draft}
@@ -766,6 +805,19 @@ export function NativeComposer({
               </>
             )}
             <div id="operation-search" />
+            {enter &&
+              !readOnly &&
+              !active &&
+              !delivery &&
+              !hasItems &&
+              !submitted && (
+                <small>
+                  {t(
+                    "Enter sends · Shift + Enter ↵",
+                    "Enter 发送 · Shift + Enter 换行",
+                  )}
+                </small>
+              )}
           </div>
           <small>
             {target.provider === "codex" && !readOnly ? (
@@ -813,6 +865,7 @@ export function NativeComposer({
           ) : (
             <button
               key="new-turn"
+              ref={sendButton}
               className="primary"
               disabled={
                 !ready ||

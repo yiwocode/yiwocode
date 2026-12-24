@@ -146,15 +146,52 @@ impl Directory {
         result.map_err(Into::into)
     }
 
+    fn account_key(wire: &crate::wire::Wire) -> String {
+        use sha2::{Digest, Sha256};
+        let identity = format!("{}/{}@{}", wire.server, wire.user, wire.address);
+        data_encoding::HEXLOWER.encode(&Sha256::digest(identity.as_bytes()))
+    }
+
+    pub fn preferences(
+        &self,
+        wire: &crate::wire::Wire,
+        defaults: crate::presentation::Preferences,
+    ) -> Result<crate::presentation::Preferences, Error> {
+        let path = self
+            .root
+            .join(format!("appearance-{}", Self::account_key(wire)));
+        match check(&path, false) {
+            Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => return Ok(defaults),
+            other => other?,
+        }
+        let mut data = Vec::new();
+        File::open(path)?.take(257).read_to_end(&mut data)?;
+        if data.len() > 256 {
+            return Err(Error::Invalid);
+        }
+        Ok(defaults.restore(serde_json::from_slice(&data)?))
+    }
+
+    pub fn save_preferences(
+        &self,
+        wire: &crate::wire::Wire,
+        value: crate::presentation::Preferences,
+    ) -> Result<(), Error> {
+        let name = format!("appearance-{}", Self::account_key(wire));
+        match check(&self.root.join(&name), false) {
+            Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => (),
+            other => other?,
+        }
+        self.replace(&name, &serde_json::to_vec(&value)?)
+    }
+
     /// Remember only a public project identifier, scoped to the exact target.
     pub fn project(
         &self,
         wire: &crate::wire::Wire,
         select: Option<&str>,
     ) -> Result<Option<String>, Error> {
-        use sha2::{Digest, Sha256};
-        let identity = format!("{}/{}@{}", wire.server, wire.user, wire.address);
-        let key = data_encoding::HEXLOWER.encode(&Sha256::digest(identity.as_bytes()));
+        let key = Self::account_key(wire);
         let name = format!("project-{key}");
         let path = self.root.join(&name);
         match check(&path, false) {

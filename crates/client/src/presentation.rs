@@ -3,18 +3,20 @@ use crate::Error;
 use std::{cell::Cell, env};
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(crate) enum Theme {
     System,
     Light,
     Dark,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Preferences {
     pub chinese: bool,
     pub theme: Theme,
     pub plain: bool,
+    #[serde(skip)]
     force_plain: bool,
 }
 
@@ -45,6 +47,27 @@ impl Preferences {
         }
     }
 
+    pub fn restore(mut self, saved: Self) -> Self {
+        self.theme = saved.theme;
+        self.chinese = saved.chinese;
+        self.plain = self.force_plain || saved.plain;
+        self
+    }
+
+    pub fn effective_theme(self) -> Theme {
+        if self.theme != Theme::System {
+            return self.theme;
+        }
+        // Use the terminal hint without injecting a query into the input stream.
+        match env::var("COLORFGBG")
+            .ok()
+            .and_then(|v| v.rsplit(';').next()?.parse::<u8>().ok())
+        {
+            Some(7 | 10..=15) => Theme::Light,
+            _ => Theme::Dark,
+        }
+    }
+
     pub fn cycle(&mut self, key: u8) {
         match key {
             2 => self.chinese = !self.chinese,
@@ -60,7 +83,7 @@ impl Preferences {
         }
     }
 
-    pub fn labels(self) -> String {
+    pub fn fields(self) -> [&'static str; 3] {
         let language = text("English", "中文");
         let theme = match self.theme {
             Theme::System => text("System", "跟随系统"),
@@ -72,6 +95,11 @@ impl Preferences {
             (_, true) => text("No color", "无色"),
             _ => text("Color", "彩色"),
         };
+        [language, theme, color]
+    }
+
+    pub fn labels(self) -> String {
+        let [language, theme, color] = self.fields();
         format!("F2 {language}   F3 {theme}   F4 {color}")
     }
 }

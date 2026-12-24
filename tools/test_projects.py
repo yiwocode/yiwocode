@@ -2576,6 +2576,39 @@ class RpiReplayTests(NativeReplayTests):
         self.assertEqual(original["profileId"], "claude")
         self.assertEqual(len((self.root / "transfers").read_text().splitlines()), 1)
 
+    def test_native_inbox_scope(self):
+        self.create_session()
+        self.finish("First")
+        def page(actor, suffix=""):
+            return self.request(self.address, "notifications" + suffix, 200, actor)[0]
+
+        first, = page(self.member)["items"]
+        self.assertEqual((first["sessionId"], first["kind"], first["read"]), (self.sid, "success", False))
+        self.assertEqual(page(self.admin)["items"], [])
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.executemany("INSERT INTO notifications(id,user_id,kind,recorded_at) VALUES(?,'member','auth',100)",
+                           [(f"{i:032x}",) for i in range(60)])
+        latest = page(self.member)
+        self.assertEqual(len(latest["items"]), 50)
+        anchor = latest["items"][0]["id"]
+        path = f"notifications/{anchor}/read-through"
+        self.finish("Later")
+        self.request(self.address, path, 404, {**self.admin, "Idempotency-Key": "other"}, b"")
+        self.assertFalse(any(n["read"] for n in page(self.member)["items"]))
+        second = self.login(self.address, "member")
+        for _ in range(2):
+            result = self.request(self.address, path, 200, {**second, "Idempotency-Key": "range"}, b"")[0]
+            self.assertEqual(result, dict(through=anchor, read=True))
+        after = page(self.member)
+        older = page(self.member, "?cursor=" + after["nextCursor"])
+        all_items = after["items"] + older["items"]
+        self.assertEqual([n["read"] for n in all_items], [False] + [True] * 61)
+        self.assertEqual(all_items[-1]["id"], first["id"])
+        self.membership(self.project, "member", "view", 2, "deny")
+        hidden = f'notifications/{all_items[0]["id"]}/read-through'
+        self.request(self.address, hidden, 404, {**second, "Idempotency-Key": "denied"}, b"")
+        self.assertTrue(all("sessionId" not in n for n in page(self.member)["items"]))
+
     def test_native_transfer_capacity(self):
         self.create_session()
         for i in range(9):

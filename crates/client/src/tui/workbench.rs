@@ -187,6 +187,8 @@ impl Desk {
     pub(super) async fn workbench(
         &mut self,
         mut overlay: Overlay,
+        screen: &super::Screen,
+        preferences: &mut crate::presentation::Preferences,
         prompts: &mut Prompts,
     ) -> Result<bool, Error> {
         // Never move a highlighted action under the user as the turn changes.
@@ -262,6 +264,78 @@ impl Desk {
                                 };
                                 room.save(&mut self.book.session(&wire.server, &wire.user)?);
                                 return Ok(false);
+                            }
+                            Some(management @ (Action::Profiles | Action::Members)) => {
+                                let wire = Wire::new(self.target()?);
+                                let mut session = self.book.session(&wire.server, &wire.user)?;
+                                let Panel::Room(room) = &mut self.panel else {
+                                    return Err(Error::Conflict);
+                                };
+                                room.save(&mut session);
+                                let token = session.token().ok_or(Error::Denied)?;
+                                let summary = wire.session_summary(token, room.id()).await?;
+                                let project =
+                                    crate::projects::for_session(&wire, token, prompts, &summary)
+                                        .await?;
+                                if management == Action::Members {
+                                    let quit = self
+                                        .administer(
+                                            crate::administration::Directory::Members(project.id),
+                                            screen,
+                                            prompts,
+                                        )
+                                        .await?;
+                                    if !quit && matches!(self.panel, Panel::Room(_)) {
+                                        self.live(None, false, prompts).await?;
+                                    }
+                                    return Ok(quit);
+                                }
+                                if !summary.editable() {
+                                    return Err(Error::Denied);
+                                }
+                                let agent = summary
+                                    .profile_id
+                                    .as_deref()
+                                    .and_then(super::Agent::for_profile)
+                                    .ok_or(Error::Conflict)?;
+                                let workspace = wire
+                                    .workspace(token, &project, &summary.workspace_id)
+                                    .await?;
+                                let mut form = super::setup::Setup::open(
+                                    &wire, token, project, workspace, agent,
+                                )
+                                .await?;
+                                form.choosing = true;
+                                self.return_to = Some(room.id().to_owned());
+                                self.panel = Panel::Setup(Box::new(form));
+                                return Ok(false);
+                            }
+                            Some(
+                                management @ (Action::Preferences
+                                | Action::Policy
+                                | Action::Devices
+                                | Action::Audit),
+                            ) => {
+                                use crate::administration::Directory;
+                                let quit = match management {
+                                    Action::Preferences => {
+                                        self.preferences(preferences, prompts).await?
+                                    }
+                                    Action::Policy => self.policy(screen, prompts).await?,
+                                    Action::Devices => {
+                                        self.administer(
+                                            Directory::Devices("self".into()),
+                                            screen,
+                                            prompts,
+                                        )
+                                        .await?
+                                    }
+                                    _ => self.administer(Directory::Audit, screen, prompts).await?,
+                                };
+                                if !quit && matches!(self.panel, Panel::Room(_)) {
+                                    self.live(None, false, prompts).await?;
+                                }
+                                return Ok(quit);
                             }
                             Some(Action::Inbox) => {
                                 let quit = self.inbox(prompts).await?;

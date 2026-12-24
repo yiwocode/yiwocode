@@ -9,6 +9,12 @@ pub(super) enum Action {
     All,
     Delivery,
     Inbox,
+    Preferences,
+    Profiles,
+    Policy,
+    Devices,
+    Members,
+    Audit,
     Switch,
     New,
     Worktrees,
@@ -57,6 +63,12 @@ impl Action {
         match self {
             Self::Switch => "sessions",
             Self::Delivery => "delivery",
+            Self::Preferences => "settings preferences language theme color appearance",
+            Self::Profiles => "profiles defaults agents models",
+            Self::Policy => "server settings policy limits",
+            Self::Devices => "devices revoke",
+            Self::Members => "members access",
+            Self::Audit => "audit",
             Self::Inbox => "notifications inbox",
             Self::Editor('p') => "reply question",
             Self::Editor('q') => "queue",
@@ -217,6 +229,20 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
         tr("Copy visible code", "复制可见代码块"),
     );
     push(Editor('r'), "Ctrl+R", tr("Refresh session", "核对会话状态"));
+    push(
+        Preferences,
+        ",",
+        tr("Settings · Appearance and language", "设置 · 外观与语言"),
+    );
+    push(
+        Profiles,
+        "",
+        tr("Agent profiles · New sessions", "Agent 配置 · 新会话"),
+    );
+    push(Policy, "", tr("Server policy", "服务端策略"));
+    push(Devices, "", tr("My devices", "我的设备"));
+    push(Members, "", tr("Project members", "项目成员"));
+    push(Audit, "", tr("Audit", "审计"));
     push(Help, "?", tr("Keyboard help", "键盘帮助"));
     if !flags.plain_native {
         push(
@@ -360,8 +386,8 @@ impl Palette {
                         "  Ctrl+P / F2      切换会话 · Tab 筛选",
                     ),
                     tr(
-                        "  Tab              Actions · / search · // literal slash",
-                        "  Tab              操作 · / 搜索 · // 输入斜杠",
+                        "  Tab              Actions · / search · , settings · // literal slash",
+                        "  Tab              操作 · / 搜索 · , 设置 · // 输入斜杠",
                     ),
                 ]
                 .map(String::from),
@@ -404,7 +430,11 @@ impl Palette {
             let label = if self.help {
                 format!(
                     "{mark} /{:<10} {:<8} {}",
-                    item.action.keyword(),
+                    item.action
+                        .keyword()
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default(),
                     item.shortcut,
                     item.label
                 )
@@ -425,8 +455,8 @@ impl Palette {
             )
         } else {
             tr(
-                " / search   ↑↓ select   Enter open   ? help   Esc draft ",
-                " / 搜索   ↑↓ 选择   Enter 打开   ? 帮助   Esc 返回草稿 ",
+                " / search   ↑↓ select   Enter open   , settings   ? help   Esc draft ",
+                " / 搜索   ↑↓ 选择   Enter 打开   , 设置   ? 帮助   Esc 返回草稿 ",
             )
         }
         .into();
@@ -554,7 +584,18 @@ mod tests {
 
     #[test]
     fn composer_actions_are_searchable_by_keyboard() {
-        for term in ["attach", "compact", "reasoning", "worktree"] {
+        for term in [
+            "settings",
+            "profiles",
+            "devices",
+            "members",
+            "audit",
+            "policy",
+            "attach",
+            "compact",
+            "reasoning",
+            "worktree",
+        ] {
             let mut palette = Palette::new(true);
             let flags = Flags {
                 tools: true,

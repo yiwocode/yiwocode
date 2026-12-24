@@ -1,3 +1,5 @@
+import { EnterHelp } from "./Preferences";
+import { NativeSetup } from "./NativeSetup";
 import { printable } from "./Markdown";
 import { Messages } from "./Transcript";
 import { DisplayPanel } from "./DisplayPanel";
@@ -359,6 +361,7 @@ function phase(state: string, t: Copy, agent: string) {
   }
 }
 
+const ignoreManagement = () => undefined;
 export function NativeSession(props: Props) {
   const {
     state,
@@ -384,6 +387,8 @@ export function NativeSession(props: Props) {
   const readOnly = shared || archived;
   const [catalog, setCatalog] = useState<Library>();
   const [collapsed, collapse] = useState(isCollapsed);
+  const profiles = useRef<HTMLDialogElement>(null);
+  const [configuring, configure] = useState(false);
   const [menu, showMenu] = useState(false);
   const [busy, wait] = useState(false);
   const [branch, setBranch] = useState<string>();
@@ -450,6 +455,10 @@ export function NativeSession(props: Props) {
         ? item.id === session.projectId
         : item.workspaceId === session.workspaceId,
     );
+  const workspace =
+    session?.projectId && project
+      ? { ...project, managed: true, workspaceId: session.workspaceId }
+      : project;
   const projectName = project ? printable(project.name) : target.root;
   if (session?.projectId && target.root !== "yiwo-" + session.workspaceId)
     return (
@@ -511,6 +520,50 @@ export function NativeSession(props: Props) {
     !active && !state.through && !state.messages.length && !readOnly;
   return (
     <>
+      {workspace && !readOnly && (
+        <>
+          <button
+            hidden
+            id="session-profiles"
+            onClick={() => {
+              configure(true);
+              profiles.current?.showModal();
+            }}
+          />
+          <dialog
+            className="policy"
+            aria-label={t("Agent and model profiles", "Agent 与模型配置")}
+            ref={profiles}
+            onClose={() => {
+              configure(false);
+              composer.current?.focus({ preventScroll: true });
+            }}
+          >
+            {configuring && (
+              <NativeSetup
+                user={user}
+                t={t}
+                target={workspace}
+                allowCreate
+                profilesOnly={target.provider}
+                branch={branch ?? null}
+                overlap
+                managing={ignoreManagement}
+                opened={(next) => {
+                  profiles.current?.close();
+                  location.hash = "#session/" + next.sid;
+                }}
+                checkSessions={home}
+                denied={() => {
+                  profiles.current?.close();
+                  refresh();
+                }}
+                cancel={() => profiles.current?.close()}
+              />
+            )}
+          </dialog>
+        </>
+      )}
       {menuHost &&
         createPortal(
           <button
@@ -841,15 +894,7 @@ export function NativeSession(props: Props) {
           )}
           <NativeComposer
             {...props}
-            project={
-              session?.projectId && project
-                ? {
-                    ...project,
-                    managed: true,
-                    workspaceId: session.workspaceId,
-                  }
-                : project
-            }
+            project={workspace}
             title={session ? sessionTitle(session, projectName) : projectName}
             queueNotice={warning}
             workState={{ busy, wait }}
@@ -858,7 +903,7 @@ export function NativeSession(props: Props) {
           </NativeComposer>
           {empty && (
             <p>
-              {t("Enter inserts a new line", "Enter 换行")}
+              <EnterHelp t={t} />
               {target.provider === "codex" &&
                 t(
                   " · Drop files, paste PNGs or type @ for project files.",

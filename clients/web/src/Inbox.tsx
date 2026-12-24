@@ -71,6 +71,8 @@ export function Inbox({ user, t, open, expired }: Props) {
   const [visible, show] = useState(false);
   const [cursor, page] = useState<string | null>(null);
   const [data, publish] = useState<InboxPage>();
+  // Undefined awaits the first page. Null freezes an initially empty page.
+  const [boundary, anchor] = useState<Alert | null>();
   const [targets, describe] = useState<Entry[]>([]);
   const [delivery, enable] = useState<Delivery>("off");
   const [message, report] = useState<Message>();
@@ -87,6 +89,7 @@ export function Inbox({ user, t, open, expired }: Props) {
     popup.current = null;
   }
   function latest() {
+    anchor(undefined);
     describe([]);
     page(null);
     publish(undefined);
@@ -145,6 +148,11 @@ export function Inbox({ user, t, open, expired }: Props) {
           if (signal.aborted) return;
           describe(catalog ? navigation(catalog, new Map()) : []);
         }
+        // Polling must never widen an operation while the reader is deciding.
+        if (visible && !cursor)
+          anchor((old) =>
+            old === undefined ? (result.items[0] ?? null) : old,
+          );
         publish(result);
         report((old) => (old === "failed" ? undefined : old));
         if (!cursor && delivery === "on") {
@@ -211,7 +219,7 @@ export function Inbox({ user, t, open, expired }: Props) {
     };
   }, [user, cursor, busy, visible, delivery, refresh, title]);
 
-  async function act(item: Alert, read: boolean) {
+  async function act(item: Alert, read: boolean, through = false) {
     if (operation.current) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -220,7 +228,8 @@ export function Inbox({ user, t, open, expired }: Props) {
     wait(true);
     try {
       if (read) {
-        await mark(user, item, signal);
+        await mark(user, item, signal, through);
+        if (!signal.aborted && through) latest();
         if (!signal.aborted) publish(undefined);
       } else {
         const fresh = await list(user, cursor, signal);
@@ -318,6 +327,27 @@ export function Inbox({ user, t, open, expired }: Props) {
           <button onClick={latest}>
             {t("Refresh notifications", "刷新通知")}
           </button>
+          {data && !cursor && boundary && (
+            <>
+              <button
+                aria-describedby="read-scope"
+                onClick={() => void act(boundary, true, true)}
+              >
+                {t("Mark all read", "全部标为已读")}
+              </button>
+              <p id="read-scope">
+                {t(
+                  "All pages for this account through ",
+                  "此账号所有页面，截至 ",
+                )}
+                {localTime(boundary.at, t)}
+                {t(
+                  " when this list opened. New arrivals stay unread. Refresh to include them.",
+                  " 打开列表时的通知。之后到达的通知保留未读，刷新后可包含。",
+                )}
+              </p>
+            </>
+          )}
           {data && !data.items.length && (
             <p>{t("No notifications", "暂无通知")}</p>
           )}
