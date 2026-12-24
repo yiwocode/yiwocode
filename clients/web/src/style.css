@@ -1076,7 +1076,7 @@ main > [role="alert"] {
   color: var(--action);
 }
 .registered + .setup {
-  padding-top: 24px;
+  padding-top: 10px;
 }
 .empty-projects {
   display: grid;

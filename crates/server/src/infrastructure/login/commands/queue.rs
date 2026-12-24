@@ -76,7 +76,7 @@ pub(super) async fn change(
     .ok_or(Error::Conflict)?;
     let (mut binding, native): (String, bool) = sqlx::query_as(
         "SELECT binding_id,namespace<>'mock-local' FROM active_bindings WHERE session_id=?
-        AND (namespace IN ('codex-native','rpi-native','claude-native') OR (namespace='mock-local'
+        AND (namespace IN ('codex-native','rpi-native','claude-native','agy-native') OR (namespace='mock-local'
         AND (profile_id='mock' OR profile_id GLOB 'mock-*')))",
     )
     .bind(&id)

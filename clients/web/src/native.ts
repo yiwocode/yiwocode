@@ -1,6 +1,7 @@
 import { id, request, type Identity } from "./api";
 import {
   check,
+  checkAgyTarget,
   checkClaudeTarget,
   checkRpiTarget,
   create,
@@ -54,7 +55,12 @@ export type Profile = {
   effort: string;
 };
 export type Choice = { action: "save" | "select"; profile: Profile };
-export const agentNames = { codex: "Codex", rpi: "RPi", claude: "Claude Code" };
+export const agentNames = {
+  codex: "Codex",
+  rpi: "RPi",
+  claude: "Claude Code",
+  agy: "AGY",
+};
 export type Provider = keyof typeof agentNames;
 
 export function parseNative(
@@ -117,7 +123,10 @@ export function parseNative(
     if (model) {
       check(model.inputs.length === 1 && model.efforts.length === 1);
       if (provider === "rpi") checkRpiTarget(model.id, model.defaultEffort);
-      else {
+      else if (provider === "agy") {
+        check(data.version === "1.5.30");
+        checkAgyTarget(model.id, model.defaultEffort);
+      } else {
         check(data.version === "2.1.353");
         checkClaudeTarget(model.id, model.defaultEffort);
       }

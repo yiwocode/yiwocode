@@ -1,6 +1,7 @@
 //! Local AGY 1.5.30 NDJSON projection. Exactly one outstanding input.
 //! The host verifies executable, local profile, credentials and workspace,
 //! holds the writer lease and reauthorizes each durable dispatch.
+pub(crate) mod live;
 mod records;
 #[cfg(test)]
 mod tests;

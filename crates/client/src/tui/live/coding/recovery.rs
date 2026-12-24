@@ -93,7 +93,17 @@ impl Room {
                 .saved
                 .push_front((submitted.text, submitted.context));
         }
-        self.notice = if super::claude(self.snapshot()) {tr("Claude Code did not receive your message. Check host access. After a restart, create a new session.","Claude Code 未收到消息。请检查主机访问权限。服务重启后请新建会话。")} else if rpi(self.snapshot()) {
+        self.notice = if super::agy(self.snapshot()) {
+            tr(
+                "Not sent to AGY. Check host access. Start a new session after a restart.",
+                "未发送给 AGY。请检查主机登录，服务重启后请新建会话。",
+            )
+        } else if super::claude(self.snapshot()) {
+            tr(
+                "Claude Code did not receive your message. Check host access. After a restart, create a new session.",
+                "Claude Code 未收到消息。请检查主机访问权限。服务重启后请新建会话。",
+            )
+        } else if rpi(self.snapshot()) {
             tr(
                 "RPi did not receive your text. Check the host model and session history.",
                 "上一条消息未发送给 RPi。请检查主机上的模型与会话历史。",

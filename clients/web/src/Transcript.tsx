@@ -23,6 +23,16 @@ function result(event: Stream, t: Copy, agent: string) {
         "轮次已中断。请检查已产生的变更。",
       );
     case "turn.failed":
+      if (agent === "AGY")
+        return event.refusedRequest
+          ? t(
+              "Not sent to AGY. Check host access and start a new session after a restart.",
+              "未发送给 AGY。请检查主机权限，服务重启后请新建会话。",
+            )
+          : t(
+              "AGY failed. Check the host and the partial reply.",
+              "AGY 执行失败，请核对主机与部分回答。",
+            );
       if (agent === "Claude Code")
         return event.refusedRequest
           ? t(
@@ -410,13 +420,15 @@ export const Messages = memo(function Messages({
         const own = m.role === "user";
         const provider = m.source?.split(" · ")[2];
         const label =
-          provider === "claude"
-            ? "Claude Code"
-            : provider === "rpi"
-              ? "RPi"
-              : provider === "codex"
-                ? "Codex"
-                : (provider ?? t("Assistant", "助手"));
+          provider === "agy"
+            ? "AGY"
+            : provider === "claude"
+              ? "Claude Code"
+              : provider === "rpi"
+                ? "RPi"
+                : provider === "codex"
+                  ? "Codex"
+                  : (provider ?? t("Assistant", "助手"));
         return (
           <section
             key={first ? "m-" + m.itemId : seq}

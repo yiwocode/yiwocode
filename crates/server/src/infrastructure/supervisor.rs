@@ -22,6 +22,8 @@ pub(crate) type Permit = SemaphorePermit<'static>;
 pub(crate) enum Error {
     #[error("native process exited unsuccessfully")]
     Rejected,
+    #[error("native process exited with code one after an interrupt request")]
+    ExitOneAfterInterrupt,
     #[error("native process pipes unavailable")]
     Pipes,
     #[error("native process IO failed")]
@@ -36,7 +38,14 @@ impl Guard {
     }
 
     pub(crate) fn stop(&self) {
-        let _ = self._live.send(());
+        let _ = self._live.send(Control::Stop);
+    }
+
+    /// The worker owns the unreaped child. Never expose a PID to a caller.
+    pub(crate) fn interrupt(&self) -> Result<(), Error> {
+        self._live
+            .send(Control::Interrupt)
+            .map_err(|_| Error::Rejected)
     }
 
     pub(crate) async fn join(&mut self) -> Result<Permit, Error> {
@@ -59,8 +68,13 @@ pub(crate) struct Owned {
     pub(crate) group: u32,
 }
 
+enum Control {
+    Stop,
+    Interrupt,
+}
+
 pub(crate) struct Guard {
-    _live: mpsc::Sender<()>,
+    _live: mpsc::Sender<Control>,
     worker: JoinHandle<Result<Permit, Error>>,
 }
 
@@ -118,7 +132,8 @@ impl Owned {
     }
 }
 
-fn cancelled(cancel: &mpsc::Receiver<()>) -> bool {
+#[cfg(windows)]
+fn cancelled(cancel: &mpsc::Receiver<Control>) -> bool {
     !matches!(
         cancel.recv_timeout(Duration::from_millis(5)),
         Err(mpsc::RecvTimeoutError::Timeout)
@@ -128,7 +143,7 @@ fn cancelled(cancel: &mpsc::Receiver<()>) -> bool {
 #[cfg(windows)]
 fn supervise(
     mut child: Box<dyn ChildWrapper>,
-    cancel: mpsc::Receiver<()>,
+    cancel: mpsc::Receiver<Control>,
     permit: Permit,
 ) -> Result<Permit, Error> {
     // JobObject spawns suspended and only resumes after assignment. Both
@@ -154,12 +169,13 @@ fn supervise(
 #[cfg(unix)]
 fn supervise(
     mut child: Child,
-    cancel: mpsc::Receiver<()>,
+    cancel: mpsc::Receiver<Control>,
     permit: Permit,
 ) -> Result<Permit, Error> {
     let id = Pid::from_child(&child);
     // Do not reap until the whole group has been signalled. Holding the
     // leader prevents its numeric process group id from being recycled.
+    let mut interrupted = false;
     let observed = loop {
         match waitid(
             WaitId::Pid(id),
@@ -175,8 +191,15 @@ fn supervise(
             Err(e) => break Err(io::Error::from(e)),
             Ok(None) => {}
         }
-        if cancelled(&cancel) {
-            break Err(io::Error::from(io::ErrorKind::Interrupted));
+        match cancel.recv_timeout(Duration::from_millis(5)) {
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Ok(Control::Interrupt) if !interrupted => {
+                if let Err(e) = rustix::process::kill_process(id, Signal::INT) {
+                    break Err(io::Error::from(e));
+                }
+                interrupted = true;
+            }
+            _ => break Err(io::Error::from(io::ErrorKind::Interrupted)),
         }
     };
     if let Err(e) = kill_process_group(id, Signal::KILL)
@@ -197,6 +220,9 @@ fn supervise(
         }
     };
     observed?;
+    if interrupted && status.code() == Some(1) {
+        return Err(Error::ExitOneAfterInterrupt);
+    }
     if !status.success() {
         return Err(Error::Rejected);
     }

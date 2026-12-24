@@ -226,7 +226,7 @@ impl Room {
                     .rows
                     .push(tr("  d   Swap drafts", "  d   切换草稿").into());
             }
-            if !rpi(state) {
+            if super::has_tool_output(state) {
                 frame
                     .rows
                     .push(tr("  o   Tool output and diff", "  o   工具输出与差异").into());
@@ -316,6 +316,23 @@ impl Room {
             } else {
                 hint.into()
             });
+        } else if super::frozen(state) {
+            wrap(
+                &mut footer,
+                tr(
+                    "! Check AGY history on the host. Do not resend.",
+                    "! 请在主机上核对 AGY 历史，不要重发。",
+                ),
+                width,
+            );
+            wrap(
+                &mut footer,
+                tr(
+                    "  Start a new private session for new work.",
+                    "  新任务请新建私有会话。",
+                ),
+                width,
+            );
         } else if state
             .active_turn
             .as_ref()
@@ -337,6 +354,7 @@ impl Room {
             ));
         }
         let title = match mode {
+            _ if super::frozen(state) => tr("Draft only", "仅编辑草稿"),
             Some(Delivery::Queue) => tr(
                 "Enter queue · Platform sends after this turn",
                 "Enter 排队 · 本轮结束后由平台发送",
@@ -385,7 +403,9 @@ impl Room {
         {
             footer.push(clipped(&summary, width));
         }
-        let profile = if super::claude(state) {
+        let profile = if super::agy(state) {
+            format!("AGY / {}", model.as_str())
+        } else if super::claude(state) {
             format!("Claude Code / {}", model.as_str())
         } else if rpi(state) {
             ui_format!(
@@ -405,11 +425,17 @@ impl Room {
         frame.keys = shortcuts(
             frame.width,
             active || mode.is_some(),
-            !rpi(state),
+            super::has_tool_output(state),
             !super::plain_input(state),
             reading.is_some() || expanded,
         );
-        if active || mode.is_some() {
+        if super::frozen(state) {
+            frame.keys = tr(
+                " Tab actions   Ctrl+P switch   Esc home ",
+                " Tab 操作   Ctrl+P 切换会话   Esc 首页 ",
+            )
+            .into();
+        } else if active || mode.is_some() {
             let action = match mode {
                 Some(Delivery::Queue) => tr("Enter queue", "Enter 排队"),
                 Some(Delivery::Steer) => "Enter Steer",
@@ -630,7 +656,7 @@ fn history(
                 "  Ask a question or request one new file. Review before writing.",
                 "  输入问题或请求新建一个文件。写入前需要审批。",
             )
-        } else if rpi(state) {
+        } else if rpi(state) || super::agy(state) {
             tr(
                 "  Ask a question. Text only · No tools.",
                 "  输入问题。仅文本 · 无工具。",
@@ -850,7 +876,10 @@ fn timeline(
                 let metrics = ui_format!(" · Historical usage · {usage}", " · 历史用量 · {usage}");
                 // Keep the answer above the composer. Ctrl+O expands the
                 // original per-turn metrics without losing their attribution.
-                if !expanded && !rpi(state) && text.width() + metrics.width() > width {
+                if !expanded
+                    && super::has_tool_output(state)
+                    && text.width() + metrics.width() > width
+                {
                     text.push_str(tr(" · Ctrl+O historical usage", " · Ctrl+O 历史用量"));
                 } else {
                     text.push_str(&metrics);

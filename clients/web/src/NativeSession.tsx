@@ -275,20 +275,25 @@ function Interrupt({ state, target, ready, submit, t }: Controls) {
           {t("Turn", "轮次")} · {turnId}
         </code>
         <p>
-          {target.provider === "claude"
+          {target.provider === "agy"
             ? t(
-                "Stop Claude Code. Saved changes will remain.",
-                "停止 Claude Code。已保存的改动会保留。",
+                "Ask AGY to stop. An unconfirmed result needs review before you continue.",
+                "请求 AGY 停止。若未确认结果，请先核对再继续。",
               )
-            : target.provider === "rpi"
+            : target.provider === "claude"
               ? t(
-                  "This asks RPi to stop. The reply may be incomplete.",
-                  "将要求 RPi 停止，回答可能不完整。",
+                  "Stop Claude Code. Saved changes will remain.",
+                  "停止 Claude Code。已保存的改动会保留。",
                 )
-              : t(
-                  "This asks Codex to stop. Changes already made will remain.",
-                  "将要求 Codex 停止执行。已产生的修改会保留。",
-                )}
+              : target.provider === "rpi"
+                ? t(
+                    "This asks RPi to stop. The reply may be incomplete.",
+                    "将要求 RPi 停止，回答可能不完整。",
+                  )
+                : t(
+                    "This asks Codex to stop. Changes already made will remain.",
+                    "将要求 Codex 停止执行。已产生的修改会保留。",
+                  )}
         </p>
         {state.controls.queue.length > 0 && (
           <p>
@@ -329,6 +334,11 @@ function phase(state: string, t: Copy, agent: string) {
     case "running":
       return t("Running…", "运行中…");
     case "unknown":
+      if (agent === "AGY")
+        return t(
+          "Outcome unknown. Check AGY history on the host. Do not resend. Start a new private session for new work.",
+          "结果未知。请在主机上核对 AGY 历史，不要重发。新任务请新建私有会话。",
+        );
       return t(
         "Outcome unknown. Check the turn and workspace before continuing.",
         "结果未知。请核对本轮及工作区后再继续。",

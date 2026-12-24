@@ -27,12 +27,30 @@ pub(super) fn profile(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()).is_some()
 }
 
+fn agy(state: &Snapshot) -> bool {
+    Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Agy)
+}
 fn claude(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Claude)
 }
 
+fn frozen(state: &Snapshot) -> bool {
+    agy(state)
+        && state
+            .active_turn
+            .as_ref()
+            .is_some_and(|turn| turn.state.as_str() == "unknown")
+}
+
+fn has_tool_output(state: &Snapshot) -> bool {
+    !matches!(
+        Agent::for_profile(state.binding.profile_id.as_str()),
+        Some(Agent::Agy | Agent::Rpi)
+    )
+}
+
 fn plain_input(state: &Snapshot) -> bool {
-    rpi(state) || claude(state)
+    rpi(state) || claude(state) || agy(state)
 }
 
 fn rpi(state: &Snapshot) -> bool {
@@ -49,6 +67,11 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
     }
     match Agent::for_profile(b.profile_id.as_str()) {
         Some(Agent::Codex) => provider.as_str() == "codex",
+        Some(Agent::Agy) => {
+            provider.as_str() == "agy"
+                && b.profile_revision == 1
+                && crate::tui::valid_agy_target(model.as_str(), effort.as_str())
+        }
         Some(Agent::Claude) => {
             provider.as_str() == "claude"
                 && b.profile_revision == 1
@@ -171,14 +194,14 @@ impl Room {
             question: work::question(state).is_some(),
             interrupt: review::interruptible(state),
             swap: self.saved_drafts() > 0,
-            tools: !rpi(state),
-            claude: claude(state),
+            tools: has_tool_output(state),
+            plain_native: claude(state) || agy(state),
             queue: !state.queue.is_empty(),
-            active: turn.is_some(),
+            active: turn.is_some() && !frozen(state),
             platform: turn.is_some_and(|t| t.platform_queue),
             steer: has("turn.steer"),
             follow_up: has("turn.follow_up"),
-            changed: self.position.delivery.is_some(),
+            changed: self.position.delivery.is_some() && !frozen(state),
         }
     }
 
@@ -316,7 +339,7 @@ impl Room {
                     self.insert_coding("\n");
                     return Command::Back;
                 }
-                Key::Char('o') if !rpi(state) => {
+                Key::Char('o') if has_tool_output(state) => {
                     self.toggle_tools();
                     return Command::Back;
                 }
@@ -328,13 +351,15 @@ impl Room {
                 Key::Char('j') => self.insert_coding("\n"),
                 Key::Char('s') => return Command::Send,
                 Key::Char('r') => return Command::Refresh,
-                Key::Char('o') if !rpi(state) => {
+                Key::Char('o') if has_tool_output(state) => {
                     self.toggle_tools();
                 }
                 _ => (),
             },
             Focus::Draft => match key.code {
-                Key::F(2) if ordinary && press && self.position.expanded => {
+                Key::F(2)
+                    if ordinary && press && has_tool_output(state) && self.position.expanded =>
+                {
                     if self.position.tools_reading.is_none()
                         && state.active_turn.is_some()
                         && let Some(top) = editor.rows.get(editor.start)
@@ -492,6 +517,14 @@ impl Room {
                 self.notice = tr(
                     "Receipt unknown. Ctrl+R to check. Nothing resent.",
                     "回执未知，Ctrl+R 核对。没有重发。",
+                )
+                .into();
+                return Ok(());
+            }
+            Command::Compact if agy(state) => {
+                self.notice = tr(
+                    "AGY does not support /compact here. Nothing sent.",
+                    "此处的 AGY 不支持 /compact。未发送。",
                 )
                 .into();
                 return Ok(());
@@ -759,6 +792,50 @@ mod tests {
     fn key(room: &mut Room, key: Key) {
         let input = Event::Key(KeyEvent::new(key, KeyModifiers::NONE));
         assert!(matches!(room.edit_coding(input, false), Command::Stay));
+    }
+
+    #[test]
+    fn agy_text_only_hides_tool_output_and_ignores_both_shortcuts() {
+        let mut session = room_with(1, "ok", |state| {
+            state["binding"]["profileId"] = json!("agy");
+            state["binding"]["provider"] = json!("agy");
+            state["binding"]["model"] = json!("gemini-4-neon-low");
+            state["binding"]["effort"] = json!("default");
+        });
+        assert!(enabled(session.snapshot()));
+        let flags = session.menu_flags();
+        assert!(flags.plain_native && !flags.tools);
+        let event = Event::Key(KeyEvent::new(Key::Char('o'), KeyModifiers::CONTROL));
+        assert!(matches!(session.edit_coding(event, false), Command::Stay));
+        assert!(!session.tools_expanded());
+        key(&mut session, Key::Tab);
+        key(&mut session, Key::Char('o'));
+        assert!(!session.tools_expanded());
+    }
+
+    #[test]
+    fn agy_unknown_keeps_drafts_without_delivery_actions() {
+        let mut session = room_with(1, "partial", |state| {
+            state["binding"]["profileId"] = json!("agy");
+            state["binding"]["provider"] = json!("agy");
+            state["binding"]["model"] = json!("gemini-4-neon-low");
+            state["binding"]["effort"] = json!("default");
+            state["activeTurn"] = json!({"turnId":"turn","state":"unknown"});
+        });
+        session.insert_coding("saved");
+        session.position.delivery = Some(("turn".into(), Delivery::Changed));
+        assert!(!session.menu_flags().active);
+        assert!(!session.menu_flags().changed);
+        assert!(!session.can_submit_draft());
+        let frame = render(&mut session, 77, 20);
+        assert!(
+            frame
+                .rows
+                .iter()
+                .any(|row| row.contains("AGY history") || row.contains("AGY 历史"))
+        );
+        assert!(!frame.keys.contains("delivery"));
+        assert_eq!(session.draft, "saved");
     }
 
     #[test]

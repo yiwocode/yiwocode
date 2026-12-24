@@ -41,6 +41,7 @@ function slot(key: string) {
 }
 function title(key: string, t: Copy) {
   const names = new Map([
+    ["ext.agy.step_index", t("AGY step", "AGY 步骤")],
     ["usage.reasoning", t("Reasoning", "推理")],
     ["usage.cache_read", t("Cache read", "缓存读取")],
     ["usage.cache_write", t("Cache write", "缓存写入")],
@@ -189,8 +190,20 @@ export function DisplayPanel({
             className={item.value === undefined ? "display-excerpt" : undefined}
             key={identity(item)}
           >
-            {scope(item, t, active)} · {title(item.key, t)} ·{" "}
-            <bdi>{reading(item, t)}</bdi>
+            {item.key === "ext.agy.step_index" &&
+            item.source === "native" &&
+            item.unit === "index" &&
+            item.value !== undefined ? (
+              <>
+                {title(item.key, t)} <bdi>{item.value}</bdi> ·{" "}
+                {scope(item, t, active)} · {t("Native", "原生")}
+              </>
+            ) : (
+              <>
+                {scope(item, t, active)} · {title(item.key, t)} ·{" "}
+                <bdi>{reading(item, t)}</bdi>
+              </>
+            )}
           </span>
         ))}
         {visible.length > count && <span>+{visible.length - count}</span>}

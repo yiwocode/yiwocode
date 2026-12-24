@@ -135,6 +135,8 @@ impl Review {
                 "{:<9} {} / {}",
                 if super::rpi(state) {
                     "RPi"
+                } else if super::agy(state) {
+                    "AGY"
                 } else if super::claude(state) {
                     "Claude Code"
                 } else {

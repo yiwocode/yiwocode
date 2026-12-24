@@ -1,6 +1,7 @@
 //! Native scheduling shares the service authority fence with revocations.
 //! Preparation and reads yield immediately. Only bounded writes retain the
 //! fence after committing an attempt. Unknown delivery is never retried.
+mod agy;
 mod events;
 mod history;
 use super::{
@@ -91,7 +92,7 @@ async fn target(
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
         JOIN workspaces w ON w.workspace_id=s.workspace_id
         JOIN projects p ON p.project_id=w.project_id AND p.removed=0 AND p.parent_identity=?
-        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' WHEN 'claude' THEN 'claude-native' ELSE 'codex-native' END
+        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' WHEN 'claude' THEN 'claude-native' WHEN 'agy' THEN 'agy-native' ELSE 'codex-native' END
         JOIN coding_opens x ON x.session_id=c.session_id AND x.owner_id=c.user_id AND x.workspace_id=w.workspace_id
          AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
         JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
@@ -184,7 +185,7 @@ pub(in crate::infrastructure::login) async fn poll(
             store.4.pending = Some(p);
         }
     } else {
-        changed |= schedule(store, clock).await?;
+        changed |= schedule(store, clock, limits).await?;
     }
     Ok((
         changed,
@@ -192,9 +193,13 @@ pub(in crate::infrastructure::login) async fn poll(
     ))
 }
 
-async fn schedule(store: &mut Store, clock: &Clock) -> ProjectResult<bool> {
+async fn schedule(
+    store: &mut Store,
+    clock: &Clock,
+    limits: crate::MockLimits,
+) -> ProjectResult<bool> {
     let Some((id,command,login))=sqlx::query_as::<_,(String,String,Vec<u8>)>(
-        "SELECT session_id,command_id,login_id FROM ready_dispatch WHERE namespace IN ('codex-native','rpi-native','claude-native') ORDER BY arrival LIMIT 1")
+        "SELECT session_id,command_id,login_id FROM ready_dispatch WHERE namespace IN ('codex-native','rpi-native','claude-native','agy-native') ORDER BY arrival LIMIT 1")
         .fetch_optional(&mut store.0).await? else {return Ok(false)};
     let session = SessionId::decode(&id).ok_or(Failure::InvalidState)?;
     let job = Job {
@@ -206,6 +211,12 @@ async fn schedule(store: &mut Store, clock: &Clock) -> ProjectResult<bool> {
     let mut tx = store.0.begin().await?;
     let now = clock()?;
     let target = target(&mut tx, &job, now, scope, store.2.as_ref()).await?;
+    if target.as_ref().is_some_and(|t| t.namespace == "agy-native")
+        && full(&mut tx, limits, false).await?
+    {
+        tx.rollback().await?;
+        return Ok(false);
+    }
     tx.rollback().await?;
     let Some(target) = target else {
         let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
@@ -213,7 +224,9 @@ async fn schedule(store: &mut Store, clock: &Clock) -> ProjectResult<bool> {
         commit(tx).await?;
         return Ok(true);
     };
-    let (pending, opening): (Task, bool) = if target.namespace == "claude-native" {
+    let (pending, opening): (Task, bool) = if target.namespace == "agy-native" {
+        (agy::prepare(store, &target).await?, false)
+    } else if target.namespace == "claude-native" {
         let workspace = target.directory.clone();
         let thread = target.thread.clone();
         let resume=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM commands c JOIN dispatch_attempts a USING(command_id) WHERE c.session_id=? AND c.operation IN ('turn.start','queue.add','queue.update'))")
@@ -297,7 +310,7 @@ impl Preparing {
         let job = &self.job;
         let Some((raw, queued)) = sqlx::query_as::<_, (Vec<u8>, bool)>(
             "SELECT c.canonical,d.position IS NOT NULL FROM ready_dispatch d JOIN commands c USING(command_id,session_id)
-            WHERE d.command_id=? AND d.session_id=? AND d.namespace IN ('codex-native','rpi-native','claude-native')",
+            WHERE d.command_id=? AND d.session_id=? AND d.namespace IN ('codex-native','rpi-native','claude-native','agy-native')",
         )
         .bind(&job.command)
         .bind(job.session.encode())
@@ -357,6 +370,11 @@ impl Preparing {
             return Ok(false);
         }
         if full(&mut tx, limits, false).await? {
+            if matches!(live, Live::Agy(_)) {
+                // Never retain a preverified AGY login across a capacity wait.
+                tx.rollback().await?;
+                return Ok(false);
+            }
             self.pending = Box::pin(async move { Ok((live, None)) });
             store.4.pending = Some(self);
             return Ok(false);
@@ -390,6 +408,12 @@ impl Preparing {
             }
             Err(e) => return Err(e),
         };
+        if let Live::Agy(peer) = &live
+            && u64::try_from(lease.generation).ok() != Some(peer.generation())
+        {
+            tx.rollback().await?;
+            return Ok(false);
+        }
         sqlx::query(
             "INSERT INTO dispatch_claims(command_id,generation,holder,claimed_at) VALUES(?,?,?,?)",
         )
@@ -433,15 +457,22 @@ impl Preparing {
 }
 
 impl Running {
-    pub(in crate::infrastructure::login) fn window(
+    pub(in crate::infrastructure::login) fn reading(
         &self,
         command: &str,
-    ) -> Option<(u16, Option<u64>)> {
+    ) -> Option<(u16, crate::application::login::replay::display::Reading)> {
+        use crate::application::login::replay::display::Reading;
         if command != self.job.command || self.stopping.is_some() {
             return None;
         }
         match &self.process {
-            Live::Codex(live) => live.window(),
+            Live::Codex(live) => live
+                .window()
+                .map(|(rev, tokens)| (rev, Reading::Window(tokens))),
+            Live::Agy(live) => {
+                let (revision, step) = live.reading();
+                Some((revision, Reading::Step(step)))
+            }
             Live::Rpi(_) | Live::Claude(_) => None,
         }
     }
@@ -568,6 +599,13 @@ impl Running {
             return self.unknown(store, clock).await;
         };
         self.touched = Instant::now();
+        if let Live::Agy(peer) = &self.process
+            && matches!(event, Event::Completed(_) | Event::Interrupted)
+            && !agy::advance(&mut tx, self, peer.position()).await?
+        {
+            tx.rollback().await?;
+            return self.unknown(store, clock).await;
+        }
         let Some(done) = self.record(&mut tx, now, event).await? else {
             tx.rollback().await?;
             return self.unknown(store, clock).await;

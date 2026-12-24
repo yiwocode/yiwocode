@@ -77,9 +77,14 @@ impl MockTotals {
     }
 }
 
+pub(crate) enum Reading {
+    Window(Option<u64>),
+    Step(Option<Item>),
+}
+
 pub(crate) struct Frame {
     progress_command: Option<String>,
-    window_command: Option<String>,
+    reading_command: Option<String>,
     pub serial: u64,
     pub binding: String,
     pub coverage: Option<Coverage>,
@@ -89,18 +94,21 @@ pub(crate) struct Frame {
 impl Frame {
     /// Only a metric request from the authorized initiator may inspect
     /// this live command. A resumed process cannot reuse an old command.
-    pub fn attach_window(
+    pub fn attach_reading(
         &mut self,
-        lookup: impl FnOnce(&str) -> Option<(u16, Option<u64>)>,
+        lookup: impl FnOnce(&str) -> Option<(u16, Reading)>,
     ) -> Option<()> {
-        if let Some(command) = self.window_command.take()
-            && let Some((revision, limit)) = lookup(&command)
+        if let Some(command) = self.reading_command.take()
+            && let Some((revision, reading)) = lookup(&command)
         {
             self.serial = self
                 .serial
                 .checked_add(u64::from(revision))
                 .filter(|s| *s <= MAX)?;
-            if let Some(tokens) = limit {
+            if let Reading::Step(Some(step)) = reading {
+                self.items.push(step);
+                self.items = project(self.items.iter())?;
+            } else if let Reading::Window(Some(tokens)) = reading {
                 let mut view = ContextView::default();
                 view.apply(
                     1,
@@ -173,13 +181,16 @@ impl Recovery {
         else {
             return None;
         };
-        if !matches!(binding.provider, "mock" | "rpi" | "claude" | "codex") {
+        if !matches!(
+            binding.provider,
+            "mock" | "rpi" | "claude" | "agy" | "codex"
+        ) {
             return None;
         }
         let mut items = Vec::new();
         let mut coverage = None;
         let mut progress_command = None;
-        let mut window_command = None;
+        let mut reading_command = None;
         let allowed = |k| self.kinds.contains(&k);
         if !archived
             && !shared
@@ -188,7 +199,7 @@ impl Recovery {
         {
             items.extend(totals.metrics()?);
         }
-        if binding.provider == "codex"
+        if matches!(binding.provider, "codex" | "agy")
             && !archived
             && !shared
             && allowed(Kind::Metric)
@@ -196,7 +207,7 @@ impl Recovery {
                 .as_ref()
                 .is_some_and(|a| matches!(a.state.as_str(), "running" | "waiting_approval"))
         {
-            window_command = initiator.clone();
+            reading_command = initiator.clone();
         }
         if binding.provider == "mock"
             && !archived
@@ -269,7 +280,7 @@ impl Recovery {
         }
         Some(Frame {
             progress_command,
-            window_command,
+            reading_command,
             serial: self.display_serial()?,
             binding: binding.binding.clone(),
             coverage,

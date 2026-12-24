@@ -412,6 +412,10 @@ test("a busy directory warns without exposing a private session and the warning 
     await page.goto("http://127.0.0.1:" + address.port);
     await page.getByRole("link", { name: /Atlas/ }).click();
     await expect(warning).toBeVisible();
+    await page.getByRole("combobox", { name: "Theme" }).selectOption("dark");
+    await expect(
+      page.getByRole("button", { name: "Browse workspace files" }),
+    ).toHaveCount(1);
     await page.getByRole("button", { name: "Choose worktree" }).click();
     await expect(page.getByRole("button", { name: /main/ })).toContainText(
       "In use",

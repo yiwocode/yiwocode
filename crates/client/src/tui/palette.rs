@@ -24,7 +24,7 @@ pub(super) struct Flags {
     pub interrupt: bool,
     pub swap: bool,
     pub tools: bool,
-    pub claude: bool,
+    pub plain_native: bool,
     pub question: bool,
     pub queue: bool,
     pub active: bool,
@@ -169,7 +169,7 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
         tr("Review changes · Git diff", "审阅变更 · Git 差异"),
     );
     push(Files, "v", tr("Review files", "审阅文件"));
-    if !flags.claude {
+    if !flags.plain_native {
         push(
             Editor('@'),
             "@",
@@ -206,7 +206,7 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
     );
     push(Editor('r'), "Ctrl+R", tr("Refresh session", "核对会话状态"));
     push(Help, "?", tr("Keyboard help", "键盘帮助"));
-    if !flags.claude {
+    if !flags.plain_native {
         push(
             Editor('c'),
             "",

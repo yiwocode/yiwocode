@@ -168,8 +168,8 @@ impl SessionStore for Store {
                         .await?;
                 if let Some(frame) = &mut recovery.display {
                     frame
-                        .attach_window(|command| {
-                            self.4.active.iter().find_map(|run| run.window(command))
+                        .attach_reading(|command| {
+                            self.4.active.iter().find_map(|run| run.reading(command))
                         })
                         .ok_or(Failure::InvalidState)?;
                 }

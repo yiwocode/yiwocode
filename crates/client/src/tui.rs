@@ -34,12 +34,14 @@ enum Agent {
     Codex,
     Rpi,
     Claude,
+    Agy,
 }
 
 impl Agent {
     fn for_profile(profile: &str) -> Option<Self> {
         match profile {
             "codex" | "codex-1" | "codex-2" => Some(Self::Codex),
+            "agy" => Some(Self::Agy),
             "claude" => Some(Self::Claude),
             "rpi" => Some(Self::Rpi),
             _ => None,
@@ -50,11 +52,15 @@ impl Agent {
         match self {
             Self::Codex => "Codex",
             Self::Rpi => "RPi",
+            Self::Agy => "AGY",
             Self::Claude => "Claude Code",
         }
     }
 }
 
+fn valid_agy_target(model: &str, effort: &str) -> bool {
+    model == "gemini-4-neon-low" && effort == "default"
+}
 fn valid_claude_target(model: &str, effort: &str) -> bool {
     matches!(model, "claude-sonnet-4-6" | "deepseek-v4.1-flash-1214") && effort == "default"
 }
