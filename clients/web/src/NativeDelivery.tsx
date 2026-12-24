@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode, type RefCallback } from "react";
 import type { Copy } from "./Access";
 import {
   available,
@@ -14,6 +14,7 @@ import { agentNames } from "./native";
 import type { Snapshot } from "./sessions";
 
 type Panel = {
+  turnControl: RefCallback<HTMLButtonElement>;
   t: Copy;
   title: string;
   state: Snapshot;
@@ -35,6 +36,7 @@ export function deliveryLabel(type: Delivery["type"], t: Copy) {
 export function DeliveryPicker({
   state,
   title,
+  turnControl,
   t,
   close,
   ready,
@@ -76,7 +78,9 @@ export function DeliveryPicker({
   return (
     <Modal label={label} cancel={close}>
       <div className="palette-content delivery-picker">
-        <h2>{label}</h2>
+        <h2 tabIndex={-1} data-turn-focus>
+          {label}
+        </h2>
         <p>
           {title} · {agent} ·{" "}
           {ended
@@ -92,6 +96,7 @@ export function DeliveryPicker({
             const enabled = available(state, option);
             return (
               <button
+                ref={turnControl}
                 key={type}
                 aria-label={name}
                 aria-pressed={type === choice.type}
@@ -128,6 +133,7 @@ export function DeliveryPicker({
         <div className="foot">
           <button onClick={close}>{t("Cancel", "取消")}</button>
           <button
+            ref={turnControl}
             className="primary"
             disabled={!ready || !available(state, choice)}
             onClick={() => select(choice)}
@@ -145,6 +151,7 @@ type Entry = Snapshot["controls"]["queue"][number];
 export function QueuePanel({
   state,
   title,
+  turnControl,
   t,
   close,
   ready,
@@ -197,7 +204,9 @@ export function QueuePanel({
   return (
     <Modal label={label} cancel={close}>
       <div className="palette-content queue-panel">
-        <h2>{label}</h2>
+        <h2 tabIndex={-1} data-turn-focus>
+          {label}
+        </h2>
         <p>
           {title} · {agent} · {state.native!.host} / {state.native!.root}
         </p>
@@ -253,6 +262,7 @@ export function QueuePanel({
                     entry.state === "queued" &&
                     text !== undefined && (
                       <button
+                        ref={turnControl}
                         disabled={!!edit || !ready}
                         onClick={() => open({ entry, value: text })}
                       >
@@ -262,6 +272,7 @@ export function QueuePanel({
                   {["queued", "claimed", "blocked"].includes(entry.state) &&
                     !editing && (
                       <button
+                        ref={turnControl}
                         disabled={!!edit || !ready}
                         onClick={() =>
                           submit({ type: "queue.cancel", payload: { entryId } })
@@ -306,6 +317,7 @@ export function QueuePanel({
               {t("Close editor", "收起编辑")}
             </button>
             <button
+              ref={turnControl}
               disabled={
                 !valid || !ready || changed || edit.entry.text === edit.value
               }

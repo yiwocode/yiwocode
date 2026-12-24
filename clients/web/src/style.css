@@ -80,7 +80,8 @@ button:disabled {
   opacity: 0.6;
   cursor: progress;
 }
-:focus-visible {
+:focus-visible,
+.desk h2[data-turn-focus]:focus {
   outline: 3px solid var(--action);
   outline-offset: 3px;
 }
