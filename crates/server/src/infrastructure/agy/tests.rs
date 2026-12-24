@@ -353,3 +353,22 @@ fn interrupt_can_lose_the_race_to_success() {
     assert!(a.prompt("again").is_err());
     assert!(a.finish_interrupted(1).is_err());
 }
+
+#[test]
+fn resumed_system_notice_is_not_exposed_as_a_reply() {
+    let mut instance = local();
+    instance.feed(1, &lines(&[init()])).unwrap();
+    let _wire = instance.prompt("next").unwrap();
+    instance
+        .feed(1, &lines(&[step(0, "user_input", "DONE")]))
+        .unwrap();
+    assert!(
+        instance
+            .feed(1, &lines(&[step(1, "system_message", "DONE")]))
+            .unwrap()
+            .is_empty()
+    );
+    let mut wrong = step(2, "system_message", "DONE");
+    wrong["step_update"]["text_delta"] = json!("private");
+    assert!(instance.feed(1, &lines(&[wrong])).is_err());
+}

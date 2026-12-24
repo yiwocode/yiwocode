@@ -17,7 +17,7 @@ impl Selection {
     pub fn validate(&self) -> ProjectResult<()> {
         let c = &self.input;
         let valid = match c.profile.as_str() {
-            "codex" | "rpi" | "claude" => c.profile_revision == Some(1),
+            "codex" | "rpi" | "claude" | "agy" => c.profile_revision == Some(1),
             "codex-1" | "codex-2" => c
                 .profile_revision
                 .is_some_and(|r| (1..=9_007_199_254_740_991).contains(&r)),
@@ -26,7 +26,9 @@ impl Selection {
         if !valid
             || c.overrides.is_some()
             || !c.model.as_deref().is_some_and(|model| {
-                if c.profile == "claude" {
+                if c.profile == "agy" {
+                    model == crate::domain::native::AGY_MODEL && self.effort == "default"
+                } else if c.profile == "claude" {
                     crate::domain::native::claude_model(model).is_some() && self.effort == "default"
                 } else if c.profile == "rpi" {
                     rpi_target(model, &self.effort).is_some()

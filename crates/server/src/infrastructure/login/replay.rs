@@ -192,6 +192,7 @@ fn binding_summary(session: &Session, row: &SqliteRow) -> ProjectResult<Option<E
         return Ok(None);
     }
     let provider = match profile.as_str() {
+        "agy" => "agy",
         "claude" => "claude",
         "codex" | "codex-1" | "codex-2" => "codex",
         "mock" => "mock",
@@ -427,7 +428,7 @@ async fn snapshot(
     let mut queue = Vec::new();
     if session.shared_revision.is_none() {
         let entries=sqlx::query("SELECT q.entry_id,c.binding_id,c.user_id,c.client,c.revision,b.profile_id,b.profile_revision,o.state,
-             CASE WHEN b.namespace IN ('rpi-native','codex-native','claude-native') AND c.binding_id=? AND c.user_id=? THEN c.canonical END AS message
+             CASE WHEN b.namespace IN ('rpi-native','codex-native','claude-native','agy-native') AND c.binding_id=? AND c.user_id=? THEN c.canonical END AS message
              FROM queue_entries q JOIN commands c USING(session_id,command_id)
              JOIN bindings b ON b.session_id=q.session_id AND b.binding_id=c.binding_id
              JOIN outbox o USING(command_id)

@@ -105,6 +105,13 @@ impl Catalog {
                             Agent::Rpi => {
                                 crate::tui::valid_rpi_target(&model.id, &model.default_effort)
                             }
+                            Agent::Agy => {
+                                data.version.as_deref() == Some("1.5.30")
+                                    && crate::tui::valid_agy_target(
+                                        &model.id,
+                                        &model.default_effort,
+                                    )
+                            }
                             Agent::Claude => {
                                 data.version.as_deref() == Some("2.1.353")
                                     && crate::tui::valid_claude_target(
@@ -148,6 +155,19 @@ impl Catalog {
     }
 
     fn description(&self, agent: Agent) -> &'static str {
+        if agent == Agent::Agy {
+            return match self.status {
+                Status::Ready => tr("Ready", "就绪"),
+                Status::SignedOut | Status::UnsupportedLogin => tr(
+                    "Run agy login on the host, then press r.",
+                    "请在主机上运行 agy login，再按 r 重新检测。",
+                ),
+                _ => tr(
+                    "Check AGY 1.5.30 on the host and press r.",
+                    "请检查主机上的 AGY 1.5.30，再按 r 重新检测。",
+                ),
+            };
+        }
         if agent == Agent::Claude {
             return match self.status {
                 Status::Ready => tr("Ready", "就绪"),
@@ -280,11 +300,28 @@ impl Setup {
         };
         if agent != Agent::Codex {
             query.push(if workspace.default { '?' } else { '&' });
-            query.push_str(if agent == Agent::Claude {
+            query.push_str(if agent == Agent::Agy {
+                "provider=agy"
+            } else if agent == Agent::Claude {
                 "provider=claude"
             } else {
                 "provider=rpi"
             });
+        }
+        if agent == Agent::Agy {
+            let mut frame = Frame::new()?;
+            frame.title = tr("Checking AGY…", "正在检测 AGY…").into();
+            wrap(
+                &mut frame.rows,
+                &format!("{}   /   {}", wire.address, project.name),
+                frame.width.max(2),
+            );
+            frame.keys = tr(
+                " Checking host access · No task sent ",
+                " 正在核对主机权限 · 未发送任务 ",
+            )
+            .into();
+            frame.draw_setup()?;
         }
         let raw = wire
             .request(
@@ -356,6 +393,7 @@ impl Setup {
     async fn create(&mut self, wire: &Wire, token: &str) -> Result<Option<Action>, Error> {
         let row = self.verified().ok_or(Error::Conflict)?;
         let (profile, revision) = match (self.agent, row.slot) {
+            (Agent::Agy, 0) => ("agy", 1),
             (Agent::Claude, 0) => ("claude", 1),
             (Agent::Rpi, 0) => ("rpi", 1),
             (Agent::Codex, 0) => ("codex", 1),
@@ -370,6 +408,17 @@ impl Setup {
             effort: Some(&row.effort),
         };
         let title = self.title.for_creation(&self.project.name);
+        if self.agent == Agent::Agy {
+            let mut frame = Frame::new()?;
+            self.render(&mut frame);
+            frame.title = tr("Creating private AGY session…", "正在创建 AGY 私有会话…").into();
+            frame.keys = tr(
+                " Waiting for the host · No task sent ",
+                " 正在等待主机 · 未发送任务 ",
+            )
+            .into();
+            frame.draw_setup()?;
+        }
         match wire
             .create(
                 token,
@@ -629,16 +678,17 @@ impl Setup {
                 self.message.clear();
             }
             Key::Esc => return Ok(Some(Action::Projects)),
-            Key::Char('p' | 'l' | 'r') | Key::Enter
+            Key::Char('p' | 'l' | 'y' | 'r') | Key::Enter
                 if !editing
                     && (pressed != Key::Enter
                         || self.view == View::Stale
                         || self.data.status != Status::Ready) =>
             {
                 let agent = match (pressed, self.agent) {
+                    (Key::Char('y'), _) => Agent::Agy,
                     (Key::Char('l'), _) => Agent::Claude,
                     (Key::Char('p'), Agent::Codex) => Agent::Rpi,
-                    (Key::Char('p'), Agent::Claude) => Agent::Codex,
+                    (Key::Char('p'), Agent::Claude | Agent::Agy) => Agent::Codex,
                     (Key::Char('p'), Agent::Rpi) => Agent::Codex,
                     _ => self.agent,
                 };
@@ -797,8 +847,8 @@ impl Setup {
             width,
         );
         let switch = match self.agent {
-            Agent::Codex => "p RPi   l Claude Code",
-            Agent::Claude => "p Codex",
+            Agent::Codex => "p RPi   l Claude Code   y AGY",
+            Agent::Claude | Agent::Agy => "p Codex",
             Agent::Rpi => "p Codex",
         };
         if !self.message.is_empty() {
@@ -865,7 +915,7 @@ impl Setup {
                 "  Create starts a private {name} session without sending a task.",
                 "  创建私有 {name} 会话，不会发送任务。",
             ));
-            if self.agent == Agent::Claude {
+            if matches!(self.agent, Agent::Claude | Agent::Agy) {
                 wrap(
                     &mut frame.rows,
                     tr(
@@ -924,8 +974,8 @@ impl Setup {
         }
         let Some(row) = &self.choice else {
             frame.keys = tr(
-                " j/k choose again   p RPi   l Claude Code   r recheck   Esc projects ",
-                " j/k 重新选择   p RPi   l Claude Code   r 重新检测   Esc 项目 ",
+                " j/k choose again   p RPi   l Claude Code   y AGY   r recheck   Esc projects ",
+                " j/k 重新选择   p RPi   l Claude Code   y AGY   r 重新检测   Esc 项目 ",
             )
             .into();
             return false;
@@ -997,13 +1047,13 @@ impl Setup {
             frame.rows.push(
                 if self.workspace.default {
                     tr(
-                        "  p RPi   l Claude Code   t workspace   f fixtures   h histories",
-                        "  p RPi   l Claude Code   t 工作树   f 测试环境   h 历史",
+                        "  p RPi   l Claude Code   y AGY   t workspace   f fixtures   h histories",
+                        "  p RPi   l Claude Code   y AGY   t 工作树   f 测试环境   h 历史",
                     )
                 } else {
                     tr(
-                        "  p RPi   l Claude Code   t workspace",
-                        "  p RPi   l Claude Code   t 工作树",
+                        "  p RPi   l Claude Code   y AGY   t workspace",
+                        "  p RPi   l Claude Code   y AGY   t 工作树",
                     )
                 }
                 .into(),

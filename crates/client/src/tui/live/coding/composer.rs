@@ -67,6 +67,14 @@ impl Room {
             token,
             state: self.snapshot(),
         };
+        if super::agy(access.state) {
+            self.notice = tr(
+                "AGY accepts plain text only. Choose Codex for files and commands.",
+                "AGY 仅接收纯文本。要发送文件或使用命令，请选择 Codex。",
+            )
+            .into();
+            return Ok(());
+        }
         if super::claude(access.state) {
             self.notice = tr(
                 "Claude Code accepts plain text only. Choose Codex for files and commands.",

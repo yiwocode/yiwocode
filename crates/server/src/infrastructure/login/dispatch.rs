@@ -154,7 +154,7 @@ pub(super) async fn full(
     let used: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outbox o JOIN commands c USING(command_id)
          JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
-         WHERE b.namespace IN ('mock-local','codex-native','rpi-native','claude-native') AND c.operation NOT IN ('turn.follow_up','turn.steer') AND o.state IN ('claimed','attempting','dispatched')",
+         WHERE b.namespace IN ('mock-local','codex-native','rpi-native','claude-native','agy-native') AND c.operation NOT IN ('turn.follow_up','turn.steer') AND o.state IN ('claimed','attempting','dispatched')",
     )
     .fetch_one(&mut *db)
     .await?;
@@ -167,7 +167,7 @@ pub(super) async fn full(
     }
     let pending: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM (SELECT 1 FROM ready_dispatch
-        WHERE namespace IN ('mock-local','codex-native','rpi-native','claude-native') LIMIT ?)",
+        WHERE namespace IN ('mock-local','codex-native','rpi-native','claude-native','agy-native') LIMIT ?)",
     )
     .bind(capacity - used)
     .fetch_one(db)

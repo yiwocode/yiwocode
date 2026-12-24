@@ -130,3 +130,33 @@ test("Claude Code binds just the verified text model and supports login recovery
     expect(() => decode({ ...claude, ...changes })).toThrow();
   }
 });
+
+test("AGY only accepts its host-bound text target", () => {
+  const target = {
+    id: "gemini-4-neon-low",
+    inputs: ["text"],
+    efforts: ["default"],
+    defaultEffort: "default",
+  };
+  const read = (changes: Record<string, unknown>) =>
+    parseNative(
+      {
+        ...report,
+        version: "1.5.30",
+        models: [target],
+        profiles: [],
+        ...changes,
+      },
+      workspaceId,
+      "agy",
+    );
+  expect(read({}).models).toEqual([target]);
+  expect(read({ status: "signedOut", models: [] }).models).toEqual([]);
+  for (const changes of [
+    { version: "other" },
+    { models: [{ ...target, id: "other" }] },
+    { models: [{ ...target, inputs: ["text", "image"] }] },
+    { profiles: [profile] },
+  ])
+    expect(() => read(changes)).toThrow();
+});

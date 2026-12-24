@@ -358,15 +358,20 @@ export function NativeSetup({
     ),
   };
   const loginHelp =
-    provider === "claude"
+    provider === "agy"
       ? t(
-          "Ask the service administrator to configure Claude Code API access on the host, then recheck. Keep credentials on the host.",
-          "请让服务管理员在主机上配置 Claude Code API 访问权限，再重新检测。凭据留在主机上。",
+          "Sign in with agy login on the service host, then recheck. Keep credentials on the host.",
+          "请在服务主机运行 agy login 登录后重新检测。凭据留在主机上。",
         )
-      : t(
-          "Run codex login on the execution host as the service account, sign in with ChatGPT, then select Recheck here. Keep credentials on that host.",
-          "请以服务账号在执行主机运行 codex login，选择使用 ChatGPT 登录，然后回到此处点击“重新检测”。凭据留在主机上。",
-        );
+      : provider === "claude"
+        ? t(
+            "Ask the service administrator to configure Claude Code API access on the host, then recheck. Keep credentials on the host.",
+            "请让服务管理员在主机上配置 Claude Code API 访问权限，再重新检测。凭据留在主机上。",
+          )
+        : t(
+            "Run codex login on the execution host as the service account, sign in with ChatGPT, then select Recheck here. Keep credentials on that host.",
+            "请以服务账号在执行主机运行 codex login，选择使用 ChatGPT 登录，然后回到此处点击“重新检测”。凭据留在主机上。",
+          );
   const status = {
     ready: rpi ? t("Ready", "就绪") : t("Signed in", "已登录"),
     missingModel: t(
@@ -493,7 +498,7 @@ export function NativeSetup({
         )}
         <div className="caption">{t("Agent and profile", "Agent 与配置")}</div>
         <div className="rows">
-          {(["codex", "rpi", "claude"] as const).map((agent) => {
+          {(["codex", "rpi", "claude", "agy"] as const).map((agent) => {
             if (agent !== provider)
               return (
                 !manage &&
@@ -645,20 +650,25 @@ export function NativeSetup({
                     .map((i) => inputNames[i])
                     .join(t(", ", "、"))}
             </strong>{" "}
-            {provider === "claude"
+            {provider === "agy"
               ? t(
-                  "Text input. One new file per turn with approval. Start a new session after a server restart.",
-                  "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
+                  "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
+                  "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
                 )
-              : rpi
+              : provider === "claude"
                 ? t(
-                    "RPi tools are disabled. Creating a session sends no message.",
-                    "已禁用 RPi 工具。创建会话不会发送消息。",
+                    "Text input. One new file per turn with approval. Start a new session after a server restart.",
+                    "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
                   )
-                : t(
-                    "Setup sends no message and grants no file or tool access.",
-                    "设置不会发送消息，也不会授予文件或工具访问权限。",
-                  )}
+                : rpi
+                  ? t(
+                      "RPi tools are disabled. Creating a session sends no message.",
+                      "已禁用 RPi 工具。创建会话不会发送消息。",
+                    )
+                  : t(
+                      "Setup sends no message and grants no file or tool access.",
+                      "设置不会发送消息，也不会授予文件或工具访问权限。",
+                    )}
           </p>
         )}
         {ready && allowCreate && !manage && !editing && (

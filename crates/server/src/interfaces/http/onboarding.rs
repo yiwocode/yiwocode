@@ -36,6 +36,7 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> R
         for pair in query.split('&') {
             match pair.split_once('=') {
                 Some(("provider", "rpi")) if provider.is_none() => provider = Some(Provider::Rpi),
+                Some(("provider", "agy")) if provider.is_none() => provider = Some(Provider::Agy),
                 Some(("provider", "claude")) if provider.is_none() => {
                     provider = Some(Provider::Claude)
                 }

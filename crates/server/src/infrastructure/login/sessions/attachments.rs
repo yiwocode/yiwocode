@@ -151,8 +151,10 @@ pub(super) async fn audience(
     .bind(session.encode())
     .fetch_one(db)
     .await?;
-    if matches!(namespace.as_str(), "rpi-native" | "claude-native")
-        || (namespace == "codex-native" && !matches!(media, "text/plain" | "image/png"))
+    if matches!(
+        namespace.as_str(),
+        "rpi-native" | "claude-native" | "agy-native"
+    ) || (namespace == "codex-native" && !matches!(media, "text/plain" | "image/png"))
     {
         return Err(Error::Unsupported);
     }

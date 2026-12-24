@@ -38,6 +38,7 @@ pub(crate) struct Target {
 pub(crate) enum Prepared {
     Codex(Box<Codex>),
     Rpi(std::path::PathBuf),
+    Agy,
     Claude,
 }
 
@@ -69,6 +70,7 @@ pub(super) fn native_error(e: impl std::error::Error + Send + Sync + 'static) ->
 pub(super) fn namespace(profile: &str) -> Option<&'static str> {
     match profile {
         "codex" | "codex-1" | "codex-2" => Some("codex-native"),
+        "agy" => Some("agy-native"),
         "claude" => Some("claude-native"),
         "rpi" => Some("rpi-native"),
         _ => None,
@@ -100,7 +102,7 @@ async fn target(
     let model = input.model.as_deref().ok_or(Error::Invalid)?;
     let effort = &selection.effort;
     let slot = match input.profile.as_str() {
-        "codex" | "rpi" | "claude" => None,
+        "codex" | "rpi" | "claude" | "agy" => None,
         "codex-1" => Some(1),
         "codex-2" => Some(2),
         _ => return Err(Error::Invalid),
@@ -136,6 +138,7 @@ async fn target(
         acl: row.try_get("acl")?,
         provider: match input.profile.as_str() {
             "rpi" => Provider::Rpi,
+            "agy" => Provider::Agy,
             "claude" => Provider::Claude,
             _ => Provider::Codex,
         },
@@ -195,6 +198,7 @@ impl CodingStore for Store {
     async fn prepare(t: &Target) -> ProjectResult<Prepared> {
         let result = match t.provider {
             Provider::Rpi => rpi::probe().await,
+            Provider::Agy => crate::infrastructure::agy::live::probe().await,
             Provider::Claude => crate::infrastructure::claude::live::probe().await,
             Provider::Codex => probe().await,
         };
@@ -207,6 +211,7 @@ impl CodingStore for Store {
             return Err(Error::Conflict);
         }
         match t.provider {
+            Provider::Agy => Ok(Prepared::Agy),
             Provider::Claude => Ok(Prepared::Claude),
             Provider::Rpi => Ok(Prepared::Rpi(std::path::PathBuf::new())),
             Provider::Codex => Ok(Prepared::Codex(Box::new(
@@ -257,7 +262,7 @@ impl CodingStore for Store {
                 .open(&expected.path, &expected.model, None)
                 .await
                 .map_err(native_error)?,
-            Prepared::Claude => (),
+            Prepared::Agy | Prepared::Claude => (),
             Prepared::Rpi(dir) => *dir = self.2.as_ref().ok_or(Error::Missing)?.rpi_sessions(id),
         }
         Ok(Opening {
@@ -271,6 +276,9 @@ impl CodingStore for Store {
         let t = &attempt.target;
         let thread = match &mut attempt.process {
             Prepared::Codex(live) => live.opened().await.map_err(native_error)?,
+            Prepared::Agy => crate::infrastructure::agy::live::create(&t.path)
+                .await
+                .map_err(native_error)?,
             Prepared::Claude => {
                 crate::infrastructure::claude::live::binding().map_err(native_error)?
             }

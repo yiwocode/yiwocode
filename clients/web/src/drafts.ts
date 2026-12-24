@@ -289,6 +289,7 @@ export class Drafts {
       const submitted =
         !sent.delivery &&
         (room.native?.provider === "rpi" ||
+          room.native?.provider === "agy" ||
           room.native?.provider === "claude" ||
           sent.inputs) &&
         ack.turnId

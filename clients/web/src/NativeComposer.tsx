@@ -78,6 +78,7 @@ export function NativeComposer({
 }: Props) {
   const { sid, active, archived, shared } = state;
   const readOnly = shared || archived;
+  const frozen = target.provider === "agy" && active?.state === "unknown";
   const agent = agentNames[target.provider];
   const {
     draft,
@@ -88,7 +89,9 @@ export function NativeComposer({
   const [pickerChoice, pick] = useState<Delivery>();
   const [queueOpen, openQueue] = useState(false);
   const choice =
-    active && delivery && available(state, delivery) ? delivery : undefined;
+    !frozen && active && delivery && available(state, delivery)
+      ? delivery
+      : undefined;
   const action: Action | undefined =
     choice &&
     (choice.type === "queue.add"
@@ -140,7 +143,7 @@ export function NativeComposer({
     warn("");
     closeDelivery();
   }
-  const method = active && (
+  const method = !frozen && active && (
     <button
       key={"choose-" + active.turnId}
       disabled={busy}
@@ -326,7 +329,7 @@ export function NativeComposer({
   );
   return (
     <>
-      {!readOnly && pickerChoice && (
+      {!readOnly && !frozen && pickerChoice && (
         <DeliveryPicker
           title={title}
           ready={ready}
@@ -463,19 +466,20 @@ export function NativeComposer({
           </div>
         </Modal>
       )}
-      {!readOnly && (active || state.controls.queue.length > 0) && (
-        <div className="run-controls">
-          <button
-            aria-haspopup="dialog"
-            aria-label={t("Session queue", "会话队列")}
-            onClick={() => openQueue(true)}
-          >
-            {t("Queue", "排队列表")} · {state.controls.queue.length}
-          </button>
-          {choice && method}
-          {!queueOpen && children}
-        </div>
-      )}
+      {!readOnly &&
+        ((active && !frozen) || state.controls.queue.length > 0) && (
+          <div className="run-controls">
+            <button
+              aria-haspopup="dialog"
+              aria-label={t("Session queue", "会话队列")}
+              onClick={() => openQueue(true)}
+            >
+              {t("Queue", "排队列表")} · {state.controls.queue.length}
+            </button>
+            {choice && method}
+            {!queueOpen && children}
+          </div>
+        )}
       <div
         className="composer"
         onDragOver={(e) => {

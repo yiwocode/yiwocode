@@ -29,6 +29,7 @@ fn text_only(text: &str) -> bool {
 impl Room {
     pub(in crate::tui) fn can_submit_draft(&self) -> bool {
         self.editor_active()
+            && !super::frozen(self.snapshot())
             && (self.snapshot().active_turn.is_none() || self.position.delivery.is_some())
     }
 

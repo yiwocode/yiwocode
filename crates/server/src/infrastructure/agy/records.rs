@@ -2,7 +2,7 @@
 //! Strictly increasing step indices prevent late replay across turns.
 use super::*;
 
-fn uuid(s: &str) -> bool {
+pub(super) fn uuid(s: &str) -> bool {
     s.len() == 36
         && s.bytes().enumerate().all(|(i, c)| {
             if matches!(i, 8 | 13 | 18 | 23) {
@@ -59,7 +59,10 @@ impl Agy {
     }
 
     fn step(&mut self, step: &Value, events: &mut Vec<StreamEvent>) -> Result<()> {
-        let index = step["step_index"].as_u64().ok_or(AgyError::Protocol)?;
+        let index = step["step_index"]
+            .as_u64()
+            .filter(|i| *i <= crate::domain::display::MAX)
+            .ok_or(AgyError::Protocol)?;
         if step["conversation_id"] != self.identity.conversation
             || self.identity.last_step.is_some_and(|last| index <= last)
             || self
@@ -82,6 +85,7 @@ impl Agy {
                 events.push(StreamEvent::TurnStarted);
                 self.phase = Phase::Input;
             }
+            (Some("system_message"), Phase::Input) if done && step["text_delta"].is_null() => {}
             (Some("agent_response"), Phase::Input | Phase::Output(_)) => {
                 if self.phase == Phase::Input {
                     self.phase = Phase::Output(index);

@@ -754,7 +754,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                           </p>
                         )}
                         <FileReview
-                          key={chosen.id}
+                          key={"files-" + chosen.id}
                           user={user}
                           target={{ project: target.id, workspace: chosen.id }}
                           t={t}
@@ -769,7 +769,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                         ) : (
                           chosen.gitWrite && (
                             <GitControls
-                              key={chosen.id}
+                              key={"git-" + chosen.id}
                               user={user}
                               project={target.id}
                               workspace={chosen.id}

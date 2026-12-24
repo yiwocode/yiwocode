@@ -202,6 +202,7 @@ function BoundRoom({
         if (
           sent?.turnId &&
           (next.native?.provider === "rpi" ||
+            next.native?.provider === "agy" ||
             next.native?.provider === "claude" ||
             sent.inputs) &&
           hasEvidence(next) &&

@@ -1,0 +1,45 @@
+//! Resume only a known clean or confirmed interrupted AGY exit. The next
+//! occupied index and the turn outcome share the writer transaction.
+use super::{
+    Error, Live, ProjectResult, Running, Sqlite, Store, Target, Task, Transaction, native_error,
+};
+
+pub(super) async fn prepare(store: &mut Store, target: &Target) -> ProjectResult<Task> {
+    let workspace = target.directory.clone();
+    let thread = target.thread.clone();
+    let valid = target.model == crate::domain::native::AGY_MODEL && target.effort == "default";
+    let (generation,position,resumable)=sqlx::query_as::<_,(i64,i64,bool)>(
+        "SELECT n.generation,n.position,n.holder IS NULL AND EXISTS(
+         SELECT 1 FROM bindings b JOIN commands c USING(binding_id) JOIN dispatch_attempts a USING(command_id)
+         JOIN turns t ON t.command_id=c.command_id
+         WHERE b.namespace=n.namespace AND b.native_id=n.native_id AND a.generation=n.generation
+         AND t.state IN ('completed','interrupted'))
+         FROM native_leases n WHERE n.namespace='agy-native' AND n.native_id=?")
+        .bind(&thread).fetch_optional(&mut store.0).await?.unwrap_or((0,0,true));
+    Ok(Box::pin(async move {
+        if !valid || !resumable {
+            return Err(Error::Conflict);
+        }
+        let live =
+            crate::infrastructure::agy::live::Live::open(&workspace, &thread, generation, position)
+                .await
+                .map_err(native_error)?;
+        Ok((Live::Agy(Box::new(live)), None))
+    }))
+}
+
+pub(super) async fn advance(
+    tx: &mut Transaction<'_, Sqlite>,
+    running: &Running,
+    position: Option<i64>,
+) -> ProjectResult<bool> {
+    let Some(position) = position else {
+        return Ok(false);
+    };
+    let changed=sqlx::query("UPDATE native_leases SET position=? WHERE position<? AND namespace='agy-native'
+        AND native_id=? AND generation=? AND holder=? AND binding_id=(SELECT binding_id FROM commands WHERE command_id=?)")
+        .bind(position).bind(position).bind(&running.target.thread).bind(running.lease.generation)
+        .bind(running.lease.holder.as_slice()).bind(&running.job.command)
+        .execute(&mut **tx).await?;
+    Ok(changed.rows_affected() == 1)
+}

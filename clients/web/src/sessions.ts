@@ -446,6 +446,9 @@ export function safeText(value: unknown) {
   return result;
 }
 
+export function checkAgyTarget(model: string, effort: string) {
+  check(model === "gemini-4-neon-low" && effort === "default");
+}
 export function checkClaudeTarget(model: string, effort: string) {
   check(
     (model === "claude-sonnet-4-6" || model === "deepseek-v4.1-flash-1214") &&
@@ -466,10 +469,15 @@ export function checkRpiTarget(model: string, effort: string) {
 function nativeTarget(binding: Data) {
   const profile = text(binding.profileId);
   const rpi = profile === "rpi";
-  if (!rpi && profile !== "claude" && !/^codex(?:-[12])?$/.test(profile))
+  if (
+    !rpi &&
+    profile !== "agy" &&
+    profile !== "claude" &&
+    !/^codex(?:-[12])?$/.test(profile)
+  )
     return null;
-  const provider: "rpi" | "codex" | "claude" =
-    rpi || profile === "claude" ? profile : "codex";
+  const provider: "rpi" | "codex" | "claude" | "agy" =
+    rpi || profile === "agy" || profile === "claude" ? profile : "codex";
   const revision = sequence(binding.profileRevision);
   check(
     binding.provider === provider &&
@@ -477,6 +485,7 @@ function nativeTarget(binding: Data) {
   );
   const model = safeText(binding.model);
   const effort = safeText(binding.effort);
+  if (provider === "agy") checkAgyTarget(model, effort);
   if (provider === "claude") checkClaudeTarget(model, effort);
   if (rpi) checkRpiTarget(model, effort);
   return {
