@@ -26,9 +26,9 @@ impl Pool {
         let used: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM (SELECT 1 FROM outbox o JOIN commands c USING(command_id)
               JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
-              WHERE b.namespace IN ('mock-local','codex-native','rpi-native','claude-native','agy-native')
+              WHERE b.namespace IN ('mock-local','codex-native','rpi-native','claude-native','pi-native','agy-native')
               AND c.operation NOT IN ('turn.follow_up','turn.steer') AND o.state IN ('claimed','attempting','dispatched')
-              UNION ALL SELECT 1 FROM ready_dispatch WHERE ? AND namespace IN ('mock-local','codex-native','rpi-native','claude-native','agy-native')
+              UNION ALL SELECT 1 FROM ready_dispatch WHERE ? AND namespace IN ('mock-local','codex-native','rpi-native','claude-native','pi-native','agy-native')
               LIMIT ?)"
         ).bind(admission).bind(available).fetch_one(db).await?;
         Ok(used >= available)

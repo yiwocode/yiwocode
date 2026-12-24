@@ -16,6 +16,11 @@ impl Running {
         let sid = self.job.session.encode();
         let command = &self.job.command;
         let mut cx = Context::coding(&sid, &self.target.turn, command, now);
+        cx.extra = self.extra;
+        if matches!(self.process, super::Live::Pi(_)) {
+            cx.correlated = true;
+            cx.steer = true;
+        }
         if let super::Live::Acp(peer) = &self.process {
             cx.permission_denied = peer.denied();
         }
@@ -40,6 +45,30 @@ impl Running {
             Event::Failed => StreamEvent::TurnFailed,
             _ if self.native.is_none() => return Ok(None),
             Event::Started(_) => return Ok(None),
+            Event::Consumed(key, mode) => {
+                if self.extra
+                    || key.generation != self.lease.generation
+                    || key.turn != self.target.turn
+                    || !matches!(self.process, super::Live::Pi(_))
+                {
+                    return Ok(None);
+                }
+                if self.text {
+                    cx.project(tx, StreamEvent::MessageCompleted, vec![])
+                        .await?;
+                    self.text = false;
+                }
+                let Some((source, text)) =
+                    super::pi::consume(tx, &self.job.command, &key, mode, now).await?
+                else {
+                    return Ok(None);
+                };
+                self.extra = true;
+                let mut cx = Context::coding(&sid, &self.target.turn, &source, now);
+                cx.extra = true;
+                cx.message(tx, "user", Some(&text)).await?;
+                return Ok(Some(false));
+            }
             Event::Text(text) => {
                 if !self.text {
                     cx.project(tx, StreamEvent::MessageStarted, vec![]).await?;
@@ -200,6 +229,16 @@ impl Running {
             stream,
             StreamEvent::TurnCompleted | StreamEvent::TurnInterrupted | StreamEvent::TurnFailed
         ) {
+            if let super::Live::Pi(peer) = &self.process {
+                super::pi::finish(
+                    tx,
+                    command,
+                    peer,
+                    matches!(stream, StreamEvent::TurnCompleted),
+                    now,
+                )
+                .await?;
+            }
             interactions::invalidate(tx, command, now).await?;
             if self.text {
                 cx.project(tx, StreamEvent::MessageCompleted, vec![])

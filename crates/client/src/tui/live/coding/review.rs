@@ -11,7 +11,7 @@ pub(super) enum Kind {
 }
 
 pub(super) fn request(state: &Snapshot) -> Option<&Approval> {
-    if super::rpi(state) {
+    if super::rpi(state) || super::pi(state) {
         return None;
     }
     let [request] = state.approvals.as_slice() else {
@@ -133,8 +133,8 @@ impl Review {
         if let (Some(host), Some(root)) = (&binding.host, &binding.root) {
             detail.push(format!(
                 "{:<9} {} / {}",
-                if super::rpi(state) {
-                    "RPi"
+                if super::rpi(state) || super::pi(state) {
+                    if super::pi(state) { "Pi" } else { "RPi" }
                 } else if super::acp(state) {
                     "ACP"
                 } else if super::agy(state) {
@@ -171,7 +171,7 @@ impl Review {
             }
             Kind::Interrupt => {
                 detail.push(
-                    if super::rpi(state) {
+                    if super::rpi(state) || super::pi(state) {
                         tr(
                             "! Stop this response. Keep the draft and queued messages.",
                             "! 停止本轮回答，保留草稿和排队消息。",

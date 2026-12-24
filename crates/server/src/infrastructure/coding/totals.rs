@@ -17,6 +17,10 @@ pub(crate) enum NativeTotals {
         cache_read: Option<u64>,
         cache_write: Option<u64>,
     },
+    Pi {
+        input: u64,
+        output: u64,
+    },
     Rpi {
         input: Option<u64>,
         output: Option<u64>,
@@ -95,6 +99,27 @@ impl NativeTotals {
                             output: output.map(count),
                             cache_read: cache_read.map(count),
                             cache_write: cache_write.map(count),
+                            ..Usage::default()
+                        },
+                        None,
+                    )
+                    .ok()?;
+                meter.items()
+            }
+            ("pi", Self::Pi { input, output }) => {
+                let mut meter = TurnMeter::dispatch(turn, 0).ok()?;
+                let count = |tokens| {
+                    Some(crate::domain::display::usage::Count {
+                        tokens,
+                        source: Native,
+                    })
+                };
+                meter
+                    .report(
+                        1,
+                        Usage {
+                            input: count(input),
+                            output: count(output),
                             ..Usage::default()
                         },
                         None,

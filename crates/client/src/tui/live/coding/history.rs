@@ -313,6 +313,7 @@ pub(super) fn sender(state: &Snapshot, user: bool, origin: Option<&Attribution>)
         "codex" => "Codex",
         "rpi" => "RPi",
         "acp" => "ACP",
+        "pi" => "Pi",
         "agy" => "AGY",
         "claude" => "Claude Code",
         other => other,

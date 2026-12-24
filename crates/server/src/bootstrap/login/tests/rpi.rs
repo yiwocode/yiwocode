@@ -104,7 +104,7 @@ async fn rpi_profile_resume_is_exact_and_fenced() -> sqlx::Result<()> {
         .execute("UPDATE users SET role='Admin'")
         .await?;
     projects::seed_session(service.db()).await?;
-    let initializer = include_str!("../../../infrastructure/database/047_acp.sql")
+    let initializer = include_str!("../../../infrastructure/database/052_pi.sql")
         .split("\n\n")
         .find(|sql| sql.starts_with("CREATE TRIGGER session_initial_binding "))
         .unwrap();

@@ -92,8 +92,15 @@ impl PlaybackStore for Store {
             && matches!(state.as_str(), "running" | "cancelling")
         {
             use super::follow_up::{self, Action};
-            match follow_up::advance(&mut tx, &claim.command, queue, cancelled, now, exposure)
-                .await?
+            match follow_up::advance(
+                &mut tx,
+                &claim.command,
+                Some(queue),
+                cancelled,
+                now,
+                exposure,
+            )
+            .await?
             {
                 Action::Send(action, input) => {
                     use crate::application::login::follow_up::LiveAction;
@@ -157,6 +164,7 @@ impl PlaybackStore for Store {
         let context = Context {
             permission_denied: false,
             native_usage: None,
+            extra: false,
             mock: namespace == "mock-local",
             correlated: stream.native_queue().is_some(),
             steer: stream.native_queue().is_some_and(|q| q.supports_steer()),
@@ -196,9 +204,10 @@ impl PlaybackStore for Store {
 pub(super) struct Context<'a> {
     pub(super) permission_denied: bool,
     pub(super) native_usage: Option<crate::infrastructure::coding::NativeTotals>,
+    pub(super) extra: bool,
     mock: bool,
-    correlated: bool,
-    steer: bool,
+    pub(super) correlated: bool,
+    pub(super) steer: bool,
     session: &'a str,
     turn: &'a str,
     command: &'a str,
@@ -206,10 +215,19 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    fn item(&self, role: &str) -> String {
+        if self.extra {
+            format!("{}-native-{role}", self.turn)
+        } else {
+            format!("{}-{role}", self.turn)
+        }
+    }
+
     pub(super) fn coding(session: &'a str, turn: &'a str, command: &'a str, now: i64) -> Self {
         Self {
             permission_denied: false,
             native_usage: None,
+            extra: false,
             mock: false,
             correlated: false,
             steer: false,
@@ -238,13 +256,13 @@ impl<'a> Context<'a> {
         Ok(seq)
     }
 
-    async fn message(
+    pub(super) async fn message(
         &self,
         tx: &mut Transaction<'_, Sqlite>,
         role: &str,
         text: Option<&str>,
     ) -> ProjectResult<()> {
-        let id = format!("{}-{role}", self.turn);
+        let id = self.item(role);
         let seq = self
             .append(
                 tx,
@@ -333,7 +351,7 @@ impl<'a> Context<'a> {
         observations: Vec<(String, crate::domain::changes::Evidence)>,
     ) -> ProjectResult<bool> {
         use StreamEvent::*;
-        let message = format!("{}-assistant", self.turn);
+        let message = self.item("assistant");
         let tool = format!("{}-tool", self.turn);
         let agent = format!("{}-agent", self.turn);
         let (kind, id, payload) = match event {

@@ -484,6 +484,7 @@ impl Room {
             self.check_submission();
             self.check_work();
         }
+        changed |= self.check_pi_delivery(wire, token, force).await?;
         self.invalidated = false;
         changed |= self.readings.replace(view, switched);
         self.schedule();

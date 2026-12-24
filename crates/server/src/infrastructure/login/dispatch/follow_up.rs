@@ -1,4 +1,4 @@
-//! Correlated in-process native queue. Only its original writer can submit
+//! Correlated native queues. Only its original writer can submit
 //! or observe this command. No recovery transition returns it to queued.
 use super::{Exposure, Failure, ProjectResult, device_role, one};
 use crate::application::login::follow_up::{Key, LiveAction, NativeQueue, Observation, Submission};
@@ -30,7 +30,7 @@ pub(in crate::infrastructure::login) async fn audit(
     Ok(())
 }
 
-async fn transition(
+pub(super) async fn transition(
     db: &mut SqliteConnection,
     id: &str,
     from: &str,
@@ -83,7 +83,7 @@ pub(super) enum Action {
 pub(super) async fn advance(
     db: &mut SqliteConnection,
     parent: &str,
-    queue: &mut dyn NativeQueue,
+    queue: Option<&mut dyn NativeQueue>,
     cancelled: bool,
     now: i64,
     exposure: Exposure,
@@ -100,11 +100,14 @@ pub(super) async fn advance(
     let generation: i64 = row.try_get("generation")?;
     let turn: String = row.try_get("turn_id")?;
     let action = match row.try_get::<&str, _>("operation")? {
-        "turn.steer" if queue.supports_steer() => LiveAction::Steer,
+        "turn.steer" if queue.as_ref().is_none_or(|q| q.supports_steer()) => LiveAction::Steer,
         "turn.follow_up" => LiveAction::FollowUp,
         _ => return Err(Failure::InvalidState.into()),
     };
     if row.try_get::<&str, _>("state")? == "attempting" {
+        let Some(queue) = queue else {
+            return Ok(Action::Continue);
+        };
         let key = Key {
             generation,
             turn,
@@ -127,6 +130,9 @@ pub(super) async fn advance(
     };
     let Some(text) = text else {
         transition(db, id, "claimed", "cancelled", now).await?;
+        if queue.is_none() {
+            return Ok(Action::Received);
+        }
         return Ok(Action::Continue);
     };
     let attempt = sqlx::query_scalar(

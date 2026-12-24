@@ -1412,6 +1412,20 @@ main > [role="alert"] {
 .agent-choices > .agent-option:nth-child(odd) {
   border-inline-start: 1px solid var(--line);
 }
+@media (min-width: 1050px) {
+  .native-setup .agent-choices {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .native-setup .agent-choices > .agent-option {
+    padding: 9px 8px;
+    font-size: 14px;
+    gap: 4px;
+    border-inline-start: 1px solid var(--line);
+  }
+  .native-setup .agent-choices > .agent-option:nth-child(3n + 2) {
+    border-inline-start: none;
+  }
+}
 @media (max-width: 600px) {
   .native-setup .agent-choices > .agent-option {
     display: grid;

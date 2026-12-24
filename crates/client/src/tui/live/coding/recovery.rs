@@ -105,6 +105,11 @@ impl Room {
                 "Claude Code did not receive your message. Check host access. After a restart, create a new session.",
                 "Claude Code 未收到消息。请检查主机访问权限。服务重启后请新建会话。",
             )
+        } else if super::pi(self.snapshot()) {
+            tr(
+                "Pi did not receive your text. Check the host model and history.",
+                "Pi 未收到消息。请检查主机模型和历史。",
+            )
         } else if rpi(self.snapshot()) {
             tr(
                 "RPi did not receive your text. Check the host model and session history.",
@@ -215,8 +220,37 @@ impl Room {
         Ok(())
     }
 
-    pub(super) fn stop_tracking(&mut self) {
-        if let Some(pending) = self.take_uncertain()
+    pub(super) fn review_missing_pi(&mut self) {
+        if let Some(pending) = &self.position.pi_delivery
+            && pending.missing
+        {
+            self.coding.focus = Focus::Composer(Panel::Unresolved {
+                request: pending.request.clone(),
+                message: true,
+                uploads: false,
+            });
+        }
+    }
+
+    pub(super) fn stop_tracking(&mut self, request: &str) {
+        if self
+            .position
+            .pi_delivery
+            .as_ref()
+            .is_some_and(|p| p.request == request && p.missing)
+        {
+            if let Some(pending) = self.position.pi_delivery.take() {
+                self.drafts()
+                    .saved
+                    .push_front((pending.text, Default::default()));
+                self.recovery_notice = None;
+            }
+        } else if self
+            .position
+            .uncertain
+            .as_ref()
+            .is_some_and(|p| p.request == request)
+            && let Some(pending) = self.take_uncertain()
             && let Some(message) = pending.message
         {
             self.drafts().saved.push_front(message);
@@ -226,5 +260,167 @@ impl Room {
             "结果未知。没有重发。再次发送前请核对历史。",
         )
         .into();
+    }
+}
+
+impl Room {
+    pub(super) fn hold_pi(
+        &mut self,
+        action: &super::Command,
+        request: &str,
+        revision: u64,
+        result: &Result<Outcome, Error>,
+    ) -> bool {
+        let super::Command::Apply(
+            control @ (super::Control::Steer(_) | super::Control::FollowUp(_)),
+            _,
+        ) = action
+        else {
+            return false;
+        };
+        if !super::pi(self.snapshot())
+            || matches!(
+                result,
+                Err(Error::Denied
+                    | Error::PreviewExpired(_)
+                    | Error::Conflict
+                    | Error::RateLimited
+                    | Error::Status(400 | 404 | 413 | 422))
+            )
+        {
+            return false;
+        }
+        let (text, _) = self.take_message();
+        self.position.delivery = None;
+        self.coding.focus = Focus::Draft;
+        self.position.pi_delivery = Some(Box::new(crate::connections::PiDelivery {
+            request: request.to_owned(),
+            turn: control.reference().to_owned(),
+            revision: revision + 1,
+            follow_up: matches!(control, super::Control::FollowUp(_)),
+            text,
+            checked: None,
+            missing: false,
+        }));
+        self.notice = if result.is_ok() {
+            tr(
+                "Waiting for Pi to consume the input.",
+                "等待 Pi 接收本次输入。",
+            )
+        } else {
+            tr(
+                "Pi receipt unknown. Ctrl+R checks without resending.",
+                "Pi 回执未知。Ctrl+R 核对，不重发。",
+            )
+        }
+        .into();
+        true
+    }
+
+    pub(in crate::tui::live) async fn check_pi_delivery(
+        &mut self,
+        wire: &Wire,
+        token: &str,
+        force: bool,
+    ) -> Result<bool, Error> {
+        let Some(pending) = &self.position.pi_delivery else {
+            return Ok(false);
+        };
+        let state = self.snapshot();
+        if !super::pi(state) || self.read_only() {
+            self.position.pi_delivery = None;
+            return Ok(true);
+        }
+        let live = state.active_turn.as_ref().is_some_and(|turn| {
+            turn.turn_id.as_str() == pending.turn && turn.state.as_str() != "unknown"
+        });
+        let checkpoint = (state.through_seq / 32, live);
+        if !force && pending.checked == Some(checkpoint) {
+            return Ok(false);
+        }
+        let lookup = Lookup {
+            session_id: self.id().to_owned(),
+            request_id: pending.request.clone(),
+        };
+        lookup.validate()?;
+        let control = if pending.follow_up {
+            super::Control::FollowUp(pending.turn.clone())
+        } else {
+            super::Control::Steer(pending.turn.clone())
+        };
+        let expected = Outcome {
+            operation: control.operation().into(),
+            turn: pending.turn.clone(),
+            revision: pending.revision,
+            state: "accepted",
+            attempt: None,
+        };
+        let status = wire
+            .verify_control(
+                token,
+                &lookup,
+                &expected,
+                state.binding.binding_id.as_str(),
+                &control,
+            )
+            .await;
+        // Do not query an unavailable receipt every render tick. A new
+        // checkpoint, reconnect or explicit refresh can try again.
+        if let Some(pending) = &mut self.position.pi_delivery {
+            pending.checked = Some(checkpoint);
+            pending.missing = matches!(status, Err(Error::Status(404 | 410)));
+            if !pending.missing
+                && matches!(&self.coding.focus,Focus::Composer(Panel::Unresolved{request,..}) if *request == pending.request)
+            {
+                self.coding.focus = Focus::Draft;
+            }
+        }
+        match status {
+            Ok(status) => Ok(self.settle_pi(&status)),
+            Err(Error::Denied) => Err(Error::Denied),
+            Err(_) => Ok(false),
+        }
+    }
+
+    pub(super) fn settle_pi(&mut self, status: &str) -> bool {
+        let Some(pending) = self.position.pi_delivery.take() else {
+            return false;
+        };
+        match status {
+            "cancelled" => {
+                if self.draft.is_empty()
+                    && !self.position.context.active()
+                    && self.position.delivery.is_none()
+                    && !matches!(self.coding.focus, Focus::Composer(_))
+                {
+                    self.position.delivery =
+                        Some((pending.turn, crate::connections::Delivery::Changed));
+                    self.draft = pending.text;
+                    self.position.caret = None;
+                } else {
+                    self.drafts()
+                        .saved
+                        .push_front((pending.text, Default::default()));
+                }
+                self.notice = tr(
+                    "Pi did not consume the input. Draft kept.",
+                    "Pi 未接收本次输入。已保留草稿。",
+                )
+                .into();
+            }
+            "dispatched" | "completed" | "failed" => {
+                self.notice = tr(
+                    "Pi received the input. Check the response.",
+                    "Pi 已接收输入，请核对结果。",
+                )
+                .into();
+            }
+            _ => {
+                self.position.pi_delivery = Some(pending);
+                return false;
+            }
+        }
+        self.recovery_notice = None;
+        true
     }
 }

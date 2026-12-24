@@ -108,6 +108,13 @@ impl Catalog {
                         && model.inputs == ["text"]
                         && model.efforts.len() == 1
                         && match agent {
+                            Agent::Pi => {
+                                data.version.as_deref() == Some("1.11.0")
+                                    && crate::tui::valid_rpi_target(
+                                        &model.id,
+                                        &model.default_effort,
+                                    )
+                            }
                             Agent::Rpi => {
                                 crate::tui::valid_rpi_target(&model.id, &model.default_effort)
                             }
@@ -213,6 +220,19 @@ impl Catalog {
                 _ => tr(
                     "Check Claude Code 2.1.353 on the host and press r.",
                     "请检查主机上的 Claude Code 2.1.353，再按 r 重新检测。",
+                ),
+            };
+        }
+        if agent == Agent::Pi {
+            return match self.status {
+                Status::Ready => tr("Ready", "就绪"),
+                Status::MissingModel => tr(
+                    "Configure the default Pi model and login on the host. Press r to recheck.",
+                    "请在主机上配置 Pi 默认模型并登录，再按 r 检测。",
+                ),
+                _ => tr(
+                    "Check Node and Pi SDK 1.11.0 on the host. Press r to recheck.",
+                    "请检查主机上的 Node 和 Pi SDK 1.11.0，按 r 重试。",
                 ),
             };
         }
@@ -336,6 +356,8 @@ impl Setup {
                 "provider=acp"
             } else if agent == Agent::Agy {
                 "provider=agy"
+            } else if agent == Agent::Pi {
+                "provider=pi"
             } else if agent == Agent::Claude {
                 "provider=claude"
             } else {
@@ -434,6 +456,7 @@ impl Setup {
         let row = self.verified().ok_or(Error::Conflict)?;
         let (profile, revision) = match (self.agent, row.slot) {
             (Agent::Acp, 0) => ("acp", row.revision),
+            (Agent::Pi, 0) => ("pi", 1),
             (Agent::Agy, 0) => ("agy", 1),
             (Agent::Claude, 0) => ("claude", 1),
             (Agent::Rpi, 0) => ("rpi", 1),
@@ -730,7 +753,7 @@ impl Setup {
                 self.message.clear();
             }
             Key::Esc => return Ok(Some(Action::Projects)),
-            Key::Char('p' | 'l' | 'y' | 'x' | 'r') | Key::Enter
+            Key::Char('p' | 'i' | 'l' | 'y' | 'x' | 'r') | Key::Enter
                 if !editing
                     && (pressed != Key::Enter
                         || self.view == View::Stale
@@ -738,11 +761,12 @@ impl Setup {
             {
                 let agent = match (pressed, self.agent) {
                     (Key::Char('x'), _) => Agent::Acp,
+                    (Key::Char('i'), _) => Agent::Pi,
                     (Key::Char('y'), _) => Agent::Agy,
                     (Key::Char('l'), _) => Agent::Claude,
                     (Key::Char('p'), Agent::Codex) => Agent::Rpi,
                     (Key::Char('p'), Agent::Claude | Agent::Agy | Agent::Acp) => Agent::Codex,
-                    (Key::Char('p'), Agent::Rpi) => Agent::Codex,
+                    (Key::Char('p'), Agent::Rpi | Agent::Pi) => Agent::Codex,
                     _ => self.agent,
                 };
                 let mut fresh = Self::open(
@@ -917,9 +941,9 @@ impl Setup {
             width,
         );
         let switch = match self.agent {
-            Agent::Codex => "p RPi   l Claude Code   y AGY   x ACP",
+            Agent::Codex => "p RPi   i Pi   l Claude Code   y AGY   x ACP",
             Agent::Claude | Agent::Agy | Agent::Acp => "p Codex",
-            Agent::Rpi => "p Codex",
+            Agent::Rpi | Agent::Pi => "p Codex",
         };
         if !self.message.is_empty() {
             wrap(&mut frame.rows, &self.message, width);
@@ -1001,8 +1025,8 @@ impl Setup {
                 );
                 frame.rows.push(
                     tr(
-                        "  p Codex   l Claude Code   y AGY   x ACP",
-                        "  p Codex   l Claude Code   y AGY   x ACP",
+                        "  p Codex   i Pi   l Claude Code   y AGY   x ACP",
+                        "  p Codex   i Pi   l Claude Code   y AGY   x ACP",
                     )
                     .into(),
                 );
@@ -1022,6 +1046,16 @@ impl Setup {
                 "  Create starts a private {name} session without sending a task.",
                 "  创建私有 {name} 会话，不会发送任务。",
             ));
+            if self.agent == Agent::Pi {
+                wrap(
+                    &mut frame.rows,
+                    tr(
+                        "  Pi SDK · Text only. Tools and extensions disabled.",
+                        "  Pi SDK · 仅文本。工具和扩展已停用。",
+                    ),
+                    width,
+                );
+            }
             if matches!(self.agent, Agent::Claude | Agent::Agy | Agent::Acp) {
                 wrap(
                     &mut frame.rows,
@@ -1166,16 +1200,16 @@ impl Setup {
             }
             frame.rows.push(
                 if self.choosing {
-                    "  p RPi   l Claude Code   y AGY   x ACP"
+                    "  p RPi   i Pi   l Claude Code   y AGY   x ACP"
                 } else if self.workspace.default {
                     tr(
-                        "  p RPi   l Claude Code   y AGY   x ACP   t workspace   f fixtures   h histories",
-                        "  p RPi   l Claude Code   y AGY   x ACP   t 工作树   f 测试环境   h 历史",
+                        "  p RPi   i Pi   l Claude Code   y AGY   x ACP   t workspace   f fixtures   h histories",
+                        "  p RPi   i Pi   l Claude Code   y AGY   x ACP   t 工作树   f 测试环境   h 历史",
                     )
                 } else {
                     tr(
-                        "  p RPi   l Claude Code   y AGY   x ACP   t workspace",
-                        "  p RPi   l Claude Code   y AGY   x ACP   t 工作树",
+                        "  p RPi   i Pi   l Claude Code   y AGY   x ACP   t workspace",
+                        "  p RPi   i Pi   l Claude Code   y AGY   x ACP   t 工作树",
                     )
                 }
                 .into(),

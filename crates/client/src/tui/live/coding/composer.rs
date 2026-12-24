@@ -75,6 +75,14 @@ impl Room {
             .into();
             return Ok(());
         }
+        if super::pi(access.state) {
+            self.notice = tr(
+                "Pi accepts plain text only. Tools and extensions are disabled.",
+                "Pi 仅支持纯文本。工具与扩展已停用。",
+            )
+            .into();
+            return Ok(());
+        }
         if super::agy(access.state) {
             self.notice = tr(
                 "AGY accepts plain text only. Choose Codex for files and commands.",
@@ -171,9 +179,10 @@ impl Room {
         let ctx = &mut self.position.context;
         match panel {
             Panel::Unavailable => return Ok(Command::Back),
-            Panel::Unresolved { .. } => {
+            Panel::Unresolved { request, .. } => {
                 if key == Key::Char('x') && confirmed {
-                    self.stop_tracking();
+                    let request = request.clone();
+                    self.stop_tracking(&request);
                     return Ok(Command::Back);
                 }
             }

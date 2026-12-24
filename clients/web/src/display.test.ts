@@ -1,3 +1,6 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Usage } from "./DisplayPanel";
 import { readFileSync } from "node:fs";
 import { historicalUsage } from "./display";
 import { test, expect } from "vitest";
@@ -151,4 +154,23 @@ test("history only accepts counters for the original binding and turn", () => {
   ]) {
     expect(historicalUsage({ ...data, items }, origin, "t")).toBe("");
   }
+});
+
+test("context share hides floating point noise without reporting a tiny share as zero", () => {
+  const items = [0.12639999999999998, 0.000001].map((value, i) => ({
+    key: "context.percent",
+    kind: "metric" as const,
+    scope: "binding" as const,
+    source: "estimated" as const,
+    unit: "%",
+    value,
+    turnId: String(i),
+    text: "",
+    windowMs: undefined,
+  }));
+  const html = renderToStaticMarkup(
+    createElement(Usage, { items, t: (en) => en }),
+  );
+  expect(html).toContain("0.1264 %");
+  expect(html).toContain("&lt;0.0001 %");
 });

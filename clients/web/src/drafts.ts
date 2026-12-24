@@ -294,7 +294,11 @@ export class Drafts {
   settle(
     room: Snapshot,
     command: string,
-    ack: { revision: number; turnId: string | undefined } | null,
+    ack: {
+      revision: number;
+      turnId: string | undefined;
+      consumed?: boolean;
+    } | null,
   ) {
     const entry = this.entries.get(room.sid);
     if (
@@ -307,6 +311,15 @@ export class Drafts {
     const sent = body.submitted;
     if (!sent || sent.command !== command || sent.turnId) return;
     if (ack) {
+      // Pi can still cancel an accepted live command before consuming it.
+      // Retain the original revision, target and request for read-only lookup.
+      if (
+        room.native?.provider === "pi" &&
+        sent.delivery &&
+        sent.delivery.type !== "queue.add" &&
+        !ack.consumed
+      )
+        return;
       // Keep the most recent file labels in memory for the matching native
       // timeline item. An acknowledgement by itself cannot prove delivery.
       if (ack.turnId && sent.inputs?.items.length)
@@ -322,6 +335,7 @@ export class Drafts {
         !sent.delivery &&
         (room.native?.provider === "rpi" ||
           room.native?.provider === "acp" ||
+          room.native?.provider === "pi" ||
           room.native?.provider === "agy" ||
           room.native?.provider === "claude" ||
           sent.inputs) &&

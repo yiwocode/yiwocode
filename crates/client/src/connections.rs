@@ -46,6 +46,7 @@ pub(crate) struct Position {
     pub anchor: Option<String>,
     pub selected: Option<String>,
     pub delivery: Option<(String, Delivery)>,
+    pub pi_delivery: Option<Box<PiDelivery>>,
     pub answer: Option<DeferredReply>,
     pub drafts: Option<Box<SessionDrafts>>,
     pub context: crate::inputs::composer::Context,
@@ -109,6 +110,22 @@ pub(crate) enum Delivery {
     Steer,
     FollowUp,
     Changed,
+}
+
+// Admission is provisional until the Pi receiver consumes or removes the
+// exact live input. Persist separately from editable drafts on disconnect.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PiDelivery {
+    pub request: String,
+    pub turn: String,
+    pub revision: u64,
+    pub follow_up: bool,
+    pub text: String,
+    #[serde(skip)]
+    pub checked: Option<(u64, bool)>,
+    #[serde(skip)]
+    pub missing: bool,
 }
 
 // A lost response is reconciled by reading this command, never by posting again.

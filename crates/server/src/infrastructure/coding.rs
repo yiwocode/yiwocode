@@ -5,6 +5,10 @@ pub(crate) use totals::NativeTotals;
 /// Only validated fields for authorized viewers. Do not log these values.
 pub(crate) enum Event {
     Started(String),
+    Consumed(
+        crate::application::login::follow_up::Key,
+        crate::application::login::follow_up::LiveAction,
+    ),
     Text(String),
     Tool {
         ordinal: u16,
@@ -41,7 +45,7 @@ pub(crate) enum ToolStage {
     Failed,
 }
 
-use super::{acp, agy, claude, codex, rpi};
+use super::{acp, agy, claude, codex, pi, rpi};
 
 pub(super) fn valid_prompt(text: &str) -> bool {
     text.len() <= 65536 && !text.trim().is_empty()
@@ -59,6 +63,7 @@ pub(super) fn valid_answers(value: &str, count: u8) -> bool {
 
 pub(crate) enum Live {
     Acp(Box<acp::live::Live>),
+    Pi(Box<pi::live::Live>),
     Agy(Box<agy::live::Live>),
     Claude(Box<claude::live::Live>),
     Codex(Box<codex::live::Live>),
@@ -69,6 +74,8 @@ pub(crate) enum Live {
 pub(crate) enum Error {
     #[error("ACP receiver failed")]
     Acp(#[from] acp::live::Error),
+    #[error("Pi receiver failed")]
+    Pi(#[from] pi::live::Error),
     #[error("AGY receiver failed")]
     Agy(#[from] agy::live::Error),
     #[error("Claude Code receiver failed")]
@@ -87,10 +94,11 @@ impl Live {
         delivery: &Delivery,
         effort: &str,
         turn: &str,
+        attempt: &str,
     ) -> Result<(), Error> {
         match self {
             Self::Codex(live) => live.deliver(delivery, effort).await?,
-            Self::Acp(_) | Self::Agy(_) | Self::Rpi(_) | Self::Claude(_) => {
+            Self::Acp(_) | Self::Pi(_) | Self::Agy(_) | Self::Rpi(_) | Self::Claude(_) => {
                 let Delivery::Message(parts) = delivery else {
                     return Err(Error::Unsupported);
                 };
@@ -98,6 +106,7 @@ impl Live {
                     return Err(Error::Unsupported);
                 };
                 match self {
+                    Self::Pi(live) => live.start(text, turn, attempt).await?,
                     Self::Acp(live) => live.start(text, turn).await?,
                     Self::Agy(live) => live.start(text, turn).await?,
                     Self::Rpi(live) => live.start(text, turn).await?,
@@ -115,6 +124,7 @@ impl Live {
             Self::Acp(live) => live.interrupt(turn).await?,
             Self::Agy(live) => live.interrupt(turn)?,
             Self::Claude(live) => live.interrupt(turn).await?,
+            Self::Pi(live) => live.interrupt(turn).await?,
             Self::Rpi(live) => live.interrupt(turn).await?,
         }
         Ok(())
@@ -124,7 +134,9 @@ impl Live {
         match self {
             Self::Claude(live) => live.decide(key, allow).await?,
             Self::Codex(live) => live.decide(key, allow).await?,
-            Self::Acp(_) | Self::Agy(_) | Self::Rpi(_) => return Err(Error::Unsupported),
+            Self::Acp(_) | Self::Pi(_) | Self::Agy(_) | Self::Rpi(_) => {
+                return Err(Error::Unsupported);
+            }
         }
         Ok(())
     }
@@ -132,7 +144,7 @@ impl Live {
     pub(crate) async fn answer(&mut self, key: u64, value: &str) -> Result<(), Error> {
         match self {
             Self::Codex(live) => live.answer(key, value).await?,
-            Self::Acp(_) | Self::Agy(_) | Self::Rpi(_) | Self::Claude(_) => {
+            Self::Acp(_) | Self::Pi(_) | Self::Agy(_) | Self::Rpi(_) | Self::Claude(_) => {
                 return Err(Error::Unsupported);
             }
         }
@@ -145,6 +157,7 @@ impl Live {
             Self::Agy(live) => live.next().await?,
             Self::Claude(live) => live.next().await?,
             Self::Codex(live) => live.next().await?,
+            Self::Pi(live) => live.next().await?,
             Self::Rpi(live) => live.next().await?,
         })
     }

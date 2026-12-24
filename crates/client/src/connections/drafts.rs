@@ -11,6 +11,8 @@ struct Draft {
     scope: RoomScope,
     text: String,
     saved: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pi_delivery: Option<Box<super::PiDelivery>>,
 }
 
 impl Session<'_> {
@@ -51,6 +53,9 @@ impl Session<'_> {
                         .collect(),
                 }));
             }
+            position.pi_delivery = draft
+                .pi_delivery
+                .filter(|pending| pending.text.len() <= 4096);
             position.scope = Some(draft.scope);
         }
         Ok(true)
@@ -114,9 +119,10 @@ impl Connections {
                 {
                     saved.insert(0, std::mem::take(&mut text));
                 }
-                if !text.is_empty() || !saved.is_empty() {
+                if !text.is_empty() || !saved.is_empty() || position.pi_delivery.is_some() {
                     drafts.push(Draft {
                         scope: scope.clone(),
+                        pi_delivery: position.pi_delivery.clone(),
                         text,
                         saved,
                     });

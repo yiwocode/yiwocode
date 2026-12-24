@@ -1,0 +1,313 @@
+// Embedded by the server. Only the installed SDK and host account are trusted.
+// Do not forward SDK diagnostics, thoughts, credentials or raw tool records.
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+
+const fail = () => process.exit(1);
+process.on("unhandledRejection", fail);
+process.on("uncaughtException", fail);
+const send = (type, data = {}) =>
+  process.stdout.write(JSON.stringify({ type, ...data }) + "\n");
+const input = createInterface({ input: process.stdin, terminal: false })[
+  Symbol.asyncIterator
+]();
+const read = async () => JSON.parse((await input.next()).value);
+const agentDir = process.env.PI_CODING_AGENT_DIR;
+const version = "1.11.0";
+const installation = join(agentDir, "install");
+const sdk = join(
+  installation,
+  "releases",
+  version,
+  "node_modules",
+  "@earendil-works",
+  "pi-coding-agent",
+);
+if (
+  readFileSync(join(installation, "current-version"), "utf8").trim() !==
+    version ||
+  JSON.parse(readFileSync(join(sdk, "package.json"))).version !== version
+)
+  fail();
+const {
+  createAgentSession,
+  DefaultResourceLoader,
+  SettingsManager,
+  SessionManager,
+  ModelRuntime,
+} = await import(pathToFileURL(join(sdk, "dist", "index.js")));
+const { cwd, directory, id, history } = await read();
+const settings = SettingsManager.create(agentDir, agentDir);
+const provider = settings.getDefaultProvider();
+const name = settings.getDefaultModel();
+const modelRuntime = await ModelRuntime.create({
+  authPath: join(agentDir, "auth.json"),
+  modelsPath: join(agentDir, "models.json"),
+});
+const model = provider && name && modelRuntime.getModel(provider, name);
+if (
+  !model?.input.includes("text") ||
+  !(await modelRuntime.getAvailable(provider)).some(
+    (m) => m.provider === provider && m.id === name,
+  )
+) {
+  send("missing");
+  process.exitCode = 1;
+  process.stdin.destroy();
+  throw Error("Unavailable model");
+}
+const settingsManager = SettingsManager.inMemory({
+  defaultProvider: provider,
+  defaultModel: name,
+  defaultThinkingLevel: settings.getDefaultThinkingLevel(),
+  compaction: { enabled: false },
+  cacheWarming: "off",
+  retry: { enabled: false, provider: { maxRetries: 0 } },
+  steeringMode: "one-at-a-time",
+  followUpMode: "one-at-a-time",
+});
+if (
+  settingsManager.getCacheWarmingMode() !== "off" ||
+  settingsManager.getProviderRetrySettings().maxRetries !== 0
+)
+  fail();
+const resourceLoader = new DefaultResourceLoader({
+  cwd: agentDir,
+  agentDir,
+  settingsManager,
+  noExtensions: true,
+  noSkills: true,
+  noPromptTemplates: true,
+  noThemes: true,
+  noContextFiles: true,
+  systemPrompt:
+    "Respond in plain text. Tools and workspace access are disabled.",
+});
+await resourceLoader.reload();
+function digest(file) {
+  const info = lstatSync(file);
+  if (!info.isFile() || info.nlink !== 1 || info.size > 16777216) fail();
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+// The pinned SDK writes one JSON line per entry. Only seal bytes that
+// correspond to this process's full append-only history.
+function expected(manager) {
+  const hash = createHash("sha256");
+  for (const entry of [manager.getHeader(), ...manager.getEntries()]) {
+    hash.update(JSON.stringify(entry) + "\n");
+  }
+  return hash.digest("hex");
+}
+function open() {
+  if (!id) return SessionManager.inMemory(cwd);
+  const files = readdirSync(directory);
+  if (!history) {
+    if (files.length) fail();
+    return SessionManager.create(cwd, directory, { id });
+  }
+  if (files.length !== 1 || !files[0].endsWith("_" + id + ".jsonl")) fail();
+  const path = join(directory, files[0]);
+  if (digest(path) !== history) fail();
+  const previous = SessionManager.open(path, directory);
+  if (
+    expected(previous) !== history ||
+    previous.getSessionId() !== id ||
+    previous.getCwd() !== cwd
+  )
+    fail();
+  return previous;
+}
+const sessionManager = open();
+const { session, modelFallbackMessage } = await createAgentSession({
+  cwd,
+  agentDir,
+  settingsManager,
+  sessionManager,
+  modelRuntime,
+  resourceLoader,
+  model,
+  noTools: "all",
+  tools: [],
+});
+if (
+  modelFallbackMessage ||
+  session.getActiveToolNames().length ||
+  session.model?.id !== name ||
+  session.model?.provider !== provider
+)
+  fail();
+const { agent } = session;
+// Local receipts must survive native persistence but never reach inference.
+const convert = agent.convertToLlm;
+agent.convertToLlm = (messages) => convert(messages.map(({ yiwo, ...m }) => m));
+const context = () => {
+  const usage = session.getContextUsage();
+  return { used: usage?.tokens ?? null, limit: model.contextWindow };
+};
+send("ready", {
+  id: sessionManager.getSessionId(),
+  model: provider + "/" + name,
+  effort: session.thinkingLevel,
+  ...context(),
+});
+if (!id) {
+  session.dispose();
+  process.stdin.destroy();
+} else {
+  const start = await read();
+  if (start.type !== "start") fail();
+  const { turn, generation } = start;
+  const message = ({ type, text, attempt }) => ({
+    role: "user",
+    content: [{ type: "text", text }],
+    timestamp: Date.now(),
+    yiwo: { turn, generation, attempt, type },
+  });
+  let pending,
+    consumed,
+    running = false,
+    stopped = false,
+    done = false;
+  let answer = "",
+    reason,
+    inputs = 0,
+    outputs = 0;
+  const matches = (m, request) =>
+    m.yiwo?.turn === turn &&
+    m.yiwo.generation === generation &&
+    m.yiwo.attempt === request.attempt &&
+    m.yiwo.type === request.type;
+  agent.subscribe((event) => {
+    const m = event.message;
+    if (event.type === "agent_start") running = true;
+    if (event.type === "agent_end") running = false;
+    if (event.type === "message_end" && m.role === "user") {
+      if (!running || !matches(m, pending ?? start)) fail();
+      const entry = sessionManager.getLeafEntry();
+      if (
+        entry?.type !== "message" ||
+        !matches(entry.message, pending ?? start)
+      )
+        fail();
+      if (!pending) send("started", { entry: entry.id });
+      else {
+        consumed = pending;
+        send("consumed", {
+          attempt: pending.attempt,
+          mode: pending.type,
+          turn,
+          generation,
+          entry: entry.id,
+        });
+      }
+    }
+    if (
+      event.type === "message_update" &&
+      event.assistantMessageEvent.type === "text_delta"
+    ) {
+      const text = event.assistantMessageEvent.delta;
+      answer += text;
+      if (Buffer.byteLength(answer) > 65536) fail();
+      if (text) send("text", { text });
+    }
+    if (event.type === "message_end" && m.role === "assistant") {
+      reason = m.stopReason;
+      if (
+        m.provider !== provider ||
+        m.model !== name ||
+        !["stop", "aborted", "error"].includes(reason)
+      )
+        fail();
+      if (
+        m.content
+          .filter((c) => c.type === "text")
+          .map((c) => c.text)
+          .join("") !== answer
+      )
+        fail();
+      answer = "";
+      inputs += m.usage.input;
+      outputs += m.usage.output;
+      send("context", context());
+    }
+  });
+  let removed = null;
+  function clear() {
+    const queued = agent.peekQueuedMessages();
+    if (queued.length) {
+      if (
+        !pending ||
+        consumed ||
+        removed ||
+        queued.length !== 1 ||
+        !matches(queued[0], pending)
+      )
+        fail();
+      removed = {
+        attempt: pending.attempt,
+        turn,
+        generation,
+        mode: pending.type,
+      };
+    }
+    agent.clearAllQueues();
+    if (agent.hasQueuedMessages()) fail();
+  }
+  async function control() {
+    while (!done) {
+      const request = await read();
+      if (done) return;
+      if (request.turn !== turn || request.generation !== generation) fail();
+      if (request.type === "abort") {
+        stopped = true;
+        clear();
+        agent.abort();
+      } else {
+        // No await between checking the run and adding to its native queue.
+        if (pending || stopped || !running || !agent.state.isStreaming) fail();
+        pending = request;
+        if (request.type === "steer") agent.steer(message(request));
+        else if (request.type === "follow_up") agent.followUp(message(request));
+        else fail();
+      }
+    }
+  }
+  const run = agent.prompt(message(start));
+  control().catch(() => {
+    if (!done) fail();
+  });
+  await run;
+  await agent.waitForIdle();
+  done = true;
+  clear();
+  const file = sessionManager.getSessionFile();
+  const hash = digest(file);
+  if (hash !== expected(sessionManager)) fail();
+  const persisted = SessionManager.open(file, directory);
+  const users = persisted
+    .getBranch()
+    .filter(
+      (e) =>
+        e.type === "message" &&
+        e.message.role === "user" &&
+        e.message.yiwo?.turn === turn,
+    );
+  if (
+    running ||
+    (pending && Boolean(consumed) === Boolean(removed)) ||
+    expected(persisted) !== hash ||
+    persisted.getSessionId() !== id ||
+    persisted.getCwd() !== cwd ||
+    users.length !== (consumed ? 2 : 1) ||
+    !matches(users[0].message, start) ||
+    (consumed && !matches(users[1].message, consumed)) ||
+    persisted.getLeafEntry()?.message?.stopReason !== reason
+  )
+    fail();
+  session.dispose();
+  send("end", { reason, hash, inputs, outputs, removed });
+  process.stdin.destroy();
+}

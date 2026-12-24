@@ -88,10 +88,16 @@ function reading(item: Reading, t: Copy) {
       : item.source === "native"
         ? t("Native", "原生")
         : t("Calculated", "计算");
+  const value =
+    item.key !== "context.percent"
+      ? item.value
+      : item.value > 0 && item.value < 0.0001
+        ? "<0.0001"
+        : Number(item.value.toFixed(4));
   return (
     source +
     " · " +
-    item.value +
+    value +
     " " +
     item.unit +
     (item.windowMs ? " · " + item.windowMs + " ms" : "")

@@ -83,7 +83,7 @@ pub(super) async fn recover(
             "INSERT INTO history_holds(session_id,turn_id)
             SELECT DISTINCT c.session_id,c.turn_id FROM outbox o JOIN commands c USING(command_id)
             JOIN bindings b USING(binding_id,session_id)
-            WHERE b.namespace IN ('mock-local','codex-native','rpi-native','claude-native','agy-native','acp-native') AND o.state='queued'
+            WHERE b.namespace IN ('mock-local','codex-native','rpi-native','claude-native','pi-native','agy-native','acp-native') AND o.state='queued'
             AND c.operation IN ('turn.start','queue.add','queue.update')
             AND NOT EXISTS(SELECT 1 FROM dispatch_attempts a WHERE a.command_id=c.command_id)",
         )

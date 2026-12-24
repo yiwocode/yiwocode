@@ -303,10 +303,10 @@ function Interrupt({ state, target, ready, submit, t, composer }: Controls) {
                     "Stop Claude Code. Saved changes will remain.",
                     "停止 Claude Code。已保存的改动会保留。",
                   )
-                : target.provider === "rpi"
+                : target.provider === "rpi" || target.provider === "pi"
                   ? t(
-                      "This asks RPi to stop. The reply may be incomplete.",
-                      "将要求 RPi 停止，回答可能不完整。",
+                      `This asks ${agentNames[target.provider]} to stop. The reply may be incomplete.`,
+                      `将要求 ${agentNames[target.provider]} 停止，回答可能不完整。`,
                     )
                   : t(
                       "This asks Codex to stop. Changes already made will remain.",
@@ -362,10 +362,10 @@ function phase(state: string, t: Copy, agent: string) {
           "Outcome unknown. Check the peer on the host. Do not resend. Start a new private session for new work.",
           "结果未知。请核对主机上的 ACP 对端，不要重发。新任务请新建私有会话。",
         );
-      if (agent === "AGY")
+      if (agent === "AGY" || agent === "Pi")
         return t(
-          "Outcome unknown. Check AGY history on the host. Do not resend. Start a new private session for new work.",
-          "结果未知。请在主机上核对 AGY 历史，不要重发。新任务请新建私有会话。",
+          `Outcome unknown. Check ${agent} history on the host. Do not resend. Start a new private session for new work.`,
+          `结果未知。请在主机上核对 ${agent} 历史，不要重发。新任务请新建私有会话。`,
         );
       return t(
         "Outcome unknown. Check the turn and workspace before continuing.",
@@ -810,16 +810,18 @@ export function NativeSession(props: Props) {
             {active && (
               <span role="status">{phase(active.state, t, agent)}</span>
             )}
-            {!readOnly && target.provider !== "rpi" && (
-              <Decision
-                key={JSON.stringify([
-                  "approval",
-                  active?.turnId,
-                  state.controls.approval,
-                ])}
-                {...props}
-              />
-            )}
+            {!readOnly &&
+              target.provider !== "rpi" &&
+              target.provider !== "pi" && (
+                <Decision
+                  key={JSON.stringify([
+                    "approval",
+                    active?.turnId,
+                    state.controls.approval,
+                  ])}
+                  {...props}
+                />
+              )}
             {!readOnly &&
               target.provider === "codex" &&
               active?.state === "waiting_input" &&

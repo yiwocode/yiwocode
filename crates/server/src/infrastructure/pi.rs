@@ -3,6 +3,7 @@
 mod dialogs;
 mod events;
 mod extensions;
+pub(crate) mod live;
 mod readings;
 pub use extensions::PiExtensions;
 mod steer;

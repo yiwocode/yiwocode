@@ -1,3 +1,4 @@
+import { sendCommand, content, readReceipt } from "./commands";
 import { expect, test, vi } from "vitest";
 import { advance, applyPage, hasEvidence, initial } from "./replay";
 import { parseSnapshot } from "./sessions";
@@ -825,5 +826,110 @@ test("native queue text stays separate from messages and live controls are opt-i
     { prompt: " " },
   ]) {
     expect(() => question(change)).toThrow();
+  }
+});
+
+test("Pi dispatches only the distinct live action offered on the current turn", async () => {
+  const user = {
+    state: "authenticated" as const,
+    serverId: "a".repeat(32),
+    username: "reader",
+    deviceId: "b".repeat(32),
+    csrfToken: "c".repeat(64),
+  };
+  const requestId = "00000000-0000-4000-8000-000000000001";
+  const sent: string[] = [];
+  let status = "claimed";
+  let bindingId = "b";
+  vi.stubGlobal("fetch", async (_url: string, opts: RequestInit) => {
+    if (_url.endsWith("auth/browser")) return Response.json(user);
+    const ack = {
+      kind: "ack",
+      version: 1,
+      status: "accepted",
+      requestId,
+      turnId: "t",
+      revision: 7,
+    };
+    if (_url.endsWith(requestId)) {
+      const operation = sent.at(-1);
+      const attempt = {
+        attemptId: "entry",
+        bindingId,
+        turnId: "t",
+        operation,
+        state: status,
+      };
+      return Response.json({
+        ack,
+        operation,
+        state: status,
+        ...(status !== "claimed" && { attempt }),
+      });
+    }
+    sent.push(JSON.parse(String(opts.body)).type);
+    return Response.json(ack);
+  });
+  try {
+    for (const type of ["turn.steer", "turn.follow_up"] as const) {
+      const read = (liveActions: string[]) =>
+        parseSnapshot(
+          {
+            ...scope,
+            binding: {
+              provider: "pi",
+              profileId: "pi",
+              profileRevision: 1,
+              bindingId: "b",
+              host: "worker",
+              root: "atlas",
+              model: "host/model",
+              effort: "low",
+            },
+            revision: 6,
+            throughSeq: 3,
+            activeTurn: {
+              turnId: "t",
+              state: "running",
+              attribution,
+              liveActions,
+            },
+            openItems: [],
+            recentItems: [],
+          },
+          "a",
+          "s",
+        );
+      const payload = { turnId: "t", ...content("one") };
+      await expect(
+        sendCommand(user, read([]), requestId, { type, payload }),
+      ).rejects.toThrow();
+      await expect(
+        sendCommand(user, read([type]), requestId, {
+          type,
+          payload: { ...payload, turnId: "old" },
+        }),
+      ).rejects.toThrow();
+      await sendCommand(user, read([type]), requestId, { type, payload });
+      const check = () =>
+        readReceipt(user, read([]), requestId, {
+          type,
+          turnId: "t",
+          revision: 6,
+        });
+      for (status of ["claimed", "attempting", "unknown", "closed"]) {
+        await expect(check()).rejects.toThrow();
+      }
+      status = "cancelled";
+      bindingId = "other";
+      await expect(check()).rejects.toThrow();
+      bindingId = "b";
+      expect(await check()).toBeNull();
+      status = type === "turn.steer" ? "completed" : "dispatched";
+      expect(await check()).toMatchObject({ consumed: true, turnId: "t" });
+    }
+    expect(sent).toEqual(["turn.steer", "turn.follow_up"]);
+  } finally {
+    vi.unstubAllGlobals();
   }
 });

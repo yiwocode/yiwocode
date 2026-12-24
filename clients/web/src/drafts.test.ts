@@ -318,3 +318,36 @@ test("a binding switch offers text for review without restoring a pending action
     ).toEqual([]);
   }
 });
+
+test("Pi admission retains the original until an exact live receipt settles it", () => {
+  const pi = {
+    ...room,
+    profile: "pi",
+    native: { ...room.native!, provider: "pi" as const },
+  };
+  for (const type of ["turn.steer", "turn.follow_up"] as const) {
+    const drafts = new Drafts(identity);
+    const editor = write(drafts, pi);
+    const delivery = { type, turnId: "parent" };
+    const submitted = {
+      command: "original",
+      revision: 5,
+      turnId: null,
+      value: "old",
+      delivery,
+    };
+    editor.save({ composition: { draft: "new", unsent: [], submitted } });
+    const ack = { turnId: "parent", revision: 6 };
+    drafts.settle(pi, "original", ack);
+    const fresh = new Drafts(identity);
+    const restored = fresh.open(pi);
+    restored.activate();
+    expect(restored.data.composition.submitted).toMatchObject(submitted);
+    fresh.settle(pi, "original", null);
+    expect(restored.data.composition).toMatchObject({
+      draft: "new",
+      unsent: [{ value: "old", delivery }],
+      submitted: null,
+    });
+  }
+});

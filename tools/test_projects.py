@@ -76,6 +76,9 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(result, dict(host=root["host"], root="repo", git=True,
                                       workspaceId=project["workspaceId"], canManage=True,
                                       status="missing", version=None, models=[], profiles=[]))
+        pi = native + "?provider=pi"
+        self.assertEqual(self.request(address, pi, 200, admin)[0], result)
+        self.request(address, pi, 404, member)
         rpi = native + "?provider=rpi"
         self.assertEqual(self.request(address, rpi, 200, admin)[0], result)
         self.request(address, rpi, 404, member)
@@ -85,6 +88,7 @@ class ProjectTests(unittest.TestCase):
         self.request(address, grant, 200, {**admin, "If-Match": '"1"', "Idempotency-Key": "view"},
                      dict(scope="view"), method="PUT")
         self.request(address, native, 403, member)
+        self.request(address, pi, 403, member)
         self.request(address, rpi, 403, member)
         self.request(address, grant, 200, {**admin, "If-Match": '"2"', "Idempotency-Key": "execute"},
                      dict(scope="execute"), method="PUT")
