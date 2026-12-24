@@ -1,5 +1,6 @@
 //! An attempt without a durable outcome is already uncertain. Do not
 //! reconstruct its payload or resume it on startup.
+mod native;
 use super::{
     Store,
     commands::queue,
@@ -10,7 +11,7 @@ use super::{
 use crate::application::login::{
     Clock, Failure, PasswordSession,
     commands::{Receipt, Submission},
-    delivery::{Capture, Confirmation, DeliveryStore, Outcome},
+    delivery::{Capture, Confirmation, DeliveryStore, Outcome, Stage},
     projects::{Error, ProjectResult},
 };
 use sha2::{Digest, Sha256};
@@ -119,6 +120,56 @@ pub(super) async fn close(
 }
 
 impl DeliveryStore for Store {
+    // Bound diagnostics per service process. No paths, remote output or error chains.
+    fn receiver_failure(stage: Stage, cause: &Error) {
+        use std::{io::Write, sync::Once};
+        static PREPARE: Once = Once::new();
+        static WRITE: Once = Once::new();
+        static OBSERVE: Once = Once::new();
+        let (once, phase, result) = match stage {
+            Stage::Prepare => (&PREPARE, "prepare", "failed"),
+            Stage::Write => (&WRITE, "write", "unknown"),
+            Stage::Observe => (&OBSERVE, "observe", "unknown"),
+        };
+        once.call_once(|| {
+            let kind = match cause {
+                Error::Conflict => "identity",
+                Error::Login(Failure::Native(_)) => "provider",
+                Error::Unsupported => "unsupported",
+                _ => "unavailable",
+            };
+            let _ = writeln!(
+                std::io::stderr(),
+                "{}",
+                serde_json::json!({
+                    "operation":"nativeTransfer", "phase":phase, "result":result, "kind":kind
+                })
+            );
+        });
+    }
+    type Launch = native::Launch;
+    type Receiver = native::Receiver;
+    async fn launch_plan(
+        &mut self,
+        query: &crate::application::login::handoff::Query,
+        limits: crate::MockLimits,
+    ) -> ProjectResult<Self::Launch> {
+        native::plan(self, query, limits).await
+    }
+    async fn open_receiver(plan: Self::Launch) -> ProjectResult<Self::Receiver> {
+        plan.open().await
+    }
+    async fn write_receiver(
+        receiver: &mut Self::Receiver,
+        text: &str,
+        attempt: &str,
+    ) -> ProjectResult<()> {
+        receiver.write(text, attempt).await
+    }
+    async fn observe_receiver(receiver: Self::Receiver, sent: Capture) -> ProjectResult<Outcome> {
+        receiver.observe(sent).await
+    }
+
     async fn begin_transfer(
         &mut self,
         actor: &PasswordSession,
@@ -166,7 +217,7 @@ impl DeliveryStore for Store {
         one(sqlx::query("INSERT INTO handoff_attempts(attempt_id,command_id,session_id,source_binding,target_binding,target_profile,
             target_revision,target_model,mode,through_seq,manifest_hash,transfer_hash,transfer_bytes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
             .bind(&attempt).bind(command).bind(&id).bind(&fresh.inputs.target.binding).bind(binding).bind(&dest.profile).bind(dest.revision)
-            .bind(dest.launch.model()).bind(mode).bind(fresh.history.through).bind(request.digest.as_slice())
+            .bind(dest.model()).bind(mode).bind(fresh.history.through).bind(request.digest.as_slice())
             .bind(expected.digest.as_slice()).bind(expected.bytes).execute(&mut *tx).await?.rows_affected())?;
         if Instant::now() >= confirmation.deadline || clock()? >= confirmation.expires {
             return Err(Error::Expired);
@@ -199,7 +250,12 @@ impl DeliveryStore for Store {
         .bind(attempt)
         .fetch_one(&mut *tx)
         .await?;
+        let (outcome, native) = match outcome {
+            Outcome::Native(c, b) => (Outcome::Accepted(c), Some(b)),
+            other => (other, None),
+        };
         let (state, capture) = match outcome {
+            Outcome::Native(..) | Outcome::Uncertain => ("unknown", None),
             Outcome::Rejected => ("failed", None),
             Outcome::Accepted(c) if c.digest.as_slice() == expected && c.bytes == size => {
                 ("completed", Some(c))
@@ -217,10 +273,14 @@ impl DeliveryStore for Store {
             .bind(attempt).bind(state).bind(capture.as_ref().map(|c|c.digest.as_slice())).bind(capture.as_ref().map(|c|c.bytes))
             .bind(revision).bind(now).execute(&mut *tx).await?.rows_affected())?;
         if state == "completed" {
+            if let Some(target) = native {
+                one(sqlx::query("INSERT INTO native_transfers(attempt_id,native_id,directory,effort,answer_hash) VALUES(?,?,?,?,?)")
+                    .bind(attempt).bind(target.id).bind(target.directory).bind(target.effort).bind(target.answer.as_slice()).execute(&mut *tx).await?.rows_affected())?;
+            }
             one(sqlx::query("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id,since_revision,control_floor)
-                SELECT target_binding,session_id,target_profile,target_revision,target_model,'mock-local',target_binding,?,
+                SELECT target_binding,session_id,target_profile,target_revision,target_model,CASE WHEN n.attempt_id IS NULL THEN 'mock-local' ELSE target_profile||'-native' END,coalesce(n.native_id,target_binding),?,
                 (SELECT revision+1 FROM session_access_versions WHERE session_id=handoff_attempts.session_id)
-                FROM handoff_attempts WHERE attempt_id=?")
+                FROM handoff_attempts LEFT JOIN native_transfers n USING(attempt_id) WHERE attempt_id=?")
                 .bind(revision).bind(attempt).execute(&mut *tx).await?.rows_affected())?;
         }
         if state != "failed" {

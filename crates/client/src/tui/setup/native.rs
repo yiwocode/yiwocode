@@ -1192,3 +1192,39 @@ pub(in crate::tui) async fn capabilities(
     }
     Ok(model)
 }
+
+/// Only offer a detected text receiver for this session's current workspace.
+pub(in crate::tui) async fn transfer_target(
+    room: &crate::inputs::Room<'_>,
+    prompts: &mut super::Prompts,
+) -> Result<(String, String, String), Error> {
+    let b = &room.state.binding;
+    let (agent, profile) = match b.profile_id.as_str() {
+        "rpi" => (Agent::Claude, "claude"),
+        "claude" => (Agent::Rpi, "rpi"),
+        _ => return Err(Error::Conflict),
+    };
+    let session = room
+        .wire
+        .session_summary(room.token, room.state.session_id.as_str())
+        .await?;
+    if !session.editable() || session.profile_id.as_deref() != Some(b.profile_id.as_str()) {
+        return Err(Error::Conflict);
+    }
+    let project = projects::for_session(room.wire, room.token, prompts, &session).await?;
+    let ws = room
+        .wire
+        .workspace(room.token, &project, &session.workspace_id)
+        .await?;
+    let setup = Setup::open(room.wire, room.token, project, ws, agent).await?;
+    if b.host.as_ref().map(|v| v.as_str()) != Some(setup.data.host.as_str())
+        || b.root.as_ref().map(|v| v.as_str()) != Some(setup.data.root.as_str())
+    {
+        return Err(Error::Conflict);
+    }
+    let target = setup
+        .data
+        .default_profile(agent)
+        .ok_or(Error::Status(422))?;
+    Ok((profile.into(), target.model, target.effort))
+}

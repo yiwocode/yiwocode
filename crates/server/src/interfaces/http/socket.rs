@@ -248,7 +248,7 @@ async fn connected<S: CommandStore>(
                             negotiated_version: http::VERSION,
                         };
                         drop(guard);
-                        let reply = super::commands::submit(state, actor, route, bytes).await;
+                        let reply = super::commands::submit(state, actor, route, bytes, None).await;
                         let mut guard = state.lock().await;
                         guard.flow.server_id(actor).await?;
                         if reply.status().is_success() {

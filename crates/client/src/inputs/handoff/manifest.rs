@@ -85,10 +85,10 @@ pub(super) fn validate(p: &Value, s: &Snapshot, d: &Draft) -> Result<(), Error> 
         "expiresAt",
         "heldEntryIds",
     ];
-    check(
-        p.as_object()
-            .is_some_and(|o| o.len() == FIELDS.len() && FIELDS.iter().all(|k| o.contains_key(*k))),
-    )?;
+    check(p.as_object().is_some_and(|o| {
+        o.len() == FIELDS.len() + usize::from(d.target_model.is_some())
+            && FIELDS.iter().all(|k| o.contains_key(*k))
+    }))?;
     let target = p["targetProfileRevision"].as_u64().ok_or(Error::Protocol)?;
     let binding = &s.binding;
     check(
@@ -100,7 +100,6 @@ pub(super) fn validate(p: &Value, s: &Snapshot, d: &Draft) -> Result<(), Error> 
             && p["sourceProfileId"] == binding.profile_id.as_str()
             && p["sourceProfileRevision"] == binding.profile_revision
             && p["targetProfileId"] == d.target_profile_id
-            && p["targetIdentity"] == format!("Mock / {}@{}", d.target_profile_id, target)
             && p["newContext"] == true
             && p["targetAccount"].is_null()
             && p["estimatedTokens"].is_null()
@@ -113,21 +112,49 @@ pub(super) fn validate(p: &Value, s: &Snapshot, d: &Draft) -> Result<(), Error> 
                 .as_str()
                 .is_some_and(|v| Timestamp::try_from(v.to_owned()).is_ok()),
     )?;
-    for field in ["sourceModel", "targetModel"] {
-        check(matches!(
-            p[field].as_str(),
-            Some("compact" | "deterministic")
-        ))?;
-    }
-    for field in ["sourceTools", "targetTools", "capabilityChanges"] {
-        check(p[field].as_array().is_some_and(|a| {
-            a.iter().all(|v| {
-                matches!(
-                    v.as_str(),
-                    Some("/status" | "/status available" | "/status unavailable")
-                )
-            })
-        }))?;
+    if let Some(model) = &d.target_model {
+        let claude = d.target_profile_id == "claude";
+        let tools = |allowed| {
+            if allowed {
+                json!(["Write (approval required)"])
+            } else {
+                json!([])
+            }
+        };
+        check(
+            target == 1
+                && p["targetModel"] == model.as_str()
+                && p["targetEffort"].as_str() == d.target_effort.as_deref()
+                && p["sourceModel"].as_str() == binding.model.as_ref().map(|s| s.as_str())
+                && binding.profile_id.as_str() == if claude { "rpi" } else { "claude" }
+                && p["targetIdentity"] == if claude { "Claude Code" } else { "RPi" }
+                && p["sourceTools"] == tools(!claude)
+                && p["targetTools"] == tools(claude)
+                && p["capabilityChanges"]
+                    == json!([if claude {
+                        "Write requires approval"
+                    } else {
+                        "Text only"
+                    }]),
+        )?;
+    } else {
+        check(p["targetIdentity"] == format!("Mock / {}@{}", d.target_profile_id, target))?;
+        for field in ["sourceModel", "targetModel"] {
+            check(matches!(
+                p[field].as_str(),
+                Some("compact" | "deterministic")
+            ))?;
+        }
+        for field in ["sourceTools", "targetTools", "capabilityChanges"] {
+            check(p[field].as_array().is_some_and(|a| {
+                a.iter().all(|v| {
+                    matches!(
+                        v.as_str(),
+                        Some("/status" | "/status available" | "/status unavailable")
+                    )
+                })
+            }))?;
+        }
     }
     check(
         p["permissions"]

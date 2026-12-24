@@ -40,7 +40,7 @@ impl Access<'_> {
         .bind(MAX_VIEWS)
         .fetch_all(&mut *db)
         .await?;
-        let imported=self.role.is_admin() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM history_imports h JOIN active_bindings b USING(session_id) WHERE h.session_id=? AND b.namespace='rpi-native')").bind(id.encode()).fetch_one(db).await?;
+        let imported=self.role.is_admin() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM history_imports h JOIN active_bindings b USING(session_id) WHERE h.session_id=? AND b.namespace IN ('rpi-native','claude-native'))").bind(id.encode()).fetch_one(db).await?;
         Ok(Output::Members(revision, targets, imported))
     }
 

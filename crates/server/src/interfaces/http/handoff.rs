@@ -3,7 +3,7 @@
 use super::Result;
 use crate::{
     application::login::{
-        handoff::{Preview, Query},
+        handoff::{Native, Preview, Query},
         preflight::{self, Source},
     },
     domain::{
@@ -28,6 +28,10 @@ fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Draft {
     target_profile_id: String,
+    #[serde(default, deserialize_with = "present")]
+    target_model: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    target_effort: Option<String>,
     #[serde(default, deserialize_with = "present")]
     mode: Option<String>,
     #[serde(default, deserialize_with = "present")]
@@ -76,6 +80,11 @@ pub(super) fn decode(path: &str, body: &[u8]) -> Result<Query> {
     Ok(Query {
         inputs,
         target: d.target_profile_id,
+        native: match (d.target_model, d.target_effort) {
+            (Some(model), Some(effort)) => Some(Native { model, effort }),
+            (None, None) => None,
+            _ => return Err(InvalidArgument),
+        },
         mode,
         first: d.first_message,
     })
@@ -139,6 +148,27 @@ pub(crate) fn project(p: Preview) -> Result<(Value, [u8; 32])> {
         "risks":["contextLoss","additionalUsage","workspaceVisible","destinationChange","permissionsChange","toolsChange","reviewPrivateData"],
         "transfer":transfer,"transferBytes":size,"capacityBytes":destination.capacity()
     });
+    if let Some(n) = &destination.native {
+        let claude = destination.profile == "claude";
+        let tools = |enabled| {
+            if enabled {
+                json!(["Write (approval required)"])
+            } else {
+                json!([])
+            }
+        };
+        view["sourceModel"] = json!(destination.source_model);
+        view["targetModel"] = json!(n.model);
+        view["targetEffort"] = json!(n.effort);
+        view["targetIdentity"] = json!(if claude { "Claude Code" } else { "RPi" });
+        view["sourceTools"] = tools(!claude);
+        view["targetTools"] = tools(claude);
+        view["capabilityChanges"] = json!([if claude {
+            "Write requires approval"
+        } else {
+            "Text only"
+        }]);
+    }
     let mut digest = Sha256::new();
     digest.update(b"yiwo.handoff.draft.v1\0");
     digest.update(p.inputs.digest);

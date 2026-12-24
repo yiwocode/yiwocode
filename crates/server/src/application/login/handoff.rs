@@ -16,18 +16,32 @@ use sha2::{Digest, Sha256};
 pub(crate) struct Query {
     pub inputs: preflight::Query,
     pub target: String,
+    pub native: Option<Native>,
     pub mode: Mode,
     pub first: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Native {
+    pub model: String,
+    pub effort: String,
+}
+
 #[derive(PartialEq, Eq)]
 pub(crate) struct Destination {
+    pub native: Option<Native>,
+    pub source_model: String,
     pub profile: String,
     pub revision: i64,
     pub launch: Launch,
 }
 
 impl Destination {
+    pub(crate) fn model(&self) -> &str {
+        self.native
+            .as_ref()
+            .map_or(self.launch.model(), |n| n.model.as_str())
+    }
     pub(crate) fn capacity(&self) -> usize {
         if self.launch.model() == "compact" {
             4096
@@ -92,9 +106,18 @@ impl<S: SessionStore> LoginFlow<S> {
         q: &Query,
     ) -> ProjectResult<Plan> {
         self.require_access(actor, actor.binding)?;
+        let valid_target = match (&q.native, q.target.as_str()) {
+            (Some(n), "rpi") => crate::domain::native::rpi_target(&n.model, &n.effort).is_some(),
+            (Some(n), "claude") => {
+                crate::domain::native::claude_model(&n.model).is_some() && n.effort == "default"
+            }
+            (None, "mock") => true,
+            (None, _) => Alias::parse(q.target.clone()).is_some(),
+            _ => false,
+        };
         if !q.mode.valid()
             || q.first.as_deref().is_some_and(|s| s.trim().is_empty())
-            || (q.target != "mock" && Alias::parse(q.target.clone()).is_none())
+            || !valid_target
             || q.inputs.sources.len() > 8
             || (!q.inputs.sources.is_empty() && !matches!(q.mode, Mode::Summary(_)))
         {
@@ -139,6 +162,11 @@ impl Plan {
             self.history.destination.launch,
             reserve,
         )?;
+        if self.history.destination.native.is_some()
+            && inputs.parts.iter().any(|(_, o)| o.media() != "text/plain")
+        {
+            return Err(Error::Unsupported);
+        }
         let content = q
             .mode
             .build(self.history.messages)

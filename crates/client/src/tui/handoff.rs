@@ -21,6 +21,7 @@ pub(super) struct Panel {
     review: Option<Review>,
     notice: String,
     invalid: bool,
+    recovery: Option<(u64, String, String)>,
 }
 
 enum Field {
@@ -38,6 +39,29 @@ pub(super) enum Action {
 }
 
 impl Panel {
+    pub async fn native(room: &Room<'_>, prompts: &mut Prompts) -> Result<Self, Error> {
+        if let Some(h) = &room.state.handoff {
+            let attempt = h
+                .attempt_id
+                .as_ref()
+                .filter(|_| h.state.as_str() == "unknown")
+                .ok_or(Error::Conflict)?;
+            return Ok(Self {
+                recovery: Some((
+                    room.state.revision,
+                    attempt.as_str().into(),
+                    h.target_profile_id.as_str().into(),
+                )),
+                ..Self::default()
+            });
+        }
+        let (target, model, effort) = super::setup::transfer_target(room, prompts).await?;
+        let mut panel = Self::default();
+        panel.draft.target_profile_id = target;
+        panel.draft.target_model = Some(model);
+        panel.draft.target_effort = Some(effort);
+        Ok(panel)
+    }
     pub fn stale(&mut self, state: &Snapshot) {
         if let Some(r) = &self.review
             && (r.data["revision"] != state.revision || state.handoff.is_none())
@@ -51,9 +75,43 @@ impl Panel {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, state: &Snapshot) -> bool {
+    pub fn render(&self, frame: &mut Frame, state: &Snapshot, title: &str) -> bool {
+        if let Some((revision, attempt, target)) = &self.recovery {
+            frame.title = tr("Review uncertain transfer", "核对结果未知的交接").into();
+            let ready = *revision == state.revision && frame.width >= 68 && frame.height >= 10;
+            frame
+                .rows
+                .push(format!("{} → {target}", state.binding.profile_id.as_str()));
+            frame.rows.push(format!("# {attempt}"));
+            for line in [
+                tr(
+                    "Check the destination. It may already have received the transfer.",
+                    "请先核对接收端，内容可能已经送达。",
+                ),
+                tr(
+                    "Closing preserves the original provider and blocks the queue.",
+                    "关闭后保留原提供方并阻止队列。",
+                ),
+                tr(
+                    "No resend. The original outcome remains unknown.",
+                    "不重发，原结果仍为未知。",
+                ),
+            ] {
+                super::screen::wrap(&mut frame.rows, line, frame.width);
+            }
+            frame.keys = if ready {
+                tr(
+                    " y close without retry   Esc back",
+                    " y 关闭且不重发   Esc 返回",
+                )
+            } else {
+                tr(" Esc back", " Esc 返回")
+            }
+            .into();
+            return ready;
+        }
         if let Some(r) = &self.review {
-            return r.render(frame, state);
+            return r.render(frame, state, title);
         }
         frame.title = tr("Switch provider", "切换提供方").into();
         if let Some((field, value)) = &self.edit {
@@ -85,22 +143,55 @@ impl Panel {
             return false;
         }
         let d = &self.draft;
-        frame.rows.push(format!(
-            "Mode  {}    Target  {}",
-            match d.mode {
-                Mode::Summary => "Summary",
-                Mode::Empty => "Empty",
-                Mode::Full => "Full",
-            },
-            d.target_profile_id
-        ));
-        frame.rows.push(
-            tr(
-                "p target ID   s Summary   e Empty   f Full   n first message",
-                "p 目标 ID   s 摘要   e 空白   f 完整   n 首条消息",
-            )
-            .into(),
-        );
+        if d.target_model.is_some() {
+            review::context(
+                &mut frame.rows,
+                frame.width,
+                state,
+                title,
+                &d.target_profile_id,
+                d.mode,
+            );
+        } else {
+            frame.rows.push(format!(
+                "Mode  {}    Target  {}",
+                match d.mode {
+                    Mode::Summary => "Summary",
+                    Mode::Empty => "Empty",
+                    Mode::Full => "Full",
+                },
+                d.target_profile_id
+            ));
+        }
+        if let Some(model) = &d.target_model {
+            frame.rows.push(
+                tr(
+                    "Switching clears unsent drafts and selections.",
+                    "切换会清除未发送的草稿和选择。",
+                )
+                .into(),
+            );
+            frame.rows.push(format!(
+                "{} · {}",
+                model,
+                d.target_effort.as_deref().unwrap_or_default()
+            ));
+            frame.rows.push(
+                tr(
+                    "s Summary   e Empty   f Full   n first message",
+                    "s 摘要   e 空白   f 完整   n 首条消息",
+                )
+                .into(),
+            );
+        } else {
+            frame.rows.push(
+                tr(
+                    "p target ID   s Summary   e Empty   f Full   n first message",
+                    "p 目标 ID   s 摘要   e 空白   f 完整   n 首条消息",
+                )
+                .into(),
+            );
+        }
         frame
             .rows
             .push(format!("First  {}", serde_json::json!(d.first_message)));
@@ -166,7 +257,15 @@ impl Panel {
             }
         }
         frame.rows.push(self.notice.clone());
-        frame.keys = tr(" v preview   Esc back ", " v 预览   Esc 返回 ").into();
+        frame.keys = if d.target_model.is_some() {
+            tr(
+                " m change scope   y preview   Esc back ",
+                " m 切换范围   y 预览   Esc 返回 ",
+            )
+        } else {
+            tr(" v preview   Esc back ", " v 预览   Esc 返回 ")
+        }
+        .into();
         false
     }
 
@@ -213,7 +312,9 @@ impl Panel {
         self.notice.clear();
         self.invalid = false;
         match key {
-            Key::Char('p') => self.edit = Some((Field::Target, d.target_profile_id.clone())),
+            Key::Char('p') if d.target_model.is_none() => {
+                self.edit = Some((Field::Target, d.target_profile_id.clone()))
+            }
             Key::Char('n') => {
                 self.edit = Some((Field::First, d.first_message.clone().unwrap_or_default()))
             }
@@ -229,6 +330,14 @@ impl Panel {
                         .cloned()
                         .unwrap_or_default(),
                 ))
+            }
+            Key::Char('m') if d.target_model.is_some() => {
+                let next = match d.mode {
+                    Mode::Summary => 'e',
+                    Mode::Empty => 'f',
+                    Mode::Full => 's',
+                };
+                self.select(Key::Char(next), s);
             }
             Key::Char(c @ ('s' | 'e' | 'f')) => {
                 let mode = match c {
@@ -277,9 +386,36 @@ impl Panel {
         let Event::Key(k) = event else {
             return Ok(Action::Stay);
         };
+        if let Some((rev, attempt, _)) = &self.recovery {
+            if k.code == Key::Esc {
+                return Ok(Action::Back);
+            }
+            if k.code == Key::Char('y')
+                && k.kind == KeyEventKind::Press
+                && k.modifiers == KeyModifiers::NONE
+                && confirmed
+                && *rev == room.state.revision
+            {
+                let key = command_id()?;
+                prompts.check().await?;
+                let result = room.close_unknown(attempt, &key).await;
+                let label = match result {
+                    Ok(()) => tr("Closed without retry", "已关闭，未重发"),
+                    Err(Error::Conflict) => tr(
+                        "Attempt changed or still running. Check again.",
+                        "尝试已变化或仍在运行，请重新核对。",
+                    ),
+                    Err(e) => return Err(e),
+                };
+                return Ok(Action::Sent(format!("{label}   Request {key}")));
+            }
+            return Ok(Action::Stay);
+        }
         let result = if let Some(r) = &self.review {
             match k.code {
-                Key::Esc => {
+                Key::Esc | Key::Char('m')
+                    if k.code == Key::Esc || self.draft.target_model.is_some() =>
+                {
                     let ticket = Ticket {
                         session_id: self.draft.session_id.clone(),
                         expected_revision: r.data["revision"].as_u64().ok_or(Error::Protocol)?,
@@ -293,10 +429,14 @@ impl Panel {
                         }
                     }
                     self.review = None;
+                    if k.code == Key::Char('m') && result.is_ok() {
+                        self.select(k.code, room.state);
+                    }
                     result.map(|_| Action::Refresh)
                 }
-                Key::Char('y')
-                    if confirmed
+                Key::Char(key)
+                    if key == confirmation_key(self.draft.target_model.is_some())
+                        && confirmed
                         && k.modifiers == KeyModifiers::NONE
                         && k.kind == KeyEventKind::Press
                         && r.ready()? =>
@@ -326,7 +466,9 @@ impl Panel {
         } else {
             match k.code {
                 Key::Esc => Ok(Action::Back),
-                Key::Char('v') => {
+                Key::Char('v' | 'y')
+                    if k.code == Key::Char('v') || self.draft.target_model.is_some() =>
+                {
                     self.draft.session_id = room.state.session_id.as_str().into();
                     self.draft.expected_revision = room.state.revision;
                     room.reserve(&self.draft).await.and_then(|view| {
@@ -361,4 +503,23 @@ impl Panel {
 }
 fn text(value: &Value) -> Result<String, Error> {
     value.as_str().map(str::to_owned).ok_or(Error::Protocol)
+}
+
+// A held preview key can generate later Press events even after the draw queue is empty.
+fn confirmation_key(native: bool) -> char {
+    if native { 'c' } else { 'y' }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_preview_keys_cannot_confirm_a_native_transfer() {
+        for repeated in ['v', 'y'] {
+            assert_ne!(confirmation_key(true), repeated);
+        }
+        assert_eq!(confirmation_key(true), 'c');
+        assert_eq!(confirmation_key(false), 'y');
+    }
 }

@@ -90,6 +90,7 @@ async fn switch(
 ) -> Value {
     let session = SessionId::from(3);
     let q = Query {
+        native: None,
         inputs: preflight::Query {
             session,
             sources: vec![],

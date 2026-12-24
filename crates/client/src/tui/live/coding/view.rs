@@ -206,6 +206,22 @@ impl Room {
             frame.keys = tr(" Esc return to conversation ", " Esc 返回对话 ").into();
             return false;
         }
+        if let Some(h) = &state.handoff {
+            frame.rows.push(
+                if h.state.as_str() == "unknown" {
+                    tr(
+                        "Transfer outcome unknown · Tab → x to review. Do not resend.",
+                        "交接结果未知 · Tab → x 核对。切勿重发。",
+                    )
+                } else {
+                    tr(
+                        "Transfer preview active. Wait for cancellation or expiry.",
+                        "交接预览中，等待取消或到期。",
+                    )
+                }
+                .into(),
+            );
+        }
         if self.coding.menu() {
             frame.rows.push(tr("Session actions", "会话操作").into());
             wrap(&mut frame.rows, &target, width);
@@ -238,6 +254,11 @@ impl Room {
             frame
                 .rows
                 .push(tr("  n   Insert newline", "  n   换行").into());
+            if super::transferable(state) && self.position.uncertain.is_none() {
+                frame
+                    .rows
+                    .push(tr("  x   Switch provider", "  x   切换提供方").into());
+            }
             if self.saved_drafts() > 0 {
                 frame
                     .rows

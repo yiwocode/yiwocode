@@ -1,4 +1,4 @@
-//! Local transfer policy for the closed Mock targets. The only eligible
+//! Local transfer policy for the authorized text targets. The only eligible
 //! source is an authorized completed timeline message, never a raw event.
 #[derive(Clone)]
 pub(crate) enum Mode {

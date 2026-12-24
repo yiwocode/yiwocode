@@ -67,6 +67,7 @@ type Props = {
     refused?: boolean;
   } | null;
   children: ReactNode;
+  handoff: ReactNode;
 };
 
 const preference = "yiwo.sidebar";
@@ -651,6 +652,7 @@ export function NativeSession(props: Props) {
                 </a>
               </>
             )}
+            {props.handoff}
             <button
               aria-label={t("Session details", "会话详情")}
               onClick={() => details.current?.showModal()}

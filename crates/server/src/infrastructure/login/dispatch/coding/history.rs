@@ -11,10 +11,15 @@ pub(super) async fn expected(
     // Stream bounded rows. A larger transcript cannot fit the RPi history frame.
     let mut remaining = Exchange::MAX_BYTES;
     let mut history = Vec::new();
+    if let Some((prompt,answer))=sqlx::query_as::<_,(Vec<u8>,Vec<u8>)>("SELECT a.transfer_hash,n.answer_hash FROM native_transfers n
+        JOIN handoff_attempts a USING(attempt_id) JOIN active_bindings b ON b.binding_id=a.target_binding AND b.session_id=a.session_id
+        WHERE b.session_id=?").bind(session.encode()).fetch_optional(&mut *db).await?{
+        history.push(Exchange::Transfer{prompt,answer});
+    }
     let imported = sqlx::query_as::<_, (String, String)>(
         "SELECT u.body,a.body FROM history_items u JOIN history_items a
        ON a.session_id=u.session_id AND a.position=u.position+1
-       WHERE u.session_id=? AND u.role='user' AND a.role='assistant' ORDER BY u.position LIMIT 10",
+       JOIN active_bindings b ON b.session_id=u.session_id AND b.since_revision=1 WHERE u.session_id=? AND u.role='user' AND a.role='assistant' ORDER BY u.position LIMIT 10",
     )
     .bind(session.encode())
     .fetch_all(&mut *db)
@@ -24,7 +29,7 @@ pub(super) async fn expected(
             return Ok(None);
         };
         remaining = left;
-        history.push(Exchange {
+        history.push(Exchange::Turn {
             state: "completed".into(),
             prompt: Zeroizing::new(prompt),
             answer: Zeroizing::new(answer),
@@ -32,7 +37,7 @@ pub(super) async fn expected(
     }
     let mut rows = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
         "SELECT t.state, u.body, r.body FROM commands c
-         JOIN dispatch_attempts a USING(command_id)
+         JOIN dispatch_attempts a USING(command_id) JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
          JOIN turns t ON t.command_id=c.command_id
          LEFT JOIN items u ON u.session_id=c.session_id AND u.item_id=c.turn_id||'-user'
          LEFT JOIN items r ON r.session_id=c.session_id AND r.item_id=c.turn_id||'-assistant'
@@ -51,7 +56,7 @@ pub(super) async fn expected(
             return Ok(None);
         };
         remaining = left;
-        history.push(Exchange {
+        history.push(Exchange::Turn {
             state,
             prompt: Zeroizing::new(prompt),
             answer: Zeroizing::new(answer),
@@ -95,7 +100,7 @@ pub(super) async fn handoff(
     session: SessionId,
 ) -> ProjectResult<Option<Handoff>> {
     let Some(row)=sqlx::query("SELECT h.project_id,s.workspace_id,h.user_id,h.selector,h.source_digest FROM history_imports h
-        JOIN sessions s USING(session_id) WHERE h.session_id=?").bind(session.encode()).fetch_optional(db).await? else{return Ok(None)};
+        JOIN sessions s USING(session_id) JOIN active_bindings b USING(session_id) WHERE b.since_revision=1 AND h.session_id=?").bind(session.encode()).fetch_optional(db).await? else{return Ok(None)};
     Ok(Some(Handoff {
         project: ProjectId::decode(row.try_get("project_id")?).ok_or(Error::Conflict)?,
         workspace: row.try_get("workspace_id")?,

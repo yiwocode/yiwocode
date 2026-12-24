@@ -219,6 +219,7 @@ export async function create(
   );
   return result.id;
 }
+import { discover, agentNames } from "./native";
 export async function destinations(
   user: Identity,
   room: Snapshot,
@@ -246,6 +247,37 @@ export async function destinations(
     (data) => ({ id: id(data.id), workspace: id(data.workspaceId) }),
     signal,
   );
+  if (room.native && (room.profile === "rpi" || room.profile === "claude")) {
+    const targetId =
+      session.projectId ??
+      projects.find((p) => p.workspace === session.workspaceId)?.id;
+    check(targetId);
+    const provider = room.profile === "rpi" ? "claude" : "rpi";
+    const info = await discover(
+      user,
+      {
+        id: targetId,
+        name: "",
+        workspaceId: session.workspaceId,
+        managed: !!session.projectId,
+      },
+      signal,
+      provider,
+    );
+    const model = info.models[0];
+    if (info.status !== "ready" || !model) return [];
+    return [
+      {
+        id: provider,
+        name: agentNames[provider],
+        revision: 1,
+        model: model.id,
+        effort: model.defaultEffort,
+        edit: null,
+        remedy: null,
+      },
+    ];
+  }
   const match = projects.filter((p) => p.workspace === session.workspaceId);
   const target = match[0];
   check(match.length === 1 && target);
@@ -536,6 +568,7 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
     handoff: handoff
       ? {
           state: text(handoff.state),
+          mode: text(handoff.mode),
           target: text(handoff.targetProfileId),
           attempt:
             handoff.attemptId === undefined ? null : id(handoff.attemptId),

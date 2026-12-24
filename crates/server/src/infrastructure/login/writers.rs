@@ -24,7 +24,8 @@ pub(super) async fn authorize(
 ) -> ProjectResult<String> {
     let (server, role) = current_authority(db, actor, clock()?, exposure).await?;
     let row = sqlx::query(
-        "SELECT w.project_id,w.workspace_id,b.profile_id,b.profile_revision,b.model
+        "SELECT w.project_id,w.workspace_id,b.profile_id,b.profile_revision,b.model,
+          EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported
          FROM sessions s JOIN workspaces w ON w.workspace_id=s.workspace_id
          JOIN active_bindings b ON b.session_id=s.session_id
          WHERE s.session_id=? AND s.owner_id=?",
@@ -43,10 +44,13 @@ pub(super) async fn authorize(
     }
     let catalog = workspace.catalog(role, fixture)?;
     if let Some(namespace) = super::coding::namespace(row.try_get("profile_id")?) {
-        if workspace.overlap {
+        if workspace.overlap
+            || !workspace.execute
+            || (row.try_get::<bool, _>("imported")? && (!workspace.owner || !role.is_admin()))
+        {
             return Err(Error::Forbidden);
         }
-        let bound:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM coding_opens o JOIN active_bindings b USING(session_id,profile_id,profile_revision,model)
+        let bound:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM active_coding o JOIN active_bindings b USING(session_id,profile_id,profile_revision,model)
            WHERE o.session_id=? AND o.owner_id=? AND o.workspace_id=? AND b.namespace=?)")
            .bind(id.encode()).bind(&actor.user).bind(&workspace.id).bind(namespace).fetch_one(&mut *db).await?;
         return if bound {

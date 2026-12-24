@@ -33,9 +33,10 @@ pub(in crate::infrastructure::login) async fn load(
     clock: &Clock,
     context: &preflight::Context,
 ) -> ProjectResult<Plan> {
-    let (inputs, project) = preflight::load(db, actor, &q.inputs, clock, context).await?;
+    let (inputs, project) =
+        preflight::load(db, actor, &q.inputs, clock, context, q.native.is_some()).await?;
     let session = q.inputs.session.encode();
-    let row=sqlx::query("SELECT s.last_seq,
+    let row=sqlx::query("SELECT s.last_seq,b.model,b.namespace,
         (SELECT revision FROM session_access_versions WHERE session_id=s.session_id) AS shares,
         EXISTS(SELECT 1 FROM unresolved_handoffs u WHERE u.session_id=s.session_id)
         OR EXISTS(SELECT 1 FROM turns WHERE session_id=s.session_id AND state NOT IN ('completed','interrupted','failed','closed'))
@@ -48,14 +49,34 @@ pub(in crate::infrastructure::login) async fn load(
         AND (o.state IN ('claimed','attempting','dispatched') OR (o.state='unknown' AND NOT EXISTS(
             SELECT 1 FROM dispatch_attempts a JOIN dispatch_resolutions d USING(attempt_id)
             WHERE a.command_id=o.command_id)))) AS busy
-        FROM sessions s JOIN active_bindings b USING(session_id) WHERE s.session_id=? AND b.namespace='mock-local'")
+        FROM sessions s JOIN active_bindings b USING(session_id) WHERE s.session_id=?")
         .bind(&session).fetch_optional(&mut *db).await?.ok_or(Error::Unsupported)?;
     if row.try_get::<bool, _>("busy")? {
         return Err(Error::Busy);
     }
     let through = row.try_get("last_seq")?;
-    let destination = if q.target == "mock" {
+    let source_model = row.try_get("model")?;
+    let namespace: &str = row.try_get("namespace")?;
+    let destination = if let Some(native) = &q.native {
+        if !matches!(
+            (namespace, q.target.as_str()),
+            ("rpi-native", "claude") | ("claude-native", "rpi")
+        ) {
+            return Err(Error::Unsupported);
+        }
         Destination {
+            native: Some(native.clone()),
+            source_model,
+            profile: q.target.clone(),
+            revision: 1,
+            launch: Launch::default(),
+        }
+    } else if namespace != "mock-local" {
+        return Err(Error::Unsupported);
+    } else if q.target == "mock" {
+        Destination {
+            native: None,
+            source_model,
             profile: q.target.clone(),
             revision: Profile::REVISION,
             launch: Launch::default(),
@@ -67,6 +88,8 @@ pub(in crate::infrastructure::login) async fn load(
             .find(|p| p.alias.id() == q.target)
             .ok_or(Error::Missing)?;
         Destination {
+            native: None,
+            source_model,
             profile: q.target.clone(),
             revision: profile.revision,
             launch: profile.launch,

@@ -6,6 +6,7 @@ import { destinations, type Snapshot } from "./sessions";
 import {
   blank,
   cancel,
+  closeUnknown,
   confirm,
   reserve,
   verify,
@@ -53,7 +54,12 @@ export function Handoff({
   const toggle = useRef<HTMLButtonElement>(null),
     panel = useRef<HTMLDivElement>(null);
   const pending = useRef<AbortController | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const restore = useRef(false);
+  useLayoutEffect(() => {
+    if (open && room.native && !dialog.current?.open)
+      dialog.current?.showModal();
+  }, [open, room.native]);
   useEffect(() => () => pending.current?.abort(), []);
   useLayoutEffect(() => {
     if (busy || !ready) return;
@@ -93,7 +99,9 @@ export function Handoff({
     restore.current = true;
     show(false);
   }
-  async function act(action: "load" | "preview" | "cancel" | "edit" | "send") {
+  async function act(
+    action: "load" | "preview" | "cancel" | "edit" | "send" | "resolve",
+  ) {
     if (!ready || pending.current || busy || !navigator.onLine) return;
     const controller = new AbortController();
     pending.current = controller;
@@ -102,10 +110,17 @@ export function Handoff({
     fail(undefined);
     let key: string | undefined;
     try {
-      if (action === "load") {
+      if (action === "resolve") {
+        key = crypto.randomUUID();
+        await closeUnknown(ctx, key);
+        if (ctx.signal.aborted) return;
+        report({ key, state: "closed" });
+        close();
+      } else if (action === "load") {
         const options = await destinations(user, room, ctx.signal);
         if (ctx.signal.aborted) return;
         list(options);
+        if (room.native && options.length === 1) select(options[0]!.id);
         show(true);
       } else if (action === "preview" && chosen) {
         const held = await reserve(ctx, chosen, draft);
@@ -165,34 +180,59 @@ export function Handoff({
     }
   }
   const available = ready && !busy;
-  return (
+  const content = (
     <section className="handoff">
-      {!open && (
+      {!open && room.handoff?.state === "unknown" && room.native ? (
         <button
-          ref={toggle}
-          disabled={!available || !!room.handoff}
-          onClick={() => act("load")}
+          disabled={!available}
+          onClick={() => {
+            fail(undefined);
+            show(true);
+          }}
         >
-          {t("Switch provider", "切换提供方")}
+          {t("Review uncertain transfer", "核对结果未知的交接")}
         </button>
+      ) : (
+        !open && (
+          <button
+            ref={toggle}
+            disabled={!available || !!room.handoff}
+            onClick={() => act("load")}
+          >
+            {t("Switch provider", "切换提供方")}
+          </button>
+        )
       )}
-      {!open && room.handoff && (
-        <p role="status">
-          {room.handoff.state === "unknown"
-            ? t(
-                "Delivery unknown. Check the attempt before any new work.",
-                "交付结果未知，继续前请核对尝试。",
-              )
-            : t(
-                "Another preview is active. Wait for cancellation or expiry.",
-                "已有交接预览，请等待取消或到期。",
-              )}{" "}
-          {room.handoff.target} {room.handoff.attempt}
-        </p>
-      )}
+      {!open &&
+        room.handoff &&
+        !(room.native && room.handoff.state === "unknown") && (
+          <p role="status">
+            {room.handoff.state === "unknown"
+              ? t(
+                  "Delivery unknown. Check the attempt before any new work.",
+                  "交付结果未知，继续前请核对尝试。",
+                )
+              : t(
+                  "Another preview is active. Wait for cancellation or expiry.",
+                  "已有交接预览，请等待取消或到期。",
+                )}{" "}
+            {room.handoff.target} {room.handoff.attempt}
+          </p>
+        )}
       {open && (
         <div className="transfer-panel" ref={panel} aria-busy={busy}>
-          <h4>{t("Switch provider", "切换提供方")}</h4>
+          <header>
+            <h4>{t("Switch provider", "切换提供方")}</h4>
+            {room.native && (
+              <small>
+                {t("Keep this platform session", "保留同一平台会话")} #
+                {room.sid.slice(0, 6)} ·{" "}
+                <bdi>
+                  {room.native.host} / {room.native.root}
+                </bdi>
+              </small>
+            )}
+          </header>
           {error && (
             <p role="alert" tabIndex={-1}>
               {error === "expired"
@@ -226,7 +266,29 @@ export function Handoff({
                           )}
             </p>
           )}
-          {preview ? (
+          {room.native && room.handoff?.state === "unknown" ? (
+            <>
+              <p>
+                {t(
+                  "Check the destination before closing. It may already have received the transfer. Closing keeps the original provider, blocks the old queue and sends nothing. The outcome stays unknown.",
+                  "请先核对接收端，它可能已收到交接内容。关闭尝试后保留原提供方，阻止旧队列，不重发。原结果仍为未知。",
+                )}
+              </p>
+              <p>
+                {room.profile} → {room.handoff.target} · {room.handoff.mode} ·{" "}
+                <code>{room.handoff.attempt}</code>
+              </p>
+              <button disabled={busy} onClick={close}>
+                {t("Go back", "返回")}
+              </button>
+              <button
+                disabled={!available || !room.handoff.attempt}
+                onClick={() => act("resolve")}
+              >
+                {t("Close without retry", "关闭尝试且不重发")}
+              </button>
+            </>
+          ) : preview ? (
             <>
               <TransferReview t={t} room={room} p={preview} />
               <div className="session-actions">
@@ -254,16 +316,20 @@ export function Handoff({
               {targets.length === 0 ? (
                 <p tabIndex={-1} role="alert">
                   {t(
-                    "No other eligible profile. Check the project profiles.",
-                    "没有其他可用配置，请检查项目配置。",
+                    "No other eligible profile. Check the project profiles and host login.",
+                    "没有其他可用配置，请检查项目配置和主机登录。",
                   )}
                 </p>
               ) : (
-                <fieldset disabled={!available || !!room.handoff}>
+                <fieldset tabIndex={-1} disabled={!available || !!room.handoff}>
                   <p>
                     {t(
-                      "Switching clears local file selections and one-turn settings. Your message draft stays here.",
-                      "切换将清空文件选择和单轮设置，普通消息草稿会保留。",
+                      room.native
+                        ? "Switching clears unsent drafts and selections. Only the preview will be sent."
+                        : "Switching clears local file selections and one-turn settings. Your message draft stays here.",
+                      room.native
+                        ? "切换会清除未发送的草稿和选择。仅发送预览中的内容。"
+                        : "切换将清空文件选择和单轮设置，普通消息草稿会保留。",
                     )}
                   </p>
                   <div className="route">
@@ -425,5 +491,23 @@ export function Handoff({
         </div>
       )}
     </section>
+  );
+  return open && room.native ? (
+    <dialog
+      className="native-transfer"
+      ref={dialog}
+      aria-label={t("Switch provider", "切换提供方")}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) {
+          if (preview) void act("cancel");
+          else close();
+        }
+      }}
+    >
+      {content}
+    </dialog>
+  ) : (
+    content
   );
 }

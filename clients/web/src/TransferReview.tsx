@@ -13,6 +13,16 @@ export function TransferReview({
   room: Snapshot;
 }) {
   const none = t("None", "无");
+  const native = room.native;
+  const mode = String(p.transfer.mode);
+  const exact = (
+    <>
+      <h4>
+        {t("Exact transfer", "即将发送的全部内容")} · {p.size} / {p.capacity} B
+      </h4>
+      <pre data-testid="transfer">{JSON.stringify(p.transfer, null, 2)}</pre>
+    </>
+  );
   return (
     <section
       className="transfer-review"
@@ -23,19 +33,40 @@ export function TransferReview({
         <div>
           <small>{t("Current", "当前")}</small>
           <strong>
-            {room.profile}@{room.profileRevision}
+            {native
+              ? room.profile === "rpi"
+                ? "RPi"
+                : "Claude Code"
+              : room.profile}
+            @{room.profileRevision}
           </strong>
           {p.sourceModel} · {p.sourceTools.join(", ") || none}
         </div>
         <div>
           <small>{t("New context", "全新上下文")}</small>
           <strong>{p.identity}</strong>
-          {p.target.model} · {p.targetTools.join(", ") || none}
+          {p.target.model} {p.target.effort} ·{" "}
+          {p.targetTools.join(", ") || none}
         </div>
       </div>
-      <p>
-        {location.host} · {room.sid}
-      </p>
+      {native ? (
+        <>
+          <div className="transfer-scope">
+            {t("Transfer scope", "交接范围")}
+            {["Summary", "Empty", "Full"].map((m) => (
+              <span key={m} aria-current={m === mode}>
+                {m === mode && "✓ "}
+                {m}
+              </span>
+            ))}
+          </div>
+          {exact}
+        </>
+      ) : (
+        <p>
+          {location.host} · {room.sid}
+        </p>
+      )}
       <p>
         {t(
           "Project execution remains enabled. Existing shares keep view access. Control and approvals do not transfer.",
@@ -48,11 +79,16 @@ export function TransferReview({
           "目标可读取工作目录和项目配置。新上下文不含旧历史，交接前请检查隐私数据。",
         )}
       </p>
-      <p>
-        {t(
-          "Local Mock · No external account · Extra usage possible · Cost unknown · Tokens unknown",
-          "本地 Mock · 无外部账号 · 可能产生额外用量 · 费用和令牌数未知",
-        )}
+      <p className={native ? "transfer-warning" : undefined}>
+        {p.target.effort
+          ? t(
+              "Host account · Extra model usage · Cost and token count unknown. The transfer starts a new conversation. No tools are approved.",
+              "使用主机账号，可能产生额外用量，费用和令牌数未知。交接会开启新对话，不批准任何工具。",
+            )
+          : t(
+              "Local Mock · No external account · Extra usage possible · Cost unknown · Tokens unknown",
+              "本地 Mock · 无外部账号 · 可能产生额外用量 · 费用和令牌数未知",
+            )}
       </p>
       {p.previous !== null && (
         <p>
@@ -74,15 +110,18 @@ export function TransferReview({
           )}
         </summary>
         <p>
+          {native && (
+            <>
+              {location.host} · {room.sid}
+              <br />
+            </>
+          )}
           {room.bindingId} · #{room.through}
         </p>
         <p>{p.changes.join(" · ") || none}</p>
         <p>{p.risks.join(" · ")}</p>
       </details>
-      <h4>
-        {t("Exact transfer", "实际交付内容")} · {p.size} / {p.capacity} B
-      </h4>
-      <pre data-testid="transfer">{JSON.stringify(p.transfer, null, 2)}</pre>
+      {!native && exact}
       <small>
         {t("Expires", "到期时间")} {localTime(p.expires, t)}
       </small>

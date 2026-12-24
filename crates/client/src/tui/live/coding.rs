@@ -72,6 +72,12 @@ pub(super) fn transcript(state: &Snapshot) -> bool {
             && state.binding.effort.is_some())
 }
 
+pub(super) fn transferable(state: &Snapshot) -> bool {
+    enabled(state)
+        && (rpi(state) || claude(state))
+        && state.active_turn.is_none()
+        && state.handoff.is_none()
+}
 pub(super) fn enabled(state: &Snapshot) -> bool {
     let b = &state.binding;
     let (Some(provider), Some(model), Some(effort)) = (&b.provider, &b.model, &b.effort) else {
@@ -139,6 +145,7 @@ enum Command {
     Send,
     Reviewed,
     Compact,
+    Transfer,
     Open(char),
     ReviewStop,
     Interrupt(String),
@@ -194,7 +201,10 @@ impl Editor {
 
 impl Room {
     pub(in crate::tui) fn editor_active(&self) -> bool {
-        self.tools.is_none() && !self.readings.open && self.coding.at_editor()
+        self.tools.is_none()
+            && self.transfer.is_none()
+            && !self.readings.open
+            && self.coding.at_editor()
     }
 
     pub(super) fn composer_open(&self) -> bool {
@@ -211,6 +221,11 @@ impl Room {
         let has = |name| turn.is_some_and(|t| t.live_actions.iter().any(|a| a.as_str() == name));
         Flags {
             approval: review::request(state).is_some(),
+            transfer: transferable(state) && self.position.uncertain.is_none(),
+            reconcile_transfer: state
+                .handoff
+                .as_ref()
+                .is_some_and(|h| h.state.as_str() == "unknown"),
             question: work::question(state).is_some(),
             interrupt: review::interruptible(state),
             swap: self.saved_drafts() > 0,
@@ -329,6 +344,16 @@ impl Room {
                     return Command::Back;
                 }
                 Key::Char('y') => self.copy_preview(),
+                Key::Char('x')
+                    if (transferable(state)
+                        || state
+                            .handoff
+                            .as_ref()
+                            .is_some_and(|h| h.state.as_str() == "unknown"))
+                        && self.position.uncertain.is_none() =>
+                {
+                    return Command::Transfer;
+                }
                 Key::Char('a') => editor.review(state, Kind::Approve),
                 Key::Char('s') => editor.review(state, Kind::Interrupt),
                 Key::Char('q') => self.open_queue(),
@@ -477,6 +502,21 @@ impl Room {
         let state = self.snapshot();
         let intent = match &action {
             Command::Stay | Command::Back | Command::Reviewed => return Ok(()),
+            Command::Transfer => {
+                let room = crate::inputs::Room { wire, token, state };
+                match crate::tui::handoff::Panel::native(&room, prompts).await {
+                    Ok(panel) => self.transfer = Some(panel),
+                    Err(Error::Status(422)) => {
+                        self.notice = tr(
+                            "Target unavailable. Check host login and model, then try again.",
+                            "目标不可用，请核对主机登录和模型后重试。",
+                        )
+                        .into();
+                    }
+                    Err(e) => return Err(e),
+                }
+                return Ok(());
+            }
             Command::ReviewStop => {
                 self.coding.review(self.replay.snapshot(), Kind::Interrupt);
                 return Ok(());

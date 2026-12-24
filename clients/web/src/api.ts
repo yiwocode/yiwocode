@@ -200,7 +200,11 @@ export async function request(
   // A native session open includes model discovery and two bounded host
   // setup phases. Allow their combined deadline before reporting uncertainty.
   const deadline = AbortSignal.timeout(
-    path === "sessions" && body && "effort" in body ? 45000 : 8000,
+    body && "type" in body && body.type === "handoff.confirm"
+      ? 130000
+      : path === "sessions" && body && "effort" in body
+        ? 45000
+        : 8000,
   );
   const reply = await fetch("/api/v1/" + path, {
     credentials: "same-origin",

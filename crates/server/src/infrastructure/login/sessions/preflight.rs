@@ -17,7 +17,7 @@ pub(super) async fn plan(
 ) -> ProjectResult<Plan> {
     let context = Context::new(store);
     let mut tx = store.0.begin().await?;
-    let (plan, _) = load(&mut tx, actor, query, clock, &context).await?;
+    let (plan, _) = load(&mut tx, actor, query, clock, &context, false).await?;
     tx.commit()
         .await
         .map_err(|e| Failure::Commit(Box::new(e)))?;
@@ -47,6 +47,7 @@ pub(super) async fn load(
     query: &Query,
     clock: &Clock,
     context: &Context,
+    native_handoff: bool,
 ) -> ProjectResult<(Plan, ProjectId)> {
     let exposure = context.exposure;
     let (server, role) = current_authority(&mut *tx, actor, clock()?, exposure).await?;
@@ -68,7 +69,20 @@ pub(super) async fn load(
         WHERE s.session_id=? AND NOT EXISTS(SELECT 1 FROM archived_sessions WHERE session_id=s.session_id)")
         .bind(&session).fetch_optional(&mut *tx).await?.ok_or(Error::Conflict)?;
     let project = ProjectId::decode(row.try_get("project_id")?).ok_or(Failure::InvalidState)?;
-    let (launch, _) = parameters::resolve(&mut *tx, &session, query.settings).await?;
+    let launch = if native_handoff {
+        let parent = context.parent.as_ref().ok_or(Error::Forbidden)?;
+        let location = locations::resolve(&mut *tx, parent, row.try_get("workspace_id")?).await?;
+        location.verify_checkout().map_err(Error::Worktree)?;
+        parent
+            .coding_path(&location.root, &location.identity)
+            .map_err(Error::Worktree)?;
+        // No Mock overrides apply. The native model and effort are pinned separately by the transfer manifest.
+        crate::domain::profiles::Launch::default()
+    } else {
+        parameters::resolve(&mut *tx, &session, query.settings)
+            .await?
+            .0
+    };
     let mut scope = Sha256::new();
     scope.update(server.as_bytes());
     scope.update(session.as_bytes());
