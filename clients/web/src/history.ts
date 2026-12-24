@@ -26,16 +26,39 @@ function occupancy(
 export async function histories(user: Identity, project: string) {
   const data = await request(historyPath(project), user);
   const items = rows(data.items);
-  check(items.length <= 4);
+  check(items.length <= 32);
   const entries = items.map((item) => {
+    const state = occupancy(item.state);
+    const key = selector(item.id);
+    if (item.fixture === true) {
+      check(
+        items.length <= 4 &&
+          (item.source === "fixture-a" || item.source === "fixture-b"),
+      );
+      return { id: key, source: item.source, state, preview: undefined };
+    }
     check(
-      item.fixture === true &&
-        (item.source === "fixture-a" || item.source === "fixture-b"),
+      item.fixture === false &&
+        typeof item.note === "string" &&
+        typeof item.model === "string",
+    );
+    const session = item.sessionId === null ? undefined : id(item.sessionId);
+    check(
+      (item.source === "rpi" && !session && state !== "unsupported") ||
+        (item.source === "acp" && !!session && state === "unsupported"),
     );
     return {
-      id: selector(item.id),
+      id: key,
       source: item.source,
-      state: occupancy(item.state),
+      state,
+      preview: {
+        title: text(item.title),
+        note: item.note,
+        model: item.model,
+        root: text(item.root),
+        updated: sequence(item.updatedAt),
+        session,
+      },
     };
   });
   check(new Set(entries.map((item) => item.id)).size === entries.length);
@@ -64,7 +87,7 @@ export async function associate(
   check(
     detail.id === sid &&
       detail.workspaceId === workspace &&
-      detail.profileId === "rpi-history" &&
+      detail.profileId === (entry.source === "rpi" ? "rpi" : "rpi-history") &&
       detail.shared === undefined,
   );
   return sid;
@@ -90,7 +113,7 @@ export async function viewers(user: Identity, sid: string) {
     return target;
   });
   check(new Set(members).size === members.length);
-  return { revision, members, controls };
+  return { revision, members, controls, imported: data.imported === true };
 }
 
 export type Change =

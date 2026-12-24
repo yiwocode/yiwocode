@@ -78,12 +78,12 @@ impl Summary {
         {
             return Err(Error::Protocol);
         }
-        let archived_acp = self.state == "archived"
+        let archived_native = self.state == "archived"
             && !self.shared
-            && self.profile_id.as_deref() == Some("acp")
+            && matches!(self.profile_id.as_deref(), Some("acp" | "rpi"))
             && self.profile_revision.is_some()
             && self.model.as_ref().is_some_and(|model| !model.is_empty());
-        if !self.editable() && !archived_acp {
+        if !self.editable() && !archived_native {
             return Err(Error::Denied);
         }
         Ok(self.title)
@@ -422,6 +422,10 @@ mod tests {
             entry.shared = shared;
             entry
         };
+        let mut restored = archived(false);
+        restored.profile_id = Some("rpi".into());
+        assert!(!restored.editable());
+        assert_eq!(restored.title_for(&sid, None).unwrap(), "修复缓存");
         assert!(!archived(false).editable());
         assert_eq!(archived(false).title_for(&sid, None).unwrap(), "修复缓存");
         assert!(matches!(

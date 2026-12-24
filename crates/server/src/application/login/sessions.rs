@@ -117,7 +117,7 @@ pub(crate) enum Output {
         offset: Option<usize>,
         created: bool,
     },
-    Members(i64, Vec<(String, Option<bool>)>),
+    Members(i64, Vec<(String, Option<bool>)>, bool),
     Granted(i64),
     Revoked,
     Changed(Action, i64),

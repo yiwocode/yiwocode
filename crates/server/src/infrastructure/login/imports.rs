@@ -1,5 +1,6 @@
 //! Associate once, inside the project's authorization and audit transaction.
-//! Only bounded in-memory fixtures are available. Never dispatch old controls.
+//! Imported public text never dispatches old controls.
+pub(super) mod native;
 use super::{history, step_up::one};
 use crate::application::login::{
     Failure, PasswordSession,
@@ -158,13 +159,26 @@ pub(super) async fn associate(
         "INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
          VALUES(lower(hex(randomblob(16))),?,'rpi-history',1,'model-a',?,?)",
     ).bind(&session).bind(namespace).bind(native).execute(&mut *db).await?.rows_affected())?;
+    record(db, actor, server, now, input, &session, transcript).await
+}
+
+async fn record(
+    db: &mut SqliteConnection,
+    actor: &PasswordSession,
+    server: &str,
+    now: i64,
+    input: Import,
+    session: &str,
+    transcript: Transcript<'_>,
+) -> ProjectResult<Output> {
+    let count = transcript.messages.len() as i64;
     one(sqlx::query(
         "INSERT INTO history_imports(session_id,project_id,selector,source_digest,item_count,
          event_id,request_id,request_key,server_id,user_id,device_id,recorded_at,action,outcome)
          VALUES(?,?,?,?,?,randomblob(16),randomblob(16),?,?,?,?,?,'history.import','success')",
     )
-    .bind(&session)
-    .bind(project)
+    .bind(session)
+    .bind(input.project.encode())
     .bind(input.selector)
     .bind(transcript.digest.as_slice())
     .bind(count)
@@ -176,15 +190,18 @@ pub(super) async fn associate(
     .execute(&mut *db)
     .await?
     .rows_affected())?;
-    let turn: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
-        .fetch_one(&mut *db)
-        .await?;
+    let mut turn = String::new();
     for (position, message) in transcript.messages.iter().enumerate() {
+        if message.role == "user" {
+            turn = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
+                .fetch_one(&mut *db)
+                .await?;
+        }
         one(sqlx::query(
             "INSERT INTO history_items(session_id,position,item_id,turn_id,native_key,role,body)
              VALUES(?,?,lower(hex(randomblob(16))),?,?,?,?)",
         )
-        .bind(&session)
+        .bind(session)
         .bind(position as i64)
         .bind(&turn)
         .bind(Sha256::digest(message.id).as_slice())
@@ -194,7 +211,7 @@ pub(super) async fn associate(
         .await?
         .rows_affected())?;
     }
-    Ok(Output::Imported(session_id(&session)?, count))
+    Ok(Output::Imported(session_id(session)?, count))
 }
 
 /// This synchronous in-memory peer supports exactly one explicit history.

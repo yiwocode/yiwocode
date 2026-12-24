@@ -63,7 +63,7 @@ fn rpi(state: &Snapshot) -> bool {
 
 pub(super) fn transcript(state: &Snapshot) -> bool {
     enabled(state)
-        || (acp(state)
+        || ((acp(state) || rpi(state))
             && state.state.as_str() == "archived"
             && !state.shared
             && state.binding.host.is_some()

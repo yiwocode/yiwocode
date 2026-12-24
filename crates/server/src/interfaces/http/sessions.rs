@@ -297,11 +297,14 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
                 )
             }
         }
-        Output::Members(revision, ids) => (
-            StatusCode::OK,
-            json!({"aclRevision":revision,
-            "items":ids.into_iter().map(|(id,control)|json!({"userId":id,"scope":if control.is_some() {"control"} else {"view"},"approve":control.unwrap_or(false)})).collect::<Vec<_>>() }),
-        ),
+        Output::Members(revision, ids, imported) => {
+            let mut data = json!({"aclRevision":revision,
+            "items":ids.into_iter().map(|(id,control)|json!({"userId":id,"scope":if control.is_some() {"control"} else {"view"},"approve":control.unwrap_or(false)})).collect::<Vec<_>>() });
+            if imported {
+                data["imported"] = json!(true);
+            }
+            (StatusCode::OK, data)
+        }
         Output::Granted(revision) => (StatusCode::OK, json!({"aclRevision":revision})),
         Output::Revoked | Output::RemovedUpload => {
             let mut reply = Response::new(String::new());

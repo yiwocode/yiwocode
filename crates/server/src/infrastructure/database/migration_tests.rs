@@ -1126,3 +1126,22 @@ async fn acp_upgrade_preserves_rpi_and_grants_no_new_lease() -> sqlx::Result<()>
     assert!(before == fs::read(data.join("yiwocode.v46.recovery")).unwrap());
     db.close().await
 }
+
+#[tokio::test]
+async fn native_history_upgrade_replaces_only_the_guard_and_view() -> sqlx::Result<()> {
+    let fixture = Fixture::new("history-upgrade");
+    fixture.run(&super::PLAN[..47]).await.unwrap();
+    let data = fixture.0.join("data");
+    let original = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    assert!(original == fs::read(data.join("yiwocode.v47.recovery")).unwrap());
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM history_imports),(SELECT count(*) FROM current_session_views),(SELECT count(*) FROM native_leases)").fetch_one(&mut db).await?;
+    assert_eq!(counts, (0, 0, 0));
+    db.execute("DROP TRIGGER history_import_no_replace").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await
+}

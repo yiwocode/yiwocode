@@ -88,7 +88,8 @@ async fn target(
         return Ok(None);
     };
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
-        b.model,b.native_id,b.namespace,x.effort,p.root,p.root_identity,c.turn_id
+        b.model,b.native_id,b.namespace,x.effort,p.root,p.root_identity,c.turn_id,
+        EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported
         FROM commands c JOIN dispatch_grants g USING(command_id)
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
         JOIN workspaces w ON w.workspace_id=s.workspace_id
@@ -128,7 +129,11 @@ async fn target(
         Err(Error::Forbidden | Error::Missing) => return Ok(None),
         Err(e) => return Err(e),
     };
-    if access.overlap || !access.execute || access.id != row.try_get::<&str, _>("workspace_id")? {
+    if (row.try_get::<bool, _>("imported")? && (!access.owner || !role.is_admin()))
+        || access.overlap
+        || !access.execute
+        || access.id != row.try_get::<&str, _>("workspace_id")?
+    {
         return Ok(None);
     }
     let location = match locations::resolve(db, parent, &access.id).await {
@@ -272,6 +277,8 @@ async fn schedule(
             .as_deref()
             .ok_or(Failure::InvalidState)?
             .rpi_sessions(session);
+        let handoff = history::handoff(&mut store.0, session).await?;
+        let host = store.2.clone().ok_or(Failure::InvalidState)?;
         let prior = history::expected(&mut store.0, session).await?;
         let (workspace, model, effort, thread) = (
             target.directory.clone(),
@@ -282,9 +289,29 @@ async fn schedule(
         (
             Box::pin(async move {
                 let prior = prior.ok_or(Error::Conflict)?;
-                let live = Rpi::open(&workspace, &dir, &model, &effort, Some((&thread, &prior)))
+                let mut writer = None;
+                let mut dir = dir;
+                if let Some(grant) = handoff {
+                    let cwd = workspace.clone();
+                    let native = thread.clone();
+                    let history = tokio::task::spawn_blocking(move || {
+                        grant.acquire(host.history_root(), cwd, &native)
+                    })
                     .await
-                    .map_err(native_error)?;
+                    .map_err(native_error)??;
+                    writer = Some(history.writer);
+                    dir = history.directory;
+                }
+                let live = Rpi::open(
+                    &workspace,
+                    &dir,
+                    &model,
+                    &effort,
+                    Some((&thread, &prior)),
+                    writer,
+                )
+                .await
+                .map_err(native_error)?;
                 Ok((Live::Rpi(Box::new(live)), None))
             }),
             false,

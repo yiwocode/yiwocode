@@ -371,7 +371,7 @@ pub(super) fn reply(output: Output) -> Result<Reply> {
                     State::Unsupported => "unsupported",
                     State::Unverified => "unverified",
                 };
-                json!({"id":item.id,"source":item.source,"state":state,"fixture":true})
+                if let Some(p)=item.preview {json!({"id":item.id,"source":item.source,"state":state,"fixture":false,"title":p.title,"note":p.note,"root":p.root,"updatedAt":p.updated,"model":p.model,"sessionId":p.session})} else {json!({"id":item.id,"source":item.source,"state":state,"fixture":true})}
             }).collect::<Vec<_>>();
             (StatusCode::OK, json!({"items":entries}).to_string())
         }

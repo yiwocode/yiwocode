@@ -37,6 +37,9 @@ impl Access<'_> {
             }
             return Ok(Output::Changed(action, revision));
         }
+        if profile == "acp" && action == Action::Reopen {
+            return Err(Error::Unsupported);
+        }
         super::super::holds::require_free(db, &id).await?;
         if session.revision != input.expected || session.archived != (action == Action::Reopen) {
             return Err(Error::Conflict);

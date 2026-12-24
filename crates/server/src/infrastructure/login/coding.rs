@@ -322,7 +322,7 @@ impl CodingStore for Store {
             }
             // RPi writes no history until the first prompt. Verify the native
             // identity now, then recheck it on a fresh process at dispatch.
-            Prepared::Rpi(dir) => rpi::Live::open(&t.path, dir, &t.model, &t.effort, None)
+            Prepared::Rpi(dir) => rpi::Live::open(&t.path, dir, &t.model, &t.effort, None, None)
                 .await
                 .map_err(native_error)?
                 .native_id()

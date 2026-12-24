@@ -30,7 +30,7 @@ fn project(row: &SqliteRow) -> ProjectResult<Project> {
 }
 
 // Timed-out callers cannot release a slot until the OS lookup finishes.
-static LOOKUPS: Semaphore = Semaphore::const_new(2);
+pub(super) static LOOKUPS: Semaphore = Semaphore::const_new(2);
 
 impl ProjectStore for Store {
     async fn workspace_plan(
@@ -92,6 +92,9 @@ impl ProjectStore for Store {
         }
         if let Operation::Worktree(plan) = op {
             return super::worktrees::execute(self, actor, plan, clock).await;
+        }
+        if self.3.is_none() && matches!(op, Operation::Import(_) | Operation::Histories(_)) {
+            return super::imports::native::execute(self, actor, op, clock).await;
         }
         let resolved = if let Operation::Register { root, .. } = &op {
             let parent = self.2.clone().ok_or(Error::Forbidden)?;

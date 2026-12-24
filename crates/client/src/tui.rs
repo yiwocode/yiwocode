@@ -96,6 +96,7 @@ enum Panel {
     Setup(Box<setup::Setup>),
     Menu(navigation::Menu),
     Import(history::Import),
+    Histories(Box<history::Browser>),
     Create(navigation::Choice),
     Edit(navigation::Change),
     Room(Box<live::Room>),
@@ -393,6 +394,7 @@ impl Desk {
             | Panel::ReadOnly(..)
             | Panel::Registration(_)
             | Panel::Setup(_)
+            | Panel::Histories(_)
             | Panel::Import(_)
             | Panel::Menu(_)
             | Panel::Edit(_)
@@ -515,6 +517,7 @@ impl Desk {
                 | Panel::ReadOnly(..)
                 | Panel::Registration(_)
                 | Panel::Setup(_)
+                | Panel::Histories(_)
         ) || matches!(&self.panel,Panel::Room(room) if room.conversation())
         {
             frame.draw_setup()?;
@@ -926,7 +929,9 @@ impl Desk {
                     };
                     self.panel = Panel::Services;
                 }
-                (_, Key::Char('q')) => return Ok(()),
+                (panel, Key::Char('q')) if !matches!(&*panel,Panel::Histories(h) if h.searching) => {
+                    return Ok(());
+                }
                 (Panel::Services, Key::Char('n')) => {
                     self.panel = Panel::AddSite(Box::new(site::Add::File(String::new())))
                 }
@@ -979,7 +984,14 @@ impl Desk {
                     self.panel = Panel::Services;
                     self.notice.clear();
                 }
-                (Panel::Import(_) | Panel::Menu(_) | Panel::Edit(_) | Panel::Create(_), _)
+                (
+                    Panel::Histories(_)
+                    | Panel::Import(_)
+                    | Panel::Menu(_)
+                    | Panel::Edit(_)
+                    | Panel::Create(_),
+                    _,
+                )
                 | (Panel::Home, Key::Char('p' | 'l' | 'a' | '/' | '?') | Key::Enter) => {
                     if let Err(error) = self.navigate(key, confirm, prompts).await {
                         if matches!(&error,Error::Io(e) if e.kind()==io::ErrorKind::Interrupted) {

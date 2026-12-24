@@ -1,5 +1,6 @@
 //! One supervised RPi process per authorized open or dispatch. The caller
 //! owns the durable attempt and must reconcile uncertain delivery.
+pub(crate) mod offers;
 mod process;
 mod session;
 #[cfg(test)]
@@ -74,6 +75,7 @@ impl Live {
         model: &str,
         effort: &str,
         prior: Option<(&str, &[Exchange])>,
+        writer: Option<std::fs::File>,
     ) -> Result<Self> {
         timeout(Duration::from_secs(15), async {
             let mut rpc = process::target(model, effort)?;
@@ -87,6 +89,7 @@ impl Live {
                 model,
                 effort,
                 prior.map(|(id, history)| (id, !history.is_empty())),
+                writer,
             )
             .await?;
             let mut live = Self {

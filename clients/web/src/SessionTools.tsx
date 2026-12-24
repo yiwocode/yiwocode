@@ -130,9 +130,11 @@ export function SessionTools({
           )}
           <div className="session-actions">
             {room.archived ? (
-              <button onClick={() => update({ action: "reopen" })}>
-                {t("Reopen", "重新打开")}
-              </button>
+              room.profile === "acp" ? null : (
+                <button onClick={() => update({ action: "reopen" })}>
+                  {t("Reopen", "重新打开")}
+                </button>
+              )
             ) : (
               <>
                 <button
@@ -157,8 +159,8 @@ export function SessionTools({
           {room.profile === "acp" && (
             <p>
               {t(
-                "Archiving stops this peer permanently. Reopening only restores the record.",
-                "归档会永久停止此对端，重新打开仅恢复记录。",
+                "Archiving ends this peer permanently. The transcript stays read-only.",
+                "归档会永久停止此对端，记录保留为只读。",
               )}
             </p>
           )}
@@ -170,7 +172,8 @@ export function SessionTools({
               )}
             </p>
           )}
-          {room.profile === "rpi-history" ||
+          {(room.profile === "rpi" && access.imported) ||
+          room.profile === "rpi-history" ||
           room.profile === "mock" ||
           room.profile.startsWith("mock-") ? (
             <div className="profile-grid">

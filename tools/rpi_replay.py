@@ -75,13 +75,19 @@ def serve(args):
     assert args[args.index("--thinking") + 1] == "low"
     index = args.index("--session-dir") + 1
     directory = Path(args[index])
-    assert directory.resolve().parent == Path.home().resolve() / "private data"
+    data = Path.home().resolve() / "private data"
+    if directory.name == "history":
+        assert directory.parent.name == SESSION
+        assert directory.resolve().parents[2] == data / "rpi-history"
+    else:
+        assert directory.resolve().parent == data
     assert directory.stat().st_mode & 0o077 == 0
     path = directory / f"fixture_{SESSION}.jsonl"
     messages = []
     if "--session" in args:
         assert args[index + 1:] == ["--session", str(path)]
-        messages = [json.loads(line)["message"] for line in path.read_text().splitlines()[1:]]
+        messages = [row["message"] for row in map(json.loads, path.read_text().splitlines()[1:])
+                    if row["type"] == "message"]
         record("resume")
     elif "--session-id" in args:
         assert args[index + 1:] == ["--session-id", SESSION] and not path.exists()

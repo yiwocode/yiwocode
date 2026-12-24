@@ -10,10 +10,20 @@ pub(crate) enum State {
     Unverified,
 }
 
+pub(crate) struct Preview {
+    pub(crate) root: String,
+    pub(crate) note: String,
+    pub(crate) title: String,
+    pub(crate) updated: i64,
+    pub(crate) model: String,
+    pub(crate) session: Option<String>,
+}
+
 pub(crate) struct Metadata {
     pub(crate) id: String,
     pub(crate) source: &'static str,
     pub(crate) state: State,
+    pub(crate) preview: Option<Preview>,
 }
 
 /// The host assigns the alias and the exact list of visible native IDs.
@@ -55,6 +65,7 @@ impl Namespace {
         Some(Metadata {
             id,
             source: self.alias,
+            preview: None,
             state,
         })
     }

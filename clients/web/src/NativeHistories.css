@@ -1,0 +1,60 @@
+.setup.native-history {
+  max-width: 720px;
+  margin: 0 auto;
+}
+.native-history .history-list {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  max-height: 40vh;
+  overflow: auto;
+}
+.native-history .history-list button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 0;
+  border-radius: 0;
+  padding: 14px;
+  text-align: start;
+  background: var(--panel);
+}
+.native-history .history-list button + button {
+  border-top: 1px solid var(--line);
+}
+.native-history .history-list button[aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--action);
+  font-weight: 600;
+}
+.native-history .history-list button span {
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+.native-history .history-list button bdi,
+.history-summary {
+  overflow-wrap: anywhere;
+}
+.native-history .history-list button small {
+  white-space: nowrap;
+  color: var(--muted);
+  font-weight: 400;
+}
+.history-summary {
+  padding: 12px;
+  background: var(--soft);
+  margin: 16px 0;
+  border-radius: 10px;
+}
+.native-history .actions {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  justify-content: flex-end;
+}
+@media (max-width: 540px) {
+  .native-history .history-list button {
+    font-size: 14px;
+    gap: 6px;
+    padding: 12px 8px;
+  }
+}

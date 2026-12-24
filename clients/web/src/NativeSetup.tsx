@@ -1,3 +1,4 @@
+import { NativeHistories } from "./NativeHistories";
 import { useEffect, useRef, useState } from "react";
 import { displayName } from "./administration";
 import type { Copy } from "./Access";
@@ -118,7 +119,7 @@ export function NativeSetup({
   t: Copy;
   cancel: () => void;
   checkSessions: () => void;
-  managing: (value: boolean) => void;
+  managing: (value: boolean | "history") => void;
   denied: (error: unknown) => void;
   opened: (room: Snapshot) => void;
   allowCreate: boolean;
@@ -135,11 +136,12 @@ export function NativeSetup({
   const [notice, setNotice] = useState<Notice>();
   const [busy, setBusy] = useState<false | "create" | "check">("check");
   const active = useRef<AbortController>(null);
+  const [history, showHistory] = useState(false);
   const [manage, setManage] = useState(false);
   useEffect(() => {
-    managing(manage);
+    managing(history ? "history" : manage);
     return () => managing(false);
-  }, [manage, managing]);
+  }, [history, manage, managing]);
   const trigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const returning = useRef(false);
@@ -437,6 +439,17 @@ export function NativeSetup({
     selected !== undefined &&
     notice !== "creationUnknown" &&
     notice !== "stale";
+  if (history)
+    return (
+      <NativeHistories
+        t={t}
+        user={user}
+        target={target}
+        cancel={() => showHistory(false)}
+        opened={opened}
+        denied={denied}
+      />
+    );
   return (
     <section
       className="setup native-setup"
@@ -461,6 +474,11 @@ export function NativeSetup({
           t("Private session · Only you", "私有会话 · 仅自己可见")
         )}
       </p>
+      {allowCreate && !manage && !target.managed && !editing && (
+        <button disabled={!!busy} onClick={() => showHistory(true)}>
+          {t("Restore native history", "恢复原生历史")}
+        </button>
+      )}
       {notice && (
         <p
           ref={summary}

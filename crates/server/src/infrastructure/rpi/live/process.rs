@@ -201,6 +201,7 @@ pub(super) async fn launch(
     model: &str,
     effort: &str,
     prior: Option<(&str, bool)>,
+    writer: Option<std::fs::File>,
 ) -> Result<(Owned, Option<PathBuf>)> {
     static RUNNING: Semaphore = Semaphore::const_new(8);
     let (mut cmd, permit) = verified(&RUNNING).await?;
@@ -227,5 +228,5 @@ pub(super) async fn launch(
     } else if let Some((id, false)) = prior {
         cmd.args(["--session-id", id]);
     }
-    Ok((Owned::launch(cmd, permit).await?, path))
+    Ok((Owned::launch_with_writer(cmd, permit, writer).await?, path))
 }

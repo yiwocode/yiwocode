@@ -306,6 +306,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const NATIVE_HISTORY_SCHEMA: &str = include_str!("database/048_native_history.sql");
 const ACP_SCHEMA: &str = include_str!("database/047_acp.sql");
 const AGY_SCHEMA: &str = include_str!("database/046_agy.sql");
 const CLAUDE_SCHEMA: &str = include_str!("database/045_claude.sql");
@@ -406,6 +407,11 @@ async fn verify_identity_objects(
             ARCHIVE_SCHEMA,
             SHARES_SCHEMA,
             if devices == RENEWAL_SCHEMA {
+                NATIVE_HISTORY_SCHEMA
+            } else {
+                ""
+            },
+            if devices == RENEWAL_SCHEMA {
                 ACP_SCHEMA
             } else {
                 ""
@@ -474,7 +480,8 @@ async fn verify_identity_objects(
                             || (schema == INPUT_SCHEMA
                                 && ddl.starts_with("CREATE VIEW live_requests "))
                             || (schema == MANAGED_SCHEMA
-                                && ddl.starts_with("CREATE VIEW current_responders "))
+                                && (ddl.starts_with("CREATE VIEW current_responders ")
+                                    || ddl.starts_with("CREATE VIEW current_session_views ")))
                             || (schema == SHARES_SCHEMA
                                 && ddl.starts_with("CREATE VIEW current_session_views "))
                             || (schema == CODING_SCHEMA
@@ -493,7 +500,8 @@ async fn verify_identity_objects(
                                 && ddl
                                     .starts_with("CREATE TRIGGER approval_deadline_no_replace "))
                             || (schema == DELIVERY_SCHEMA
-                                && (ddl.starts_with("CREATE VIEW current_responders ")
+                                && (ddl.starts_with("CREATE TRIGGER history_import_no_replace ")
+                                    || ddl.starts_with("CREATE VIEW current_responders ")
                                     || ddl.starts_with("CREATE VIEW live_requests ")))))
                     && !ddl.starts_with("CREATE TABLE request_copy ")
                     && !(schema == PROJECTION_SCHEMA
@@ -508,7 +516,8 @@ async fn verify_identity_objects(
                         && (ddl.starts_with("CREATE INDEX step_up_")
                             || ddl.starts_with("CREATE TRIGGER step_up_")))
                     && !(schema == INTERACTIONS_SCHEMA
-                        && (ddl.starts_with("CREATE VIEW current_responders ")
+                        && (ddl.starts_with("CREATE TRIGGER history_import_no_replace ")
+                            || ddl.starts_with("CREATE VIEW current_responders ")
                             || ddl.starts_with("CREATE VIEW live_requests ")))
                     && !ddl.starts_with("CREATE TABLE binding_copy ")
                     && !ddl.starts_with("CREATE TABLE import_copy ")
@@ -736,6 +745,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 47,
         sql: ACP_SCHEMA,
+    },
+    migrations::Migration {
+        version: 48,
+        sql: NATIVE_HISTORY_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

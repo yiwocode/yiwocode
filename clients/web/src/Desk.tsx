@@ -146,7 +146,7 @@ function NewSession({
 export function Desk({ links, user, t, busy, expired }: Props) {
   const [view, setView] = useState<View>();
   const [unavailableDirectory, setUnavailableDirectory] = useState(false);
-  const [managing, setManaging] = useState(false);
+  const [managing, setManaging] = useState<boolean | "history">(false);
   const [searching, search] = useState(false);
   const restoreSessions = useRef(false);
   const restoreAdd = useRef(false);
@@ -463,9 +463,11 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                 <strong>
                   {view.picking
                     ? t("Worktrees and branches", "工作树与分支")
-                    : managing
-                      ? t("Agent and model", "Agent 与模型")
-                      : t("New session", "新建会话")}
+                    : managing === "history"
+                      ? t("Restore native history", "恢复原生历史")
+                      : managing
+                        ? t("Agent and model", "Agent 与模型")
+                        : t("New session", "新建会话")}
                 </strong>
               </>
             ) : (
