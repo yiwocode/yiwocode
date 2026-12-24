@@ -93,7 +93,9 @@ impl Room {
                 .saved
                 .push_front((submitted.text, submitted.context));
         }
-        self.notice = if super::agy(self.snapshot()) {
+        self.notice = if super::acp(self.snapshot()) {
+            tr("Not sent. Check the ACP peer on the host. Start a new private session.","未发送。请检查主机上的 ACP 对端并新建私有会话。")
+        } else if super::agy(self.snapshot()) {
             tr(
                 "Not sent to AGY. Check host access. Start a new session after a restart.",
                 "未发送给 AGY。请检查主机登录，服务重启后请新建会话。",

@@ -4,6 +4,7 @@
 mod agy;
 mod events;
 mod history;
+mod residents;
 use super::{
     Clock, Failure, Job, ProjectResult, SessionId, Step, Store, commit, device_role, full,
     interactions, one, playback, transition, writers,
@@ -47,7 +48,7 @@ struct Target {
 pub(in crate::infrastructure::login) struct Preparing {
     job: Job,
     target: Target,
-    pending: Task,
+    pending: Option<Task>,
     opening: bool,
 }
 
@@ -92,7 +93,7 @@ async fn target(
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
         JOIN workspaces w ON w.workspace_id=s.workspace_id
         JOIN projects p ON p.project_id=w.project_id AND p.removed=0 AND p.parent_identity=?
-        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' WHEN 'claude' THEN 'claude-native' WHEN 'agy' THEN 'agy-native' ELSE 'codex-native' END
+        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' WHEN 'claude' THEN 'claude-native' WHEN 'agy' THEN 'agy-native' WHEN 'acp' THEN 'acp-native' ELSE 'codex-native' END
         JOIN coding_opens x ON x.session_id=c.session_id AND x.owner_id=c.user_id AND x.workspace_id=w.workspace_id
          AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
         JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
@@ -158,16 +159,7 @@ pub(in crate::infrastructure::login) async fn poll(
 ) -> ProjectResult<(bool, bool)> {
     if !store.4.idle.is_empty() {
         let policy = super::super::settings::current(&mut store.0).await?;
-        store.4.idle.retain(|r| {
-            !policy.reclaim_idle(
-                0,
-                r.since.elapsed().as_secs().try_into().unwrap_or(i64::MAX),
-            )
-        });
-        let budget = usize::from(limits.resolve(&policy).residents())
-            .saturating_sub(store.4.active.len() + usize::from(store.4.pending.is_some()));
-        let excess = store.4.idle.len().saturating_sub(budget);
-        store.4.idle.drain(..excess);
+        store.4.trim(&policy, limits);
     }
     let mut changed = false;
     for i in (0..store.4.active.len()).rev() {
@@ -176,10 +168,22 @@ pub(in crate::infrastructure::login) async fn poll(
         changed |= visible;
         if !done {
             store.4.active.push(running);
+        } else if let Live::Acp(live) = running.process
+            && live.settled()
+        {
+            store.4.idle.push(super::super::coding::Resident {
+                session: running.job.session,
+                live: Live::Acp(live),
+                since: Instant::now(),
+            });
         }
     }
     if let Some(mut p) = store.4.pending.take() {
-        if let Some(result) = p.pending.as_mut().now_or_never() {
+        let ready = match &mut p.pending {
+            Some(task) => task.as_mut().now_or_never().map(Some),
+            None => Some(None),
+        };
+        if let Some(result) = ready {
             changed |= p.launch(store, clock, result, limits).await?;
         } else {
             store.4.pending = Some(p);
@@ -198,8 +202,12 @@ async fn schedule(
     clock: &Clock,
     limits: crate::MockLimits,
 ) -> ProjectResult<bool> {
+    let acp_only = store
+        .4
+        .slots_full(&mut store.0, limits, false, false)
+        .await?;
     let Some((id,command,login))=sqlx::query_as::<_,(String,String,Vec<u8>)>(
-        "SELECT session_id,command_id,login_id FROM ready_dispatch WHERE namespace IN ('codex-native','rpi-native','claude-native','agy-native') ORDER BY arrival LIMIT 1")
+        "SELECT session_id,command_id,login_id FROM ready_dispatch WHERE namespace IN ('codex-native','rpi-native','claude-native','agy-native','acp-native') AND (NOT ? OR namespace='acp-native') ORDER BY arrival LIMIT 1").bind(acp_only)
         .fetch_optional(&mut store.0).await? else {return Ok(false)};
     let session = SessionId::decode(&id).ok_or(Failure::InvalidState)?;
     let job = Job {
@@ -224,6 +232,17 @@ async fn schedule(
         commit(tx).await?;
         return Ok(true);
     };
+    // A resident stays in the pool until the command is still current
+    // under the final authorization check, including after a queue edit.
+    if target.namespace == "acp-native" {
+        store.4.pending = Some(Preparing {
+            job,
+            target,
+            pending: None,
+            opening: false,
+        });
+        return Ok(false);
+    }
     let (pending, opening): (Task, bool) = if target.namespace == "agy-native" {
         (agy::prepare(store, &target).await?, false)
     } else if target.namespace == "claude-native" {
@@ -273,7 +292,12 @@ async fn schedule(
     } else if let Some(index) = store.4.idle.iter().position(|r| r.session == session) {
         let live = store.4.idle.swap_remove(index).live;
         (
-            Box::pin(async move { Ok((Live::Codex(live), None)) }),
+            Box::pin(async move {
+                if !matches!(live, Live::Codex(_)) {
+                    return Err(Error::Conflict);
+                }
+                Ok((live, None))
+            }),
             false,
         )
     } else {
@@ -290,7 +314,7 @@ async fn schedule(
     store.4.pending = Some(Preparing {
         job,
         target,
-        pending,
+        pending: Some(pending),
         opening,
     });
     Ok(false)
@@ -301,16 +325,21 @@ impl Preparing {
         mut self,
         store: &mut Store,
         clock: &Clock,
-        result: ProjectResult<Ready>,
+        result: Option<ProjectResult<Ready>>,
         limits: crate::MockLimits,
     ) -> ProjectResult<bool> {
+        let resident = if result.is_none() {
+            self.check_peer(store).await
+        } else {
+            None
+        };
         let scope = store.exposure();
         let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
         let now = clock()?;
         let job = &self.job;
         let Some((raw, queued)) = sqlx::query_as::<_, (Vec<u8>, bool)>(
             "SELECT c.canonical,d.position IS NOT NULL FROM ready_dispatch d JOIN commands c USING(command_id,session_id)
-            WHERE d.command_id=? AND d.session_id=? AND d.namespace IN ('codex-native','rpi-native','claude-native','agy-native')",
+            WHERE d.command_id=? AND d.session_id=? AND d.namespace IN ('codex-native','rpi-native','claude-native','agy-native','acp-native')",
         )
         .bind(&job.command)
         .bind(job.session.encode())
@@ -329,6 +358,17 @@ impl Preparing {
             commit(tx).await?;
             return Ok(true);
         }
+        let result = if let Some(prepared) = result {
+            prepared
+        } else if let Some(index) = resident {
+            if full(&mut tx, limits, false).await? {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+            Ok((store.4.idle.remove(index).live, None))
+        } else {
+            Err(Error::Conflict)
+        };
         let Ok((mut live, checked)) = result else {
             // The host refused setup before any prompt or attempt. A queued
             // command has no turn yet. Hold its FIFO successors as well.
@@ -361,21 +401,25 @@ impl Preparing {
                 )
                 .await;
             self.opening = false;
-            self.pending = Box::pin(async move {
+            self.pending = Some(Box::pin(async move {
                 result.map_err(native_error)?;
                 live.opened().await.map_err(native_error)?;
                 Ok((Live::Codex(live), None))
-            });
+            }));
             store.4.pending = Some(self);
             return Ok(false);
         }
-        if full(&mut tx, limits, false).await? {
+        if resident.is_none() && store.4.slots_full(&mut tx, limits, false, false).await? {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        if resident.is_none() && full(&mut tx, limits, false).await? {
             if matches!(live, Live::Agy(_)) {
                 // Never retain a preverified AGY login across a capacity wait.
                 tx.rollback().await?;
                 return Ok(false);
             }
-            self.pending = Box::pin(async move { Ok((live, None)) });
+            self.pending = Some(Box::pin(async move { Ok((live, None)) }));
             store.4.pending = Some(self);
             return Ok(false);
         }
@@ -389,7 +433,9 @@ impl Preparing {
                 super::super::composer::prepare(&mut tx, job.session, store.2.as_ref(), &raw)
                     .await?;
             tx.rollback().await?;
-            self.pending = Box::pin(async move { Ok((live, Some(input.materialize().await?))) });
+            self.pending = Some(Box::pin(async move {
+                Ok((live, Some(input.materialize().await?)))
+            }));
             store.4.pending = Some(self);
             return Ok(false);
         } else {
@@ -402,6 +448,13 @@ impl Preparing {
         let lease = match writers::reserve(&mut tx, job.session, job.login.clone()).await {
             Ok(lease) => lease,
             Err(Error::Conflict) => {
+                if resident.is_some() {
+                    store.4.idle.push(super::super::coding::Resident {
+                        session: job.session,
+                        live,
+                        since: Instant::now(),
+                    });
+                }
                 transition(&mut tx, job, Step::Cancel, now).await?;
                 commit(tx).await?;
                 return Ok(true);
@@ -469,6 +522,10 @@ impl Running {
             Live::Codex(live) => live
                 .window()
                 .map(|(rev, tokens)| (rev, Reading::Window(tokens))),
+            Live::Acp(live) => {
+                let (revision, context) = live.reading();
+                Some((revision, Reading::Acp(context?)))
+            }
             Live::Agy(live) => {
                 let (revision, step) = live.reading();
                 Some((revision, Reading::Step(step)))

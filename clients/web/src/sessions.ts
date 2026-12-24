@@ -446,6 +446,10 @@ export function safeText(value: unknown) {
   return result;
 }
 
+export function checkAcpTarget(model: string, effort: string) {
+  checkRpiTarget(model, effort);
+  check(effort === "default");
+}
 export function checkAgyTarget(model: string, effort: string) {
   check(model === "gemini-4-neon-low" && effort === "default");
 }
@@ -471,20 +475,26 @@ function nativeTarget(binding: Data) {
   const rpi = profile === "rpi";
   if (
     !rpi &&
+    profile !== "acp" &&
     profile !== "agy" &&
     profile !== "claude" &&
     !/^codex(?:-[12])?$/.test(profile)
   )
     return null;
-  const provider: "rpi" | "codex" | "claude" | "agy" =
-    rpi || profile === "agy" || profile === "claude" ? profile : "codex";
+  const provider: "rpi" | "codex" | "claude" | "agy" | "acp" =
+    rpi || profile === "acp" || profile === "agy" || profile === "claude"
+      ? profile
+      : "codex";
   const revision = sequence(binding.profileRevision);
   check(
     binding.provider === provider &&
-      (provider !== "codex" ? revision === 1 : revision > 0),
+      (provider === "codex" || provider === "acp"
+        ? revision > 0
+        : revision === 1),
   );
   const model = safeText(binding.model);
   const effort = safeText(binding.effort);
+  if (provider === "acp") checkAcpTarget(model, effort);
   if (provider === "agy") checkAgyTarget(model, effort);
   if (provider === "claude") checkClaudeTarget(model, effort);
   if (rpi) checkRpiTarget(model, effort);

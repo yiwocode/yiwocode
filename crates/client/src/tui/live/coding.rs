@@ -27,6 +27,10 @@ pub(super) fn profile(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()).is_some()
 }
 
+fn acp(state: &Snapshot) -> bool {
+    Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Acp)
+}
+
 fn agy(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Agy)
 }
@@ -35,7 +39,7 @@ fn claude(state: &Snapshot) -> bool {
 }
 
 fn frozen(state: &Snapshot) -> bool {
-    agy(state)
+    (acp(state) || agy(state))
         && state
             .active_turn
             .as_ref()
@@ -45,16 +49,27 @@ fn frozen(state: &Snapshot) -> bool {
 fn has_tool_output(state: &Snapshot) -> bool {
     !matches!(
         Agent::for_profile(state.binding.profile_id.as_str()),
-        Some(Agent::Agy | Agent::Rpi)
+        Some(Agent::Acp | Agent::Agy | Agent::Rpi)
     )
 }
 
 fn plain_input(state: &Snapshot) -> bool {
-    rpi(state) || claude(state) || agy(state)
+    rpi(state) || claude(state) || agy(state) || acp(state)
 }
 
 fn rpi(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Rpi)
+}
+
+pub(super) fn transcript(state: &Snapshot) -> bool {
+    enabled(state)
+        || (acp(state)
+            && state.state.as_str() == "archived"
+            && !state.shared
+            && state.binding.host.is_some()
+            && state.binding.root.is_some()
+            && state.binding.model.is_some()
+            && state.binding.effort.is_some())
 }
 
 pub(super) fn enabled(state: &Snapshot) -> bool {
@@ -67,6 +82,11 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
     }
     match Agent::for_profile(b.profile_id.as_str()) {
         Some(Agent::Codex) => provider.as_str() == "codex",
+        Some(Agent::Acp) => {
+            provider.as_str() == "acp"
+                && (1..=9_007_199_254_740_991).contains(&b.profile_revision)
+                && crate::tui::valid_acp_target(model.as_str(), effort.as_str())
+        }
         Some(Agent::Agy) => {
             provider.as_str() == "agy"
                 && b.profile_revision == 1
@@ -174,7 +194,7 @@ impl Editor {
 
 impl Room {
     pub(in crate::tui) fn editor_active(&self) -> bool {
-        !self.readings.open && self.coding.at_editor()
+        self.tools.is_none() && !self.readings.open && self.coding.at_editor()
     }
 
     pub(super) fn composer_open(&self) -> bool {
@@ -195,7 +215,7 @@ impl Room {
             interrupt: review::interruptible(state),
             swap: self.saved_drafts() > 0,
             tools: has_tool_output(state),
-            plain_native: claude(state) || agy(state),
+            plain_native: claude(state) || agy(state) || acp(state),
             queue: !state.queue.is_empty(),
             active: turn.is_some() && !frozen(state),
             platform: turn.is_some_and(|t| t.platform_queue),
@@ -517,6 +537,14 @@ impl Room {
                 self.notice = tr(
                     "Receipt unknown. Ctrl+R to check. Nothing resent.",
                     "回执未知，Ctrl+R 核对。没有重发。",
+                )
+                .into();
+                return Ok(());
+            }
+            Command::Compact if acp(state) => {
+                self.notice = tr(
+                    "ACP accepts plain text only. Nothing sent.",
+                    "ACP 仅接收纯文本。未发送。",
                 )
                 .into();
                 return Ok(());
@@ -1005,6 +1033,7 @@ second")
     fn compact_menu_keeps_the_answer_or_the_current_reading_anchor() {
         let mut room = room(7, &format!("{}Latest answer", "Older row\n".repeat(45)));
         room.activity.history.entries.push(history::Entry::Outcome {
+            permission_denied: false,
             turn: "turn".into(),
             kind: "turn.completed".into(),
             usage: Some("input 20389 tokens native ".repeat(17)),

@@ -306,6 +306,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const ACP_SCHEMA: &str = include_str!("database/047_acp.sql");
 const AGY_SCHEMA: &str = include_str!("database/046_agy.sql");
 const CLAUDE_SCHEMA: &str = include_str!("database/045_claude.sql");
 const MANAGED_SCHEMA: &str = include_str!("database/044_managed_access.sql");
@@ -405,6 +406,11 @@ async fn verify_identity_objects(
             ARCHIVE_SCHEMA,
             SHARES_SCHEMA,
             if devices == RENEWAL_SCHEMA {
+                ACP_SCHEMA
+            } else {
+                ""
+            },
+            if devices == RENEWAL_SCHEMA {
                 AGY_SCHEMA
             } else {
                 ""
@@ -460,6 +466,8 @@ async fn verify_identity_objects(
                     && !(devices == RENEWAL_SCHEMA
                         && ((schema == RPI_SCHEMA
                             && !ddl.starts_with("CREATE UNIQUE INDEX rpi_threads "))
+                            || (schema == AGY_SCHEMA
+                                && !ddl.starts_with("CREATE UNIQUE INDEX agy_threads "))
                             || (schema == CLAUDE_SCHEMA
                                 && !(ddl.starts_with("CREATE UNIQUE INDEX claude_threads ")
                                     || ddl.starts_with("CREATE VIEW ")))
@@ -724,6 +732,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 46,
         sql: AGY_SCHEMA,
+    },
+    migrations::Migration {
+        version: 47,
+        sql: ACP_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

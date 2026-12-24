@@ -36,6 +36,7 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> R
         for pair in query.split('&') {
             match pair.split_once('=') {
                 Some(("provider", "rpi")) if provider.is_none() => provider = Some(Provider::Rpi),
+                Some(("provider", "acp")) if provider.is_none() => provider = Some(Provider::Acp),
                 Some(("provider", "agy")) if provider.is_none() => provider = Some(Provider::Agy),
                 Some(("provider", "claude")) if provider.is_none() => {
                     provider = Some(Provider::Claude)
@@ -130,10 +131,13 @@ pub(super) fn reply(catalog: Catalog) -> String {
             })
         })
         .collect::<Vec<_>>();
-    json!({
+    let mut response = json!({
         "host": directory.host, "root": grant.root, "workspaceId": grant.workspace,
         "git": directory.git, "canManage": grant.manage, "version": probe.version,
         "status": status, "models": models, "profiles": profiles
-    })
-    .to_string()
+    });
+    if let Some(revision) = probe.profile_revision {
+        response["profileRevision"] = json!(revision);
+    }
+    response.to_string()
 }

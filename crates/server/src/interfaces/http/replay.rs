@@ -97,6 +97,7 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
         }
         if let Some(activity) = &body.activity {
             match activity {
+                Activity::PermissionDenied => result["payload"]["permissionDenied"] = json!(true),
                 Activity::UnsupportedQuestion => {
                     result["payload"]["unsupportedQuestion"] = json!(true)
                 }

@@ -17,6 +17,7 @@ pub(crate) enum Provider {
     Rpi,
     Claude,
     Agy,
+    Acp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub(crate) struct Model {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Probe {
+    pub profile_revision: Option<i64>,
     pub version: Option<String>,
     pub status: Status,
     pub models: Vec<Model>,

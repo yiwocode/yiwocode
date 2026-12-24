@@ -50,6 +50,7 @@ struct Catalog {
     can_manage: bool,
     status: Status,
     version: Option<String>,
+    profile_revision: Option<u64>,
     models: Vec<Model>,
     profiles: Vec<Profile>,
 }
@@ -65,6 +66,11 @@ impl Catalog {
             || data.root.len() > 4096
             || data.root.chars().any(char::is_control)
             || data.version.as_deref().is_some_and(|v| !label(v))
+            || (agent == Agent::Acp && data.status == Status::Ready)
+                != data.profile_revision.is_some()
+            || data
+                .profile_revision
+                .is_some_and(|r| !(1..=9_007_199_254_740_991).contains(&r))
             || data.profiles.len() > 2
             || data.models.len() > 512
             || data.profiles.iter().any(|p| {
@@ -105,6 +111,20 @@ impl Catalog {
                             Agent::Rpi => {
                                 crate::tui::valid_rpi_target(&model.id, &model.default_effort)
                             }
+                            Agent::Acp => {
+                                data.version.as_deref().is_some_and(|v| {
+                                    v.len() <= 96
+                                        && v.split_once('@').is_some_and(|(name, version)| {
+                                            [name, version].iter().all(|s| {
+                                                !s.is_empty()
+                                                    && s.bytes().all(|c| {
+                                                        c.is_ascii_alphanumeric()
+                                                            || b"._-".contains(&c)
+                                                    })
+                                            })
+                                        })
+                                }) && crate::tui::valid_acp_target(&model.id, &model.default_effort)
+                            }
                             Agent::Agy => {
                                 data.version.as_deref() == Some("1.5.30")
                                     && crate::tui::valid_agy_target(
@@ -135,7 +155,7 @@ impl Catalog {
         let model = self.models.first()?;
         (self.status == Status::Ready).then(|| Profile {
             slot: 0,
-            revision: 0,
+            revision: self.profile_revision.unwrap_or(0),
             name: agent.name().into(),
             model: model.id.clone(),
             effort: model.default_effort.clone(),
@@ -144,6 +164,7 @@ impl Catalog {
 
     fn supports(&self, row: &Profile) -> bool {
         self.status == Status::Ready
+            && self.profile_revision.is_none_or(|r| r == row.revision)
             && self
                 .models
                 .iter()
@@ -155,6 +176,16 @@ impl Catalog {
     }
 
     fn description(&self, agent: Agent) -> &'static str {
+        if agent == Agent::Acp {
+            return if self.status == Status::Ready {
+                tr("Ready", "就绪")
+            } else {
+                tr(
+                    "Check the host ACP program, peer and model. Press r to recheck.",
+                    "请检查主机上的 ACP 程序、对端和模型，按 r 重新检测。",
+                )
+            };
+        }
         if agent == Agent::Agy {
             return match self.status {
                 Status::Ready => tr("Ready", "就绪"),
@@ -300,7 +331,9 @@ impl Setup {
         };
         if agent != Agent::Codex {
             query.push(if workspace.default { '?' } else { '&' });
-            query.push_str(if agent == Agent::Agy {
+            query.push_str(if agent == Agent::Acp {
+                "provider=acp"
+            } else if agent == Agent::Agy {
                 "provider=agy"
             } else if agent == Agent::Claude {
                 "provider=claude"
@@ -308,9 +341,14 @@ impl Setup {
                 "provider=rpi"
             });
         }
-        if agent == Agent::Agy {
+        if matches!(agent, Agent::Acp | Agent::Agy) {
             let mut frame = Frame::new()?;
-            frame.title = tr("Checking AGY…", "正在检测 AGY…").into();
+            frame.title = if agent == Agent::Acp {
+                tr("Checking ACP…", "正在检测 ACP…")
+            } else {
+                tr("Checking AGY…", "正在检测 AGY…")
+            }
+            .into();
             wrap(
                 &mut frame.rows,
                 &format!("{}   /   {}", wire.address, project.name),
@@ -393,6 +431,7 @@ impl Setup {
     async fn create(&mut self, wire: &Wire, token: &str) -> Result<Option<Action>, Error> {
         let row = self.verified().ok_or(Error::Conflict)?;
         let (profile, revision) = match (self.agent, row.slot) {
+            (Agent::Acp, 0) => ("acp", row.revision),
             (Agent::Agy, 0) => ("agy", 1),
             (Agent::Claude, 0) => ("claude", 1),
             (Agent::Rpi, 0) => ("rpi", 1),
@@ -408,10 +447,15 @@ impl Setup {
             effort: Some(&row.effort),
         };
         let title = self.title.for_creation(&self.project.name);
-        if self.agent == Agent::Agy {
+        if matches!(self.agent, Agent::Acp | Agent::Agy) {
             let mut frame = Frame::new()?;
             self.render(&mut frame);
-            frame.title = tr("Creating private AGY session…", "正在创建 AGY 私有会话…").into();
+            frame.title = if self.agent == Agent::Acp {
+                tr("Creating private ACP session…", "正在创建 ACP 私有会话…")
+            } else {
+                tr("Creating private AGY session…", "正在创建 AGY 私有会话…")
+            }
+            .into();
             frame.keys = tr(
                 " Waiting for the host · No task sent ",
                 " 正在等待主机 · 未发送任务 ",
@@ -435,6 +479,10 @@ impl Setup {
                 return Ok(Some(Action::Attach(session.into())));
             }
             Err(e @ (Error::Denied | Error::Status(404))) => return Err(e),
+            Err(Error::Conflict) if self.agent == Agent::Acp => self.stale(tr(
+                "Check ACP settings or archive a finished ACP session to free a slot. Recheck.",
+                "请核对 ACP 配置，或归档已结束的 ACP 会话释放名额，再重新检测。",
+            )),
             Err(Error::Conflict | Error::Status(400 | 422)) => self.stale(tr(
                 "Profile or login changed. Recheck and choose again.",
                 "配置或登录已改变。请重新检测并选择。",
@@ -678,17 +726,18 @@ impl Setup {
                 self.message.clear();
             }
             Key::Esc => return Ok(Some(Action::Projects)),
-            Key::Char('p' | 'l' | 'y' | 'r') | Key::Enter
+            Key::Char('p' | 'l' | 'y' | 'x' | 'r') | Key::Enter
                 if !editing
                     && (pressed != Key::Enter
                         || self.view == View::Stale
                         || self.data.status != Status::Ready) =>
             {
                 let agent = match (pressed, self.agent) {
+                    (Key::Char('x'), _) => Agent::Acp,
                     (Key::Char('y'), _) => Agent::Agy,
                     (Key::Char('l'), _) => Agent::Claude,
                     (Key::Char('p'), Agent::Codex) => Agent::Rpi,
-                    (Key::Char('p'), Agent::Claude | Agent::Agy) => Agent::Codex,
+                    (Key::Char('p'), Agent::Claude | Agent::Agy | Agent::Acp) => Agent::Codex,
                     (Key::Char('p'), Agent::Rpi) => Agent::Codex,
                     _ => self.agent,
                 };
@@ -847,8 +896,8 @@ impl Setup {
             width,
         );
         let switch = match self.agent {
-            Agent::Codex => "p RPi   l Claude Code   y AGY",
-            Agent::Claude | Agent::Agy => "p Codex",
+            Agent::Codex => "p RPi   l Claude Code   y AGY   x ACP",
+            Agent::Claude | Agent::Agy | Agent::Acp => "p Codex",
             Agent::Rpi => "p Codex",
         };
         if !self.message.is_empty() {
@@ -905,6 +954,11 @@ impl Setup {
                         "  Text · One new file with approval per turn",
                         "  文本 · 每轮经审批可新建一个文件",
                     )
+                } else if self.agent == Agent::Acp {
+                    tr(
+                        "  Text only · Permission requests denied · Model checked at creation",
+                        "  仅文本 · 自动拒绝权限请求 · 创建时核对模型",
+                    )
                 } else {
                     tr("  Text only · No tools", "  仅文本 · 无工具")
                 }
@@ -915,13 +969,20 @@ impl Setup {
                 "  Create starts a private {name} session without sending a task.",
                 "  创建私有 {name} 会话，不会发送任务。",
             ));
-            if matches!(self.agent, Agent::Claude | Agent::Agy) {
+            if matches!(self.agent, Agent::Claude | Agent::Agy | Agent::Acp) {
                 wrap(
                     &mut frame.rows,
-                    tr(
-                        "  After a service restart, create a new session.",
-                        "  服务重启后请新建会话。",
-                    ),
+                    if self.agent == Agent::Acp {
+                        tr(
+                            "  If the peer exits or the service restarts, start a new session.",
+                            "  对端退出或服务重启后请新建会话。",
+                        )
+                    } else {
+                        tr(
+                            "  After a service restart, create a new session.",
+                            "  服务重启后请新建会话。",
+                        )
+                    },
                     width,
                 );
             }
@@ -974,8 +1035,8 @@ impl Setup {
         }
         let Some(row) = &self.choice else {
             frame.keys = tr(
-                " j/k choose again   p RPi   l Claude Code   y AGY   r recheck   Esc projects ",
-                " j/k 重新选择   p RPi   l Claude Code   y AGY   r 重新检测   Esc 项目 ",
+                " j/k choose again   p RPi   l Claude Code   y AGY   x ACP   r recheck   Esc projects ",
+                " j/k 重新选择   p RPi   l Claude Code   y AGY   x ACP   r 重新检测   Esc 项目 ",
             )
             .into();
             return false;
@@ -1047,13 +1108,13 @@ impl Setup {
             frame.rows.push(
                 if self.workspace.default {
                     tr(
-                        "  p RPi   l Claude Code   y AGY   t workspace   f fixtures   h histories",
-                        "  p RPi   l Claude Code   y AGY   t 工作树   f 测试环境   h 历史",
+                        "  p RPi   l Claude Code   y AGY   x ACP   t workspace   f fixtures   h histories",
+                        "  p RPi   l Claude Code   y AGY   x ACP   t 工作树   f 测试环境   h 历史",
                     )
                 } else {
                     tr(
-                        "  p RPi   l Claude Code   y AGY   t workspace",
-                        "  p RPi   l Claude Code   y AGY   t 工作树",
+                        "  p RPi   l Claude Code   y AGY   x ACP   t workspace",
+                        "  p RPi   l Claude Code   y AGY   x ACP   t 工作树",
                     )
                 }
                 .into(),

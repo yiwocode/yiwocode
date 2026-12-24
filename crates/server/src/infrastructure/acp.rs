@@ -1,6 +1,7 @@
-//! Server-side ACP v1 stdio. One local peer, session and prompt per instance.
+//! Server-side ACP v1 stdio. One local peer and session with serial prompts.
 //! No native-agent fallback, file operations, terminal or credential handling.
 mod callbacks;
+pub(crate) mod live;
 mod readings;
 mod records;
 #[cfg(test)]
@@ -145,6 +146,7 @@ pub struct Acp {
     context: Option<(u64, u64)>,
     remaining: usize,
     records: usize,
+    prompt_id: u64,
 }
 
 fn identifier(s: &str) -> bool {
@@ -213,6 +215,7 @@ impl Acp {
             context: None,
             remaining: MAX_TEXT,
             records: 0,
+            prompt_id: 2,
         })
     }
 
@@ -268,7 +271,7 @@ impl Acp {
         embedded: Option<&str>,
     ) -> Result<Line> {
         let features = self.rights(access)?;
-        if self.phase != Phase::Ready || text.trim().is_empty() {
+        if !matches!(self.phase, Phase::Ready | Phase::Settled) || text.trim().is_empty() {
             return Err(AcpError::State);
         }
         if text.len() > MAX_TEXT || embedded.is_some_and(|s| s.len() > MAX_TEXT - text.len()) {
@@ -281,9 +284,16 @@ impl Acp {
             }
             blocks.push(json!({"type":"resource","resource":{"uri":"urn:yiwocode:selected","mimeType":"text/plain","text":selected}}));
         }
+        // Never reuse a request ID on the same transport. Reverse callback IDs
+        // and frame limits stay scoped to the process across turns.
+        let request = self.prompt_id.checked_add(1).ok_or(AcpError::Limit)?;
         let bytes = line(
-            json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":self.session,"prompt":blocks}}),
+            json!({"jsonrpc":"2.0","id":request,"method":"session/prompt","params":{"sessionId":self.session,"prompt":blocks}}),
         )?;
+        self.prompt_id = request;
+        if self.phase == Phase::Settled {
+            self.remaining = MAX_TEXT;
+        }
         self.phase = Phase::Prompt;
         Ok(bytes)
     }
@@ -315,9 +325,7 @@ impl Acp {
     /// Seal on peer loss, deadline, revocation or write failure. Reconcile
     /// uncertain effects before new work. Never resend automatically.
     pub fn close(&mut self) {
-        if !self.settled() {
-            self.phase = Phase::Closed
-        }
+        self.phase = Phase::Closed;
         self.pending = None;
         self.history.clear();
         self.context = None;

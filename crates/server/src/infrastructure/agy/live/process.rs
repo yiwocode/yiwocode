@@ -145,6 +145,7 @@ pub(crate) async fn probe() -> Probe {
         },
     };
     Probe {
+        profile_revision: None,
         status,
         version: matches!(status, Status::Ready | Status::SignedOut).then(|| VERSION.to_owned()),
         models: if status == Status::Ready {

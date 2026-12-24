@@ -33,6 +33,7 @@ pub(crate) struct Event {
 pub(crate) enum Activity {
     NotDispatched { start_request: String },
     Interaction(String, bool),
+    PermissionDenied,
     UnsupportedQuestion,
     ToolName(String),
     Exit(i32),

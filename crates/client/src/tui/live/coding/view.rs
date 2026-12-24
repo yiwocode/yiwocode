@@ -10,6 +10,9 @@ use std::{collections::VecDeque, sync::Arc};
 use unicode_width::UnicodeWidthStr;
 
 fn label(state: &Snapshot, last: Option<&str>) -> &'static str {
+    if state.state.as_str() == "archived" {
+        return tr("Archived", "已归档");
+    }
     if let Some(turn) = &state.active_turn {
         return match turn.state.as_str() {
             "accepted" => tr("Accepted", "已受理"),
@@ -48,7 +51,14 @@ pub(super) fn rule(label: &str, width: usize) -> String {
     line
 }
 
-fn shortcuts(width: usize, active: bool, tools: bool, files: bool, reading: bool) -> String {
+fn shortcuts(
+    width: usize,
+    acp: bool,
+    active: bool,
+    tools: bool,
+    files: bool,
+    reading: bool,
+) -> String {
     let mut keys = String::new();
     let mut add = |hint: &str| {
         if keys.width() + hint.width() < width {
@@ -66,6 +76,9 @@ fn shortcuts(width: usize, active: bool, tools: bool, files: bool, reading: bool
     }
     add(tr("Tab actions", "Tab 操作"));
     add(tr("Ctrl+P switch", "Ctrl+P 会话"));
+    if acp && !active {
+        add(tr("F4 session", "F4 会话设置"));
+    }
     if !reading {
         if files {
             add(tr("@ files", "@ 引用"));
@@ -118,7 +131,7 @@ impl Room {
         frame.draw_editor(self.caret_row(), &tones)
     }
 
-    pub(super) fn scroll_output(&mut self, key: Key, through: u64) {
+    pub(in crate::tui::live) fn scroll_output(&mut self, key: Key, through: u64) {
         let editor = &self.coding;
         let page = editor.shown.saturating_sub(1).max(1);
         let next = if key == Key::PageUp {
@@ -319,10 +332,17 @@ impl Room {
         } else if super::frozen(state) {
             wrap(
                 &mut footer,
-                tr(
-                    "! Check AGY history on the host. Do not resend.",
-                    "! 请在主机上核对 AGY 历史，不要重发。",
-                ),
+                if super::acp(state) {
+                    tr(
+                        "! Check the ACP peer on the host. Do not resend.",
+                        "! 请核对主机上的 ACP 对端，不要重发。",
+                    )
+                } else {
+                    tr(
+                        "! Check AGY history on the host. Do not resend.",
+                        "! 请在主机上核对 AGY 历史，不要重发。",
+                    )
+                },
                 width,
             );
             wrap(
@@ -403,7 +423,9 @@ impl Room {
         {
             footer.push(clipped(&summary, width));
         }
-        let profile = if super::agy(state) {
+        let profile = if super::acp(state) {
+            format!("ACP / {}", model.as_str())
+        } else if super::agy(state) {
             format!("AGY / {}", model.as_str())
         } else if super::claude(state) {
             format!("Claude Code / {}", model.as_str())
@@ -424,6 +446,7 @@ impl Room {
         };
         frame.keys = shortcuts(
             frame.width,
+            super::acp(state),
             active || mode.is_some(),
             super::has_tool_output(state),
             !super::plain_input(state),
@@ -533,6 +556,30 @@ impl Room {
                 tr("! Older output unavailable", "! 更早的输出已不可用")
             };
             footer.push(notice.into());
+        }
+
+        if state.state.as_str() == "archived" {
+            frame.keys = tr(
+                " PgUp/PgDn read   End latest   Ctrl+P switch   Esc home ",
+                " PgUp/PgDn 翻页   End 最新   Ctrl+P 切换会话   Esc 首页 ",
+            )
+            .into();
+            editor.shown = frame.height.saturating_sub(1);
+            editor.start = anchor.unwrap_or_else(|| editor.rows.len().saturating_sub(editor.shown));
+            frame.rows.extend(
+                editor
+                    .rows
+                    .iter()
+                    .skip(editor.start)
+                    .take(editor.shown)
+                    .map(|line| line.text.clone()),
+            );
+            frame.rows.resize(editor.shown, String::new());
+            frame.rows.push(rule(
+                tr("ACP ended · Read only", "ACP 已结束 · 只读"),
+                width,
+            ));
+            return false;
         }
 
         // Keep at least one output line and the caret when space is tight.
@@ -650,11 +697,26 @@ fn history(
     expanded: bool,
 ) -> Rows {
     let mut rows = Rows::new();
+    if state.through_seq == 0 && state.state.as_str() == "archived" {
+        lines(
+            &mut rows,
+            "",
+            0,
+            tr("No messages were sent.", "此会话没有发送过消息。"),
+            width,
+        );
+        return rows;
+    }
     if state.through_seq == 0 {
         let help = if super::claude(state) {
             tr(
                 "  Ask a question or request one new file. Review before writing.",
                 "  输入问题或请求新建一个文件。写入前需要审批。",
+            )
+        } else if super::acp(state) {
+            tr(
+                "  Ask a question. Text only · Permission requests denied.",
+                "  输入问题。仅文本 · 自动拒绝权限请求。",
             )
         } else if rpi(state) || super::agy(state) {
             tr(
@@ -865,13 +927,24 @@ fn timeline(
             }
         }
         if last
-            && let Some(Entry::Outcome { kind, usage, .. }) = log
+            && let Some(Entry::Outcome {
+                kind,
+                usage,
+                permission_denied,
+                ..
+            }) = log
                 .entries
                 .iter()
                 .rev()
                 .find(|e| matches!(e,Entry::Outcome{turn,..} if turn==m.turn))
         {
             let mut text = outcome(Some(kind)).to_string();
+            if *permission_denied {
+                text.push_str(tr(
+                    " · ACP permission request denied",
+                    " · 已拒绝 ACP 权限请求",
+                ));
+            }
             if let Some(usage) = usage {
                 let metrics = ui_format!(" · Historical usage · {usage}", " · 历史用量 · {usage}");
                 // Keep the answer above the composer. Ctrl+O expands the

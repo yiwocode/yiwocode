@@ -43,6 +43,7 @@ impl std::fmt::Debug for Error {
 
 fn blocked(status: Status, version: Option<String>) -> Probe {
     Probe {
+        profile_revision: None,
         status,
         version,
         models: vec![],
@@ -124,6 +125,7 @@ async fn inspect(
         }
         if signed_in && let Some(models) = catalog.take() {
             return Ok(Probe {
+                profile_revision: None,
                 version: Some(VERSION.into()),
                 status: Status::Ready,
                 models: models?,

@@ -139,7 +139,9 @@ export function SessionTools({
                   disabled={!!room.active}
                   onClick={() => update({ action: "archive" })}
                 >
-                  {t("Archive", "归档")}
+                  {room.profile === "acp"
+                    ? t("Archive and end ACP session", "归档并结束 ACP 会话")
+                    : t("Archive", "归档")}
                 </button>
                 {room.profile === "rpi-history" && (
                   <button
@@ -152,6 +154,14 @@ export function SessionTools({
               </>
             )}
           </div>
+          {room.profile === "acp" && (
+            <p>
+              {t(
+                "Archiving stops this peer permanently. Reopening only restores the record.",
+                "归档会永久停止此对端，重新打开仅恢复记录。",
+              )}
+            </p>
+          )}
           {room.profile === "rpi-history" && (
             <p>
               {t(

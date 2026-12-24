@@ -78,7 +78,9 @@ export function NativeComposer({
 }: Props) {
   const { sid, active, archived, shared } = state;
   const readOnly = shared || archived;
-  const frozen = target.provider === "agy" && active?.state === "unknown";
+  const frozen =
+    (target.provider === "acp" || target.provider === "agy") &&
+    active?.state === "unknown";
   const agent = agentNames[target.provider];
   const {
     draft,

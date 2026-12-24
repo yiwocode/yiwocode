@@ -67,6 +67,14 @@ impl Room {
             token,
             state: self.snapshot(),
         };
+        if super::acp(access.state) {
+            self.notice = tr(
+                "ACP accepts plain text only. Nothing sent.",
+                "ACP 仅接收纯文本。未发送。",
+            )
+            .into();
+            return Ok(());
+        }
         if super::agy(access.state) {
             self.notice = tr(
                 "AGY accepts plain text only. Choose Codex for files and commands.",
@@ -487,6 +495,7 @@ mod tests {
     fn compact_upload_keeps_latest_answer_above_three_files_and_two_draft_lines() {
         let mut room = room(4, "A long answer\nLatest answer");
         room.activity.history.entries.push(Entry::Outcome {
+            permission_denied: false,
             turn: "turn".into(),
             kind: "turn.completed".into(),
             usage: Some("input 20389 tokens native ".repeat(17)),

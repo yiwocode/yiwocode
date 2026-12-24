@@ -154,7 +154,7 @@ pub(super) async fn full(
     let used: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM outbox o JOIN commands c USING(command_id)
          JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
-         WHERE b.namespace IN ('mock-local','codex-native','rpi-native','claude-native','agy-native') AND c.operation NOT IN ('turn.follow_up','turn.steer') AND o.state IN ('claimed','attempting','dispatched')",
+         WHERE b.namespace IN ('mock-local','codex-native','rpi-native','claude-native','agy-native','acp-native') AND c.operation NOT IN ('turn.follow_up','turn.steer') AND o.state IN ('claimed','attempting','dispatched')",
     )
     .fetch_one(&mut *db)
     .await?;
@@ -167,7 +167,7 @@ pub(super) async fn full(
     }
     let pending: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM (SELECT 1 FROM ready_dispatch
-        WHERE namespace IN ('mock-local','codex-native','rpi-native','claude-native','agy-native') LIMIT ?)",
+        WHERE namespace IN ('mock-local','codex-native','rpi-native','claude-native','agy-native','acp-native') LIMIT ?)",
     )
     .bind(capacity - used)
     .fetch_one(db)
@@ -283,7 +283,10 @@ impl DispatchStore for Store {
             commit(tx).await?;
             return Err(Error::Forbidden);
         };
-        if namespace == "mock-local" && full(&mut tx, limits, false).await? {
+        if namespace == "mock-local"
+            && (self.4.slots_full(&mut tx, limits, false, false).await?
+                || full(&mut tx, limits, false).await?)
+        {
             return Err(Error::Busy);
         }
         let writer = writers::reserve(&mut tx, session, job.login.clone()).await?;

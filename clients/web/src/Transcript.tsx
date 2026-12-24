@@ -6,6 +6,23 @@ import type { Copy } from "./Access";
 import type { Timeline } from "./replay";
 
 function result(event: Stream, t: Copy, agent: string) {
+  if (event.permissionDenied && agent === "ACP") {
+    if (event.type === "turn.completed")
+      return t(
+        "Completed · ACP permission request denied",
+        "已完成 · 已拒绝 ACP 权限请求",
+      );
+    if (event.type === "turn.interrupted")
+      return t(
+        "Interrupted · ACP permission request denied",
+        "已中断 · 已拒绝 ACP 权限请求",
+      );
+    if (event.type === "turn.failed")
+      return t(
+        "Failed · ACP permission request denied. Check the host.",
+        "失败 · 已拒绝 ACP 权限请求，请核对主机。",
+      );
+  }
   switch (event.type) {
     case "turn.cancelling":
       if (event.unsupportedQuestion)
@@ -23,6 +40,16 @@ function result(event: Stream, t: Copy, agent: string) {
         "轮次已中断。请检查已产生的变更。",
       );
     case "turn.failed":
+      if (agent === "ACP")
+        return event.refusedRequest
+          ? t(
+              "Not sent. The ACP peer is unavailable. Check the host and start a new private session.",
+              "未发送。ACP 对端不可用，请检查主机并新建私有会话。",
+            )
+          : t(
+              "ACP stopped without completing. Check the reply and host.",
+              "ACP 未完成任务，请核对回复和主机状态。",
+            );
       if (agent === "AGY")
         return event.refusedRequest
           ? t(
@@ -420,15 +447,17 @@ export const Messages = memo(function Messages({
         const own = m.role === "user";
         const provider = m.source?.split(" · ")[2];
         const label =
-          provider === "agy"
-            ? "AGY"
-            : provider === "claude"
-              ? "Claude Code"
-              : provider === "rpi"
-                ? "RPi"
-                : provider === "codex"
-                  ? "Codex"
-                  : (provider ?? t("Assistant", "助手"));
+          provider === "acp"
+            ? "ACP"
+            : provider === "agy"
+              ? "AGY"
+              : provider === "claude"
+                ? "Claude Code"
+                : provider === "rpi"
+                  ? "RPi"
+                  : provider === "codex"
+                    ? "Codex"
+                    : (provider ?? t("Assistant", "助手"));
         return (
           <section
             key={first ? "m-" + m.itemId : seq}

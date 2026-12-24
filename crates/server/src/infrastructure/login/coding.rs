@@ -14,7 +14,9 @@ use crate::{
         native::Provider,
     },
     infrastructure::{
+        acp::live::Live as Acp,
         codex::{live::Live as Codex, probe::probe},
+        coding::Live,
         roots::Parent,
         rpi::live as rpi,
     },
@@ -33,11 +35,13 @@ pub(crate) struct Target {
     effort: String,
     acl: i64,
     provider: Provider,
+    revision: i64,
 }
 
 pub(crate) enum Prepared {
     Codex(Box<Codex>),
     Rpi(std::path::PathBuf),
+    Acp(Box<Acp>),
     Agy,
     Claude,
 }
@@ -52,12 +56,13 @@ pub(crate) struct Opened(Opening, String);
 
 pub(super) struct Resident {
     pub session: SessionId,
-    pub live: Box<Codex>,
+    pub live: Live,
     pub since: Instant,
 }
 
 #[derive(Default)]
 pub(super) struct Pool {
+    pub(super) acp: Vec<std::sync::Weak<()>>,
     pub idle: Vec<Resident>,
     pub pending: Option<super::dispatch::coding::Preparing>,
     pub active: Vec<super::dispatch::coding::Running>,
@@ -70,6 +75,7 @@ pub(super) fn native_error(e: impl std::error::Error + Send + Sync + 'static) ->
 pub(super) fn namespace(profile: &str) -> Option<&'static str> {
     match profile {
         "codex" | "codex-1" | "codex-2" => Some("codex-native"),
+        "acp" => Some("acp-native"),
         "agy" => Some("agy-native"),
         "claude" => Some("claude-native"),
         "rpi" => Some("rpi-native"),
@@ -102,7 +108,7 @@ async fn target(
     let model = input.model.as_deref().ok_or(Error::Invalid)?;
     let effort = &selection.effort;
     let slot = match input.profile.as_str() {
-        "codex" | "rpi" | "claude" | "agy" => None,
+        "codex" | "rpi" | "claude" | "agy" | "acp" => None,
         "codex-1" => Some(1),
         "codex-2" => Some(2),
         _ => return Err(Error::Invalid),
@@ -136,8 +142,10 @@ async fn target(
         model: model.into(),
         effort: effort.clone(),
         acl: row.try_get("acl")?,
+        revision: input.profile_revision.ok_or(Error::Invalid)?,
         provider: match input.profile.as_str() {
             "rpi" => Provider::Rpi,
+            "acp" => Provider::Acp,
             "agy" => Provider::Agy,
             "claude" => Provider::Claude,
             _ => Provider::Codex,
@@ -198,6 +206,16 @@ impl CodingStore for Store {
     async fn prepare(t: &Target) -> ProjectResult<Prepared> {
         let result = match t.provider {
             Provider::Rpi => rpi::probe().await,
+            Provider::Acp => {
+                return Ok(Prepared::Acp(Box::new(
+                    Acp::prepare(&t.path, &t.model, t.revision)
+                        .await
+                        .map_err(|e| match e {
+                            crate::infrastructure::acp::live::Error::Profile => Error::Conflict,
+                            other => native_error(other),
+                        })?,
+                )));
+            }
             Provider::Agy => crate::infrastructure::agy::live::probe().await,
             Provider::Claude => crate::infrastructure::claude::live::probe().await,
             Provider::Codex => probe().await,
@@ -211,6 +229,7 @@ impl CodingStore for Store {
             return Err(Error::Conflict);
         }
         match t.provider {
+            Provider::Acp => Err(Error::Conflict),
             Provider::Agy => Ok(Prepared::Agy),
             Provider::Claude => Ok(Prepared::Claude),
             Provider::Rpi => Ok(Prepared::Rpi(std::path::PathBuf::new())),
@@ -226,6 +245,7 @@ impl CodingStore for Store {
         selection: &Selection,
         expected: Target,
         mut process: Prepared,
+        limits: crate::MockLimits,
         clock: &Clock,
     ) -> ProjectResult<Opening> {
         let exposure = self.exposure();
@@ -244,6 +264,19 @@ impl CodingStore for Store {
         {
             return Err(Error::Conflict);
         }
+        let acp = matches!(process, Prepared::Acp(_));
+        if (acp || matches!(process, Prepared::Codex(_)))
+            && self.4.slots_full(&mut tx, limits, true, acp).await?
+        {
+            return Err(Error::Busy);
+        }
+        let slot = if acp {
+            let policy = super::settings::current(&mut tx).await?;
+            let budget = limits.resolve(&policy).residents();
+            Some(self.4.reserve_acp(budget)?)
+        } else {
+            None
+        };
         let input = &selection.input;
         let key = Sha256::digest(input.key.as_bytes());
         let raw:String=sqlx::query_scalar("INSERT INTO coding_opens(session_id,owner_id,device_id,create_key,
@@ -262,6 +295,10 @@ impl CodingStore for Store {
                 .open(&expected.path, &expected.model, None)
                 .await
                 .map_err(native_error)?,
+            Prepared::Acp(live) => live
+                .open(slot.ok_or(Failure::InvalidState)?)
+                .await
+                .map_err(native_error)?,
             Prepared::Agy | Prepared::Claude => (),
             Prepared::Rpi(dir) => *dir = self.2.as_ref().ok_or(Error::Missing)?.rpi_sessions(id),
         }
@@ -276,6 +313,7 @@ impl CodingStore for Store {
         let t = &attempt.target;
         let thread = match &mut attempt.process {
             Prepared::Codex(live) => live.opened().await.map_err(native_error)?,
+            Prepared::Acp(live) => live.opened().await.map_err(native_error)?,
             Prepared::Agy => crate::infrastructure::agy::live::create(&t.path)
                 .await
                 .map_err(native_error)?,
@@ -339,7 +377,12 @@ impl CodingStore for Store {
             .bind(id.encode()).bind(now).bind(expected.server).bind(&actor.user).bind(actor.binding.device.as_slice())
             .execute(&mut *tx).await?.rows_affected())?;
         tx.commit().await.map_err(super::commit_failure)?;
-        if let Prepared::Codex(live) = process {
+        let resident = match process {
+            Prepared::Codex(live) => Some(Live::Codex(live)),
+            Prepared::Acp(live) => Some(Live::Acp(live)),
+            _ => None,
+        };
+        if let Some(live) = resident {
             self.4.idle.push(Resident {
                 session: id,
                 live,

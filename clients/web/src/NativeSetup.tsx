@@ -22,7 +22,7 @@ function defaults(native: Native): Profile | undefined {
   if (model && native.status === "ready")
     return {
       slot: 0,
-      revision: 0,
+      revision: native.revision,
       name: agentNames[native.provider],
       model: model.id,
       effort: model.defaultEffort,
@@ -128,6 +128,7 @@ export function NativeSetup({
   const rpi = provider === "rpi";
   const fixed = provider !== "codex";
   const name = agentNames[provider];
+  const agents: Provider[] = ["codex", "rpi", "claude", "agy", "acp"];
   const [native, setNative] = useState<Native>();
   const [profile, setProfile] = useState<Profile>();
   const [editing, setEditing] = useState<Profile>();
@@ -332,10 +333,16 @@ export function NativeSetup({
           `Could not start ${name}. Check the host login and recheck this profile.`,
           `无法启动 ${name}。请核对主机登录状态并重新检测配置。`,
         ),
-    stale: t(
-      "The profile or workspace changed. Recheck and choose the current settings.",
-      "配置或工作区已变化，请重新检测后再选择。",
-    ),
+    stale:
+      provider === "acp"
+        ? t(
+            "Check the current ACP profile and available slots. Archive a finished ACP session to release its slot, then recheck.",
+            "请核对 ACP 配置和可用名额。可归档已结束的 ACP 会话释放名额，再重新检测。",
+          )
+        : t(
+            "The profile or workspace changed. Recheck and choose the current settings.",
+            "配置或工作区已变化，请重新检测后再选择。",
+          ),
     uncertain: t(
       "Save result unknown. Recheck the profiles before making another change.",
       "无法确认保存结果。请重新检测配置后再修改。",
@@ -358,30 +365,42 @@ export function NativeSetup({
     ),
   };
   const loginHelp =
-    provider === "agy"
+    provider === "acp"
       ? t(
-          "Sign in with agy login on the service host, then recheck. Keep credentials on the host.",
-          "请在服务主机运行 agy login 登录后重新检测。凭据留在主机上。",
+          "Check the peer and its model on the host and recheck.",
+          "请检查主机上的 ACP 对端与模型，再重新检测。",
         )
-      : provider === "claude"
+      : provider === "agy"
         ? t(
-            "Ask the service administrator to configure Claude Code API access on the host, then recheck. Keep credentials on the host.",
-            "请让服务管理员在主机上配置 Claude Code API 访问权限，再重新检测。凭据留在主机上。",
+            "Sign in with agy login on the service host, then recheck. Keep credentials on the host.",
+            "请在服务主机运行 agy login 登录后重新检测。凭据留在主机上。",
           )
-        : t(
-            "Run codex login on the execution host as the service account, sign in with ChatGPT, then select Recheck here. Keep credentials on that host.",
-            "请以服务账号在执行主机运行 codex login，选择使用 ChatGPT 登录，然后回到此处点击“重新检测”。凭据留在主机上。",
-          );
+        : provider === "claude"
+          ? t(
+              "Ask the service administrator to configure Claude Code API access on the host, then recheck. Keep credentials on the host.",
+              "请让服务管理员在主机上配置 Claude Code API 访问权限，再重新检测。凭据留在主机上。",
+            )
+          : t(
+              "Run codex login on the execution host as the service account, sign in with ChatGPT, then select Recheck here. Keep credentials on that host.",
+              "请以服务账号在执行主机运行 codex login，选择使用 ChatGPT 登录，然后回到此处点击“重新检测”。凭据留在主机上。",
+            );
   const status = {
-    ready: rpi ? t("Ready", "就绪") : t("Signed in", "已登录"),
+    ready:
+      rpi || provider === "acp" ? t("Ready", "就绪") : t("Signed in", "已登录"),
     missingModel: t(
       "No model available. Configure a model for RPi on the execution host as the service account, then select Recheck.",
       "没有可用模型。请以服务账号在执行主机上为 RPi 配置模型，然后点击“重新检测”。",
     ),
-    missing: t(
-      `${name} is missing. Ask the host administrator to install it for the service account.`,
-      `未找到 ${name}，请主机管理员为服务账号安装。`,
-    ),
+    missing:
+      provider === "acp"
+        ? t(
+            "Ask the host administrator to configure an ACP program, peer and model, then recheck.",
+            "请让主机管理员配置 ACP 程序、对端和模型，再重新检测。",
+          )
+        : t(
+            `${name} is missing. Ask the host administrator to install it for the service account.`,
+            `未找到 ${name}，请主机管理员为服务账号安装。`,
+          ),
     signedOut: t(`${name} is signed out. `, `${name} 尚未登录。`) + loginHelp,
     unsupportedLogin:
       t(
@@ -497,43 +516,46 @@ export function NativeSetup({
           </>
         )}
         <div className="caption">{t("Agent and profile", "Agent 与配置")}</div>
-        <div className="rows">
-          {(["codex", "rpi", "claude", "agy"] as const).map((agent) => {
-            if (agent !== provider)
-              return (
-                !manage &&
-                allowCreate && (
-                  <button
-                    key={agent}
-                    aria-pressed={false}
-                    onClick={() => void run(undefined, agent)}
-                  >
-                    {agentNames[agent]}
-                    <span>{t("Check models", "检测模型")}</span>
-                  </button>
-                )
+        <div className="rows agent-choices">
+          {[provider, ...agents.filter((agent) => agent !== provider)].map(
+            (agent) => {
+              if (agent !== provider)
+                return (
+                  !manage &&
+                  allowCreate && (
+                    <button
+                      key={agent}
+                      className="agent-option"
+                      aria-pressed={false}
+                      onClick={() => void run(undefined, agent)}
+                    >
+                      {agentNames[agent]}
+                      <span>{t("Check models", "检测模型")}</span>
+                    </button>
+                  )
+                );
+              return defaultChoice ? (
+                <button
+                  key={agent}
+                  ref={selectedAgent}
+                  aria-pressed={selected === 0}
+                  disabled={fixed && !canChoose}
+                  onClick={() => select(defaultChoice)}
+                >
+                  {agentNames[agent]} {native?.version}
+                  <span>
+                    {status.ready}
+                    {selected === 0 && <span aria-hidden="true"> ✓</span>}
+                  </span>
+                </button>
+              ) : (
+                <div key={agent} className="line">
+                  {agentNames[agent]} {native?.version}
+                  {native && <span role="status">{status[native.status]}</span>}
+                </div>
               );
-            return defaultChoice ? (
-              <button
-                key={agent}
-                ref={selectedAgent}
-                aria-pressed={selected === 0}
-                disabled={fixed && !canChoose}
-                onClick={() => select(defaultChoice)}
-              >
-                {agentNames[agent]} {native?.version}
-                <span>
-                  {status.ready}
-                  {selected === 0 && <span aria-hidden="true"> ✓</span>}
-                </span>
-              </button>
-            ) : (
-              <div key={agent} className="line">
-                {agentNames[agent]} {native?.version}
-                {native && <span role="status">{status[native.status]}</span>}
-              </div>
-            );
-          })}
+            },
+          )}
           {native?.profiles.map((p) => (
             <button
               disabled={!available(native, p)}
@@ -558,6 +580,11 @@ export function NativeSetup({
           >
             {t("Recheck", "重新检测")}
           </button>
+          {ready && provider === "acp" && profile && (
+            <span className="peer-model">
+              <bdi>{profile.model}</bdi> · {profile.effort}
+            </span>
+          )}
           {ready && !fixed && !manage && (
             <button
               ref={trigger}
@@ -598,7 +625,7 @@ export function NativeSetup({
               );
             })}
         </div>
-        {native && ready && (
+        {native && ready && provider !== "acp" && (
           <>
             {editing ? (
               <>
@@ -640,9 +667,15 @@ export function NativeSetup({
           </>
         )}
         {ready && selectedModel && (
-          <p className="capabilities">
+          <p
+            className={
+              provider === "acp"
+                ? "capabilities peer-capabilities"
+                : "capabilities"
+            }
+          >
             <strong>
-              {rpi
+              {rpi || provider === "acp"
                 ? t("Text only", "仅文本")
                 : t("Model inputs", "模型输入") +
                   " · " +
@@ -650,25 +683,30 @@ export function NativeSetup({
                     .map((i) => inputNames[i])
                     .join(t(", ", "、"))}
             </strong>{" "}
-            {provider === "agy"
+            {provider === "acp"
               ? t(
-                  "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
-                  "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
+                  "Permission requests denied. Model checked at creation. Start a new session after peer exit or restart.",
+                  "自动拒绝权限请求。创建时核对模型。对端退出或服务重启后请新建会话。",
                 )
-              : provider === "claude"
+              : provider === "agy"
                 ? t(
-                    "Text input. One new file per turn with approval. Start a new session after a server restart.",
-                    "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
+                    "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
+                    "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
                   )
-                : rpi
+                : provider === "claude"
                   ? t(
-                      "RPi tools are disabled. Creating a session sends no message.",
-                      "已禁用 RPi 工具。创建会话不会发送消息。",
+                      "Text input. One new file per turn with approval. Start a new session after a server restart.",
+                      "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
                     )
-                  : t(
-                      "Setup sends no message and grants no file or tool access.",
-                      "设置不会发送消息，也不会授予文件或工具访问权限。",
-                    )}
+                  : rpi
+                    ? t(
+                        "RPi tools are disabled. Creating a session sends no message.",
+                        "已禁用 RPi 工具。创建会话不会发送消息。",
+                      )
+                    : t(
+                        "Setup sends no message and grants no file or tool access.",
+                        "设置不会发送消息，也不会授予文件或工具访问权限。",
+                      )}
           </p>
         )}
         {ready && allowCreate && !manage && !editing && (

@@ -145,6 +145,10 @@ impl Room {
             || self.composer_open()
     }
 
+    pub(super) fn conversation(&self) -> bool {
+        coding::transcript(self.snapshot())
+    }
+
     pub(super) fn coding(&self) -> bool {
         coding::enabled(self.snapshot())
     }
@@ -259,11 +263,12 @@ impl Room {
         let state = replay.snapshot();
         let mut room = Box::new(Self {
             commit: Default::default(),
-            title: if coding::enabled(state) {
+            title: if coding::transcript(state) {
                 wire.room_title(
                     token,
                     id,
                     state.binding.root.as_ref().map(|root| root.as_str()),
+                    state.state.as_str(),
                 )
                 .await?
             } else {
@@ -297,7 +302,7 @@ impl Room {
         state: &Snapshot,
         history: coding::history::History,
     ) -> Result<Activity, Error> {
-        if coding::enabled(state) {
+        if coding::transcript(state) {
             return Ok(Activity {
                 history: history.update(wire, token, state).await?,
                 ..Activity::default()
@@ -351,6 +356,10 @@ impl Room {
         let switched = state.binding != previous.binding || previous.epoch != state.epoch;
         if (self.coding() || coding::enabled(state))
             && (switched || self.coding() != coding::enabled(state))
+            && !(self.tools.is_some()
+                && !switched
+                && previous.binding.profile_id.as_str() == "acp"
+                && state.state.as_str() == "archived")
         {
             return Err(Error::Conflict);
         }
@@ -378,7 +387,7 @@ impl Room {
         // Shared decision visibility can change without a new event or
         // pending prompt. Recheck the authorized window before retaining it.
         if changed
-            || (self.coding() && self.activity.history.needs_refresh(state.through_seq))
+            || (self.conversation() && self.activity.history.needs_refresh(state.through_seq))
             || (state.shared && self.activity.decisions)
         {
             let history = std::mem::take(&mut self.activity.history);
@@ -423,7 +432,7 @@ impl Room {
                     .map(|t| t.turn_id.as_str()),
             );
         }
-        if self.coding() {
+        if self.conversation() && self.tools.is_none() {
             return self.render_coding(frame);
         }
         if let Some(panel) = &self.transfer {
@@ -442,7 +451,7 @@ impl Room {
             );
         }
         if let Some(tools) = &self.tools {
-            return tools.render(frame, self.id());
+            return tools.render(frame, self.id(), &self.title);
         }
         let state = self.replay.snapshot();
         frame.title = ui_format!(
@@ -845,7 +854,17 @@ impl Room {
             }
             return Ok(());
         }
-        if self.coding() {
+        if self.coding() && self.tools.is_none() {
+            if self.snapshot().binding.profile_id.as_str() == "acp"
+                && self.snapshot().active_turn.is_none()
+                && !self.coding.menu()
+                && !self.coding.reviewing()
+                && matches!(&event, Event::Key(key) if key.code == Key::F(4) && key.kind == crossterm::event::KeyEventKind::Press)
+            {
+                let access = wire.members(token, self.id()).await?;
+                self.tools = Some(Settings::new(access, self.snapshot()));
+                return Ok(());
+            }
             return self
                 .coding_input(wire, token, event, confirmed, prompts)
                 .await;
@@ -907,7 +926,7 @@ impl Room {
         }
         let key = match event {
             Event::Key(k) => k,
-            Event::Paste(s) if self.editing => {
+            Event::Paste(s) if self.editing && self.tools.is_none() => {
                 self.insert(&s);
                 return Ok(());
             }
@@ -924,6 +943,16 @@ impl Room {
                 self.refresh(wire, token, true).await?;
                 self.tools = None;
                 self.notice = ui_format!("{} confirmed", "{} 已确认", change.name());
+            }
+            return Ok(());
+        }
+        if self.conversation() && self.read_only() {
+            match key.code {
+                Key::PageUp | Key::PageDown => {
+                    self.scroll_output(key.code, self.snapshot().through_seq)
+                }
+                Key::End => self.position.reading = None,
+                _ => (),
             }
             return Ok(());
         }
