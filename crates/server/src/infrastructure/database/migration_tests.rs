@@ -1217,3 +1217,40 @@ async fn history_upgrade_indexes_only_completed_turns_and_preserves_recovery() -
     assert!(super::check_identity_schema(&mut db).await.is_err());
     db.close().await
 }
+
+#[tokio::test]
+async fn pi_upgrade_preserves_rpi_and_grants_no_new_lease() -> sqlx::Result<()> {
+    let fixture = Fixture::new("pi-upgrade");
+    fixture.run(&super::PLAN[..51]).await.unwrap();
+    let data = fixture.0.join("data");
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = options(&fixture.file()).connect().await?;
+        db.execute("INSERT INTO users VALUES ('owner','owner','Admin','$argon2id$fixture',1);
+          INSERT INTO projects(project_id,owner_id,name,parent_identity,root,root_identity,create_key)
+            VALUES(printf('%032d',1),'owner','test','parent','demo','root','request');
+          INSERT INTO workspaces VALUES(printf('%032d',2),printf('%032d',1),1);
+          INSERT INTO coding_opens VALUES(printf('%032d',3),'owner',zeroblob(16),zeroblob(32),printf('%032d',2),'rpi',1,'local/test','off',1,0)").await?;
+        close(db).await.unwrap();
+    }
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+        (SELECT count(*) FROM coding_opens WHERE profile_id='rpi' AND model='local/test'),
+        (SELECT count(*) FROM native_leases), (SELECT count(*) FROM current_responders)",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(counts, (1, 0, 0));
+    db.execute("INSERT INTO coding_opens VALUES(printf('%032d',4),'owner',zeroblob(16),randomblob(32),printf('%032d',2),'pi',1,'local/test','default',1,1)").await?;
+    assert!(db.execute("DELETE FROM coding_opens").await.is_err());
+    db.execute("DROP TRIGGER pi_history_no_replace").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    assert!(before == fs::read(data.join("yiwocode.v51.recovery")).unwrap());
+    db.close().await
+}

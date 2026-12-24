@@ -362,6 +362,11 @@ impl Room {
                         "! Check the ACP peer on the host. Do not resend.",
                         "! 请核对主机上的 ACP 对端，不要重发。",
                     )
+                } else if super::pi(state) {
+                    tr(
+                        "! Check Pi history on the host. Do not resend.",
+                        "! 请在主机上核对 Pi 历史，不要重发。",
+                    )
                 } else {
                     tr(
                         "! Check AGY history on the host. Do not resend.",
@@ -450,6 +455,13 @@ impl Room {
         }
         let profile = if super::acp(state) {
             format!("ACP / {}", model.as_str())
+        } else if super::pi(state) {
+            ui_format!(
+                "Pi / {} / {} · Text only",
+                "Pi / {} / {} · 仅文本",
+                model.as_str(),
+                effort.as_str()
+            )
         } else if super::agy(state) {
             format!("AGY / {}", model.as_str())
         } else if super::claude(state) {
@@ -471,7 +483,7 @@ impl Room {
         };
         frame.keys = shortcuts(
             frame.width,
-            super::acp(state) || rpi(state),
+            super::acp(state) || super::pi(state) || rpi(state),
             active || mode.is_some(),
             super::has_tool_output(state),
             !super::plain_input(state),
@@ -755,7 +767,7 @@ fn history(
                 "  Ask a question. Text only · Permission requests denied.",
                 "  输入问题。仅文本 · 自动拒绝权限请求。",
             )
-        } else if rpi(state) || super::agy(state) {
+        } else if rpi(state) || super::pi(state) || super::agy(state) {
             tr(
                 "  Ask a question. Text only · No tools.",
                 "  输入问题。仅文本 · 无工具。",

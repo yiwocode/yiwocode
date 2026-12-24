@@ -504,7 +504,7 @@ export function checkRpiTarget(model: string, effort: string) {
 
 function nativeTarget(binding: Data) {
   const profile = text(binding.profileId);
-  const rpi = profile === "rpi";
+  const rpi = profile === "rpi" || profile === "pi";
   if (
     !rpi &&
     profile !== "acp" &&
@@ -513,7 +513,7 @@ function nativeTarget(binding: Data) {
     !/^codex(?:-[12])?$/.test(profile)
   )
     return null;
-  const provider: "rpi" | "codex" | "claude" | "agy" | "acp" =
+  const provider: "rpi" | "pi" | "codex" | "claude" | "agy" | "acp" =
     rpi || profile === "acp" || profile === "agy" || profile === "claude"
       ? profile
       : "codex";

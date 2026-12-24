@@ -34,7 +34,8 @@ function result(event: Stream, t: Copy, agent: string) {
     case "turn.interrupted":
       if (event.refusedRequest)
         return t("Cancelled before dispatch.", "已在发送给智能体之前取消。");
-      if (agent === "RPi") return t("Turn interrupted.", "轮次已中断。");
+      if (agent === "RPi" || agent === "Pi")
+        return t("Turn interrupted.", "轮次已中断。");
       return t(
         "Turn interrupted. Check for partial changes.",
         "轮次已中断。请检查已产生的变更。",
@@ -77,13 +78,13 @@ function result(event: Stream, t: Copy, agent: string) {
         );
       if (event.refusedRequest)
         return t(
-          "Message not sent to RPi. Check the model and session history on the host before sending again.",
-          "消息未发送给 RPi。请在主机上核对模型和会话历史后再发送。",
+          `Message not sent to ${agent}. Check the model and session history on the host before sending again.`,
+          `消息未发送给 ${agent}。请在主机上核对模型和会话历史后再发送。`,
         );
-      if (agent === "RPi")
+      if (agent === "RPi" || agent === "Pi")
         return t(
-          "Turn failed. Check the RPi model and access on the host before continuing.",
-          "轮次失败。请核对主机上的 RPi 模型和访问权限后再继续。",
+          `Turn failed. Check the ${agent} model and access on the host before continuing.`,
+          `轮次失败。请核对主机上的 ${agent} 模型和访问权限后再继续。`,
         );
       return t(
         "Turn failed. Check Codex on the host and inspect any changes.",
@@ -449,15 +450,17 @@ export const Messages = memo(function Messages({
         const label =
           provider === "acp"
             ? "ACP"
-            : provider === "agy"
-              ? "AGY"
-              : provider === "claude"
-                ? "Claude Code"
-                : provider === "rpi"
-                  ? "RPi"
-                  : provider === "codex"
-                    ? "Codex"
-                    : (provider ?? t("Assistant", "助手"));
+            : provider === "pi"
+              ? "Pi"
+              : provider === "agy"
+                ? "AGY"
+                : provider === "claude"
+                  ? "Claude Code"
+                  : provider === "rpi"
+                    ? "RPi"
+                    : provider === "codex"
+                      ? "Codex"
+                      : (provider ?? t("Assistant", "助手"));
         return (
           <section
             key={first ? "m-" + m.itemId : seq}

@@ -41,6 +41,13 @@ impl Parent {
         Ok(path)
     }
 
+    pub(crate) fn pi_sessions(
+        &self,
+        session: crate::domain::authorization::SessionId,
+    ) -> std::path::PathBuf {
+        self.scratch.join(format!("pi-{}", session.encode()))
+    }
+
     pub(crate) fn rpi_sessions(
         &self,
         session: crate::domain::authorization::SessionId,

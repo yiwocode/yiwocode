@@ -228,6 +228,7 @@ function BoundRoom({
           sent?.turnId &&
           (next.native?.provider === "rpi" ||
             next.native?.provider === "acp" ||
+            next.native?.provider === "pi" ||
             next.native?.provider === "agy" ||
             next.native?.provider === "claude" ||
             sent.inputs) &&
@@ -292,7 +293,17 @@ function BoundRoom({
       // Reconnecting and catching up the timeline can happen many times.
       // Only a newer revision or an explicit check warrants another lookup.
       const key =
-        command + (state.revision > target.revision ? ":advanced" : "");
+        command +
+        (state.revision > target.revision ? ":advanced" : "") +
+        (state.native?.provider === "pi" &&
+        (target.type === "turn.steer" || target.type === "turn.follow_up")
+          ? ":" +
+            (state.active?.turnId === target.turnId
+              ? state.active?.state
+              : "ended") +
+            ":" +
+            Math.floor(state.through / 32)
+          : "");
       if (checked.current[kind] === key) return;
       checked.current[kind] = key;
       void readReceipt(user, state, command, target).then(
@@ -351,7 +362,10 @@ function BoundRoom({
   const selected = files.items.length > 0;
   const responds =
     (configurable ||
-      (state.native && state.native.provider !== "rpi" && !readOnly)) &&
+      (state.native &&
+        state.native.provider !== "rpi" &&
+        state.native.provider !== "pi" &&
+        !readOnly)) &&
     !state.archived &&
     !!state.active &&
     !!(state.controls.approval || state.controls.input);

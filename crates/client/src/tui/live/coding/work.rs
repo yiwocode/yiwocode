@@ -16,6 +16,7 @@ pub(super) fn question(state: &Snapshot) -> Option<&Input> {
     };
     let turn = state.active_turn.as_ref()?;
     (!rpi(state)
+        && !super::pi(state)
         && turn.state.as_str() == "waiting_input"
         && turn.turn_id == input.turn_id
         && !input.prompt.as_str().trim().is_empty())

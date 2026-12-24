@@ -4,6 +4,7 @@
 mod agy;
 mod events;
 mod history;
+mod pi;
 mod residents;
 use super::{
     Clock, Failure, Job, ProjectResult, SessionId, Step, Store, commit, device_role, full,
@@ -63,6 +64,7 @@ pub(in crate::infrastructure::login) struct Running {
     touched: Instant,
     stopping: Option<Instant>,
     text: bool,
+    extra: bool,
 }
 
 pub(super) async fn check_edit(
@@ -95,7 +97,7 @@ async fn target(
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
         JOIN workspaces w ON w.workspace_id=s.workspace_id
         JOIN projects p ON p.project_id=w.project_id AND p.removed=0 AND p.parent_identity=?
-        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' WHEN 'claude' THEN 'claude-native' WHEN 'agy' THEN 'agy-native' WHEN 'acp' THEN 'acp-native' ELSE 'codex-native' END
+        JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' WHEN 'claude' THEN 'claude-native' WHEN 'pi' THEN 'pi-native' WHEN 'agy' THEN 'agy-native' WHEN 'acp' THEN 'acp-native' ELSE 'codex-native' END
         JOIN active_coding x ON x.session_id=c.session_id AND x.owner_id=c.user_id AND x.workspace_id=w.workspace_id
          AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
         JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
@@ -214,7 +216,7 @@ async fn schedule(
         .slots_full(&mut store.0, limits, false, false)
         .await?;
     let Some((id,command,login))=sqlx::query_as::<_,(String,String,Vec<u8>)>(
-        "SELECT session_id,command_id,login_id FROM ready_dispatch WHERE namespace IN ('codex-native','rpi-native','claude-native','agy-native','acp-native') AND (NOT ? OR namespace='acp-native') ORDER BY arrival LIMIT 1").bind(acp_only)
+        "SELECT session_id,command_id,login_id FROM ready_dispatch WHERE namespace IN ('codex-native','rpi-native','claude-native','pi-native','agy-native','acp-native') AND (NOT ? OR namespace='acp-native') ORDER BY arrival LIMIT 1").bind(acp_only)
         .fetch_optional(&mut store.0).await? else {return Ok(false)};
     let session = SessionId::decode(&id).ok_or(Failure::InvalidState)?;
     let job = Job {
@@ -226,7 +228,9 @@ async fn schedule(
     let mut tx = store.0.begin().await?;
     let now = clock()?;
     let target = target(&mut tx, &job, now, scope, store.2.as_ref()).await?;
-    if target.as_ref().is_some_and(|t| t.namespace == "agy-native")
+    if target
+        .as_ref()
+        .is_some_and(|t| matches!(t.namespace.as_str(), "agy-native" | "pi-native"))
         && full(&mut tx, limits, false).await?
     {
         tx.rollback().await?;
@@ -250,7 +254,9 @@ async fn schedule(
         });
         return Ok(false);
     }
-    let (pending, opening): (Task, bool) = if target.namespace == "agy-native" {
+    let (pending, opening): (Task, bool) = if target.namespace == "pi-native" {
+        (pi::prepare(store, &target).await?, false)
+    } else if target.namespace == "agy-native" {
         (agy::prepare(store, &target).await?, false)
     } else if target.namespace == "claude-native" {
         let workspace = target.directory.clone();
@@ -368,7 +374,7 @@ impl Preparing {
         let job = &self.job;
         let Some((raw, queued)) = sqlx::query_as::<_, (Vec<u8>, bool)>(
             "SELECT c.canonical,d.position IS NOT NULL FROM ready_dispatch d JOIN commands c USING(command_id,session_id)
-            WHERE d.command_id=? AND d.session_id=? AND d.namespace IN ('codex-native','rpi-native','claude-native','agy-native','acp-native')",
+            WHERE d.command_id=? AND d.session_id=? AND d.namespace IN ('codex-native','rpi-native','claude-native','pi-native','agy-native','acp-native')",
         )
         .bind(&job.command)
         .bind(job.session.encode())
@@ -443,8 +449,8 @@ impl Preparing {
             return Ok(false);
         }
         if resident.is_none() && full(&mut tx, limits, false).await? {
-            if matches!(live, Live::Agy(_)) {
-                // Never retain a preverified AGY login across a capacity wait.
+            if matches!(live, Live::Agy(_) | Live::Pi(_)) {
+                // Never retain a preverified native login across a capacity wait.
                 tx.rollback().await?;
                 return Ok(false);
             }
@@ -490,6 +496,12 @@ impl Preparing {
             }
             Err(e) => return Err(e),
         };
+        if let Live::Pi(peer) = &live
+            && peer.generation != lease.generation
+        {
+            tx.rollback().await?;
+            return Ok(false);
+        }
         if let Live::Agy(peer) = &live
             && u64::try_from(lease.generation).ok() != Some(peer.generation())
         {
@@ -506,18 +518,20 @@ impl Preparing {
         .execute(&mut *tx)
         .await?;
         transition(&mut tx, job, Step::Claim, now).await?;
-        sqlx::query(
+        let attempt: String = sqlx::query_scalar(
             "INSERT INTO dispatch_attempts(command_id,generation,attempt_id,attempted_at)
-            VALUES(?,?,lower(hex(randomblob(16))),?)",
+            VALUES(?,?,lower(hex(randomblob(16))),?) RETURNING attempt_id",
         )
         .bind(&job.command)
         .bind(lease.generation)
         .bind(now)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
         transition(&mut tx, job, Step::Attempt, now).await?;
         commit(tx).await?;
-        let sent = live.start(&delivery, &effort, &self.target.turn).await;
+        let sent = live
+            .start(&delivery, &effort, &self.target.turn, &attempt)
+            .await;
         let running = Running {
             job: self.job,
             target: self.target,
@@ -528,6 +542,7 @@ impl Preparing {
             touched: Instant::now(),
             stopping: None,
             text: false,
+            extra: false,
         };
         if sent.is_err() {
             running.unknown(store, clock).await?;
@@ -551,9 +566,13 @@ impl Running {
             Live::Codex(live) => live
                 .window()
                 .map(|(rev, tokens)| (rev, Reading::Window(tokens))),
+            Live::Pi(live) => {
+                let (rev, context) = live.reading();
+                Some((rev, Reading::Context(context)))
+            }
             Live::Acp(live) => {
                 let (revision, context) = live.reading();
-                Some((revision, Reading::Acp(context?)))
+                Some((revision, Reading::Context(context?)))
             }
             Live::Agy(live) => {
                 let (revision, step) = live.reading();
@@ -609,6 +628,39 @@ impl Running {
         } else {
             None
         };
+        if !stop
+            && state == "running"
+            && !matches!(
+                &buffered,
+                Some(Err(_) | Ok(Event::Completed(_) | Event::Failed | Event::Interrupted))
+            )
+            && let Live::Pi(peer) = &mut self.process
+            && peer.accepts_input()
+        {
+            use super::follow_up::{self, Action};
+            let action =
+                follow_up::advance(&mut tx, &self.job.command, None, false, now, scope).await?;
+            if !matches!(action, Action::Continue) {
+                // The parent writer and child login were checked under the
+                // service fence. Commit the attempt before the bounded write.
+                if let Some(Ok(event)) = buffered
+                    && self.record(&mut tx, now, event).await?.is_none()
+                {
+                    tx.rollback().await?;
+                    return self.unknown(store, clock).await;
+                }
+                commit(tx).await?;
+                let Action::Send(mode, input) = action else {
+                    return Ok((true, false));
+                };
+                if let Live::Pi(peer) = &mut self.process
+                    && peer.submit(mode, input).await.is_ok()
+                {
+                    return Ok((true, false));
+                }
+                return self.unknown(store, clock).await;
+            }
+        }
         let unsupported = matches!(buffered, Some(Ok(Event::UnsupportedQuestion)));
         stop |= unsupported;
         if buffered.is_none()

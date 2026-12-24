@@ -202,3 +202,29 @@ test("ACP only accepts its host-bound text target", () => {
   ])
     expect(() => read(changes)).toThrow();
 });
+
+test("Pi SDK accepts one pinned text target and no extension inputs", () => {
+  const target = {
+    ...report,
+    version: "1.11.0",
+    profiles: [],
+    models: [
+      {
+        id: "host/alpha",
+        inputs: ["text"],
+        efforts: ["medium"],
+        defaultEffort: "medium",
+      },
+    ],
+  };
+  expect(parseNative(target, workspaceId, "pi").provider).toBe("pi");
+  for (const change of [
+    { version: "1.10.0" },
+    { models: [model] },
+    { profiles: [profile] },
+  ]) {
+    expect(() =>
+      parseNative({ ...target, ...change }, workspaceId, "pi"),
+    ).toThrow();
+  }
+});

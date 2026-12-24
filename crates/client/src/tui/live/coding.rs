@@ -31,6 +31,9 @@ fn acp(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Acp)
 }
 
+fn pi(state: &Snapshot) -> bool {
+    Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Pi)
+}
 fn agy(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Agy)
 }
@@ -39,7 +42,7 @@ fn claude(state: &Snapshot) -> bool {
 }
 
 fn frozen(state: &Snapshot) -> bool {
-    (acp(state) || agy(state))
+    (acp(state) || agy(state) || pi(state))
         && state
             .active_turn
             .as_ref()
@@ -49,12 +52,12 @@ fn frozen(state: &Snapshot) -> bool {
 fn has_tool_output(state: &Snapshot) -> bool {
     !matches!(
         Agent::for_profile(state.binding.profile_id.as_str()),
-        Some(Agent::Acp | Agent::Agy | Agent::Rpi)
+        Some(Agent::Acp | Agent::Pi | Agent::Agy | Agent::Rpi)
     )
 }
 
 fn plain_input(state: &Snapshot) -> bool {
-    rpi(state) || claude(state) || agy(state) || acp(state)
+    pi(state) || rpi(state) || claude(state) || agy(state) || acp(state)
 }
 
 fn rpi(state: &Snapshot) -> bool {
@@ -102,6 +105,11 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
             provider.as_str() == "claude"
                 && b.profile_revision == 1
                 && crate::tui::valid_claude_target(model.as_str(), effort.as_str())
+        }
+        Some(Agent::Pi) => {
+            provider.as_str() == "pi"
+                && b.profile_revision == 1
+                && valid_rpi_target(model.as_str(), effort.as_str())
         }
         Some(Agent::Rpi) => {
             provider.as_str() == "rpi"
@@ -499,6 +507,19 @@ impl Room {
         } else {
             action
         };
+        if self.position.pi_delivery.is_some()
+            && matches!(
+                action,
+                Command::Send | Command::Apply(Control::Steer(_) | Control::FollowUp(_), _)
+            )
+        {
+            self.notice = tr(
+                "Waiting for the Pi receipt. Ctrl+R checks without resending.",
+                "等待 Pi 回执。Ctrl+R 核对，不重发。",
+            )
+            .into();
+            return Ok(());
+        }
         let state = self.snapshot();
         let intent = match &action {
             Command::Stay | Command::Back | Command::Reviewed => return Ok(()),
@@ -565,6 +586,7 @@ impl Room {
                 )
                 .into();
                 self.refresh(wire, token, true).await?;
+                self.review_missing_pi();
                 return Ok(());
             }
             Command::Compact
@@ -601,6 +623,14 @@ impl Room {
                 self.notice = tr(
                     "Claude Code does not support /compact here. Nothing sent.",
                     "此处的 Claude Code 不支持 /compact。未发送。",
+                )
+                .into();
+                return Ok(());
+            }
+            Command::Compact if pi(state) => {
+                self.notice = tr(
+                    "Pi session compaction is unavailable. Nothing sent.",
+                    "Pi 会话压缩不可用。未发送。",
                 )
                 .into();
                 return Ok(());
@@ -687,7 +717,14 @@ impl Room {
             "请先核对请求 {}，再决定是否重试。",
             lookup.request_id
         ));
-        let accepted = match wire.submit_turn(token, &lookup, submission).await {
+        let result = wire.submit_turn(token, &lookup, submission).await;
+        // A lost POST and an admission receipt both require the original
+        // request to survive disconnect until the native outcome is known.
+        if self.hold_pi(&action, &lookup.request_id, revision, &result) {
+            self.check_pi_delivery(wire, token, true).await?;
+            return Ok(());
+        }
+        let accepted = match result {
             Ok(outcome) => outcome,
             Err(Error::PreviewExpired(_)) => {
                 self.notice = tr(
@@ -965,6 +1002,127 @@ mod tests {
         key(&mut session, Key::Tab);
         key(&mut session, Key::Char('o'));
         assert!(!session.tools_expanded());
+    }
+
+    #[test]
+    fn cancelled_pi_input_preserves_the_newer_edit_after_reopening() {
+        for newer in ["", "later"] {
+            let mut session = room_with(1, "", |state| {
+                state["binding"]["profileId"] = json!("pi");
+                state["binding"]["provider"] = json!("pi");
+                state["binding"]["model"] = json!("local/test");
+                state["binding"]["effort"] = json!("low");
+            });
+            session.insert_coding("kept");
+            assert!(session.hold_pi(
+                &Command::Apply(Control::Steer("turn".into()), "kept".into()),
+                "req",
+                1,
+                &Err(Error::Protocol)
+            ));
+            session.insert_coding(newer);
+            for status in ["claimed", "attempting", "unknown", "closed"] {
+                assert!(!session.settle_pi(status));
+                assert_eq!(session.draft, newer);
+            }
+            let encoded = serde_json::to_vec(&session.position.pi_delivery).unwrap();
+            session.position.pi_delivery = serde_json::from_slice(&encoded).unwrap();
+            assert!(session.settle_pi("cancelled"));
+            assert!(!session.settle_pi("cancelled"));
+            if newer.is_empty() {
+                assert_eq!(session.draft, "kept");
+                assert_eq!(session.position.delivery.unwrap().1, Delivery::Changed);
+            } else {
+                assert_eq!(session.draft, newer);
+                assert_eq!(session.position.drafts.unwrap().saved[0].0, "kept");
+            }
+        }
+    }
+
+    #[test]
+    fn failed_pi_follow_up_after_lost_reply_is_not_a_sendable_draft() {
+        let mut session = room_with(1, "", |state| {
+            state["binding"]["profileId"] = json!("pi");
+            state["binding"]["provider"] = json!("pi");
+            state["binding"]["model"] = json!("local/test");
+            state["binding"]["effort"] = json!("low");
+        });
+        session.insert_coding("sent");
+        let command = Command::Apply(Control::FollowUp("turn".into()), "sent".into());
+        assert!(!session.hold_pi(&command, "req", 7, &Err(Error::Conflict)));
+        assert_eq!(session.draft, "sent");
+        assert!(session.hold_pi(&command, "req", 7, &Err(Error::Protocol)));
+        let pending = session.position.pi_delivery.as_ref().unwrap();
+        assert!(pending.follow_up);
+        assert_eq!(pending.turn, "turn");
+        assert_eq!(pending.request, "req");
+        assert_eq!(pending.revision, 8);
+        assert!(session.draft.is_empty());
+        session.insert_coding("new");
+        assert!(session.settle_pi("failed"));
+        assert_eq!(session.draft, "new");
+        assert_eq!(session.saved_drafts(), 0);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn missing_pi_receipt_needs_explicit_release_without_resending() {
+        let mut session = room_with(1, "", |state| {
+            state["binding"]["profileId"] = json!("pi");
+            state["binding"]["provider"] = json!("pi");
+            state["binding"]["model"] = json!("local/test");
+            state["binding"]["effort"] = json!("low");
+        });
+        session.insert_coding("old");
+        let command = Command::Apply(Control::FollowUp("turn".into()), "old".into());
+        assert!(session.hold_pi(&command, "request", 6, &Err(Error::Protocol)));
+        session.insert_coding("new");
+        session.review_missing_pi();
+        assert!(!session.composer_open());
+        session.position.pi_delivery.as_mut().unwrap().missing = true;
+        session.review_missing_pi();
+        assert!(session.composer_open());
+        let target =
+            crate::Target::new("local", "http://127.0.0.1:1", &"a".repeat(32), "admin").unwrap();
+        let wire = Wire::new(&target);
+        let mut prompts = Prompts::open().unwrap();
+        for confirmed in [false, true] {
+            let key = Event::Key(KeyEvent::new(Key::Char('x'), KeyModifiers::NONE));
+            session
+                .coding_input(&wire, "", key, confirmed, &mut prompts)
+                .await
+                .unwrap();
+            assert_eq!(session.position.pi_delivery.is_none(), confirmed);
+            assert_eq!(session.draft, "new");
+        }
+        assert_eq!(session.saved_drafts(), 1);
+        assert!(!session.composer_open());
+        let enter = Event::Key(KeyEvent::new(Key::Enter, KeyModifiers::NONE));
+        assert!(matches!(session.edit_coding(enter, true), Command::Send));
+    }
+
+    #[test]
+    fn pi_unknown_keeps_drafts_without_delivery_actions() {
+        let mut session = room_with(1, "partial", |state| {
+            state["binding"]["profileId"] = json!("pi");
+            state["binding"]["provider"] = json!("pi");
+            state["binding"]["model"] = json!("local/test");
+            state["binding"]["effort"] = json!("low");
+            state["activeTurn"] = json!({"turnId":"turn","state":"unknown"});
+        });
+        session.insert_coding("saved");
+        session.position.delivery = Some(("turn".into(), Delivery::Changed));
+        assert!(!session.menu_flags().active);
+        assert!(!session.menu_flags().changed);
+        assert!(!session.can_submit_draft());
+        let frame = render(&mut session, 77, 20);
+        assert!(
+            frame
+                .rows
+                .iter()
+                .any(|row| row.contains("Pi history") || row.contains("Pi 历史"))
+        );
+        assert!(!frame.keys.contains("delivery"));
+        assert_eq!(session.draft, "saved");
     }
 
     #[test]

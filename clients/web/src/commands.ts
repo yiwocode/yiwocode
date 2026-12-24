@@ -135,8 +135,10 @@ export async function sendCommand(
     check(!state.shared && !state.archived && fitsCommand(state, action));
     if (state.native.provider !== "codex")
       check(
-        (state.native.provider === "claude" &&
-          action.type === "approval.respond") ||
+        (state.native.provider === "pi" &&
+          (action.type === "turn.steer" || action.type === "turn.follow_up")) ||
+          (state.native.provider === "claude" &&
+            action.type === "approval.respond") ||
           action.type.startsWith("queue.") ||
           action.type === "turn.interrupt" ||
           (action.type === "turn.start" &&
@@ -265,7 +267,31 @@ export async function readReceipt(
     throw new Failure(0);
   }
   check(receipt.operation === target.type);
-  return accepted(record(receipt.ack), id, target);
+  const ack = accepted(record(receipt.ack), id, target);
+  if (
+    state.native?.provider === "pi" &&
+    (target.type === "turn.steer" || target.type === "turn.follow_up")
+  ) {
+    if (receipt.attempt !== undefined) {
+      const attempt = record(receipt.attempt);
+      check(
+        text(attempt.attemptId) &&
+          attempt.operation === target.type &&
+          attempt.turnId === target.turnId &&
+          attempt.bindingId === state.bindingId &&
+          attempt.state === receipt.state,
+      );
+    }
+    if (receipt.state === "cancelled") return null;
+    check(
+      receipt.attempt !== undefined &&
+        (receipt.state === "completed" ||
+          (target.type === "turn.follow_up" &&
+            (receipt.state === "dispatched" || receipt.state === "failed"))),
+    );
+    return { ...ack, consumed: true };
+  }
+  return ack;
 }
 
 function accepted(

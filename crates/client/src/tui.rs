@@ -35,6 +35,7 @@ enum Agent {
     Codex,
     Rpi,
     Claude,
+    Pi,
     Agy,
     Acp,
 }
@@ -44,6 +45,7 @@ impl Agent {
         match profile {
             "codex" | "codex-1" | "codex-2" => Some(Self::Codex),
             "acp" => Some(Self::Acp),
+            "pi" => Some(Self::Pi),
             "agy" => Some(Self::Agy),
             "claude" => Some(Self::Claude),
             "rpi" => Some(Self::Rpi),
@@ -56,6 +58,7 @@ impl Agent {
             Self::Codex => "Codex",
             Self::Rpi => "RPi",
             Self::Acp => "ACP",
+            Self::Pi => "Pi",
             Self::Agy => "AGY",
             Self::Claude => "Claude Code",
         }

@@ -130,10 +130,10 @@ export function NativeSetup({
   const [choosing, chooseProfile] = useState(!!profilesOnly);
   const createAllowed = allowCreate && !choosing;
   const [title, setTitle] = useState("");
-  const rpi = provider === "rpi";
+  const rpi = provider === "rpi" || provider === "pi";
   const fixed = provider !== "codex";
   const name = agentNames[provider];
-  const agents: Provider[] = ["codex", "rpi", "claude", "agy", "acp"];
+  const agents: Provider[] = ["codex", "rpi", "pi", "claude", "agy", "acp"];
   const [native, setNative] = useState<Native>();
   const [profile, setProfile] = useState<Profile>();
   const [editing, setEditing] = useState<Profile>();
@@ -335,8 +335,8 @@ export function NativeSetup({
     ),
     startupFailed: rpi
       ? t(
-          "Could not start RPi. Check its model and access on the host, then recheck.",
-          "无法启动 RPi。请核对主机上的模型和访问权限后重新检测。",
+          `Could not start ${name}. Check its model and access on the host, then recheck.`,
+          `无法启动 ${name}。请核对主机上的模型和访问权限后重新检测。`,
         )
       : t(
           `Could not start ${name}. Check the host login and recheck this profile.`,
@@ -397,8 +397,8 @@ export function NativeSetup({
     ready:
       rpi || provider === "acp" ? t("Ready", "就绪") : t("Signed in", "已登录"),
     missingModel: t(
-      "No model available. Configure a model for RPi on the execution host as the service account, then select Recheck.",
-      "没有可用模型。请以服务账号在执行主机上为 RPi 配置模型，然后点击“重新检测”。",
+      `No model available. Configure a model for ${name} on the execution host as the service account, then select Recheck.`,
+      `没有可用模型。请以服务账号在执行主机上为 ${name} 配置模型，然后点击“重新检测”。`,
     ),
     missing:
       provider === "acp"
@@ -422,8 +422,8 @@ export function NativeSetup({
     ),
     unavailable: rpi
       ? t(
-          "RPi is unavailable. Check the model and host connection, then recheck.",
-          "RPi 不可用，请检查模型和主机连接后重新检测。",
+          `${name} is unavailable. Check the model and host connection, then recheck.`,
+          `${name} 不可用，请检查模型和主机连接后重新检测。`,
         )
       : t(
           `${name} could not report its models. Check the host connection and recheck.`,
@@ -722,25 +722,30 @@ export function NativeSetup({
                   "Permission requests denied. Model checked at creation. Start a new session after peer exit or restart.",
                   "自动拒绝权限请求。创建时核对模型。对端退出或服务重启后请新建会话。",
                 )
-              : provider === "agy"
+              : provider === "pi"
                 ? t(
-                    "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
-                    "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
+                    "Pi SDK · Steer and Follow-up are available during a turn. Tools and extensions are disabled.",
+                    "Pi SDK · 运行期间可引导或追加后续输入。工具与扩展已停用。",
                   )
-                : provider === "claude"
+                : provider === "agy"
                   ? t(
-                      "Text input. One new file per turn with approval. Start a new session after a server restart.",
-                      "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
+                      "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
+                      "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
                     )
-                  : rpi
+                  : provider === "claude"
                     ? t(
-                        "RPi tools are disabled. Creating a session sends no message.",
-                        "已禁用 RPi 工具。创建会话不会发送消息。",
+                        "Text input. One new file per turn with approval. Start a new session after a server restart.",
+                        "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
                       )
-                    : t(
-                        "Setup sends no message and grants no file or tool access.",
-                        "设置不会发送消息，也不会授予文件或工具访问权限。",
-                      )}
+                    : rpi
+                      ? t(
+                          `${name} tools are disabled. Creating a session sends no message.`,
+                          `已禁用 ${name} 工具。创建会话不会发送消息。`,
+                        )
+                      : t(
+                          "Setup sends no message and grants no file or tool access.",
+                          "设置不会发送消息，也不会授予文件或工具访问权限。",
+                        )}
           </p>
         )}
         {ready && createAllowed && !manage && !editing && (

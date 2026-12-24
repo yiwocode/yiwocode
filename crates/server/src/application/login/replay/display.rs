@@ -80,7 +80,7 @@ impl MockTotals {
 pub(crate) enum Reading {
     Window(Option<u64>),
     Step(Option<Item>),
-    Acp(ContextUpdate<'static>),
+    Context(ContextUpdate<'static>),
 }
 
 pub(crate) struct Frame {
@@ -106,7 +106,7 @@ impl Frame {
                 .serial
                 .checked_add(u64::from(revision))
                 .filter(|s| *s <= MAX)?;
-            if let Reading::Acp(update) = reading {
+            if let Reading::Context(update) = reading {
                 let mut view = ContextView::default();
                 view.apply(
                     1,
@@ -199,7 +199,7 @@ impl Recovery {
         };
         if !matches!(
             binding.provider,
-            "mock" | "rpi" | "claude" | "agy" | "acp" | "codex"
+            "mock" | "rpi" | "claude" | "pi" | "agy" | "acp" | "codex"
         ) {
             return None;
         }
@@ -215,7 +215,7 @@ impl Recovery {
         {
             items.extend(totals.metrics()?);
         }
-        if matches!(binding.provider, "codex" | "agy" | "acp")
+        if matches!(binding.provider, "codex" | "agy" | "pi" | "acp")
             && !archived
             && !shared
             && allowed(Kind::Metric)

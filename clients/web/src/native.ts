@@ -60,6 +60,7 @@ export const agentNames = {
   codex: "Codex",
   rpi: "RPi",
   claude: "Claude Code",
+  pi: "Pi",
   agy: "AGY",
   acp: "ACP",
 };
@@ -85,8 +86,10 @@ export function parseNative(
     status === "ready" ||
       status === "missing" ||
       (provider !== "rpi" &&
+        provider !== "pi" &&
         (status === "signedOut" || status === "unsupportedLogin")) ||
-      (provider === "rpi" && status === "missingModel") ||
+      ((provider === "rpi" || provider === "pi") &&
+        status === "missingModel") ||
       status === "unsupported" ||
       status === "unavailable",
   );
@@ -130,7 +133,10 @@ export function parseNative(
     if (model) {
       check(model.inputs.length === 1 && model.efforts.length === 1);
       if (provider === "rpi") checkRpiTarget(model.id, model.defaultEffort);
-      else if (provider === "acp") {
+      else if (provider === "pi") {
+        check(data.version === "1.11.0");
+        checkRpiTarget(model.id, model.defaultEffort);
+      } else if (provider === "acp") {
         check(
           typeof data.version === "string" &&
             data.version.length <= 96 &&

@@ -16,6 +16,7 @@ pub(crate) enum Provider {
     Codex,
     Rpi,
     Claude,
+    Pi,
     Agy,
     Acp,
 }

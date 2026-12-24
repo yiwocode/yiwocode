@@ -13,15 +13,17 @@ export function sessionTitle(session: Session, project: string) {
   const agent =
     profileId === "acp"
       ? "ACP"
-      : profileId === "agy"
-        ? "AGY"
-        : profileId === "claude"
-          ? "Claude Code"
-          : profileId === "rpi"
-            ? "RPi"
-            : profileId?.startsWith("codex")
-              ? "Codex"
-              : profileId;
+      : profileId === "pi"
+        ? "Pi"
+        : profileId === "agy"
+          ? "AGY"
+          : profileId === "claude"
+            ? "Claude Code"
+            : profileId === "rpi"
+              ? "RPi"
+              : profileId?.startsWith("codex")
+                ? "Codex"
+                : profileId;
   // Older clients generated project and timestamp titles. Never strip a
   // timestamp from an arbitrary title chosen by the user.
   const prefix = Array.from(project).slice(0, 100).join("") + " · ";

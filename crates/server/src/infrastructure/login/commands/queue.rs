@@ -76,7 +76,7 @@ pub(super) async fn change(
     .ok_or(Error::Conflict)?;
     let (mut binding, native,acp): (String, bool,bool) = sqlx::query_as(
         "SELECT binding_id,namespace<>'mock-local',namespace='acp-native' FROM active_bindings WHERE session_id=?
-        AND (namespace IN ('codex-native','rpi-native','claude-native','agy-native','acp-native') OR (namespace='mock-local'
+        AND (namespace IN ('codex-native','rpi-native','claude-native','pi-native','agy-native','acp-native') OR (namespace='mock-local'
         AND (profile_id='mock' OR profile_id GLOB 'mock-*')))",
     )
     .bind(&id)
@@ -84,23 +84,7 @@ pub(super) async fn change(
     .await?
     .ok_or(Error::Unsupported)?;
     if native && !matches!(action, Queue::Cancel { .. }) {
-        let command: serde_json::Value =
-            serde_json::from_slice(&input.canonical).map_err(|_| Error::Invalid)?;
-        let parts = command["payload"]["content"]
-            .as_array()
-            .ok_or(Error::Invalid)?;
-        let [part] = parts.as_slice() else {
-            return Err(Error::Invalid);
-        };
-        let text = part["text"].as_str().ok_or(Error::Invalid)?;
-        if part["type"] != "text"
-            || (acp && text.trim_start().starts_with(['/', '!']))
-            || text.len() > 4096
-            || !crate::infrastructure::coding::valid_prompt(text)
-            || text.trim() == "/compact"
-        {
-            return Err(Error::Invalid);
-        }
+        validate_text(input, acp)?;
     }
     let (entry, operation, kind) = match action {
         Queue::Add { binding: target } => {
@@ -200,4 +184,25 @@ pub(super) async fn change(
         state: state.into(),
         attempt: None,
     })
+}
+
+pub(super) fn validate_text(input: &Submission, acp: bool) -> ProjectResult<()> {
+    let command: serde_json::Value =
+        serde_json::from_slice(&input.canonical).map_err(|_| Error::Invalid)?;
+    let parts = command["payload"]["content"]
+        .as_array()
+        .ok_or(Error::Invalid)?;
+    let [part] = parts.as_slice() else {
+        return Err(Error::Invalid);
+    };
+    let text = part["text"].as_str().ok_or(Error::Invalid)?;
+    if part["type"] != "text"
+        || (acp && text.trim_start().starts_with(['/', '!']))
+        || text.len() > 4096
+        || !crate::infrastructure::coding::valid_prompt(text)
+        || text.trim() == "/compact"
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(())
 }

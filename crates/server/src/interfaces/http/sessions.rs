@@ -150,7 +150,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
                 ))
             } else if matches!(
                 create.profile.as_str(),
-                "codex" | "codex-1" | "codex-2" | "rpi" | "claude" | "agy" | "acp"
+                "codex" | "codex-1" | "codex-2" | "rpi" | "claude" | "pi" | "agy" | "acp"
             ) {
                 Err(InvalidArgument)
             } else {

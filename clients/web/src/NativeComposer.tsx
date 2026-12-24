@@ -82,7 +82,9 @@ export function NativeComposer({
   const { sid, active, archived, shared } = state;
   const readOnly = shared || archived;
   const frozen =
-    (target.provider === "acp" || target.provider === "agy") &&
+    (target.provider === "acp" ||
+      target.provider === "agy" ||
+      target.provider === "pi") &&
     active?.state === "unknown";
   const agent = agentNames[target.provider];
   const {

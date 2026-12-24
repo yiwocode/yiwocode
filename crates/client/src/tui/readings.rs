@@ -73,7 +73,17 @@ fn value(item: &Item) -> String {
             "estimated" => tr("estimated", "估算"),
             _ => tr("unknown", "未知"),
         };
-        format!("{n} {unit} {source}{window}")
+        let amount = if item.key != "context.percent" {
+            n.to_string()
+        } else if n > 0.0 && n < 0.0001 {
+            "<0.0001".into()
+        } else {
+            format!("{n:.4}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
+        };
+        format!("{amount} {unit} {source}{window}")
     } else {
         item.text.as_deref().unwrap_or_default().replace('\t', " ")
     }
@@ -317,6 +327,14 @@ impl Panel {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn context_share_is_readable_even_with_large_windows() {
+        for (n, expected) in [(0.12639999999999998, "0.1264 %"), (0.000001, "<0.0001 %")] {
+            let item:Item = serde_json::from_value(json!({"key":"context.percent","kind":"metric","scope":"binding","source":"estimated","unit":"%","value":n})).unwrap();
+            assert!(value(&item).starts_with(expected));
+        }
+    }
+
     #[test]
     fn display_observer_projections_and_compression() {
         use serde_json::Value;
