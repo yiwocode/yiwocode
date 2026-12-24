@@ -490,9 +490,57 @@ function BoundRoom({
       }
     }
   }
+  const handoff = (
+    <>
+      {result && !readOnly && (
+        <p role="status" ref={outcome} tabIndex={-1} className="handoff-result">
+          {result.state === "completed"
+            ? t("Transfer received", "交接已接收")
+            : result.state === "failed"
+              ? t(
+                  "Transfer rejected. The original target remains active.",
+                  "交接被拒绝，仍使用原目标。",
+                )
+              : result.state === "closed"
+                ? t("Attempt closed without retry", "尝试已关闭，未重发")
+                : t(
+                    "Delivery unknown. Do not resend. Check the receipt.",
+                    "交付结果未知，请勿重发，先核对回执。",
+                  )}{" "}
+          · {t("Request", "请求号")} <code>{result.key}</code>
+        </p>
+      )}
+      {(configurable ||
+        state.profile === "claude" ||
+        state.profile === "rpi") &&
+        !readOnly &&
+        (!state.active || switching) && (
+          <Handoff
+            t={t}
+            user={user}
+            room={state}
+            open={switching}
+            show={show}
+            ready={current && !files.pending && !state.active}
+            busy={working}
+            wait={(flag) => {
+              pause(flag);
+              if (flag) online(false);
+              if (!flag) {
+                online(false);
+                wake((n) => n + 1);
+              }
+            }}
+            report={report}
+            denied={denied}
+          />
+        )}
+    </>
+  );
   if (state.native)
     return (
       <NativeSession
+        handoff={handoff}
         loadEarlier={(seq) => {
           older.current = seq;
         }}
@@ -583,45 +631,7 @@ function BoundRoom({
         <button onClick={refresh}>{t("Reconnect", "重新连接")}</button>
       </div>
       {tools}
-      {result && !readOnly && (
-        <p role="status" ref={outcome} tabIndex={-1} className="handoff-result">
-          {result.state === "completed"
-            ? t("Transfer received", "交接已接收")
-            : result.state === "failed"
-              ? t(
-                  "Transfer rejected. The original target remains active.",
-                  "交接被拒绝，仍使用原目标。",
-                )
-              : result.state === "closed"
-                ? t("Attempt closed without retry", "尝试已关闭，未重发")
-                : t(
-                    "Delivery unknown. Do not resend. Check the receipt.",
-                    "交付结果未知，请勿重发，先核对回执。",
-                  )}{" "}
-          · {t("Request", "请求号")} <code>{result.key}</code>
-        </p>
-      )}
-      {configurable && !readOnly && (!state.active || switching) && (
-        <Handoff
-          t={t}
-          user={user}
-          room={state}
-          open={switching}
-          show={show}
-          ready={current && !files.pending && !state.active}
-          busy={working}
-          wait={(flag) => {
-            pause(flag);
-            if (flag) online(false);
-            if (!flag) {
-              online(false);
-              wake((n) => n + 1);
-            }
-          }}
-          report={report}
-          denied={denied}
-        />
-      )}
+      {handoff}
       <div data-testid="messages">
         {!state.messages.length && <p>{t("No messages yet", "暂无消息")}</p>}
         {state.messages.map((m) => (

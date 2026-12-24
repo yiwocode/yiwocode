@@ -170,7 +170,7 @@ impl HoldStore for Store {
             AND p.revision=h.project_revision AND p.removed=0
             AND h.acl_revision=coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1)
             AND h.share_revision=(SELECT revision FROM session_access_versions WHERE session_id=h.session_id)
-            AND (h.target_profile='mock' OR EXISTS(SELECT 1 FROM current_profiles c WHERE c.project_id=h.project_id
+            AND (h.target_profile IN ('mock','rpi','claude') OR EXISTS(SELECT 1 FROM current_profiles c WHERE c.project_id=h.project_id
                 AND c.profile_id=h.target_profile AND c.revision=h.target_revision))
             AND EXISTS(SELECT 1 FROM device_families f JOIN users u USING(user_id)
                 WHERE f.user_id=h.user_id AND f.login_id=h.login_id AND f.device_id=h.device_id

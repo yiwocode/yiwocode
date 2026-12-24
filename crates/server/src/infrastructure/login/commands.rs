@@ -169,6 +169,15 @@ impl CommandStore for Store {
             if matches!(input.intent, Intent::Confirm { .. }) {
                 return Err(Error::Expired);
             }
+            if matches!(input.intent, Intent::CloseWithoutRetry { .. })
+                && self
+                    .4
+                    .transfers
+                    .iter()
+                    .any(|(id, slot)| *id == session && slot.strong_count() != 0)
+            {
+                return Err(Error::Busy);
+            }
             if let Intent::CloseWithoutRetry { attempt } = &input.intent
                 && let Some(receipt) =
                     super::delivery::close(&mut tx, actor, input, attempt, clock()?).await?
@@ -215,6 +224,15 @@ impl CommandStore for Store {
                 .await?;
                 tx.commit().await.map_err(super::commit_failure)?;
                 return Ok(receipt);
+            }
+            if matches!(input.intent, Intent::CloseWithoutRetry { .. })
+                && self
+                    .4
+                    .transfers
+                    .iter()
+                    .any(|(id, slot)| *id == session && slot.strong_count() != 0)
+            {
+                return Err(Error::Busy);
             }
             if let Intent::CloseWithoutRetry { attempt } = &input.intent {
                 let receipt =

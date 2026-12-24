@@ -96,26 +96,47 @@ pub(super) fn prepare(
 
 /// Public text that the service observed for one dispatched turn. Thinking
 /// blocks have no public representation and must never be copied into events.
-pub(crate) struct Exchange {
-    pub(crate) state: String,
-    pub(crate) prompt: zeroize::Zeroizing<String>,
-    pub(crate) answer: zeroize::Zeroizing<String>,
+pub(crate) enum Exchange {
+    Turn {
+        state: String,
+        prompt: zeroize::Zeroizing<String>,
+        answer: zeroize::Zeroizing<String>,
+    },
+    // Transfer data stays out of the platform database.
+    Transfer {
+        prompt: Vec<u8>,
+        answer: Vec<u8>,
+    },
 }
 
 impl Exchange {
     pub(crate) const MAX_BYTES: usize = super::MAX_FRAME;
 
     pub(super) fn matches(&self, user: &super::Value, assistant: &super::Value) -> bool {
-        user["role"] == "user"
-            && assistant["role"] == "assistant"
-            && matches!(
-                (self.state.as_str(), assistant["stopReason"].as_str()),
-                ("completed", Some("stop"))
-                    | ("interrupted", Some("aborted"))
-                    | ("failed", Some("error" | "length"))
-            )
-            && same_text(&user["content"], &self.prompt, false)
-            && same_text(&assistant["content"], &self.answer, true)
+        if user["role"] != "user" || assistant["role"] != "assistant" {
+            return false;
+        }
+        let stop = assistant["stopReason"].as_str();
+        match self {
+            Self::Turn {
+                state,
+                prompt,
+                answer,
+            } => {
+                matches!(
+                    (state.as_str(), stop),
+                    ("completed", Some("stop"))
+                        | ("interrupted", Some("aborted"))
+                        | ("failed", Some("error" | "length"))
+                ) && same_text(&user["content"], prompt, false)
+                    && same_text(&assistant["content"], answer, true)
+            }
+            Self::Transfer { prompt, answer } => {
+                stop == Some("stop")
+                    && text_hash(&user["content"], false).as_deref() == Some(prompt.as_slice())
+                    && text_hash(&assistant["content"], true).as_deref() == Some(answer.as_slice())
+            }
+        }
     }
 }
 
@@ -142,4 +163,38 @@ fn same_text(content: &super::Value, mut expected: &str, assistant: bool) -> boo
         }
     }
     expected.is_empty()
+}
+
+fn text_hash(content: &super::Value, assistant: bool) -> Option<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    if let Some(text) = content.as_str() {
+        return (!assistant).then(|| Sha256::digest(text.as_bytes()).to_vec());
+    }
+    let mut hash = Sha256::new();
+    for part in content.as_array()? {
+        match part["type"].as_str()? {
+            "text" => hash.update(part["text"].as_str()?.as_bytes()),
+            "thinking" | "redacted_thinking" if assistant => {}
+            _ => return None,
+        }
+    }
+    Some(hash.finalize().to_vec())
+}
+
+#[test]
+fn transferred_rpi_prompt_matches_native_parts_and_no_other_content() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    let item = Exchange::Transfer {
+        prompt: Sha256::digest(b"Ping").to_vec(),
+        answer: Sha256::digest(b"OK").to_vec(),
+    };
+    let user = json!({"role":"user","content":[{"type":"text","text":"Ping"}]});
+    let mut reply = json!({"role":"assistant","stopReason":"stop","content":[{"type":"thinking"},{"type":"text","text":"OK"}]});
+    assert!(item.matches(&user, &reply));
+    reply["content"][1]["text"] = json!("NO");
+    assert!(!item.matches(&user, &reply));
+    reply["content"][1]["text"] = json!("OK");
+    reply["content"][0]["type"] = json!("toolCall");
+    assert!(!item.matches(&user, &reply));
 }

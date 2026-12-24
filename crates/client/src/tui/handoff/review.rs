@@ -1,5 +1,5 @@
 //! A resize resets the read position. Only the last fully drawn page can consent.
-use super::{Error, Frame, Key, Snapshot, Value};
+use super::{Error, Frame, Key, Mode, Snapshot, Value};
 use crate::presentation::text as tr;
 use crate::tui::screen::wrap;
 use std::cell::Cell;
@@ -28,6 +28,75 @@ fn escaped(value: &Value) -> String {
     out
 }
 
+fn provider(id: &str) -> &str {
+    match id {
+        "claude" => "Claude Code",
+        "rpi" => "RPi",
+        _ => id,
+    }
+}
+
+pub(super) fn context(
+    rows: &mut Vec<String>,
+    width: usize,
+    state: &Snapshot,
+    title: &str,
+    target: &str,
+    mode: Mode,
+) {
+    let b = &state.binding;
+    let (Some(host), Some(root)) = (&b.host, &b.root) else {
+        return;
+    };
+    let source = provider(b.profile_id.as_str());
+    let target = provider(target);
+    wrap(
+        rows,
+        &ui_format!(
+            "! Same platform session   {source} → {target}",
+            "! 同一平台会话   {source} → {target}"
+        ),
+        width,
+    );
+    wrap(
+        rows,
+        &format!(
+            "  {} / {}  ·  {} #{:.6}",
+            host.as_str(),
+            root.as_str(),
+            title,
+            state.session_id.as_str()
+        ),
+        width,
+    );
+    let mark = |m| if mode == m { "[x]" } else { "[ ]" };
+    wrap(
+        rows,
+        &format!(
+            "  {}    {} Summary    {} Empty    {} Full",
+            tr("Scope", "范围"),
+            mark(Mode::Summary),
+            mark(Mode::Empty),
+            mark(Mode::Full)
+        ),
+        width,
+    );
+}
+
+fn list(value: &Value) -> String {
+    let values: Vec<_> = value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if values.is_empty() {
+        tr("None", "无").into()
+    } else {
+        values.join(", ")
+    }
+}
+
 impl Review {
     pub fn new(data: Value) -> Result<Self, Error> {
         let expiry =
@@ -39,7 +108,7 @@ impl Review {
             layout: Cell::default(),
         })
     }
-    pub fn render(&self, frame: &mut Frame, s: &Snapshot) -> bool {
+    pub fn render(&self, frame: &mut Frame, s: &Snapshot, title: &str) -> bool {
         let p = &self.data;
         let w = frame.width;
         let h = frame.height;
@@ -50,12 +119,70 @@ impl Review {
             return false;
         }
         let mut rows = Vec::new();
-        for line in [
+        let native = p["targetEffort"].is_string();
+        if native {
+            let mode = match p["transfer"]["mode"].as_str() {
+                Some("Full") => Mode::Full,
+                Some("Empty") => Mode::Empty,
+                _ => Mode::Summary,
+            };
+            context(
+                &mut rows,
+                w,
+                s,
+                title,
+                p["targetIdentity"].as_str().unwrap_or_default(),
+                mode,
+            );
+            rows.push(String::new());
+            rows.push(tr("Exact transfer", "即将发送的全部内容").into());
+            wrap(&mut rows, &escaped(&p["transfer"]), w);
+            rows.push(tr("[End of preview]", "[预览结束]").into());
+            for line in [
+                ui_format!("Current  {} · tools {}","当前  {} · 工具 {}",p["sourceModel"].as_str().unwrap_or_default(),list(&p["sourceTools"])),
+                ui_format!("Target   {} / {} · tools {}","目标  {} / {} · 工具 {}",p["targetModel"].as_str().unwrap_or_default(),p["targetEffort"].as_str().unwrap_or_default(),list(&p["targetTools"])),
+                tr("New context without history. Target can read working files and project settings.","全新上下文，不继承历史。目标可读取工作目录和项目设置。").into(),
+                tr("Owner can execute. Shares retain view access. No approvals or control transfer.","所有者可执行，共享者保留查看权。不转交审批和控制权。").into(),
+                ui_format!("Queue stays on source · {}","队列保留在来源端 · {}",list(&p["heldEntryIds"])),
+                tr("Check private data. Host account usage may incur fees. Cost and tokens unknown.","请检查隐私数据。使用主机账号，可能产生费用。费用和令牌数未知。").into(),
+            ]{wrap(&mut rows,&line,w);}
+            if let Some(last) = p["previousCoverage"].as_u64() {
+                wrap(
+                    &mut rows,
+                    &ui_format!(
+                        "Last departure #{last} · Unsynced turns  {}",
+                        "上次离开 #{last} · 未同步轮次  {}",
+                        list(&p["missingTurnIds"])
+                    ),
+                    w,
+                );
+            }
+            wrap(
+                &mut rows,
+                &ui_format!(
+                    "Expires {} · {} / {} bytes",
+                    "到期 {} · {} / {} 字节",
+                    self.expiry,
+                    p["transferBytes"],
+                    p["capacityBytes"]
+                ),
+                w,
+            );
+            wrap(
+                &mut rows,
+                tr(
+                    "Nothing sent. Cancel keeps the current provider. Changes need a new preview.",
+                    "尚未发送。取消保留当前绑定。范围改变后需重新预览。",
+                ),
+                w,
+            );
+        } else {
+            for line in [
             ui_format!("Server  {}   Session  {}","服务  {}   会话  {}",s.server_id.as_str(),s.session_id.as_str()),
             ui_format!("Binding  {}   Through {}   Revision {}","绑定  {}   进度 {}   版本 {}",p["sourceBindingId"],p["sourceThroughSeq"],p["revision"]),
             ui_format!("From  {}@{}  {}  tools {}","来源  {}@{}  {}  工具 {}",p["sourceProfileId"],p["sourceProfileRevision"],p["sourceModel"],p["sourceTools"]),
             ui_format!("To  {}  {}  tools {}   {}","目标  {}  {}  工具 {}   {}",p["targetIdentity"],p["targetModel"],p["targetTools"],p["capabilityChanges"]),
-            tr("New context without earlier history. Local Mock, no external account. Check private data.","新上下文不继承之前的历史。本地 Mock 不使用外部账号。请核对隐私数据。").into(),
+            if let Some(effort)=p["targetEffort"].as_str(){ui_format!("New context · host account · {effort}. Check private data. No tools approved.","新上下文 · 主机账号 · {effort}。请核对隐私数据。不批准任何工具。")}else{tr("New context without earlier history. Local Mock, no external account. Check private data.","新上下文不继承之前的历史。本地 Mock 不使用外部账号。请核对隐私数据。").into()},
             tr("Target can read the working directory and project settings. Extra usage possible. Cost and tokens unknown.","目标可读取工作目录和项目设置。可能产生额外用量，费用和令牌数未知。").into(),
             tr("Owner can execute. Shares keep view access. Control grants and approvals do not transfer.","所有者可执行操作，共享者保留查看权限。控制权与审批不会转移。").into(),
             ui_format!("Queue stays on source  {}","队列保留在来源端  {}",p["heldEntryIds"]),
@@ -65,6 +192,7 @@ impl Review {
             ui_format!("Exact transfer  {}","交接原文  {}",escaped(&p["transfer"])),
         ] {
             wrap(&mut rows,&line,w);
+        }
         }
         let pages = rows.len().div_ceil(h);
         if self.layout.replace((w, h, pages)) != (w, h, pages) {
@@ -78,7 +206,17 @@ impl Review {
         );
         frame.rows = rows.into_iter().skip(page * h).take(h).collect();
         let last = page + 1 == pages;
-        frame.keys = if last {
+        frame.keys = if native && last {
+            tr(
+                " m scope   j/k scroll   c confirm switch   Esc cancel ",
+                " m 切换范围   j/k 滚动   c 确认切换   Esc 取消 ",
+            )
+        } else if native {
+            tr(
+                " m scope   j/k scroll   PgDn next   Esc cancel ",
+                " m 切换范围   j/k 滚动   PgDn 下一页   Esc 取消 ",
+            )
+        } else if last {
             tr(
                 " y confirm switch   PgUp previous   Esc cancel ",
                 " y 确认切换   PgUp 上一页   Esc 取消 ",
@@ -97,8 +235,8 @@ impl Review {
         let (_, _, pages) = self.layout.get();
         let page = self.page.get();
         match key {
-            Key::PageDown if page + 1 < pages => self.page.set(page + 1),
-            Key::PageUp => self.page.set(page.saturating_sub(1)),
+            Key::PageDown | Key::Char('j') if page + 1 < pages => self.page.set(page + 1),
+            Key::PageUp | Key::Char('k') => self.page.set(page.saturating_sub(1)),
             _ => (),
         }
     }

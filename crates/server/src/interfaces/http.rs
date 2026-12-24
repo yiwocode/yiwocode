@@ -229,7 +229,7 @@ where
         stopping: tokio::sync::watch::Receiver<()>,
     ) {
         let upgrade = std::cell::Cell::new(None);
-        let extended = std::cell::Cell::new(false);
+        let extended = std::cell::Cell::new(0u64);
         let service = service_fn(|request: Request<Incoming>| async {
             let write = request.method() != Method::GET;
             let mut reply = self
@@ -264,11 +264,13 @@ where
         let connection = builder
             .serve_connection(TokioIo::new(stream), service)
             .with_upgrades();
-        // Only an authenticated native open with a checked target can
+        // Only an authenticated native open or transfer confirmation can
         // extend the ordinary connection deadline for the host handshake.
         tokio::pin!(connection);
         let result = match timeout(CONNECTION_LIMIT, &mut connection).await {
-            Err(_) if extended.get() => timeout(Duration::from_secs(36), connection).await,
+            Err(_) if extended.get() != 0 => {
+                timeout(Duration::from_secs(extended.get()), connection).await
+            }
             result => result,
         };
         if let Ok(Ok(())) = result
@@ -285,7 +287,7 @@ where
         endpoint: super::Endpoint<'_>,
         peer: IpAddr,
         upgrade: &std::cell::Cell<Option<socket::Upgrade>>,
-        extended: &std::cell::Cell<bool>,
+        extended: &std::cell::Cell<u64>,
     ) -> Result<Reply> {
         let (parts, body) = request.into_parts();
         let mut request = Request::from_parts(parts, ());
@@ -663,7 +665,8 @@ where
                 }
                 if path.starts_with("sessions/") && path.contains("/commands") {
                     drop(state);
-                    return commands::handle(service, &session, &request, path, &data).await;
+                    return commands::handle(service, &session, &request, path, &data, extended)
+                        .await;
                 }
                 if path == "sessions" || path.starts_with("sessions/") {
                     use crate::application::login::{
@@ -681,7 +684,7 @@ where
                             Plan::Existing(existing) => *existing,
                             Plan::New(target) => {
                                 drop(state);
-                                extended.set(true);
+                                extended.set(36);
                                 let process = S::prepare(&target).await.map_err(projects::error)?;
                                 let attempt = {
                                     let mut guard = service.lock().await;

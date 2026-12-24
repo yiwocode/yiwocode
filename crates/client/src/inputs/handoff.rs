@@ -1,4 +1,4 @@
-//! Owner-only Mock transfers. Bind both client surfaces to the same complete
+//! Owner-only transfers. Bind both client surfaces to the same complete
 //! review. A verification is never consent to a different reservation.
 mod manifest;
 use super::Room;
@@ -32,6 +32,18 @@ pub(crate) struct Draft {
     #[serde(skip_serializing)]
     pub expected_revision: u64,
     pub target_profile_id: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_model: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_effort: Option<String>,
     #[serde(default)]
     pub mode: Mode,
     #[serde(
@@ -128,6 +140,17 @@ impl Draft {
         if valid
             && id(&self.session_id)
             && key(&self.target_profile_id)
+            && match (
+                self.target_profile_id.as_str(),
+                self.target_model.as_deref(),
+                self.target_effort.as_deref(),
+            ) {
+                ("rpi", Some(m), Some(e)) => crate::sessions::valid_rpi_target(m, e),
+                ("claude", Some(m), Some(e)) => crate::sessions::valid_claude_target(m, e),
+                ("rpi" | "claude", _, _) => false,
+                (_, None, None) => true,
+                _ => false,
+            }
             && self
                 .first_message
                 .as_ref()
@@ -200,6 +223,53 @@ impl Room<'_> {
             .as_bytes(),
         );
         Ok(HEXLOWER.encode(&mac.finalize().into_bytes()))
+    }
+
+    pub async fn close_unknown(&self, attempt: &str, request: &str) -> Result<(), Error> {
+        let session = self.session()?;
+        let revision = self.state.revision;
+        self.idle(session, revision)?;
+        if !id(attempt)
+            || !self.state.handoff.as_ref().is_some_and(|h| {
+                h.state.as_str() == "unknown"
+                    && h.attempt_id.as_ref().map(|v| v.as_str()) == Some(attempt)
+            })
+        {
+            return Err(Error::Conflict);
+        }
+        let body=json!({"kind":"command","version":VERSION,"sessionId":session,"type":"dispatch.resolve","id":request,
+            "expectedRevision":revision,"payload":{"attemptId":attempt,"decision":"closeWithoutRetry","acknowledgeRisk":true}}).to_string();
+        let path = format!("sessions/{session}/commands");
+        if let Err(
+            e @ (Error::Denied | Error::Conflict | Error::RateLimited | Error::Status(400..=499)),
+        ) = self
+            .wire
+            .exchange(&path, Some(body), Some(self.token), 202, Some(request))
+            .await
+        {
+            return Err(e);
+        }
+        let data = self
+            .wire
+            .exchange(
+                &format!("{path}/{request}"),
+                None,
+                Some(self.token),
+                200,
+                None,
+            )
+            .await?;
+        let receipt: Value = http::decode(VERSION, &data)?;
+        if receipt["operation"] != "dispatch.resolve"
+            || receipt["state"] != "closed"
+            || receipt["ack"]
+                != json!({"kind":"ack","version":VERSION,"requestId":request,"status":"accepted","revision":revision+1,"handoffAttemptId":attempt})
+            || receipt["attempt"]
+                != json!({"bindingId":self.state.binding.binding_id.as_str(),"attemptId":attempt,"state":"closed","operation":"handoff.confirm"})
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(())
     }
 
     pub async fn reserve(&self, draft: &Draft) -> Result<Value, Error> {

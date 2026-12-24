@@ -257,7 +257,13 @@ impl Wire {
             request = request.header(AUTHORIZATION, auth);
         }
         // Opening a private session can include a bounded native startup.
-        let deadline = if path == "sessions" && post.is_some() {
+        let deadline = if path.ends_with("/commands")
+            && post
+                .as_ref()
+                .is_some_and(|body| body.contains(r#""type":"handoff.confirm""#))
+        {
+            Duration::from_secs(130)
+        } else if path == "sessions" && post.is_some() {
             Duration::from_secs(45)
         } else {
             Duration::from_secs(7)

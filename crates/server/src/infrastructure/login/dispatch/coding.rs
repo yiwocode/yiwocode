@@ -37,6 +37,7 @@ type Root = std::sync::Arc<crate::infrastructure::roots::Parent>;
 
 #[derive(PartialEq, Eq)]
 struct Target {
+    storage: SessionId,
     thread: String,
     namespace: String,
     model: String,
@@ -88,14 +89,14 @@ async fn target(
         return Ok(None);
     };
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
-        b.model,b.native_id,b.namespace,x.effort,p.root,p.root_identity,c.turn_id,
+        b.model,b.native_id,b.namespace,x.effort,x.directory,p.root,p.root_identity,c.turn_id,
         EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported
         FROM commands c JOIN dispatch_grants g USING(command_id)
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
         JOIN workspaces w ON w.workspace_id=s.workspace_id
         JOIN projects p ON p.project_id=w.project_id AND p.removed=0 AND p.parent_identity=?
         JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' WHEN 'claude' THEN 'claude-native' WHEN 'agy' THEN 'agy-native' WHEN 'acp' THEN 'acp-native' ELSE 'codex-native' END
-        JOIN coding_opens x ON x.session_id=c.session_id AND x.owner_id=c.user_id AND x.workspace_id=w.workspace_id
+        JOIN active_coding x ON x.session_id=c.session_id AND x.owner_id=c.user_id AND x.workspace_id=w.workspace_id
          AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
         JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
          AND f.device_id=c.device_id AND f.client=c.client
@@ -148,6 +149,7 @@ async fn target(
         return Ok(None);
     };
     Ok(Some(Target {
+        storage: SessionId::decode(row.try_get("directory")?).ok_or(Failure::InvalidState)?,
         thread: row.try_get("native_id")?,
         namespace: row.try_get("namespace")?,
         model: row.try_get("model")?,
@@ -253,7 +255,7 @@ async fn schedule(
     } else if target.namespace == "claude-native" {
         let workspace = target.directory.clone();
         let thread = target.thread.clone();
-        let resume=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM commands c JOIN dispatch_attempts a USING(command_id) WHERE c.session_id=? AND c.operation IN ('turn.start','queue.add','queue.update'))")
+        let resume=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM active_bindings b WHERE b.session_id=? AND (b.since_revision>1 OR EXISTS(SELECT 1 FROM commands c JOIN dispatch_attempts a USING(command_id) WHERE c.binding_id=b.binding_id AND c.operation IN ('turn.start','queue.add','queue.update'))))")
             .bind(session.encode()).fetch_one(&mut store.0).await?;
         let model = target.model.clone();
         let valid = target.effort == "default";
@@ -276,7 +278,7 @@ async fn schedule(
             .2
             .as_deref()
             .ok_or(Failure::InvalidState)?
-            .rpi_sessions(session);
+            .rpi_sessions(target.storage);
         let handoff = history::handoff(&mut store.0, session).await?;
         let host = store.2.clone().ok_or(Failure::InvalidState)?;
         let prior = history::expected(&mut store.0, session).await?;

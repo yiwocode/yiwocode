@@ -354,7 +354,21 @@ impl Room {
             panel.stale(state);
         }
         let switched = state.binding != previous.binding || previous.epoch != state.epoch;
-        if (self.coding() || coding::enabled(state))
+        let transferred = switched
+            && previous.epoch == state.epoch
+            && coding::enabled(previous)
+            && coding::enabled(state)
+            && matches!(
+                (
+                    previous.binding.profile_id.as_str(),
+                    state.binding.profile_id.as_str()
+                ),
+                ("rpi", "claude") | ("claude", "rpi")
+            )
+            && previous.binding.host == state.binding.host
+            && previous.binding.root == state.binding.root;
+        if !transferred
+            && (self.coding() || coding::enabled(state))
             && (switched || self.coding() != coding::enabled(state))
             && !(self.tools.is_some()
                 && !switched
@@ -406,7 +420,13 @@ impl Room {
             self.replay = replay;
             self.check_submission();
             self.check_work();
-            if self.read_only() || switched {
+            if transferred {
+                self.coding = coding::Editor::default();
+                self.position.restrict();
+                self.position.scope = Some(self.scope());
+                self.draft.clear();
+                self.editing = true;
+            } else if self.read_only() || switched {
                 self.editing = false;
                 self.preview = None;
                 self.settings = Overrides::default();
@@ -437,11 +457,11 @@ impl Room {
                     .map(|t| t.turn_id.as_str()),
             );
         }
-        if self.conversation() && self.tools.is_none() {
+        if self.conversation() && self.tools.is_none() && self.transfer.is_none() {
             return self.render_coding(frame);
         }
         if let Some(panel) = &self.transfer {
-            return panel.render(frame, self.replay.snapshot());
+            return panel.render(frame, self.replay.snapshot(), &self.title);
         }
         if let Some(inputs) = &self.inputs {
             return inputs.render(frame, self.replay.snapshot());
@@ -860,6 +880,7 @@ impl Room {
             return Ok(());
         }
         if self.conversation()
+            && self.transfer.is_none()
             && self.tools.is_none()
             && (self.snapshot().binding.profile_id.as_str() == "rpi"
                 || (self.coding() && self.snapshot().binding.profile_id.as_str() == "acp"))
@@ -872,7 +893,7 @@ impl Room {
             self.tools = Some(Settings::new(access, self.snapshot()));
             return Ok(());
         }
-        if self.coding() && self.tools.is_none() {
+        if self.coding() && self.tools.is_none() && self.transfer.is_none() {
             return self
                 .coding_input(wire, token, event, confirmed, prompts)
                 .await;

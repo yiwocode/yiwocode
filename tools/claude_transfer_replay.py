@@ -1,0 +1,51 @@
+"""Synthetic print-mode receiver for isolated handoff tests. Never runs a tool."""
+
+import json
+from pathlib import Path
+import sys
+import time
+
+
+def serve(root, args):
+    if args == ["--version"]:
+        print("2.1.353 (Claude Code)")
+        return
+    if args == ["auth", "status", "--json"]:
+        print(json.dumps(dict(loggedIn=True, authMethod="api_key", apiProvider="firstParty",
+                              apiKeySource="ANTHROPIC_API_KEY")))
+        return
+    model = args[args.index("--model") + 1]
+    session = args[args.index("--session-id") + 1]
+    content = json.loads(sys.stdin.readline())["message"]["content"]
+    with (root / "transfers").open("a") as log:
+        print(content, file=log)
+    if (root / "lose").exists():
+        return
+    deadline = time.monotonic() + 6
+    while (root / "delay").exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError("held response")
+        time.sleep(.01)
+
+    def emit(kind, **fields):
+        print(json.dumps(dict(type=kind, session_id=session, **fields)), flush=True)
+
+    def event(kind, **fields):
+        emit("stream_event", parent_tool_use_id=None, event=dict(type=kind, **fields))
+
+    emit("system", subtype="init", claude_code_version="2.1.353", model=model, cwd=str(Path.cwd()),
+         apiKeySource="ANTHROPIC_API_KEY", permissionMode="default", tools=["Write"], mcp_servers=[])
+    message = dict(id="msg", role="assistant", model=model)
+    event("message_start", message=dict(message, content=[]))
+    event("content_block_start", index=0, content_block=dict(type="text", text=""))
+    event("content_block_delta", index=0, delta=dict(type="text_delta", text="OK"))
+    emit("assistant", parent_tool_use_id=None, message=dict(message, content=[dict(type="text", text="OK")]))
+    event("content_block_stop", index=0)
+    event("message_delta", delta=dict(stop_reason="end_turn"))
+    event("message_stop")
+    emit("result", subtype="success", is_error=False, terminal_reason="completed", stop_reason="end_turn",
+         result="OK", permission_denials=[], modelUsage={model: dict(canonicalModel=model, provider="firstParty")})
+
+
+if __name__ == "__main__":
+    serve(Path(sys.argv[1]), sys.argv[2:])

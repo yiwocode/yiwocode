@@ -9,7 +9,7 @@ import {
 } from "./api";
 import { check, rows, sequence, type Snapshot, type Choices } from "./sessions";
 
-export type Target = Choices["profiles"][number];
+export type Target = Choices["profiles"][number] & { effort?: string };
 export type Draft = {
   mode: "Summary" | "Empty" | "Full";
   summary: string;
@@ -114,7 +114,13 @@ export async function reserve(
   const p = await request(
     path(room),
     user,
-    { targetProfileId: target.id, ...fields(draft) },
+    {
+      targetProfileId: target.id,
+      ...(target.effort
+        ? { targetModel: target.model, targetEffort: target.effort }
+        : {}),
+      ...fields(draft),
+    },
     crypto.randomUUID(),
     { editRevision: room.revision, method: "POST" },
     signal,
@@ -134,7 +140,11 @@ export async function reserve(
       p.sourceProfileId === room.profile &&
       p.sourceProfileRevision === room.profileRevision &&
       p.targetProfileId === target.id &&
-      p.targetIdentity === "Mock / " + target.id + "@" + target.revision &&
+      (target.effort
+        ? p.targetIdentity === target.name &&
+          p.targetEffort === target.effort &&
+          p.sourceModel === room.native?.model
+        : p.targetIdentity === "Mock / " + target.id + "@" + target.revision) &&
       p.targetProfileRevision === target.revision &&
       p.targetModel === target.model &&
       p.newContext === true &&
@@ -307,4 +317,64 @@ export async function confirm(
       outcome === "closed",
   );
   return outcome;
+}
+
+// Reconcile only the observed attempt. Lost responses permit a receipt read, never another command.
+export async function closeUnknown(
+  { user, room, signal }: Context,
+  key: string,
+) {
+  const hold = room.handoff;
+  check(hold?.state === "unknown" && hold.attempt);
+  const attempt = id(hold.attempt);
+  const route = "sessions/" + id(room.sid) + "/commands";
+  try {
+    await request(
+      route,
+      user,
+      {
+        kind: "command",
+        version: 1,
+        id: key,
+        sessionId: room.sid,
+        type: "dispatch.resolve",
+        expectedRevision: room.revision,
+        payload: {
+          attemptId: attempt,
+          decision: "closeWithoutRetry",
+          acknowledgeRisk: true,
+        },
+      },
+      undefined,
+      undefined,
+      signal,
+    );
+  } catch (e) {
+    signal.throwIfAborted();
+    if (e instanceof Failure && e.status >= 400 && e.status < 500) throw e;
+  }
+  const result = await request(
+    route + "/" + key,
+    user,
+    undefined,
+    undefined,
+    undefined,
+    signal,
+  );
+  const ack = record(result.ack),
+    actual = record(result.attempt);
+  check(
+    result.operation === "dispatch.resolve" &&
+      result.state === "closed" &&
+      ack.handoffAttemptId === attempt &&
+      ack.requestId === key &&
+      ack.status === "accepted" &&
+      ack.version === 1 &&
+      ack.kind === "ack" &&
+      ack.revision === room.revision + 1 &&
+      actual.attemptId === attempt &&
+      actual.bindingId === room.bindingId &&
+      actual.operation === "handoff.confirm" &&
+      actual.state === "closed",
+  );
 }

@@ -164,7 +164,20 @@ pub(super) fn execution(session: &Session, row: &SqliteRow) -> ProjectResult<Opt
         return Ok(None);
     }
     // These rows join the original command to its immutable binding in
-    // this same session. Only Mock sessions can switch between profiles.
+    // this same session. Preserve the historical provider after a switch.
+    if let Some((current, _, _)) = &session.execution
+        && matches!(current.as_str(), "rpi" | "claude")
+    {
+        let profile: &str = row.try_get("profile_id")?;
+        if matches!(profile, "rpi" | "claude") {
+            return Ok(Some(Execution {
+                binding: row.try_get("binding_id")?,
+                provider: if profile == "rpi" { "rpi" } else { "claude" },
+                profile: profile.into(),
+                revision: row.try_get("profile_revision")?,
+            }));
+        }
+    }
     if let Some((current, _, _)) = &session.execution
         && (current == "mock" || current.starts_with("mock-"))
     {
@@ -429,7 +442,7 @@ async fn snapshot(
         }
     }
     if binding.profile == "rpi-history"
-        || (binding.profile == "rpi"
+        || (matches!(binding.profile.as_str(), "rpi" | "claude")
             && sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM history_imports WHERE session_id=?)",
             )
@@ -534,7 +547,7 @@ async fn snapshot(
     let coding = if super::coding::namespace(&binding.profile).is_some()
         && session.shared_revision.is_none()
     {
-        let (root,model,effort)=sqlx::query_as("SELECT CASE WHEN w.is_default=1 THEN p.root ELSE 'yiwo-'||w.workspace_id END,o.model,o.effort FROM coding_opens o JOIN workspaces w USING(workspace_id)
+        let (root,model,effort)=sqlx::query_as("SELECT CASE WHEN w.is_default=1 THEN p.root ELSE 'yiwo-'||w.workspace_id END,o.model,o.effort FROM active_coding o JOIN workspaces w USING(workspace_id)
             JOIN projects p USING(project_id) WHERE o.session_id=? AND o.owner_id=?")
             .bind(session.id.encode()).bind(user).fetch_one(&mut *db).await?;
         Some(Box::new(crate::application::login::replay::CodingTarget {

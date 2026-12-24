@@ -306,6 +306,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const NATIVE_TRANSFER_SCHEMA: &str = include_str!("database/049_native_transfers.sql");
 const NATIVE_HISTORY_SCHEMA: &str = include_str!("database/048_native_history.sql");
 const ACP_SCHEMA: &str = include_str!("database/047_acp.sql");
 const AGY_SCHEMA: &str = include_str!("database/046_agy.sql");
@@ -407,6 +408,11 @@ async fn verify_identity_objects(
             ARCHIVE_SCHEMA,
             SHARES_SCHEMA,
             if devices == RENEWAL_SCHEMA {
+                NATIVE_TRANSFER_SCHEMA
+            } else {
+                ""
+            },
+            if devices == RENEWAL_SCHEMA {
                 NATIVE_HISTORY_SCHEMA
             } else {
                 ""
@@ -476,7 +482,7 @@ async fn verify_identity_objects(
                                 && !ddl.starts_with("CREATE UNIQUE INDEX agy_threads "))
                             || (schema == CLAUDE_SCHEMA
                                 && !(ddl.starts_with("CREATE UNIQUE INDEX claude_threads ")
-                                    || ddl.starts_with("CREATE VIEW ")))
+                                    || ddl.starts_with("CREATE VIEW live_requests ")))
                             || (schema == INPUT_SCHEMA
                                 && ddl.starts_with("CREATE VIEW live_requests "))
                             || (schema == MANAGED_SCHEMA
@@ -500,7 +506,10 @@ async fn verify_identity_objects(
                                 && ddl
                                     .starts_with("CREATE TRIGGER approval_deadline_no_replace "))
                             || (schema == DELIVERY_SCHEMA
-                                && (ddl.starts_with("CREATE TRIGGER history_import_no_replace ")
+                                && (ddl.starts_with("CREATE TRIGGER binding_matches_session ")
+                                    || ddl.starts_with(
+                                        "CREATE TRIGGER history_import_no_replace ",
+                                    )
                                     || ddl.starts_with("CREATE VIEW current_responders ")
                                     || ddl.starts_with("CREATE VIEW live_requests ")))))
                     && !ddl.starts_with("CREATE TABLE request_copy ")
@@ -545,7 +554,7 @@ async fn verify_identity_objects(
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
              'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items',
-             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','coding_opens','coding_turns','coding_approvals','coding_inputs','native_profile_edits','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','administration_receipts','notifications','notification_access','visible_notifications','retention_batches','attachment_links','attachment_tombstones','compact_items','compact_candidates','retained_events')
+             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','coding_opens','active_coding','native_transfers','coding_turns','coding_approvals','coding_inputs','native_profile_edits','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','administration_receipts','notifications','notification_access','visible_notifications','retention_batches','attachment_links','attachment_tombstones','compact_items','compact_candidates','retained_events')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -749,6 +758,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 48,
         sql: NATIVE_HISTORY_SCHEMA,
+    },
+    migrations::Migration {
+        version: 49,
+        sql: NATIVE_TRANSFER_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

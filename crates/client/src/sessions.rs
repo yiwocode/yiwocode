@@ -9,6 +9,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{ffi::OsString, io::Write};
 
+pub(crate) fn valid_claude_target(model: &str, effort: &str) -> bool {
+    matches!(model, "claude-sonnet-4-6" | "deepseek-v4.1-flash-1214") && effort == "default"
+}
+
+pub(crate) fn valid_rpi_target(model: &str, effort: &str) -> bool {
+    let part = |s: &str| crate::sessions::key(s) && !s.starts_with('-');
+    model.len() <= 128
+        && model
+            .split_once('/')
+            .is_some_and(|(provider, id)| part(provider) && part(id))
+        && (1..=32).contains(&effort.len())
+        && !effort.starts_with('-')
+        && effort
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
 pub(crate) fn id(s: &str) -> bool {
     s.len() == 32
         && s.bytes()

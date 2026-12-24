@@ -68,22 +68,7 @@ fn valid_acp_target(model: &str, effort: &str) -> bool {
 fn valid_agy_target(model: &str, effort: &str) -> bool {
     model == "gemini-4-neon-low" && effort == "default"
 }
-fn valid_claude_target(model: &str, effort: &str) -> bool {
-    matches!(model, "claude-sonnet-4-6" | "deepseek-v4.1-flash-1214") && effort == "default"
-}
-
-fn valid_rpi_target(model: &str, effort: &str) -> bool {
-    let part = |s: &str| crate::sessions::key(s) && !s.starts_with('-');
-    model.len() <= 128
-        && model
-            .split_once('/')
-            .is_some_and(|(provider, id)| part(provider) && part(id))
-        && (1..=32).contains(&effort.len())
-        && !effort.starts_with('-')
-        && effort
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-}
+use crate::sessions::{valid_claude_target, valid_rpi_target};
 
 enum Panel {
     Services,

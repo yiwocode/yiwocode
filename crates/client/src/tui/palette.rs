@@ -21,6 +21,8 @@ pub(super) enum Action {
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Flags {
     pub approval: bool,
+    pub transfer: bool,
+    pub reconcile_transfer: bool,
     pub interrupt: bool,
     pub swap: bool,
     pub tools: bool,
@@ -74,6 +76,7 @@ impl Action {
             Self::Editor('o') => "tools",
             Self::Editor('r') => "refresh",
             Self::Editor('y') => "copy",
+            Self::Editor('x') => "transfer switch provider handoff",
             Self::Editor('u') => "readings",
             Self::Editor('d') => "drafts",
             _ => "",
@@ -160,6 +163,15 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
         return items;
     }
     push(Switch, "Ctrl+P", tr("Switch session", "切换会话"));
+    if flags.transfer {
+        push(Editor('x'), "x", tr("Switch provider", "切换提供方"));
+    } else if flags.reconcile_transfer {
+        push(
+            Editor('x'),
+            "x",
+            tr("Check uncertain transfer", "核对结果未知的交接"),
+        );
+    }
     push(Inbox, "b", tr("Notifications and requests", "通知与待办"));
     push(New, "Ctrl+N", tr("New session", "新建会话"));
     push(Worktrees, "t", tr("Worktrees and branches", "工作树与分支"));

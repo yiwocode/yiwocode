@@ -62,6 +62,7 @@ pub(super) struct Resident {
 
 #[derive(Default)]
 pub(super) struct Pool {
+    pub(super) transfers: Vec<(SessionId, std::sync::Weak<()>)>,
     pub(super) acp: Vec<std::sync::Weak<()>>,
     pub idle: Vec<Resident>,
     pub pending: Option<super::dispatch::coding::Preparing>,
@@ -187,7 +188,11 @@ impl CodingStore for Store {
                row.try_get::<&str,_>("model")?!=expected.model || row.try_get::<Option<&str>,_>("effort")?!=Some(&expected.effort) {
                 return Err(Error::Key);
             }
-            let mut session=super::sessions::project_row(&row,true)?; session.project=expected.project;return Ok(Plan::Existing(Box::new(session)));
+            let mut session=super::sessions::project_row(&row,false)?;
+            session.project=expected.project;
+            session.execution=Some(sqlx::query_as("SELECT profile_id,profile_revision,model FROM active_coding WHERE session_id=?")
+                .bind(session.id.encode()).fetch_one(&mut *tx).await?);
+            return Ok(Plan::Existing(Box::new(session)));
         }
         if sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM coding_opens WHERE owner_id=? AND create_key=?)",

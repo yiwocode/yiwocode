@@ -2532,6 +2532,121 @@ class RpiReplayTests(NativeReplayTests):
         self.check_attempts(2)
 
     @unittest.skipUnless(os.name == "posix", "Host custody and writer contention use POSIX modes and flock")
+    def transfer_receiver(self):
+        script = Path(__file__).resolve().with_name("claude_transfer_replay.py")
+        peer = self.root / "claude"
+        argv = shlex.join([sys.executable, "-I", "-B", str(script), str(self.root)])
+        peer.write_text('#!/bin/sh\nexec ' + argv + ' "$@"\n')
+        peer.chmod(0o700)
+
+    def test_native_transfer_authority(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.create_session()
+        self.finish("Pine388")
+        self.transfer_receiver()
+        draft = dict(targetProfileId="claude", targetModel="claude-sonnet-4-6", targetEffort="default",
+                     mode="Empty", firstMessage="Reply only OK")
+        headers = {**self.member, "If-Match": f'"{self.snapshot()["revision"]}"'}
+        held = self.request(self.address, self.path + "/handoffs", 200, headers, draft)[0]
+        command = self.command("wait", "handoff.confirm", previewId=held["previewId"])
+        delay = self.root / "delay"
+        delay.touch()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(self.submit, command, (403, 404))
+            try:
+                deadline = time.monotonic() + 5
+                while not (self.root / "transfers").exists():
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                self.membership(self.project, "member", "view", 2, "downgrade")
+            finally:
+                delay.unlink()
+            with self.subTest("no acknowledgement after revocation"):
+                self.assertNotIn("handoffAttemptId", result.result())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT state FROM handoff_outcomes").fetchall(), [("completed",)])
+            self.assertEqual(db.execute("SELECT count(*) FROM current_responders").fetchone(), (0,))
+            self.membership(self.project, "member", "execute", 3, "restore")
+            self.assertEqual(db.execute("SELECT target_id,approve FROM current_responders").fetchall(),
+                             [("member", 1)])
+        self.assertEqual(self.submit(command), self.receipt("wait")["ack"])
+        original = self.request(self.address, "sessions", 201, {**self.member, "Idempotency-Key": "create"},
+                                self.selection)[0]
+        self.assertEqual(original["profileId"], "claude")
+        self.assertEqual(len((self.root / "transfers").read_text().splitlines()), 1)
+
+    def test_native_transfer_capacity(self):
+        self.create_session()
+        for i in range(9):
+            self.submit(self.command(f"large-{i}", content=[dict(type="text", text='"' * 3800)]))
+            state = self.wait_for(None)
+            self.assertEqual(self.receipt(f"large-{i}")["state"], "completed")
+        selected = [m["itemId"] for m in state["recentItems"] if m["role"] == "user"]
+        self.assertEqual(len(selected), 9)
+        (self.parent / "repo" / "blob").write_bytes(b"\x00\xff")
+        for status, fields in [(413, dict(mode="Full", selection=selected)), (422, dict(references=["blob"]))]:
+            self.request(self.address, self.path + "/handoffs", status,
+                         {**self.member, "If-Match": f'"{state["revision"]}"'},
+                         dict(targetProfileId="claude", targetModel="claude-sonnet-4-6",
+                              targetEffort="default", **fields))
+        self.assertIsNone(self.snapshot()["handoff"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (0,))
+        self.check_attempts(9)
+
+    def test_native_transfer_boundary(self):
+        self.create_session()
+        self.finish("Cedar217")
+        source = self.snapshot()["binding"]
+        route = self.path + "/handoffs"
+        draft = dict(targetProfileId="claude", targetModel="claude-sonnet-4-6", targetEffort="default",
+                     firstMessage="Maple291")
+
+        def reserve():
+            rev = self.snapshot()["revision"]
+            return self.request(self.address, route, 200, {**self.member, "If-Match": f'"{rev}"'}, draft)[0]
+
+        held = reserve()
+        self.assertEqual(held["transfer"]["mode"], "Summary")
+        self.assertIn("Cedar217", held["transfer"]["summary"])
+        self.assertEqual(held["sourceModel"], self.model)
+        self.assertEqual(held["targetModel"], draft["targetModel"])
+        self.assertTrue(held["newContext"])
+        self.request(self.address, route + "/" + held["previewId"], 200,
+                     {**self.member, "If-Match": f'"{held["revision"]}"'}, method="DELETE")
+        self.assertEqual(self.snapshot()["binding"], source)
+        self.submit(self.command("cancelled", "handoff.confirm", previewId=held["previewId"]), 410)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (0,))
+        draft["mode"] = "Empty"
+        held = reserve()
+        self.assertEqual(held["transfer"], {"mode": "Empty", "firstMessage": "Maple291"})
+        # There is no Claude Code on this isolated PATH. Launch must fail before transfer.
+        command = self.command("missing", "handoff.confirm", previewId=held["previewId"])
+        ack = self.submit(command)
+        self.assertEqual(self.receipt("missing")["state"], "failed")
+        self.assertEqual(self.submit(command), ack)
+        self.assertEqual(self.snapshot()["binding"], source)
+        self.finish("Return316")
+        self.check_attempts(2)
+        # The peer consumes a single input and exits before acknowledging it.
+        self.transfer_receiver()
+        (self.root / "lose").touch()
+        held = reserve()
+        command = self.command("lost", "handoff.confirm", previewId=held["previewId"])
+        ack = self.submit(command)
+        self.assertEqual(self.receipt("lost")["state"], "unknown")
+        self.assertEqual(self.submit(command), ack)
+        self.submit(self.command("blocked"), 409)
+        close = self.command("close", "dispatch.resolve", decision="closeWithoutRetry",
+                             acknowledgeRisk=True, attemptId=ack["handoffAttemptId"])
+        self.assertEqual(self.submit(close), self.submit(close))
+        self.assertEqual(self.receipt("lost")["state"], "closed")
+        self.assertEqual(self.snapshot()["binding"], source)
+        self.assertEqual((self.root / "transfers").read_text().splitlines(),
+                         [json.dumps(held["transfer"], separators=(",", ":"), sort_keys=True)])
+
     def test_native_history_handoff(self):
         import fcntl
         import hashlib

@@ -47,6 +47,7 @@ pub(super) async fn handle<S: CommandStore>(
     req: &Request<()>,
     path: &str,
     data: &[u8],
+    extended: &std::cell::Cell<u64>,
 ) -> Result<Reply> {
     let (id, suffix) = path
         .strip_prefix("sessions/")
@@ -59,7 +60,7 @@ pub(super) async fn handle<S: CommandStore>(
                 session_id: id,
                 idempotency_key: single(req.headers(), "idempotency-key")?,
             };
-            Ok(submit(service, actor, route, data).await)
+            Ok(submit(service, actor, route, data, Some(extended)).await)
         }
         Method::GET => {
             let session = SessionId::decode(id).ok_or(NotFound)?;
@@ -107,6 +108,7 @@ pub(super) async fn submit<S: CommandStore>(
     actor: &PasswordSession,
     route: Route<'_>,
     data: &[u8],
+    extension: Option<&std::cell::Cell<u64>>,
 ) -> Reply {
     let mut command = match crate::interfaces::commands::decode(route, data) {
         Ok(command) => command,
@@ -147,8 +149,24 @@ pub(super) async fn submit<S: CommandStore>(
     if let Intent::Confirm { preview } = &command.intent
         && matches!(previous, Err(Error::Expired))
     {
+        if let Some(deadline) = extension {
+            deadline.set(120);
+        }
         match holds::confirm(service, actor, &command, preview).await {
-            Ok(reply) => return reply,
+            // The receiver may have taken seconds to finish. Settlement survives
+            // revocation, but exposing its receipt still requires current access.
+            Ok(_) => {
+                return match service
+                    .lock()
+                    .await
+                    .flow
+                    .lookup(actor, command.session, &command.request)
+                    .await
+                {
+                    Ok(receipt) => accepted(&receipt),
+                    Err(e) => rejection(error(e), data),
+                };
+            }
             Err(yiwocode_protocol::error::ErrorCode::PreviewExpired) => {
                 return match service.lock().await.flow.submit(actor, &command).await {
                     Ok(receipt) => accepted(&receipt),

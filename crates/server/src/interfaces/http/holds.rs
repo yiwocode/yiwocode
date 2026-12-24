@@ -1,7 +1,10 @@
 //! A random handle identifies an immutable query in this listener only.
 //! No workspace read runs with the service mutex held.
 use super::{Reply, Result, State, handoff, hex, projects, random, response};
-use crate::application::login::{commands::Submission, delivery::Confirmation};
+use crate::application::login::{
+    commands::Submission,
+    delivery::{Capture, Confirmation, Outcome, Stage},
+};
 use crate::{
     PasswordSession,
     application::login::{
@@ -217,7 +220,32 @@ async fn process<S: SessionStore>(
     {
         return Err(Conflict);
     }
+    let launch = if command.is_some() && query.native.is_some() && first.is_ok() {
+        let limits = state.flow.limits;
+        Some(
+            state
+                .flow
+                .store
+                .launch_plan(&query, limits)
+                .await
+                .map_err(projects::error)?,
+        )
+    } else {
+        None
+    };
     drop(state);
+    // The target has no conversation input until the fresh authorization and durable fence.
+    let receiver = if let Some(plan) = launch {
+        match S::open_receiver(plan).await {
+            Ok(receiver) => Some(receiver),
+            Err(error) => {
+                S::receiver_failure(Stage::Prepare, &error);
+                None
+            }
+        }
+    } else {
+        None
+    };
     let checked = async {
         let plan = first?;
         let files = plan
@@ -270,6 +298,33 @@ async fn process<S: SessionStore>(
                 };
                 let receive = state.receive;
                 let bytes = zeroize::Zeroizing::new(view["transfer"].to_string());
+                if query.native.is_some() {
+                    let (receipt, pending) = state
+                        .flow
+                        .start_native(actor, confirmation, &bytes, receiver)
+                        .await
+                        .map_err(projects::error)?;
+                    state.holds.remove(&token);
+                    drop(state);
+                    if let Some(peer) = pending {
+                        let outcome =
+                            match S::observe_receiver(peer, Capture::of(bytes.as_bytes())).await {
+                                Ok(outcome) => outcome,
+                                Err(error) => {
+                                    S::receiver_failure(Stage::Observe, &error);
+                                    Outcome::Uncertain
+                                }
+                            };
+                        service
+                            .lock()
+                            .await
+                            .flow
+                            .settle(&receipt.turn_id, outcome)
+                            .await
+                            .map_err(projects::error)?;
+                    }
+                    return Ok(super::commands::accepted(&receipt));
+                }
                 let receipt = state
                     .flow
                     .deliver(actor, confirmation, bytes.as_bytes(), receive)

@@ -831,3 +831,96 @@
     font-size: 12px;
   }
 }
+.thread-actions .handoff {
+  margin: 0;
+  flex-shrink: 0;
+}
+.thread-actions dialog.native-transfer {
+  width: min(760px, 96vw);
+  max-width: 96vw;
+  max-height: 92dvh;
+  padding: 0;
+  text-align: left;
+  white-space: normal;
+}
+.native-transfer .transfer-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: 91dvh;
+  overflow: auto;
+  gap: 12px;
+  line-height: 1.4;
+}
+.native-transfer .transfer-panel header h4 {
+  margin-bottom: 2px;
+  font-size: 20px;
+}
+.native-transfer .transfer-review,
+.native-transfer fieldset {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+.native-transfer .session-actions {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.native-transfer .transfer-scope {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 10px 0;
+}
+.native-transfer [aria-current="true"] {
+  color: var(--action);
+  font-weight: 700;
+}
+.native-transfer .transfer-warning {
+  border-inline-start: 3px solid var(--action);
+  background: var(--panel);
+  padding: 10px;
+}
+.native-transfer .transfer-review pre {
+  margin: 0;
+  font-size: 13px;
+}
+@media (max-width: 540px) {
+  .native-transfer .session-actions button {
+    padding-inline: 6px;
+    font-size: 13px;
+  }
+}
+.native-transfer .handoff {
+  margin: 0;
+}
+
+.thread-actions:has(.handoff, .handoff-result, .native-transfer) {
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  row-gap: 0;
+}
+.thread-actions .handoff-result {
+  order: 1;
+  flex-basis: 100%;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  margin: 0 0 6px;
+}
+.thread-actions .handoff > p {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.thread-actions .handoff {
+  max-width: 100%;
+}
+.thread-actions a {
+  white-space: nowrap;
+}

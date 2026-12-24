@@ -1145,3 +1145,25 @@ async fn native_history_upgrade_replaces_only_the_guard_and_view() -> sqlx::Resu
     assert!(super::check_identity_schema(&mut db).await.is_err());
     db.close().await
 }
+
+#[tokio::test]
+async fn native_transfer_upgrade_preserves_recovery_and_checks_binding_guard() -> sqlx::Result<()> {
+    let fixture = Fixture::new("transfer-upgrade");
+    fixture.run(&super::PLAN[..48]).await.unwrap();
+    let original = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let data = fixture.0.join("data");
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    assert!(original == fs::read(data.join("yiwocode.v48.recovery")).unwrap());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM active_coding")
+        .fetch_one(&mut db)
+        .await?;
+    assert_eq!(count, 0);
+    assert!(db.execute("INSERT INTO native_transfers VALUES('fake','fake',printf('%032d',1),'low',zeroblob(32))").await.is_err());
+    db.execute("DROP TRIGGER binding_matches_session").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await
+}
