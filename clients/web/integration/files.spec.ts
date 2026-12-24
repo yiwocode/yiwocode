@@ -145,17 +145,26 @@ test("a delayed file response cannot restore access after real membership revoca
       admin.getByRole("link", { name: /Review project/ }),
     ).toBeVisible();
     const status = await admin.evaluate(async (project) => {
-      const who = await (await fetch("/api/v1/auth/browser")).json();
+      const who = await (
+        await fetch(
+          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
+        )
+      ).json();
       return (
-        await fetch("/api/v1/projects/" + project + "/members/member", {
-          method: "DELETE",
-          headers: {
-            "X-CSRF-Token": who.csrfToken,
-            "X-Yiwo-Device": who.deviceId,
-            "If-Match": '"2"',
-            "Idempotency-Key": "remove",
+        await fetch(
+          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/projects/` +
+            project +
+            "/members/member",
+          {
+            method: "DELETE",
+            headers: {
+              "X-CSRF-Token": who.csrfToken,
+              "X-Yiwo-Device": who.deviceId,
+              "If-Match": '"2"',
+              "Idempotency-Key": "remove",
+            },
           },
-        })
+        )
       ).status;
     }, process.env.YIWO_REVIEW_PROJECT!);
     expect(status).toBe(204);

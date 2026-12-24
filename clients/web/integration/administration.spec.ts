@@ -111,7 +111,9 @@ test("a second administrator login revokes the device with a pending role change
     if (r.method() === "PATCH") writes++;
   });
   const device = await page.evaluate(async () => {
-    const response = await fetch("/api/v1/auth/browser");
+    const response = await fetch(
+      `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
+    );
     const state: unknown = await response.json();
     if (
       !state ||

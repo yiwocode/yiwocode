@@ -50,15 +50,22 @@ async function revoke() {
     ),
   ]);
   const status = await page.evaluate(async () => {
-    const data = await (await fetch("/api/v1/auth/browser")).json();
+    const data = await (
+      await fetch(
+        `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
+      )
+    ).json();
     return (
-      await fetch("/api/v1/auth/logout", {
-        method: "POST",
-        headers: {
-          "X-CSRF-Token": data.csrfToken,
-          "X-Yiwo-Device": data.deviceId,
+      await fetch(
+        `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/logout`,
+        {
+          method: "POST",
+          headers: {
+            "X-CSRF-Token": data.csrfToken,
+            "X-Yiwo-Device": data.deviceId,
+          },
         },
-      })
+      )
     ).status;
   });
   const response = page.waitForResponse(

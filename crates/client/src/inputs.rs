@@ -7,7 +7,7 @@ pub(crate) mod native;
 
 use crate::{Error, sessions::id, wire::Wire};
 use serde_json::Value;
-use yiwocode_protocol::events::snapshot::Snapshot;
+use yiwocode_protocol::events::{Replay, snapshot::Snapshot};
 
 pub(crate) struct Room<'a> {
     pub wire: &'a Wire,
@@ -33,6 +33,16 @@ impl Room<'_> {
             return Err(Error::Conflict);
         }
         Ok(s.session_id.as_str())
+    }
+
+    // Execution can lapse and return without changing the session revision
+    // or the reader list. A prior file selection then needs a new decision.
+    pub(crate) async fn file_snapshot(&self) -> Result<Replay, Error> {
+        let fresh = self.wire.snapshot(self.token, self.session()?).await?;
+        if fresh.snapshot().draft_reset != self.state.draft_reset {
+            return Err(Error::Denied);
+        }
+        Ok(fresh)
     }
 
     async fn call(

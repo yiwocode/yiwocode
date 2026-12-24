@@ -192,6 +192,10 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
         } => {
             if shared {
                 result["shared"] = json!(true);
+            } else if recovery.owner_access_loss > 0 {
+                // Only the owner needs to invalidate local drafts across a
+                // revoke and regrant that happened entirely while offline.
+                result["draftReset"] = json!(recovery.owner_access_loss);
             }
             result["revision"] = json!(revision);
             result["state"] = json!(if archived { "archived" } else { "active" });

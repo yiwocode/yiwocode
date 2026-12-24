@@ -73,6 +73,7 @@ use crate::sessions::{valid_claude_target, valid_rpi_target};
 
 enum Panel {
     Services,
+    Restricted,
     AddSite(Box<site::Add>),
     Confirm,
     Home,
@@ -193,7 +194,9 @@ fn at(
             }
             let mut screen = Screen::open()?;
             let outcome = desk.drive(&screen, &mut prompts).await;
-            finish(outcome, screen.restore())
+            let restored = screen.restore();
+            let saved = desk.book.save_drafts().await;
+            finish(outcome.and(saved), restored)
         })
 }
 
@@ -261,6 +264,45 @@ impl Desk {
         let mut confirm = false;
         match &self.panel {
             Panel::AddSite(form) => confirm = form.render(&mut frame),
+            Panel::Restricted => {
+                let target = self.target()?;
+                frame.title = tr("Access changed   [Restricted]", "权限已变化   [受限]").into();
+                frame.rows.push(format!(
+                    "{}   /   {}   ·   {}",
+                    target.name(),
+                    target.account(),
+                    tr("Device online", "设备在线")
+                ));
+                frame.rows.extend(
+                    [
+                        tr(
+                            "! This session is no longer available.",
+                            "! 此会话已无法访问。",
+                        ),
+                        tr(
+                            "  Its contents and drafts have been removed from this view.",
+                            "  相关内容和草稿已从当前视图移除。",
+                        ),
+                        tr(
+                            "  You cannot read, send or respond here.",
+                            "  无法继续读取、发送或响应请求。",
+                        ),
+                        "",
+                        tr("> Back to available projects", "> 返回可用项目"),
+                        tr("  Refresh account access", "  刷新当前账号权限"),
+                        tr(
+                            "  Other authorized projects are still available.",
+                            "  可以继续使用其他已授权项目。",
+                        ),
+                    ]
+                    .map(String::from),
+                );
+                frame.keys = tr(
+                    " Enter projects   r refresh access   q disconnect ",
+                    " Enter 返回可用项目   r 刷新权限   q 断开 ",
+                )
+                .into();
+            }
             Panel::Services => {
                 frame.title = tr("Connections   [Choose service]", "选择服务   [连接]").into();
                 if !self.notice.is_empty() {
@@ -500,6 +542,7 @@ impl Desk {
         } else if matches!(
             self.panel,
             Panel::Home
+                | Panel::Restricted
                 | Panel::Services
                 | Panel::AddSite(_)
                 | Panel::Confirm
@@ -556,6 +599,36 @@ impl Desk {
                 choices.get(self.index).copied().ok_or(Error::Conflict)?
             };
             scope.apply(active);
+            if matches!(self.panel, Panel::Home | Panel::Room(_)) {
+                let wire = Wire::new(self.target()?);
+                if wire.managed {
+                    let mut session = self.book.session(&wire.server, &wire.user)?;
+                    match session.load_drafts(&wire).await {
+                        Ok(true) => {
+                            // Discard inaccessible checkpoints even if the user
+                            // disconnects again without opening the session list.
+                            if let Some(token) = session.token()
+                                && let Ok(rows) = wire.session_summaries(token, prompts).await
+                            {
+                                switcher::reconcile(&mut session, &rows);
+                            }
+                            if let Panel::Room(room) = &mut self.panel {
+                                let position = session.position(room.id()).clone();
+                                room.resume(&session.view("", room.id()).draft, position);
+                                room.save(&mut session);
+                            }
+                        }
+                        Ok(false) => (),
+                        Err(_) => {
+                            self.notice = tr(
+                                "Local drafts unavailable. Check protected storage.",
+                                "本地草稿不可用，请检查受保护存储。",
+                            )
+                            .into()
+                        }
+                    }
+                }
+            }
             if matches!(self.panel, Panel::Home) {
                 if summary.is_empty() || std::time::Instant::now() >= next {
                     self.has_projects = None;
@@ -1013,6 +1086,7 @@ impl Desk {
                     | Panel::Create(_),
                     _,
                 )
+                | (Panel::Restricted, Key::Enter | Key::Char('r') | Key::Esc)
                 | (Panel::Home, Key::Char('p' | 'l' | 'a' | '/' | '?') | Key::Enter) => {
                     if let Err(error) = self.navigate(key, confirm, prompts).await {
                         if matches!(&error,Error::Io(e) if e.kind()==io::ErrorKind::Interrupted) {

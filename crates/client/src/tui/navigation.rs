@@ -274,6 +274,15 @@ impl Desk {
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
         let action = match (&mut self.panel, key) {
+            (Panel::Restricted, Key::Enter | Key::Char('r')) => {
+                self.notice.clear();
+                if key == Key::Char('r') {
+                    let wire = Wire::new(self.target()?);
+                    let mut session = self.book.session(&wire.server, &wire.user)?;
+                    super::switcher::refresh_access(&wire, &mut session, prompts).await?;
+                }
+                Action::Projects
+            }
             (Panel::Home, Key::Enter) if self.has_projects != Some(false) => Action::Projects,
             (Panel::Home, Key::Char('p')) => Action::Projects,
             (Panel::Home, Key::Char('/')) => Action::Search,
@@ -351,7 +360,21 @@ impl Desk {
         let wire = Wire::new(self.target()?);
         let mut session = self.book.session(&wire.server, &wire.user)?;
         let token = session.token().ok_or(Error::Denied)?;
-        self.panel = wire.open_panel(action, token, prompts).await?;
+        let opening = match &action {
+            Action::Attach(sid) => Some(sid.clone()),
+            _ => None,
+        };
+        self.panel = match wire.open_panel(action, token, prompts).await {
+            Err(Error::Denied | Error::Missing | Error::Status(403 | 404))
+                if let Some(sid) = opening =>
+            {
+                session.forget_session(&sid);
+                super::switcher::refresh_access(&wire, &mut session, prompts).await?;
+                self.return_to = None;
+                Panel::Restricted
+            }
+            other => other?,
+        };
         if let Panel::Room(room) = &mut self.panel {
             let position = session.position(room.id()).clone();
             room.resume(&session.view("", room.id()).draft, position);

@@ -166,8 +166,8 @@ impl Panel {
         if let Some(model) = &d.target_model {
             frame.rows.push(
                 tr(
-                    "Switching clears unsent drafts and selections.",
-                    "切换会清除未发送的草稿和选择。",
+                    "Keep unsent text with Tab → d. Reselect files.",
+                    "切换后按 Tab → d 可找回文字，文件需重新选择。",
                 )
                 .into(),
             );

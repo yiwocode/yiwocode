@@ -85,6 +85,7 @@ test("native text is isolated by identity and target, including after tab reload
   for (const changes of [
     { bindingId: "other" },
     { epoch: "new" },
+    { draftReset: 3 },
     { profileRevision: 2 },
     { archived: true },
     { shared: true },
@@ -256,4 +257,64 @@ test("deferred answers remain in memory and belong to the exact pending request"
     drafts.open({ ...target, bindingId: "different" }).answer,
   ).toBeUndefined();
   expect(new Drafts(identity).open(target).answer).toBeUndefined();
+});
+
+test("a binding switch offers text for review without restoring a pending action", () => {
+  const source = {
+    ...room,
+    profile: "rpi",
+    native: { ...room.native!, provider: "rpi" as const },
+  };
+  const next = {
+    ...room,
+    profile: "claude",
+    bindingId: "next",
+    native: { ...room.native!, provider: "claude" as const },
+  };
+  for (const reload of [false, true]) {
+    storage.clear();
+    const drafts = new Drafts(identity);
+    const old = write(drafts, source);
+    old.save({
+      composition: {
+        ...old.data.composition,
+        delivery: { type: "queue.add", turnId: "running" },
+      },
+    });
+    const changed = (reload ? new Drafts(identity) : drafts).open(next);
+    expect(changed.data.composition).toEqual({
+      draft: "",
+      submitted: null,
+      unsent: ["work in progress", "alternate"],
+    });
+    changed.activate();
+    if (!reload)
+      old.save({ composition: { draft: "late", unsent: [], submitted: null } });
+    expect(new Drafts(identity).open(next).data.composition.draft).toBe("");
+  }
+  storage.clear();
+  write(new Drafts(identity), source);
+  const returned = new Drafts(identity).open({
+    ...source,
+    bindingId: "after-round-trip",
+  });
+  expect(returned.data.composition.draft).toBe("");
+  expect(returned.data.composition.unsent).toEqual([
+    "work in progress",
+    "alternate",
+  ]);
+  for (const changes of [
+    { epoch: "different" },
+    { draftReset: 3 },
+    { native: { ...next.native, root: "different" } },
+    { shared: true },
+    { archived: true },
+  ]) {
+    storage.clear();
+    const drafts = new Drafts(identity);
+    write(drafts, source);
+    expect(
+      drafts.open({ ...next, ...changes }).data.composition.unsent,
+    ).toEqual([]);
+  }
 });

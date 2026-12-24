@@ -2143,12 +2143,17 @@ class CodexReplayTests(NativeReplayTests):
         self.assertEqual(self.received(), ["thread/start"])
 
     def test_read_only_and_revoked_before_dispatch(self):
+        def draft_reset():
+            return self.snapshot().get("draftReset")
+
+        self.assertIsNone(draft_reset())
         blocked = self.command("blocked")
         self.membership(self.project, "member", "view", 2, "view")
         self.request(self.address, "sessions", 403, {**self.member, "Idempotency-Key": "deny"}, self.selection)
         self.submit(blocked, 403)
         self.request(self.address, self.path + "/snapshot", 403, self.member)
         self.membership(self.project, "member", "execute", 3, "restore")
+        self.assertEqual(draft_reset(), 3)
         # After restart the next dispatch must resume the thread. Hold its
         # response until the original execution grant has been revoked.
         self.address = self.restart()
@@ -2159,6 +2164,9 @@ class CodexReplayTests(NativeReplayTests):
         self.membership(self.project, "member", None, 4, "revoke")
         self.request(self.address, self.path + "/snapshot", 404, self.member)
         self.membership(self.project, "member", "execute", 5, "regrant")
+        self.assertEqual(draft_reset(), 5)
+        self.membership(self.project, "member", "executeAndGitWrite", 6, "widen")
+        self.assertEqual(draft_reset(), 5)
         hold.unlink()
         self.wait_for(None)
         self.assertEqual(self.receipt("queued")["state"], "cancelled")

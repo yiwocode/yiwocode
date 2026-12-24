@@ -206,7 +206,7 @@ export async function request(
         ? 45000
         : 8000,
   );
-  const reply = await fetch("/api/v1/" + path, {
+  const reply = await fetch(apiRoot() + path, {
     credentials: "same-origin",
     mode: "same-origin",
     cache: "no-store",
@@ -279,7 +279,7 @@ async function bootstrap(): Promise<Login> {
   const device = id(data.deviceId);
   const csrfToken = text(data.csrfToken);
   if (!/^[0-9a-f]{64}$/.test(csrfToken)) throw new Failure(0);
-  const reply = await fetch("/api/v1/auth/refresh", {
+  const reply = await fetch(apiRoot() + "auth/refresh", {
     credentials: "same-origin",
     mode: "same-origin",
     cache: "no-store",
@@ -304,7 +304,9 @@ export async function restore(): Promise<Login> {
 }
 
 export function signOutLocally(session: Identity) {
-  const marker = "yiwo_signed_out=" + id(session.deviceId);
+  const scope = localScope();
+  const name = scope ? "yiwo_signed_out_" + scope : "yiwo_signed_out";
+  const marker = name + "=" + id(session.deviceId);
   try {
     document.cookie =
       marker +
@@ -327,11 +329,28 @@ export async function current(session: Identity): Promise<Identity> {
     throw new IdentityChanged(403);
   return latest;
 }
+
+// The embedded page selects the service's cookie path, even after a port change.
+function localScope() {
+  const label = globalThis.document?.documentElement?.dataset.yiwoLocal;
+  return label &&
+    /^[A-Za-z0-9_-]{22}$/.test(label) &&
+    location.protocol === "http:"
+    ? label
+    : null;
+}
+
+function apiRoot() {
+  const scope = localScope();
+  return scope ? "/local/" + scope + "/api/v1/" : "/api/v1/";
+}
+
 export function destination(raw: string, current: string) {
+  const from = new URL(current);
   if (/^https:\/\/[a-z0-9.-]+(?::[1-9]\d{0,4})?$/i.test(raw)) {
     try {
       const url = new URL(raw);
-      if (url.hostname !== current && url.origin === raw.toLowerCase())
+      if (url.hostname !== from.hostname && url.origin === raw.toLowerCase())
         return url.origin;
     } catch {
       return null;
@@ -341,7 +360,11 @@ export function destination(raw: string, current: string) {
     return null;
   try {
     const url = new URL(raw);
-    return url.port && url.hostname !== current ? url.origin : null;
+    return url.port &&
+      url.origin !== from.origin &&
+      (url.hostname !== from.hostname || from.protocol === "http:")
+      ? url.origin
+      : null;
   } catch {
     return null;
   }

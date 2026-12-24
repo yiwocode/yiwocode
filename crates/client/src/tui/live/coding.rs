@@ -845,6 +845,92 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lost_receipt_cannot_become_unsent_after_a_transfer() {
+        let mut room = room_with(4, "current", |v| {
+            v["binding"] = json!({"bindingId":"new","profileId":"rpi","profileRevision":1,
+                "provider":"rpi","model":"local/demo-1","effort":"off","host":"host","root":"root"});
+        });
+        let mut prior = room.scope();
+        prior.profile = "claude".into();
+        prior.binding = "prior".into();
+        let mut position = crate::connections::Position {
+            scope: Some(prior),
+            uncertain: Some(Box::new(crate::connections::UncertainTurn {
+                control: None,
+                request: "original".into(),
+                revision: 3,
+                message: Some(("maybe sent".into(), Default::default())),
+            })),
+            ..Default::default()
+        };
+        room.resume("maybe sent", position.clone());
+        assert!(!room.menu_flags().swap);
+        position.drafts = Some(Box::new(crate::connections::SessionDrafts {
+            epoch: room.scope().epoch,
+            binding: "prior".into(),
+            submitted: None,
+            saved: [
+                ("maybe sent".into(), Default::default()),
+                ("keep".into(), Default::default()),
+            ]
+            .into(),
+        }));
+        room.resume("edited", position);
+        assert!(room.draft.is_empty());
+        let held = &room.position.drafts.as_ref().unwrap().saved;
+        assert_eq!(
+            held.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
+            ["edited", "keep"]
+        );
+    }
+
+    #[test]
+    fn native_switch_holds_only_text_for_a_deliberate_swap() {
+        let mut after = room_with(4, "current", |v| {
+            v["binding"] = json!({"bindingId":"new","profileId":"rpi","profileRevision":1,
+                "provider":"rpi","model":"local/demo-1","effort":"off","host":"host","root":"root"});
+        });
+        let mut old = after.scope();
+        old.profile = "claude".into();
+        old.binding = "prior".into();
+        let mut position = crate::connections::Position {
+            scope: Some(old),
+            ..Default::default()
+        };
+        position.delivery = Some(("turn".into(), crate::connections::Delivery::Queue));
+        after.notice = "Transfer received   Request old".into();
+        after.resume("keep", position.clone());
+        assert!(after.notice.is_empty());
+        assert!(after.draft.is_empty());
+        assert!(after.position.delivery.is_none());
+        assert!(after.menu_flags().swap);
+        let (text, ctx) = after
+            .position
+            .drafts
+            .as_ref()
+            .unwrap()
+            .saved
+            .front()
+            .unwrap();
+        assert_eq!(text, "keep");
+        assert!(!ctx.active());
+        after.position = Default::default();
+        // Another device can complete both legs between two snapshots.
+        position.scope.as_mut().unwrap().profile = "rpi".into();
+        after.resume("round trip", position.clone());
+        assert!(after.draft.is_empty());
+        assert!(after.menu_flags().swap);
+        after.position = Default::default();
+        position.scope.as_mut().unwrap().draft_reset = 3;
+        after.resume("before loss", position.clone());
+        assert!(!after.menu_flags().swap);
+        position.scope.as_mut().unwrap().draft_reset = 0;
+        position.scope.as_mut().unwrap().root = Some("different".into());
+        after.resume("private", position);
+        assert!(!after.menu_flags().swap);
+    }
+
     pub(super) fn render(room: &mut Room, width: usize, height: usize) -> Frame {
         let mut frame = Frame {
             width,

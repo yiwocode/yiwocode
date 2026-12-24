@@ -201,14 +201,15 @@ for (const receipt of ["recovered", "missing", "mismatched"]) {
     });
     await button(page, "Confirm switch").click();
     await expect(
+      page.getByRole("heading", { name: "Session · mock-other", exact: true }),
+    ).toBeVisible();
+    await expect(
       page.getByText(
         receipt === "recovered" ? /Transfer received/ : /Delivery unknown/,
       ),
     ).toBeVisible();
     expect(reads).toBe(1);
-    await expect(
-      page.getByRole("heading", { name: "Session · mock-other", exact: true }),
-    ).toBeVisible();
+    await expect(page.locator(".handoff-result code")).toHaveText(key);
     await button(page, "Reconnect").click();
     await page.getByText("Connected", { exact: true }).waitFor();
     expect(sent).toBe(1);
@@ -283,4 +284,33 @@ test("remote archive releases an open editor", async ({ page, context }) => {
   await expect(button(page, "Switch provider")).toBeEnabled();
   await expect(page.getByLabel("Target profile")).toHaveCount(0);
   expect(captures(sid)).toEqual([]);
+});
+
+test("a later provider change retires the other tab's receipt", async ({
+  page,
+  context,
+}) => {
+  const sid = await begin(page);
+  const other = await context.newPage();
+  await other.goto(process.env.YIWO_SWITCH + "/#session/" + sid);
+  await expect(other.getByTestId("session-id")).toHaveText(sid);
+  for (const [source, peer, target] of [
+    [page, other, "mock-other"],
+    [other, page, "mock"],
+  ] as const) {
+    await open(source, target);
+    await source.getByLabel("Transfer mode").selectOption("Empty");
+    await button(source, "Preview transfer").click();
+    await button(source, "Confirm switch").click();
+    for (const tab of [source, peer]) {
+      await expect(
+        tab.getByRole("heading", { name: "Session · " + target, exact: true }),
+      ).toBeVisible();
+    }
+    await expect(source.locator(".handoff-result")).toContainText(
+      "Transfer received",
+    );
+    await expect(peer.locator(".handoff-result")).toHaveCount(0);
+  }
+  expect(captures(sid)).toHaveLength(2);
 });

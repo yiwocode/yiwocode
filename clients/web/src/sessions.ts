@@ -584,6 +584,7 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
     ),
     shared: data.shared === true,
     epoch: text(data.epoch),
+    draftReset: data.draftReset === undefined ? 0 : sequence(data.draftReset),
     profile: text(binding.profileId),
     bindingId: text(binding.bindingId),
     profileRevision: sequence(binding.profileRevision),
@@ -620,5 +621,6 @@ export function draftScope(room: Snapshot) {
     room.profile,
     room.profileRevision,
     room.native,
+    ...(room.draftReset ? [room.draftReset] : []),
   ]);
 }

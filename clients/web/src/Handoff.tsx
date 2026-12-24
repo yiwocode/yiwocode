@@ -16,6 +16,7 @@ import {
 } from "./transfer";
 
 export type Result = {
+  target?: string;
   key: string;
   state: "completed" | "unknown" | "failed" | "closed";
 };
@@ -139,7 +140,7 @@ export function Handoff({
         key = crypto.randomUUID();
         const state = await confirm(ctx, preview, key);
         if (ctx.signal.aborted) return;
-        report({ key, state });
+        report({ key, state, ...(chosen && { target: chosen.id }) });
         close();
       }
     } catch (e) {
@@ -155,7 +156,11 @@ export function Handoff({
         key &&
         !(e instanceof Failure && [400, 409, 410, 413, 422].includes(e.status))
       ) {
-        report({ key, state: "unknown" });
+        report({
+          key,
+          state: "unknown",
+          ...(action === "send" && chosen && { target: chosen.id }),
+        });
         close();
       } else {
         show(true);
@@ -325,10 +330,10 @@ export function Handoff({
                   <p>
                     {t(
                       room.native
-                        ? "Switching clears unsent drafts and selections. Only the preview will be sent."
+                        ? "Only the preview will be sent. Recover unsent text from Unsent message. Select files again."
                         : "Switching clears local file selections and one-turn settings. Your message draft stays here.",
                       room.native
-                        ? "切换会清除未发送的草稿和选择。仅发送预览中的内容。"
+                        ? "仅发送预览中的内容。未发送的文字可从“未发送的消息”恢复，文件需重新选择。"
                         : "切换将清空文件选择和单轮设置，普通消息草稿会保留。",
                     )}
                   </p>

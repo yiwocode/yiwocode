@@ -96,7 +96,7 @@ test("project administrator can create, probe and edit two profiles without pers
     ).toHaveCount(0);
     await expect(other.getByText("fixture-user")).toHaveCount(0);
     const status = await other.evaluate(async () => {
-      const api = "/api/v1/";
+      const api = `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/`;
       const who = await (await fetch(api + "auth/browser")).json();
       const projects = await (await fetch(api + "projects")).json();
       const result = await fetch(

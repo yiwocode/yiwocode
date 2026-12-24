@@ -84,6 +84,9 @@ pub enum Error {
         "Cannot read protected login. Check client directory permissions or run yiwo logout before signing in again"
     )]
     Vault,
+    /// A clean disconnect could not preserve local work.
+    #[error("Could not save local drafts. Check protected storage or other open terminals")]
+    DraftStorage(#[source] Box<Error>),
     /// Removed locally, but remote revocation could not be confirmed.
     #[error(
         "Signed out of CLI and TUI locally. Remote revocation unconfirmed. Check devices from another login"

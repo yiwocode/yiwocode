@@ -2,6 +2,8 @@
 
 from contextlib import closing
 from http.client import BadStatusLine, HTTPConnection, HTTPSConnection
+import base64
+import hashlib
 import os
 import shutil
 import ssl
@@ -338,7 +340,11 @@ class HttpTests(unittest.TestCase):
         binary = clean / test_server.SERVER.name
         shutil.copy2(test_server.SERVER, binary)
         with patch.object(test_server, "SERVER", binary):
-            address, _ = self.instance(working_dir=clean)
+            address, database = self.instance(working_dir=clean)
+        with closing(sqlite3.connect(database)) as db:
+            identity = db.execute("SELECT server_id FROM server_meta").fetchone()[0]
+        digest = hashlib.sha256(b"yiwo-local-web-v1:" + identity.encode()).digest()
+        scope = base64.urlsafe_b64encode(digest[:16]).decode().rstrip("=")
         self.assertEqual(list(clean.iterdir()), [binary])
         version = subprocess.check_output([binary, "--version"], cwd=clean, timeout=5).decode().strip()
         assets = Path(__file__).resolve().parents[1] / "build/web/dist"
@@ -349,7 +355,10 @@ class HttpTests(unittest.TestCase):
                 response = conn.getresponse()
                 self.assertEqual(response.status, 200)
                 self.assertEqual(response.getheader("X-Yiwo-Web-Version"), version)
-                self.assertEqual(response.read(), (assets / name).read_bytes())
+                expected = (assets / name).read_bytes()
+                if name == "index.html":
+                    expected = expected.replace(b"<html ", f'<html data-yiwo-local="{scope}" '.encode(), 1)
+                self.assertEqual(response.read(), expected)
         for path in ("/app.js.map", "/.env", "/inventory.txt", "/app/missing", "/api/v1/missing"):
             with closing(HTTPConnection(*address, timeout=5)) as conn:
                 conn.request("GET", path)

@@ -1,6 +1,8 @@
 //! A connection is immutable. Renaming or retargeting requires removal.
 //! The serializable directory never contains credentials or workspace state.
 
+mod drafts;
+
 use crate::Error;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -23,6 +25,7 @@ pub struct Target {
 
 #[derive(Default)]
 struct SessionState {
+    drafts_loaded: bool,
     managed: bool,
     token: Option<Zeroizing<String>>,
     views: BTreeMap<(String, String), View>,
@@ -58,8 +61,11 @@ pub(crate) struct Position {
 
 // Pinned to one authenticated connection. A host change or replaced binding
 // invalidates any saved selections, even if a stale session ID still matches.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RoomScope {
+    #[serde(default)]
+    pub draft_reset: u64,
     pub epoch: String,
     pub session: String,
     pub binding: String,
@@ -335,10 +341,17 @@ impl Session<'_> {
     }
 
     pub(crate) fn keep_managed(&mut self, token: Zeroizing<String>) {
+        self.keep_in_memory(token);
         self.0.state.managed = true;
-        self.0.state.token = Some(token);
     }
     pub(crate) fn keep_in_memory(&mut self, token: Zeroizing<String>) {
+        use crate::vault::device;
+        if self
+            .token()
+            .is_some_and(|old| !matches!((device(old), device(&token)), (Ok(a), Ok(b)) if a == b))
+        {
+            self.clear();
+        }
         self.0.state.managed = false;
         self.0.state.token = Some(token);
     }

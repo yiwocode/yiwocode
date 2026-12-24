@@ -3,6 +3,7 @@ import { localTime, errorHint } from "./locale";
 import type { Display } from "./display";
 import { DisplayPanel } from "./DisplayPanel";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -52,12 +53,35 @@ function lost(error: unknown) {
   );
 }
 export function Room(props: Props) {
-  const [room, replace] = useState(props.room);
+  const [room, setRoom] = useState(props.room);
   const [result, report] = useState<Result>();
+  const replace = useCallback(
+    (next: Snapshot) => {
+      // Keep the local request ID across its own switch, even if the receipt was lost.
+      // A later change from another device must retire that receipt.
+      if (next.draftReset !== room.draftReset) report(undefined);
+      else if (next.bindingId !== room.bindingId || next.epoch !== room.epoch) {
+        report((last) =>
+          (last?.state === "completed" || last?.state === "unknown") &&
+          last.target === next.profile &&
+          next.epoch === room.epoch
+            ? { key: last.key, state: last.state }
+            : undefined,
+        );
+      }
+      setRoom(next);
+    },
+    [room.bindingId, room.epoch, room.draftReset],
+  );
   return (
     <BoundRoom
       {...props}
-      key={JSON.stringify([room.epoch, room.bindingId, draftScope(room)])}
+      key={JSON.stringify([
+        room.epoch,
+        room.bindingId,
+        room.draftReset,
+        draftScope(room),
+      ])}
       room={room}
       replace={replace}
       result={result}
@@ -189,6 +213,7 @@ function BoundRoom({
         if (
           next.bindingId !== room.bindingId ||
           next.epoch !== room.epoch ||
+          next.draftReset !== saved.draftReset ||
           draftScope(next) !== saved.scope
         ) {
           replace(next);

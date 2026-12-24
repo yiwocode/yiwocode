@@ -203,9 +203,15 @@ test("revocation during preview clears the dialog and cannot arm confirmation", 
     await button(page, "预览创建分支").click();
     await ready;
     const code = await admin.evaluate(async (project) => {
-      const who = await (await fetch("/api/v1/auth/browser")).json();
+      const who = await (
+        await fetch(
+          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
+        )
+      ).json();
       const result = await fetch(
-        "/api/v1/projects/" + project + "/members/peer",
+        `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/projects/` +
+          project +
+          "/members/peer",
         {
           method: "DELETE",
           headers: {

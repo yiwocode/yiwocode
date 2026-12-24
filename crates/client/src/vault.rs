@@ -2,6 +2,8 @@
 //! Only a per-login lease spans bounded transport requests. Never hold the
 //! connection directory lock while awaiting renewal, input or output.
 
+mod drafts;
+
 use crate::{
     Error,
     directory::{Directory, check, create},
@@ -111,7 +113,7 @@ pub(super) struct Pair {
     expires: i64,
 }
 
-fn device(raw: &str) -> Result<&str, Error> {
+pub(super) fn device(raw: &str) -> Result<&str, Error> {
     let (id, token) = raw.split_once('.').ok_or(Error::Protocol)?;
     if id.len() != 32
         || token.len() != 64
@@ -217,25 +219,28 @@ impl Vault {
         Ok(XChaCha20Poly1305::new((&*key).into()))
     }
 
-    pub fn save(&self, pair: &Pair) -> Result<(), Error> {
-        let nonce = *random::<24>()?;
+    pub(super) fn replace_login(&self, pair: &Pair) -> Result<(), Error> {
+        self.clear_drafts()?;
+        self.save(pair)
+    }
+
+    fn save(&self, pair: &Pair) -> Result<(), Error> {
         let raw = Zeroizing::new(format!(
             "{}\n{}\n{}",
             pair.access.as_str(),
             pair.refresh.as_str(),
             pair.expires
         ));
+        self.write_record(&self.path, &self.scope, raw.as_bytes(), true)
+    }
+
+    fn write_record(&self, path: &Path, aad: &[u8], raw: &[u8], new: bool) -> Result<(), Error> {
+        let nonce = *random::<24>()?;
         let encrypted = self
-            .cipher(true)?
-            .encrypt(
-                &nonce.into(),
-                Payload {
-                    msg: raw.as_bytes(),
-                    aad: &self.scope,
-                },
-            )
+            .cipher(new)?
+            .encrypt(&nonce.into(), Payload { msg: raw, aad })
             .map_err(|_| Error::Invalid)?;
-        let temp = self.path.with_extension(HEXLOWER.encode(&*random::<16>()?));
+        let temp = path.with_extension(HEXLOWER.encode(&*random::<16>()?));
         let mut file = create(&temp)?;
         let result = (|| {
             checked(&temp)?;
@@ -243,7 +248,7 @@ impl Vault {
             file.write_all(&encrypted)?;
             file.sync_all()?;
             drop(file);
-            fs::rename(&temp, &self.path)?;
+            fs::rename(&temp, path)?;
             Ok(())
         })();
         if result.is_err() {
@@ -252,25 +257,37 @@ impl Vault {
         result
     }
 
-    fn read(&self) -> Result<Option<Pair>, Error> {
-        match checked(&self.path) {
+    fn read_record(
+        &self,
+        path: &Path,
+        aad: &[u8],
+        limit: u64,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
+        match checked(path) {
             Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => return Ok(None),
             result => result?,
         }
         let mut data = Vec::new();
-        File::open(&self.path)?.take(512).read_to_end(&mut data)?;
+        File::open(path)?.take(limit + 1).read_to_end(&mut data)?;
+        if data.len() as u64 > limit {
+            return Err(Error::Invalid);
+        }
         let (nonce, msg) = data.split_at_checked(24).ok_or(Error::Invalid)?;
         let clear = Zeroizing::new(
             self.cipher(false)?
                 .decrypt(
                     &XNonce::try_from(nonce).map_err(|_| Error::Invalid)?,
-                    Payload {
-                        msg,
-                        aad: &self.scope,
-                    },
+                    Payload { msg, aad },
                 )
                 .map_err(|_| Error::Invalid)?,
         );
+        Ok(Some(clear))
+    }
+
+    fn read(&self) -> Result<Option<Pair>, Error> {
+        let Some(clear) = self.read_record(&self.path, &self.scope, 512)? else {
+            return Ok(None);
+        };
         let raw = std::str::from_utf8(&clear).map_err(|_| Error::Invalid)?;
         let (access, tail) = raw.split_once('\n').ok_or(Error::Invalid)?;
         let (refresh, expires) = tail.split_once('\n').ok_or(Error::Invalid)?;
@@ -284,11 +301,16 @@ impl Vault {
         }))
     }
 
-    pub fn clear(&self) -> Result<(), Error> {
+    fn remove_login(&self) -> Result<(), Error> {
         match fs::remove_file(&self.path) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             other => other.map_err(Into::into),
         }
+    }
+
+    pub fn clear(&self) -> Result<(), Error> {
+        self.remove_login()?;
+        self.clear_drafts()
     }
 
     pub(super) async fn current(
@@ -325,7 +347,7 @@ impl Vault {
         }
         // Delete before submission, including on cancellation or an uncertain response.
         if !logout {
-            self.clear()?;
+            self.remove_login()?;
         }
         let bytes = match wire
             .direct(
@@ -337,7 +359,10 @@ impl Vault {
             .await
         {
             Ok(data) => data,
-            Err(Error::Denied) => return Ok(None),
+            Err(Error::Denied) => {
+                self.clear_drafts()?;
+                return Ok(None);
+            }
             Err(error) => return Err(error),
         };
         let RefreshResponse::Authenticated(result) = http::decode(http::VERSION, &bytes)?;
@@ -463,6 +488,24 @@ mod tests {
         store
             .save(&pair)
             .inspect_err(|_| eprintln!("Protected save failed"))?;
+        let work = b"pending native draft";
+        store.save_drafts(&pair.access, work)?;
+        let path = store.path.with_extension("drafts");
+        assert!(!fs::read(&path)?.windows(work.len()).any(|v| v == work));
+        let other = format!("{}.{}", "f".repeat(32), "d".repeat(64));
+        assert!(matches!(store.take_drafts(&other), Err(Error::Denied)));
+        assert!(matches!(
+            store.save_drafts(&pair.access, b"second"),
+            Err(Error::Conflict)
+        ));
+        assert_eq!(store.take_drafts(&pair.access)?.unwrap().as_slice(), work);
+        assert!(store.take_drafts(&pair.access)?.is_none());
+        store.save_drafts(&pair.access, work)?;
+        store.save(&pair)?;
+        assert!(path.exists());
+        store.replace_login(&pair)?;
+        assert!(!path.exists());
+        store.save_drafts(&pair.access, work)?;
         let ciphertext = fs::read(&store.path)?;
         assert!(
             !ciphertext
@@ -481,6 +524,7 @@ mod tests {
         store.scope[0] ^= 1;
         assert!(store.read().is_err());
         store.clear()?;
+        assert!(!path.exists());
         assert!(store.read()?.is_none());
         drop(store);
         fs::remove_dir_all(root)?;

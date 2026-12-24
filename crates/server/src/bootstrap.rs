@@ -331,7 +331,7 @@ fn run(config: config::Config, mut command: Command<'_>) -> StartupResult<()> {
                     flow.limits = config.limits;
                     let result = match flow.recover_mock().await {
                         Ok(()) => interfaces::serve(
-                            (config.listen, tls),
+                            (config.listen, tls, server_id.as_deref()),
                             |address, secure| {
                                 let ready = control::Ready::publish(
                                     &config.data_dir,
