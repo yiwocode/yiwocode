@@ -1167,3 +1167,24 @@ async fn native_transfer_upgrade_preserves_recovery_and_checks_binding_guard() -
     assert!(super::check_identity_schema(&mut db).await.is_err());
     db.close().await
 }
+
+#[tokio::test]
+async fn native_inbox_upgrade_checks_visibility_and_preserves_recovery() -> sqlx::Result<()> {
+    let fixture = Fixture::new("native-inbox");
+    fixture.run(&super::PLAN[..49]).await.unwrap();
+    let original = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let data = fixture.0.join("data");
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    assert!(original == fs::read(data.join("yiwocode.v49.recovery")).unwrap());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM visible_notifications")
+        .fetch_one(&mut db)
+        .await?;
+    assert_eq!(count, 0);
+    db.execute("DROP VIEW notification_access").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await
+}

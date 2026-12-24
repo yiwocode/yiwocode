@@ -496,6 +496,23 @@ class TerminalTests(unittest.TestCase):
         self.expect("F2 English", b"\x1bOQ")
         self.stop()
 
+    def test_saved_appearance(self):
+        self.project()
+        self.env.update(YIWO_LOCALE="en", YIWO_THEME="system")
+        self.env.pop("NO_COLOR", None)
+        self.start()
+        self.choose()
+        self.expect("Enter save", b",")
+        self.expect("Appearance   Light", b"jl")
+        self.expect("F3 System", b"\x1b")
+        self.expect("Enter save", b",")
+        self.expect("Appearance   Dark", b"jh")
+        self.expect("F3 Dark", b"\r")
+        self.stop()
+        self.start()
+        self.assertIn(b"F3 Dark", self.choose())
+        self.stop()
+
     def test_locale_composition_and_json(self):
         import test_session_client
         self.run_mock = True
@@ -622,6 +639,8 @@ class TerminalTests(unittest.TestCase):
         self.choose()
         self.expect("Enter project", b"p")
         self.assertIn(project.encode(), self.expect("g grant", b"m"))
+        self.expect("Tab project members", b"\t")
+        self.assertIn(project.encode(), self.expect("Tab my devices", b"\t"))
         self.expect("1 view", b"g")
         self.expect(self.user, b"j")
         review = self.expect("y confirm change", b"2y")

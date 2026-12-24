@@ -265,3 +265,64 @@ test("marking under a replaced login clears the old desk without posting", async
   await expect(page.locator(".desk")).toHaveCount(0);
   expect(writes).toBe(0);
 });
+
+test("polling never advances the displayed mark-all boundary", async ({
+  page,
+}) => {
+  let arrival = false;
+  const first = sample[0]!;
+  const newest = {
+    ...first,
+    id: "a".repeat(32),
+    recordedAt: first.recordedAt + 60,
+  };
+  let posted = "";
+  await page.route("**/api/v1/notifications*", (route) => {
+    const items = arrival ? [newest, ...sample.slice(0, 49)] : sample;
+    return route.fulfill({ json: { items, nextCursor: items.at(-1)!.id } });
+  });
+  await page.route("**/notifications/*/read-through", (route) => {
+    posted = route.request().url();
+    return route.fulfill({ json: { through: first.id, read: true } });
+  });
+  await access(page, "admin", url);
+  await inbox(page).click();
+  const scope = page.locator("#read-scope");
+  await expect(scope).toContainText("All pages for this account");
+  const initial = await scope.innerText();
+  const leading = page.locator(".inbox li span").first();
+  const incomingTime = await page.evaluate(
+    (timestamp) =>
+      new Intl.DateTimeFormat("en-US", {
+        dateStyle: "short",
+        timeStyle: "medium",
+      }).format(timestamp * 1000),
+    newest.recordedAt,
+  );
+  arrival = true;
+  await expect(leading).toHaveText("Unread · " + incomingTime);
+  expect(await scope.innerText()).toBe(initial);
+  await button(page, "Mark all read").click();
+  await expect.poll(() => posted).toContain("/" + first.id + "/read-through");
+});
+
+test("an initially empty inbox excludes the first arrival until refresh", async ({
+  page,
+}) => {
+  let arrived = false;
+  await page.route("**/api/v1/notifications*", (route) =>
+    route.fulfill({
+      json: { items: arrived ? sample.slice(0, 1) : [], nextCursor: null },
+    }),
+  );
+  await access(page, "admin", url);
+  await inbox(page).click();
+  await expect(
+    page.getByText("No notifications", { exact: true }),
+  ).toBeVisible();
+  arrived = true;
+  await expect(button(page, "Mark read")).toBeVisible();
+  await expect(button(page, "Mark all read")).toHaveCount(0);
+  await button(page, "Refresh notifications").click();
+  await expect(button(page, "Mark all read")).toBeVisible();
+});

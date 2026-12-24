@@ -309,6 +309,7 @@ pub(in crate::tui) struct Setup {
     choice: Option<Profile>,
     selected: Option<Profile>,
     view: View,
+    pub(in crate::tui) choosing: bool,
     message: String,
     title: title::Title,
 }
@@ -387,6 +388,7 @@ impl Setup {
             },
             choice,
             view: View::Session,
+            choosing: false,
             message: String::new(),
             title: title::Title::default(),
         })
@@ -678,7 +680,8 @@ impl Setup {
     }
 
     fn can_name_session(&self) -> bool {
-        matches!(self.view, View::Session | View::Profiles)
+        !self.choosing
+            && matches!(self.view, View::Session | View::Profiles)
             && self.data.status == Status::Ready
             && self.choice.is_some()
     }
@@ -717,6 +720,7 @@ impl Setup {
         match pressed {
             Key::Char('q') => return Ok(Some(Action::Quit)),
             Key::Char('n') if self.can_name_session() => self.title.start(),
+            Key::Esc if self.choosing && !editing => return Ok(Some(Action::Projects)),
             Key::Esc if matches!(self.view, View::Profiles | View::Edit) => {
                 self.choice = self
                     .selected
@@ -753,6 +757,7 @@ impl Setup {
                     return Err(Error::Conflict);
                 }
                 fresh.title = std::mem::take(&mut self.title);
+                fresh.choosing = self.choosing;
                 if agent != self.agent || agent != Agent::Codex {
                     *self = fresh;
                     return Ok(None);
@@ -775,6 +780,21 @@ impl Setup {
                     fresh.choice.clone_from(&self.choice);
                 }
                 *self = fresh;
+            }
+            Key::Char('c' | 't' | 'f' | 'h') if self.choosing => (),
+            Key::Enter if self.choosing && ready && !editing => {
+                if self.agent == Agent::Codex {
+                    self.submit(wire, token).await?;
+                }
+                if self.verified().is_some() {
+                    self.choosing = false;
+                    self.view = View::Session;
+                    self.message = tr(
+                        "Selected · No session created. Review before creating.",
+                        "已选用 · 尚未创建会话，请核对。",
+                    )
+                    .into();
+                }
             }
             Key::Char('f') if !editing && self.workspace.default => {
                 return Ok(Some(Action::Profiles(self.project.clone())));
@@ -832,6 +852,7 @@ impl Setup {
         let data = &self.data;
         let width = frame.width.max(2);
         let title = match self.view {
+            View::Session if self.choosing => tr("Agent and model", "Agent 与模型"),
             View::Session => tr("New session   [Private]", "新建会话   [私有]"),
             View::Edit | View::Name(_) => tr("Edit project profile", "编辑项目配置"),
             _ => tr("Agent and model", "Agent 与模型"),
@@ -916,7 +937,12 @@ impl Setup {
                 )
                 .into(),
             );
-            frame.keys = if self.workspace.default {
+            frame.keys = if self.choosing {
+                ui_format!(
+                    " r recheck   {switch}   Esc back ",
+                    " r 重新检测   {switch}   Esc 返回 "
+                )
+            } else if self.workspace.default {
                 ui_format!(
                     " r recheck   {switch}   f fixtures   h histories   Esc projects ",
                     " r 重新检测   {switch}   f 测试环境   h 历史   Esc 项目 "
@@ -965,6 +991,33 @@ impl Setup {
                 .into(),
             );
             frame.rows.push(String::new());
+            if self.choosing {
+                frame.rows.push(
+                    tr(
+                        "  For new sessions only. The current binding stays unchanged.",
+                        "  只用于新会话，当前会话绑定保持不变。",
+                    )
+                    .into(),
+                );
+                frame.rows.push(
+                    tr(
+                        "  p Codex   l Claude Code   y AGY   x ACP",
+                        "  p Codex   l Claude Code   y AGY   x ACP",
+                    )
+                    .into(),
+                );
+                let fits = frame.rows.len() <= frame.height && frame.width >= 48;
+                frame.keys = if fits {
+                    tr(
+                        " Enter use profile   r recheck   Esc back ",
+                        " Enter 选用配置   r 重新检测   Esc 返回 ",
+                    )
+                } else {
+                    tr(" Enlarge terminal   Esc back ", " 请放大终端   Esc 返回 ")
+                }
+                .into();
+                return fits;
+            }
             frame.rows.push(ui_format!(
                 "  Create starts a private {name} session without sending a task.",
                 "  创建私有 {name} 会话，不会发送任务。",
@@ -1034,11 +1087,17 @@ impl Setup {
             }
         }
         let Some(row) = &self.choice else {
-            frame.keys = tr(
-                " j/k choose again   p RPi   l Claude Code   y AGY   x ACP   r recheck   Esc projects ",
-                " j/k 重新选择   p RPi   l Claude Code   y AGY   x ACP   r 重新检测   Esc 项目 ",
-            )
-            .into();
+            frame.keys = if self.choosing {
+                ui_format!(
+                    " j/k choose again   r recheck   Esc back   {switch} ",
+                    " j/k 重新选择   r 重新检测   Esc 返回   {switch} "
+                )
+            } else {
+                ui_format!(
+                    " j/k choose again   {switch}   r recheck   Esc projects ",
+                    " j/k 重新选择   {switch}   r 重新检测   Esc 项目 "
+                )
+            };
             return false;
         };
         frame.rows.push(String::new());
@@ -1106,7 +1165,9 @@ impl Setup {
                 );
             }
             frame.rows.push(
-                if self.workspace.default {
+                if self.choosing {
+                    "  p RPi   l Claude Code   y AGY   x ACP"
+                } else if self.workspace.default {
                     tr(
                         "  p RPi   l Claude Code   y AGY   x ACP   t workspace   f fixtures   h histories",
                         "  p RPi   l Claude Code   y AGY   x ACP   t 工作树   f 测试环境   h 历史",
@@ -1119,7 +1180,15 @@ impl Setup {
                 }
                 .into(),
             );
-            if self.message.is_empty() {
+            if self.choosing && self.message.is_empty() {
+                frame.rows.push(
+                    tr(
+                        "  For new sessions only. The current binding stays unchanged.",
+                        "  只用于新会话，当前会话绑定保持不变。",
+                    )
+                    .into(),
+                );
+            } else if self.message.is_empty() {
                 frame.rows.push(String::new());
                 frame.rows.push(
                     tr(
@@ -1137,6 +1206,11 @@ impl Setup {
             tr(
                 " e name   s save profile   Esc cancel ",
                 " e 名称   s 保存配置   Esc 取消 ",
+            )
+        } else if self.choosing {
+            tr(
+                " Enter use profile   j/k select   r recheck   Esc back ",
+                " Enter 选用配置   j/k 选择   r 重新检测   Esc 返回 ",
             )
         } else if self.verified().is_some() {
             tr(

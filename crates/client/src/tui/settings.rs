@@ -178,12 +178,12 @@ impl Editor {
             tr(" y save policy   Esc edit ", " y 保存策略   Esc 编辑 ")
         } else {
             tr(
-                " j/k move  digits or Space  r reset  Enter review  Esc home ",
-                " j/k 移动  数字或空格  r 重置  Enter 复核  Esc 首页 ",
+                " j/k move  digits or Space  r reset  Enter review  Esc back ",
+                " j/k 移动  数字或空格  r 重置  Enter 复核  Esc 返回 ",
             )
         }
         .into();
-        frame.draw()?;
+        frame.draw_setup()?;
         Ok(fits && self.review && !event::poll(Duration::ZERO)?)
     }
 }

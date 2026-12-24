@@ -306,6 +306,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
     Ok(())
 }
 
+const NATIVE_NOTIFICATION_SCHEMA: &str = include_str!("database/050_native_notifications.sql");
 const NATIVE_TRANSFER_SCHEMA: &str = include_str!("database/049_native_transfers.sql");
 const NATIVE_HISTORY_SCHEMA: &str = include_str!("database/048_native_history.sql");
 const ACP_SCHEMA: &str = include_str!("database/047_acp.sql");
@@ -453,6 +454,11 @@ async fn verify_identity_objects(
             DEADLINES_SCHEMA,
             HISTORY_HOLDS_SCHEMA,
             NOTIFICATIONS_SCHEMA,
+            if devices == RENEWAL_SCHEMA {
+                NATIVE_NOTIFICATION_SCHEMA
+            } else {
+                ""
+            },
             ADMINISTRATION_SCHEMA,
             RETENTION_SCHEMA,
             if devices == RENEWAL_SCHEMA {
@@ -476,8 +482,10 @@ async fn verify_identity_objects(
             schema.trim().split("\n\n").filter(move |ddl| {
                 ddl.starts_with("CREATE ")
                     && !(devices == RENEWAL_SCHEMA
-                        && ((schema == RPI_SCHEMA
-                            && !ddl.starts_with("CREATE UNIQUE INDEX rpi_threads "))
+                        && ((schema == NOTIFICATIONS_SCHEMA
+                            && ddl.starts_with("CREATE VIEW notification_access "))
+                            || (schema == RPI_SCHEMA
+                                && !ddl.starts_with("CREATE UNIQUE INDEX rpi_threads "))
                             || (schema == AGY_SCHEMA
                                 && !ddl.starts_with("CREATE UNIQUE INDEX agy_threads "))
                             || (schema == CLAUDE_SCHEMA
@@ -762,6 +770,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 49,
         sql: NATIVE_TRANSFER_SCHEMA,
+    },
+    migrations::Migration {
+        version: 50,
+        sql: NATIVE_NOTIFICATION_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

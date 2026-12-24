@@ -4,6 +4,7 @@ use super::{AuthResult, Clock, LoginFlow, LoginStore, PasswordSession};
 pub(crate) enum Operation {
     List { cursor: Option<String>, limit: u8 },
     MarkRead(String),
+    ReadThrough(String),
 }
 
 pub(crate) struct Target {
@@ -26,6 +27,7 @@ pub(crate) enum Outcome {
         next: Option<String>,
     },
     Read(String),
+    ReadThrough(String),
     Missing,
 }
 

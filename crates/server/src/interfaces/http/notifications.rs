@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use yiwocode_protocol::error::ErrorCode::*;
 
 pub(super) fn target(path: &str) -> Option<&str> {
-    path.strip_prefix("notifications/")?
-        .strip_suffix("/read")
+    let tail = path.strip_prefix("notifications/")?;
+    tail.strip_suffix("/read")
+        .or_else(|| tail.strip_suffix("/read-through"))
         .filter(|id| !id.contains('/'))
 }
 
@@ -26,7 +27,12 @@ fn operation(request: &Request<()>, path: &str) -> Result<Operation> {
             return Err(InvalidArgument);
         }
         projects::key(request)?;
-        return Ok(Operation::MarkRead(id(target(path).ok_or(NotFound)?)?));
+        let anchor = id(target(path).ok_or(NotFound)?)?;
+        return Ok(if path.ends_with("/read-through") {
+            Operation::ReadThrough(anchor)
+        } else {
+            Operation::MarkRead(anchor)
+        });
     }
     let mut cursor = None;
     let mut limit = None;
@@ -78,6 +84,7 @@ impl<S: SetupStore> State<'_, S> {
             .map_err(public)?;
         let body = match outcome {
             Outcome::Missing => return Err(NotFound),
+            Outcome::ReadThrough(id) => json!({"through":id,"read":true}),
             Outcome::Read(id) => json!({"id":id,"read":true}),
             Outcome::Page { items, next } => json!({
                 "items":items.into_iter().map(item).collect::<Vec<_>>(), "nextCursor":next

@@ -9,6 +9,7 @@ mod inputs;
 mod live;
 mod navigation;
 mod palette;
+mod preferences;
 mod readings;
 mod review;
 mod screen;
@@ -453,7 +454,11 @@ impl Desk {
                         .into(),
                     );
                 }
-                frame.rows.push(presentation::current().labels());
+                frame.rows.push(format!(
+                    "{}   {}",
+                    presentation::current().labels(),
+                    tr(", preferences", ", 偏好设置")
+                ));
                 if self.has_projects != Some(false) {
                     frame.rows.push(
                     if managed {
@@ -527,7 +532,16 @@ impl Desk {
         // Existing target positions stay stable. New accounts append their own preferences.
         let scope = presentation::Scope::enter();
         let defaults = presentation::current();
-        let mut choices = vec![defaults; self.book.targets().len()];
+        let mut choices: Vec<_> = self
+            .book
+            .targets()
+            .iter()
+            .map(|target| {
+                Directory::open()
+                    .and_then(|dir| dir.preferences(&Wire::new(target), defaults))
+                    .unwrap_or(defaults)
+            })
+            .collect();
         let mut summary = String::new();
         let mut next = std::time::Instant::now();
         let mut verify = None;
@@ -609,6 +623,20 @@ impl Desk {
             let event = event::read()?;
             if let Event::Key(k) = &event {
                 if matches!(self.panel, Panel::Home)
+                    && k.code == Key::Char(',')
+                    && k.kind == KeyEventKind::Press
+                    && k.modifiers.is_empty()
+                {
+                    if self
+                        .preferences(choices.get_mut(self.index).ok_or(Error::Conflict)?, prompts)
+                        .await?
+                    {
+                        return Ok(());
+                    }
+                    summary.clear();
+                    continue;
+                }
+                if matches!(self.panel, Panel::Home)
                     && let Key::F(key @ 2..=4) = k.code
                     && k.kind == KeyEventKind::Press
                     && k.modifiers.is_empty()
@@ -642,7 +670,15 @@ impl Desk {
             }
             if let Some(overlay) = self.overlay(&event) {
                 send_ready = false;
-                match self.workbench(overlay, prompts).await {
+                match self
+                    .workbench(
+                        overlay,
+                        screen,
+                        choices.get_mut(self.index).ok_or(Error::Conflict)?,
+                        prompts,
+                    )
+                    .await
+                {
                     Ok(true) => return Ok(()),
                     Ok(false) => (),
                     Err(Error::Missing) if matches!(self.panel, Panel::Home) => (),

@@ -61,16 +61,23 @@ export async function list(
   return page;
 }
 
-export async function mark(user: Identity, item: Alert, signal: AbortSignal) {
+export async function mark(
+  user: Identity,
+  item: Alert,
+  signal: AbortSignal,
+  through = false,
+) {
   const reply = await request(
-    "notifications/" + id(item.id) + "/read",
+    "notifications/" + id(item.id) + (through ? "/read-through" : "/read"),
     user,
     null,
     crypto.randomUUID(),
     undefined,
     signal,
   );
-  check(reply.id === item.id && reply.read === true);
+  check(
+    (through ? reply.through : reply.id) === item.id && reply.read === true,
+  );
 }
 
 export function matchesPrompt(

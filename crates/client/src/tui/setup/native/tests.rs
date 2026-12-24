@@ -40,6 +40,7 @@ fn setup(agent: Agent) -> Setup {
         },
         choice,
         view: View::Session,
+        choosing: false,
         message: String::new(),
         title: title::Title::default(),
     }
@@ -181,4 +182,91 @@ fn claude_catalog_binds_the_displayed_text_model() {
     data["models"] = serde_json::json!([]);
     data["status"] = serde_json::json!("signedOut");
     assert!(decode(&data).is_ok());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn choosing_a_fixed_profile_does_not_create_a_session() {
+    let target =
+        crate::Target::new("local", "http://127.0.0.1:1", &"a".repeat(32), "admin").unwrap();
+    let wire = Wire::new(&target);
+    let mut form = setup(Agent::Rpi);
+    form.choosing = true;
+    for code in [Key::Char('c'), Key::Enter] {
+        let mut frame = compact();
+        assert!(form.render(&mut frame));
+        assert!(!form.can_name_session());
+        assert!(
+            form.input(&wire, "", &press(code), true)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert!(form.can_name_session());
+    assert!(form.verified().is_some());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn profile_picker_help_matches_recovery_actions() {
+    let target =
+        crate::Target::new("local", "http://127.0.0.1:1", &"a".repeat(32), "admin").unwrap();
+    let wire = Wire::new(&target);
+    for default in [true, false] {
+        let mut form = setup(Agent::Codex);
+        form.workspace.default = default;
+        form.choosing = true;
+        for (status, view) in [
+            (Status::Unavailable, View::Session),
+            (Status::Ready, View::Stale),
+        ] {
+            form.data.status = status;
+            form.view = view;
+            let mut frame = compact();
+            assert!(!form.render(&mut frame));
+            assert!(frame.keys.contains("r recheck"));
+            assert!(frame.keys.contains("p RPi"));
+            assert!(frame.keys.contains("Esc back"), "{}", frame.keys);
+            for key in ['f', 'h', 't'] {
+                assert!(!frame.keys.contains(&format!(" {key} ")));
+                assert!(
+                    form.input(&wire, "", &press(Key::Char(key)), false)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert!(matches!(
+                form.input(&wire, "", &press(Key::Esc), false)
+                    .await
+                    .unwrap(),
+                Some(Action::Projects)
+            ));
+        }
+        form.choice = None;
+        form.view = View::Reselect;
+        let mut frame = compact();
+        assert!(!form.render(&mut frame));
+        assert!(frame.keys.contains("Esc back"));
+        assert!(frame.keys.contains("j/k choose again"));
+        assert!(
+            form.input(&wire, "", &press(Key::Char('j')), false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(form.choice.is_some());
+    }
+    let mut form = setup(Agent::Rpi);
+    form.choosing = true;
+    let mut frame = compact();
+    frame.height = 7;
+    assert!(!form.render(&mut frame));
+    assert!(frame.keys.contains("Enlarge terminal"));
+    assert!(
+        form.input(&wire, "", &press(Key::Enter), false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(form.choosing);
 }

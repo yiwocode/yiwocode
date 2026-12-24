@@ -191,11 +191,12 @@ impl Frame {
     ) -> io::Result<()> {
         let mut out = io::stdout().lock();
         let preferences = current();
+        let theme = preferences.effective_theme();
         let rgb = |r, g, b| Color::Rgb { r, g, b };
         let accent = rgb(255, 140, 71);
         let ink = rgb(37, 38, 41);
         let paper = rgb(252, 250, 245);
-        let palette = match (preferences.plain, preferences.theme) {
+        let palette = match (preferences.plain, theme) {
             (true, _) | (_, Theme::System) => None,
             (_, Theme::Light) if setup => Some((ink, paper)),
             (_, Theme::Dark) if setup => Some((paper, rgb(39, 40, 42))),
@@ -265,7 +266,7 @@ impl Frame {
             }
             if let Some(tone) = tones.get(i) {
                 let text = visible(line, self.width);
-                let light = preferences.theme == Theme::Light;
+                let light = theme == Theme::Light;
                 let color = match tone {
                     Tone::Heading => Some(if light {
                         rgb(153, 64, 8)
@@ -309,7 +310,7 @@ impl Frame {
             if setup && (focus || i == 0 || line.starts_with("! ") || line.starts_with("─  ")) {
                 queue!(out, SetAttribute(Attribute::Bold))?;
                 if palette.is_some() {
-                    let (text, highlight) = if preferences.theme == Theme::Light {
+                    let (text, highlight) = if theme == Theme::Light {
                         (rgb(153, 64, 8), rgb(255, 236, 217))
                     } else {
                         (rgb(255, 156, 93), rgb(81, 54, 34))
@@ -453,7 +454,7 @@ fn code(out: &mut impl Write, line: &str, light: bool, plain: bool) -> io::Resul
             }
             queue!(out, Print(token), SetAttribute(Attribute::NormalIntensity))?;
             if !plain {
-                let ink = match current().theme {
+                let ink = match current().effective_theme() {
                     Theme::Light => Color::Rgb {
                         r: 37,
                         g: 38,

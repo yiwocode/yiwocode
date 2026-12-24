@@ -100,6 +100,7 @@ type Notice =
   | "startupFailed";
 
 export function NativeSetup({
+  profilesOnly,
   user,
   target,
   t,
@@ -112,6 +113,7 @@ export function NativeSetup({
   branch,
   overlap,
 }: {
+  profilesOnly?: Provider;
   branch: string | null;
   overlap: boolean;
   user: Identity;
@@ -124,7 +126,9 @@ export function NativeSetup({
   opened: (room: Snapshot) => void;
   allowCreate: boolean;
 }) {
-  const [provider, setProvider] = useState<Provider>("codex");
+  const [provider, setProvider] = useState<Provider>(profilesOnly ?? "codex");
+  const [choosing, chooseProfile] = useState(!!profilesOnly);
+  const createAllowed = allowCreate && !choosing;
   const [title, setTitle] = useState("");
   const rpi = provider === "rpi";
   const fixed = provider !== "codex";
@@ -164,7 +168,7 @@ export function NativeSetup({
     setEditing(undefined);
   }
   async function createSession() {
-    if (busy || !native || !profile || !allowCreate || !canChoose) return;
+    if (busy || !native || !profile || !createAllowed || !canChoose) return;
     const controller = new AbortController();
     active.current = controller;
     setBusy("create");
@@ -260,7 +264,10 @@ export function NativeSetup({
             : change.profile,
         );
         setNotice(change.action === "save" ? "saved" : "verified");
-        if (change.action === "select") setManage(false);
+        if (change.action === "select") {
+          setManage(false);
+          chooseProfile(false);
+        }
       } else if (profile) {
         if (
           !available(next, profile) ||
@@ -454,18 +461,20 @@ export function NativeSetup({
     <section
       className="setup native-setup"
       onKeyDown={(event) => {
-        if (!busy && event.key === "Escape" && !event.nativeEvent.isComposing)
-          back();
+        if (event.key === "Escape") {
+          event.preventDefault();
+          if (!busy && !event.nativeEvent.isComposing) back();
+        }
       }}
     >
       <h2 ref={heading} tabIndex={-1}>
-        {manage
+        {manage || choosing
           ? t("Agent and model", "Agent 与模型")
           : t("New session in ", "新建会话 · ")}
-        {!manage && <bdi>{displayName(target.name)}</bdi>}
+        {!manage && !choosing && <bdi>{displayName(target.name)}</bdi>}
       </h2>
       <p>
-        {manage ? (
+        {manage || choosing ? (
           <>
             {displayName(target.name)} ·{" "}
             {t("For new sessions only", "只对新会话生效")}
@@ -474,11 +483,15 @@ export function NativeSetup({
           t("Private session · Only you", "私有会话 · 仅自己可见")
         )}
       </p>
-      {allowCreate && !manage && !target.managed && !editing && (
-        <button disabled={!!busy} onClick={() => showHistory(true)}>
-          {t("Restore native history", "恢复原生历史")}
-        </button>
-      )}
+      {allowCreate &&
+        !profilesOnly &&
+        !manage &&
+        !target.managed &&
+        !editing && (
+          <button disabled={!!busy} onClick={() => showHistory(true)}>
+            {t("Restore native history", "恢复原生历史")}
+          </button>
+        )}
       {notice && (
         <p
           ref={summary}
@@ -515,22 +528,25 @@ export function NativeSetup({
                     ? t("Git repository", "Git 仓库")
                     : t("Directory", "普通目录"))}
               </small>
-              {allowCreate && !manage && (native.git || branch) && (
-                <button
-                  onClick={() => {
-                    location.hash =
-                      "#project/" +
-                      target.id +
-                      "/worktrees/" +
-                      target.workspaceId;
-                  }}
-                >
-                  {t("Choose worktree", "选择工作树")}{" "}
-                  <span aria-hidden="true">▾</span>
-                </button>
-              )}
+              {allowCreate &&
+                !profilesOnly &&
+                !manage &&
+                (native.git || branch) && (
+                  <button
+                    onClick={() => {
+                      location.hash =
+                        "#project/" +
+                        target.id +
+                        "/worktrees/" +
+                        target.workspaceId;
+                    }}
+                  >
+                    {t("Choose worktree", "选择工作树")}{" "}
+                    <span aria-hidden="true">▾</span>
+                  </button>
+                )}
             </div>
-            {overlap && !manage && <WriterWarning t={t} />}
+            {overlap && !manage && !choosing && <WriterWarning t={t} />}
           </>
         )}
         <div className="caption">{t("Agent and profile", "Agent 与配置")}</div>
@@ -540,7 +556,7 @@ export function NativeSetup({
               if (agent !== provider)
                 return (
                   !manage &&
-                  allowCreate && (
+                  (allowCreate || profilesOnly) && (
                     <button
                       key={agent}
                       className="agent-option"
@@ -727,7 +743,7 @@ export function NativeSetup({
                       )}
           </p>
         )}
-        {ready && allowCreate && !manage && !editing && (
+        {ready && createAllowed && !manage && !editing && (
           <label className="session-name">
             {t("Session title (optional)", "会话标题（可选）")}
             <input
@@ -747,6 +763,15 @@ export function NativeSetup({
           {notice === "creationUnknown" && (
             <button onClick={checkSessions}>
               {t("Check sessions", "核对会话")}
+            </button>
+          )}
+          {choosing && fixed && ready && (
+            <button
+              className="primary"
+              disabled={!canChoose}
+              onClick={() => chooseProfile(false)}
+            >
+              {t("Use profile", "选用配置")}
             </button>
           )}
           {native &&
@@ -773,7 +798,7 @@ export function NativeSetup({
             ) : (
               notice !== "verified" && (
                 <button
-                  className={manage || !allowCreate ? "primary" : undefined}
+                  className={manage || !createAllowed ? "primary" : undefined}
                   disabled={!canChoose}
                   onClick={() =>
                     profile && void run({ action: "select", profile })
@@ -783,7 +808,7 @@ export function NativeSetup({
                 </button>
               )
             ))}
-          {ready && allowCreate && !manage && !editing && (
+          {ready && createAllowed && !manage && !editing && (
             <button
               className="primary"
               disabled={!canChoose}

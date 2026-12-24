@@ -206,6 +206,51 @@ test("switch directly between authorized sessions without replaying actions", as
     await search.press("Enter");
     await expect(picker).toBeVisible();
     await button("Back to draft").click();
+    await draft.press("End");
+    await button("Settings").click();
+    const preferences = page.getByRole("dialog", {
+      name: "Appearance and input",
+    });
+    await preferences.getByRole("button", { name: "Notifications" }).click();
+    await button("Close notifications").click();
+    await expect(draft).toBeFocused();
+    await page.keyboard.type("Z");
+    await expect(draft).toHaveValue("Draft /compactZ");
+    await page.keyboard.press("Backspace");
+    await expect(draft).toHaveValue("Draft /compact");
+    await button("Settings").click();
+    const mode = preferences.locator("select").last();
+    const dark = preferences.getByRole("button", { name: "Dark", exact: true });
+    await expect(dark).toHaveCSS("background-color", "rgb(39, 40, 42)");
+    await dark.click();
+    await expect(preferences).toHaveCSS("background-color", "rgb(48, 49, 52)");
+    await expect(
+      preferences.getByRole("button", { name: "Light", exact: true }),
+    ).toHaveCSS("background-color", "rgb(252, 250, 245)");
+    await mode.selectOption("send");
+    await preferences.getByRole("button", { name: "Cancel" }).click();
+    await expect(draft).toBeFocused();
+    await button("Settings").click();
+    await expect(mode).toHaveValue("newline");
+    await mode.selectOption("send");
+    await button("Save preferences").click();
+    await expect(draft).toBeFocused();
+    await draft.dispatchEvent("compositionstart");
+    await draft.press("Enter");
+    await draft.dispatchEvent("compositionend");
+    await draft.press("Shift+Enter");
+    await draft.fill("Draft /compact");
+    await button("Find actions").click();
+    await search.fill("keyboard");
+    await search.press("Enter");
+    await expect(
+      page.getByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toContainText("Enter sends");
+    await search.fill("settings");
+    await search.press("Enter");
+    await expect(mode).toHaveValue("send");
+    await mode.selectOption("newline");
+    await button("Save preferences").click();
     await page.setViewportSize({ width: 390, height: 844 });
     const menu = button("Menu");
     await menu.click();
@@ -221,11 +266,38 @@ test("switch directly between authorized sessions without replaying actions", as
       .getByRole("button", { name: "Close menu" })
       .click();
     await expect(menu).toBeFocused();
-    await menu.click();
-    await button("Settings").click();
-    await button("Close settings").click();
-    await expect(menu).toBeFocused();
-    await expect(draft).toHaveValue("Draft /compact");
+    // Dismissing only the drawer returns to its toggle. Finishing an
+    // operation from the drawer resumes work in the conversation.
+    for (const exit of [
+      "Close settings",
+      "Cancel",
+      "Escape",
+      "Save preferences",
+    ]) {
+      await menu.click();
+      await button("Settings").click();
+      await expect(preferences).toBeVisible();
+      if (exit === "Escape") await page.keyboard.press("Escape");
+      else
+        await preferences
+          .getByRole("button", { name: exit, exact: true })
+          .click();
+      await expect(draft).toBeFocused();
+      await expect(draft).toHaveValue("Draft /compact");
+    }
+    for (const width of [1440, 390]) {
+      await draft.press("End");
+      if (width === 1440) await menu.click();
+      await button("Settings").click();
+      await preferences.getByRole("button", { name: "Notifications" }).click();
+      await expect(button("Close notifications")).toBeVisible();
+      await page.setViewportSize({ width, height: 844 });
+      await button("Close notifications").click();
+      await expect(draft).toBeFocused();
+      await page.keyboard.type("Z");
+      await expect(draft).toHaveValue("Draft /compactZ");
+      await page.keyboard.press("Backspace");
+    }
     const target = page.locator(".composer small");
     expect(
       await target.evaluate((el) => el.scrollHeight - el.clientHeight),

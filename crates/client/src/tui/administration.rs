@@ -8,6 +8,7 @@ use crate::{
         Change, Directory,
         interactive::{Proposal, identity, scopes},
     },
+    presentation::recorded,
     review::safe_json,
 };
 use serde_json::Value;
@@ -17,6 +18,7 @@ struct Browser {
     query: Directory,
     cursor: Option<String>,
     page: Value,
+    names: std::collections::BTreeMap<String, String>,
     index: usize,
     grant: Option<(String, u64)>,
     proposal: Option<Proposal>,
@@ -26,7 +28,9 @@ struct Browser {
 impl Browser {
     async fn load(query: Directory, wire: &Wire, token: &str) -> Result<Self, Error> {
         let page = query.page(wire, token, None).await?;
+        let names = Self::names(&query, &page, None, wire, token).await?;
         Ok(Self {
+            names,
             query,
             page,
             index: 0,
@@ -35,6 +39,49 @@ impl Browser {
             proposal: None,
             notice: "",
         })
+    }
+
+    // The authorized account and membership directories share the user ID ordering.
+    // Resolve labels only for this page. Always display the immutable ID as well.
+    async fn names(
+        query: &Directory,
+        page: &Value,
+        after: Option<&str>,
+        wire: &Wire,
+        token: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, Error> {
+        let mut names = std::collections::BTreeMap::new();
+        if !matches!(query, Directory::Members(_)) {
+            return Ok(names);
+        }
+        let ids: std::collections::BTreeSet<_> = page["items"]
+            .as_array()
+            .ok_or(Error::Protocol)?
+            .iter()
+            .filter_map(|r| r["userId"].as_str())
+            .collect();
+        if ids.is_empty() {
+            return Ok(names);
+        }
+        let mut cursor = after.map(str::to_owned);
+        // Bound background reads for sparse memberships in a large directory.
+        for _ in 0..4 {
+            let users = Directory::Users
+                .page(wire, token, cursor.as_deref())
+                .await?;
+            for user in users["items"].as_array().ok_or(Error::Protocol)? {
+                let id = user["userId"].as_str().ok_or(Error::Protocol)?;
+                if ids.contains(id) {
+                    let name = user["username"].as_str().ok_or(Error::Protocol)?;
+                    names.insert(id.to_owned(), super::screen::clean(name));
+                }
+            }
+            cursor = users["nextCursor"].as_str().map(str::to_owned);
+            if cursor.is_none() || names.len() == ids.len() {
+                break;
+            }
+        }
+        Ok(names)
     }
 
     fn current(&self) -> Option<&Value> {
@@ -80,7 +127,59 @@ impl Browser {
             && self.current().is_some_and(|r| r["current"] == true)
     }
 
-    fn draw(&self, wire: &Wire) -> Result<bool, Error> {
+    fn details(&self, row: &Value) -> Result<String, Error> {
+        let text = |key: &str| row[key].as_str().ok_or(Error::Protocol);
+        Ok(match &self.query {
+            Directory::Users => ui_format!(
+                "Account  {}\nID       {}\nRole     {}{}",
+                "账号   {}\n标识   {}\n角色   {}{}",
+                super::screen::clean(text("username")?),
+                text("userId")?,
+                text("role")?,
+                if row["disabled"] == true {
+                    tr(" · Disabled", " · 已停用")
+                } else {
+                    ""
+                }
+            ),
+            Directory::Members(_) => ui_format!(
+                "Member   {}\nID       {}\nAccess   {}",
+                "成员   {}\n标识   {}\n权限   {}",
+                self.names
+                    .get(text("userId")?)
+                    .map(String::as_str)
+                    .unwrap_or("—"),
+                text("userId")?,
+                match text("scope")? {
+                    "execute" => tr("Execute", "执行"),
+                    "gitWrite" => tr("Write Git", "写 Git"),
+                    "executeAndGitWrite" => tr("Execute and write Git", "执行并写 Git"),
+                    "view" => tr("Read only", "只读"),
+                    _ => return Err(Error::Protocol),
+                }
+            ),
+            Directory::Devices(_) => {
+                let current = if row["current"] == true {
+                    tr(" · Current login", " · 当前登录")
+                } else {
+                    ""
+                };
+                let time = recorded(row["createdAt"].as_u64().ok_or(Error::Protocol)?);
+                let expires = recorded(row["expiresAt"].as_u64().ok_or(Error::Protocol)?);
+                ui_format!(
+                    "Device   {}{}\nID       {}\nLogin    {}\nCreated  {time}\nExpires  {expires}",
+                    "设备    {}{}\n标识    {}\n登录    {}\n创建于  {time}\n到期    {expires}",
+                    super::screen::clean(text("clientKind")?),
+                    current,
+                    text("deviceId")?,
+                    text("loginId")?
+                )
+            }
+            _ => safe_json(row, false)?,
+        })
+    }
+
+    fn draw(&self, wire: &Wire, project_name: Option<&str>) -> Result<bool, Error> {
         let mut frame = Frame::new()?;
         let width = frame.width.max(2);
         let (title, keys) = match &self.query {
@@ -92,16 +191,35 @@ impl Browser {
                 ),
             ),
             Directory::Users => (tr("Accounts", "账号"), tr("d devices", "d 设备")),
+            Directory::Devices(owner) if project_name.is_some() && owner == "self" => (
+                tr("My devices", "我的设备"),
+                tr("x revoke  Tab project members", "x 撤销  Tab 项目成员"),
+            ),
             Directory::Devices(_) => (tr("Devices", "设备"), tr("x revoke", "x 撤销")),
             Directory::Members(_) => (
                 tr("Project members", "项目成员"),
-                tr("g grant  x remove", "g 授权  x 移除"),
+                tr(
+                    "g grant  x remove  Tab my devices",
+                    "g 授权  x 移除  Tab 我的设备",
+                ),
             ),
             Directory::Audit => (tr("Audit", "审计"), ""),
         };
         frame.title = title.into();
         wrap(&mut frame.rows, &identity(wire), width);
+        if let Some(name) = project_name
+            && (self.grant.is_some() || matches!(self.query, Directory::Members(_)))
+        {
+            wrap(&mut frame.rows, name, width);
+        }
         if let Some(proposal) = &self.proposal {
+            if let Some(row) = self.current()
+                && (self.grant.is_some() || matches!(self.query, Directory::Members(_)))
+            {
+                for line in self.details(row)?.lines() {
+                    wrap(&mut frame.rows, line, width);
+                }
+            }
             if self.current_login() {
                 wrap(
                     &mut frame.rows,
@@ -140,7 +258,7 @@ impl Browser {
             if let Some(row) = self.current() {
                 let count = self.page["items"].as_array().ok_or(Error::Protocol)?.len();
                 frame.rows.push(format!("{} / {count}", self.index + 1));
-                for line in safe_json(row, false)?.lines() {
+                for line in self.details(row)?.lines() {
                     wrap(&mut frame.rows, line, width);
                 }
             } else {
@@ -163,7 +281,7 @@ impl Browser {
                 "{keys}   j/k 移动{next}   Esc 返回"
             )
         };
-        frame.draw()?;
+        frame.draw_setup()?;
         Ok(fits && (self.proposal.is_none() || !event::poll(Duration::ZERO)?))
     }
 
@@ -214,6 +332,7 @@ impl Browser {
                     if page["aclRevision"] != self.page["aclRevision"] {
                         return Err(Error::Conflict);
                     }
+                    self.names = Self::names(&self.query, &page, Some(next), wire, token).await?;
                     self.cursor = Some(next.into());
                     self.page = page;
                     self.index = 0;
@@ -257,10 +376,26 @@ impl Desk {
         let wire = Wire::new(self.target()?);
         let mut session = self.book.session(&wire.server, &wire.user)?;
         let token = session.token().ok_or(Error::Denied)?;
+        let project = match &query {
+            Directory::Members(id) => Some(id.clone()),
+            _ => None,
+        };
         let mut view = Browser::load(query, &wire, token).await?;
+        let project_name = if let Some(id) = &project {
+            Some(
+                crate::projects::list(&wire, token, prompts)
+                    .await?
+                    .into_iter()
+                    .find(|item| item.id == *id)
+                    .map(|item| super::screen::clean(&item.name))
+                    .ok_or(Error::Conflict)?,
+            )
+        } else {
+            None
+        };
         let mut due = Instant::now() + Duration::from_secs(2);
         loop {
-            let ready = view.draw(&wire)?;
+            let ready = view.draw(&wire, project_name.as_deref())?;
             while !event::poll(Duration::ZERO)? {
                 prompts.check().await?;
                 if Instant::now() >= due {
@@ -285,6 +420,18 @@ impl Desk {
                 continue;
             }
             match k.code {
+                Key::Tab if ready && view.proposal.is_none() && view.grant.is_none() => {
+                    if let Some(project) = &project {
+                        let target = match &view.query {
+                            Directory::Members(_) => Directory::Devices("self".into()),
+                            Directory::Devices(owner) if owner == "self" => {
+                                Directory::Members(project.clone())
+                            }
+                            _ => continue,
+                        };
+                        view = Browser::load(target, &wire, token).await?;
+                    }
+                }
                 Key::Esc if view.grant.is_some() => {
                     view = Browser::load(Directory::Members(view.member_target()?.0), &wire, token)
                         .await?;

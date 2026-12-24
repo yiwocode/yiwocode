@@ -1,3 +1,4 @@
+import { EnterSends, Preferences, usePresentation } from "./Preferences";
 import { displayName } from "./administration";
 import { FactorSettings } from "./FactorSettings";
 import { Settings } from "./SettingsEditor";
@@ -111,8 +112,6 @@ function Switch({ t }: { t: Copy }) {
   );
 }
 
-type Presentation = { theme: string; zh: boolean };
-
 function Welcome({ t }: { t: Copy }) {
   return (
     <div className="welcome">
@@ -150,23 +149,8 @@ export function App() {
     session?.state === "authenticated"
       ? JSON.stringify([session.serverId, session.username])
       : "";
-  const [choices, setChoices] = useState(() => new Map<string, Presentation>());
-  const { theme, zh } = choices.get(owner) ?? {
-    theme: "system",
-    zh: navigator.language.startsWith("zh"),
-  };
-  function choose(next: Presentation) {
-    setChoices((previous) => {
-      const result = new Map(previous);
-      result.delete(owner);
-      result.set(owner, next);
-      if (result.size > 64) {
-        const oldest = result.keys().next();
-        if (!oldest.done) result.delete(oldest.value);
-      }
-      return result;
-    });
-  }
+  const { value, choose, save } = usePresentation(owner);
+  const { zh, theme } = value;
   const t: Copy = (en, cn) => (zh ? cn : en);
   const [blocked, setBlocked] = useState(false);
   function requireCleanup() {
@@ -331,14 +315,14 @@ export function App() {
           }}
         >
           <div ref={setLinks} className="site-links" />
-          <button disabled={busy} onClick={() => choose({ theme, zh: !zh })}>
+          <button disabled={busy} onClick={() => choose({ ...value, zh: !zh })}>
             {zh ? "English" : "中文"}
           </button>
           <select
             aria-label={t("Theme", "主题")}
             disabled={busy}
             value={theme}
-            onChange={(e) => choose({ theme: e.target.value, zh })}
+            onChange={(e) => choose({ ...value, theme: e.target.value })}
           >
             <option value="system">{t("System theme", "跟随系统")}</option>
             <option value="light">{t("Light", "浅色")}</option>
@@ -376,7 +360,15 @@ export function App() {
             />
           )}
           {!busy && session?.state === "authenticated" && (
-            <Settings user={session} key={session.deviceId} t={t} />
+            <>
+              <Preferences
+                key={session.deviceId}
+                value={value}
+                t={t}
+                save={save}
+              />
+              <Settings user={session} key={session.deviceId} t={t} />
+            </>
           )}
           {session?.state === "authenticated" && (
             <button
@@ -451,25 +443,27 @@ export function App() {
           busy && <p role="status">{t("Connecting…", "正在连接…")}</p>
         ) : session.state === "authenticated" ? (
           !hideDesk && (
-            <Desk
-              links={links}
-              expired={() => {
-                clearDrafts();
-                if (factorChange.current) {
-                  factorChange.current.expired = true;
-                  setHideDesk(true);
-                  return;
-                }
-                listener.current = null;
-                setSession(undefined);
-                setBusy(false);
-                setFailed("");
-              }}
-              key={session.deviceId}
-              user={session}
-              t={t}
-              busy={busy}
-            />
+            <EnterSends.Provider value={value.enter}>
+              <Desk
+                links={links}
+                expired={() => {
+                  clearDrafts();
+                  if (factorChange.current) {
+                    factorChange.current.expired = true;
+                    setHideDesk(true);
+                    return;
+                  }
+                  listener.current = null;
+                  setSession(undefined);
+                  setBusy(false);
+                  setFailed("");
+                }}
+                key={session.deviceId}
+                user={session}
+                t={t}
+                busy={busy}
+              />
+            </EnterSends.Provider>
           )
         ) : (
           <div className="signin">
