@@ -77,6 +77,7 @@ struct State<'a, S> {
 }
 
 pub(super) struct Api<'a, S, V> {
+    local_scope: Option<String>,
     state: Option<Mutex<State<'a, S>>>,
     verify: V,
     changes: tokio::sync::watch::Sender<()>,
@@ -91,8 +92,18 @@ where
         flow: Option<&'a mut LoginFlow<S>>,
         verify: V,
         receive: crate::application::login::delivery::Receive,
+        local_id: Option<&str>,
     ) -> Self {
+        use sha2::{Digest, Sha256};
         Self {
+            // Public routing label, stable across changes of listening port.
+            local_scope: local_id.map(|id| {
+                let digest = Sha256::new()
+                    .chain_update(b"yiwo-local-web-v1:")
+                    .chain_update(id)
+                    .finalize();
+                data_encoding::BASE64URL_NOPAD.encode(&digest[..16])
+            }),
             state: flow.map(|flow| {
                 Mutex::new(State {
                     active: Default::default(),
@@ -230,12 +241,21 @@ where
     ) {
         let upgrade = std::cell::Cell::new(None);
         let extended = std::cell::Cell::new(0u64);
-        let service = service_fn(|request: Request<Incoming>| async {
+        let service = service_fn(|mut request: Request<Incoming>| async {
             let write = request.method() != Method::GET;
+            let scope = self
+                .local_scope
+                .as_deref()
+                .filter(|scope| request::local_web(&mut request, scope));
             let mut reply = self
                 .route(request, endpoint, peer, &upgrade, &extended)
                 .await
                 .unwrap_or_else(response::error);
+            if let Some(scope) = scope
+                && let Err(error) = response::local_cookies(&mut reply, scope)
+            {
+                reply = response::error(error);
+            }
             if !matches!(endpoint, super::Endpoint::Local(..))
                 && let Err(error) = response::secure_cookies(&mut reply)
             {
@@ -294,7 +314,7 @@ where
         let (source, peer) = Source::check(&request, endpoint, peer)?;
         if self.state.is_some()
             && request.method() == Method::GET
-            && let Some(reply) = assets::get(request.uri().path())
+            && let Some(reply) = assets::get(request.uri().path(), self.local_scope.as_deref())
         {
             return Ok(reply);
         }

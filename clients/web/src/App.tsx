@@ -48,8 +48,8 @@ function Switch({ t }: { t: Copy }) {
               <p>{target}</p>
               <p>
                 {t(
-                  "Leave this page and discard local drafts and selections?",
-                  "离开此页面并丢弃本地草稿和选择？",
+                  "Leave this service? Drafts stay here. Select local files again when you return.",
+                  "离开当前服务？会话草稿保留在本站，返回时请重新选择本机文件。",
                 )}
               </p>
             </>
@@ -68,13 +68,13 @@ function Switch({ t }: { t: Copy }) {
               </label>
               <p>
                 {t(
-                  "Sign in at the destination. Use a separate hostname for each service. Cookies are shared across ports.",
-                  "每个服务需使用不同的主机名。同一主机名的不同端口共享 Cookie。",
+                  "Only use trusted services. Ports on the same host share a browser cookie store.",
+                  "仅访问可信服务。同一主机名的不同端口共用浏览器 Cookie 存储。",
                 )}
               </p>
               {error && (
                 <p role="alert">
-                  {t("Invalid or shared origin", "来源无效或主机名相同")}
+                  {t("Invalid or current origin", "来源无效或与当前服务相同")}
                 </p>
               )}
             </>
@@ -87,7 +87,6 @@ function Switch({ t }: { t: Copy }) {
               <button
                 className="primary"
                 onClick={() => {
-                  clearDrafts();
                   location.replace(target);
                 }}
               >
@@ -97,7 +96,7 @@ function Switch({ t }: { t: Copy }) {
               <button
                 className="primary"
                 onClick={() => {
-                  const next = destination(origin, location.hostname);
+                  const next = destination(origin, location.origin);
                   if (next) setTarget(next);
                   else setError(true);
                 }}

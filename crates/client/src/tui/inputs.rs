@@ -291,10 +291,7 @@ impl Inputs {
                     local,
                     self.path.clone(),
                 )?;
-                let replay = room
-                    .wire
-                    .snapshot(room.token, state.session_id.as_str())
-                    .await?;
+                let replay = room.file_snapshot().await?;
                 let fresh = replay.snapshot();
                 if fresh.epoch != state.epoch
                     || !crate::inputs::same_binding(fresh, state)

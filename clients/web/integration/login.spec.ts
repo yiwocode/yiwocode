@@ -90,7 +90,14 @@ for (const [label, url] of [
     await expect(page.getByText("Change password")).toBeVisible();
     await expect(page.getByLabel("Second factor, if enabled")).toHaveCount(0);
     expect(
-      await page.evaluate(async () => (await fetch("/api/v1/projects")).status),
+      await page.evaluate(
+        async () =>
+          (
+            await fetch(
+              `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/projects`,
+            )
+          ).status,
+      ),
     ).toBe(401);
     await page.getByLabel("Current password").fill("fixture-password");
     await page.getByLabel("New password").fill("new fixture password");
@@ -127,16 +134,21 @@ for (const [label, url] of [
     expect(
       await page.evaluate(async () => {
         const { csrfToken } = await (
-          await fetch("/api/v1/auth/browser")
+          await fetch(
+            `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
+          )
         ).json();
-        const denied = await fetch("/api/v1/auth/mfa", {
-          method: "POST",
-          headers: {
-            "X-CSRF-Token": csrfToken,
-            "Content-Type": "application/json",
+        const denied = await fetch(
+          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/mfa`,
+          {
+            method: "POST",
+            headers: {
+              "X-CSRF-Token": csrfToken,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ challengeId: "mismatch", code: "000000" }),
           },
-          body: JSON.stringify({ challengeId: "mismatch", code: "000000" }),
-        });
+        );
         return denied.status;
       }),
     ).toBe(403);
@@ -147,10 +159,13 @@ for (const [label, url] of [
       await page.evaluate(
         async () =>
           (
-            await fetch("/api/v1/auth/logout", {
-              method: "POST",
-              headers: { "X-CSRF-Token": "wrong" },
-            })
+            await fetch(
+              `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/logout`,
+              {
+                method: "POST",
+                headers: { "X-CSRF-Token": "wrong" },
+              },
+            )
           ).status,
       ),
     ).toBe(403);
@@ -158,9 +173,12 @@ for (const [label, url] of [
       await page.evaluate(
         async () =>
           (
-            await fetch("/api/v1/server", {
-              headers: { "X-Yiwo-Device": "stale" },
-            })
+            await fetch(
+              `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/server`,
+              {
+                headers: { "X-Yiwo-Device": "stale" },
+              },
+            )
           ).status,
       ),
     ).toBe(403);
@@ -408,4 +426,55 @@ test("after logout in a second tab the old guest form works on first submit", as
   await signIn(page, "peer");
   for (const tab of [page, other])
     await expect(tab.getByText("Sign out")).toBeVisible();
+});
+
+test("two trusted loopback ports keep device logins and drafts independent", async ({
+  page,
+  context,
+}) => {
+  const second = new URL(b);
+  second.hostname = new URL(a).hostname;
+  const other = await context.newPage();
+  await page.goto(a);
+  await signIn(page, "member");
+  const draft = page.getByLabel("Draft", { exact: true });
+  await draft.fill("Only on the first service");
+  await other.goto(second.origin);
+  await signIn(other, "peer");
+  await expect(other.getByText("Sign out")).toBeVisible();
+  const labels = await Promise.all(
+    [page, other].map((tab) =>
+      tab.locator("html").getAttribute("data-yiwo-local"),
+    ),
+  );
+  expect(new Set(labels).size).toBe(2);
+  for (const label of labels) {
+    expect(label).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    const cookies = (await context.cookies()).filter(
+      (c) =>
+        c.path === "/local/" + label + "/api/v1" && c.name === "yiwo_session",
+    );
+    expect(cookies.length).toBe(1);
+  }
+  expect(
+    await other.evaluate(
+      async (label) =>
+        (
+          await fetch("/local/" + label + "/api/v1/projects", {
+            credentials: "omit",
+          })
+        ).status,
+      labels[0],
+    ),
+  ).toBe(404);
+  await expect(other.getByLabel("Draft", { exact: true })).toHaveValue("");
+  const returning = await context.newPage();
+  await returning.goto(a);
+  await expect(returning.getByText("Sign out")).toBeVisible();
+  await expect(draft).toHaveValue("Only on the first service");
+  await other.getByText("Sign out").click();
+  await expect(other.getByLabel("Username")).toBeVisible();
+  await returning.reload();
+  await expect(returning.getByText("Sign out")).toBeVisible();
+  await expect(draft).toHaveValue("Only on the first service");
 });

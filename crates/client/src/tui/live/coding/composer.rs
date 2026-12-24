@@ -357,7 +357,7 @@ impl Room {
             }
         }
         access.verify_references(&ctx.items).await?;
-        let fresh = wire.snapshot(token, &lookup.session_id).await?;
+        let fresh = access.file_snapshot().await?;
         let now = fresh.snapshot();
         if state.epoch != now.epoch
             || state.binding != now.binding

@@ -38,6 +38,27 @@ pub(super) fn correlated(code: ErrorCode, id: String) -> Reply {
     reply
 }
 
+// Preserve each cookie's role-specific path and lifetime. The public marker
+// must be readable at the page root to verify that offline sign-out worked.
+pub(super) fn local_cookies(reply: &mut Reply, label: &str) -> Result<()> {
+    for (key, header) in reply.headers_mut() {
+        if key != SET_COOKIE {
+            continue;
+        }
+        let raw = header.to_str().map_err(|_| StorageUnavailable)?;
+        let scoped = if let Some(rest) = raw.strip_prefix("yiwo_signed_out=") {
+            format!("yiwo_signed_out_{label}={rest}")
+        } else {
+            let (pair, path) = raw.split_once("; Path=/api/v1").ok_or(StorageUnavailable)?;
+            format!("{pair}; Path=/local/{label}/api/v1{path}")
+        };
+        let bytes = zeroize::Zeroizing::new(scoped);
+        *header = HeaderValue::from_str(&bytes).map_err(|_| StorageUnavailable)?;
+        header.set_sensitive(true);
+    }
+    Ok(())
+}
+
 pub(super) fn secure_cookies(reply: &mut Reply) -> Result<()> {
     for (name, header) in reply.headers_mut() {
         if name == SET_COOKIE {

@@ -36,7 +36,13 @@ test("create private, reload and reopen while another member cannot enumerate", 
     expect(
       await other.evaluate(
         async (id) =>
-          (await fetch("/api/v1/sessions/" + id + "/snapshot")).status,
+          (
+            await fetch(
+              `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/sessions/` +
+                id +
+                "/snapshot",
+            )
+          ).status,
         sid,
       ),
     ).toBe(404);

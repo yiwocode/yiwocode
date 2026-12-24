@@ -1208,6 +1208,10 @@ main > [role="alert"] {
 .directories > button {
   padding: 9px 14px;
 }
+.restricted [role="alert"] {
+  max-width: none;
+  color: var(--muted);
+}
 .setup .notice {
   margin: 16px 0;
   max-width: none;

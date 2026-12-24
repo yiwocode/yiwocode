@@ -104,7 +104,7 @@ test("import twice, archive, share and revoke an open viewer", async ({
     await expect(other.getByRole("alert")).toBeVisible();
     await expect(other.getByTestId("messages")).toHaveCount(0);
     await expect(list.getByText("No sessions")).toBeVisible();
-    await other.getByText("Refresh projects").click();
+    await other.getByText("Refresh access").click();
     await expect(other.getByText("No sessions")).toBeVisible();
   } finally {
     await recipient.close();

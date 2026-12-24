@@ -61,9 +61,33 @@ fn client_ip(
     Ok(ip)
 }
 
+// Browser cookies have paths but no port boundary. Give cooperating local
+// services disjoint API paths. This is routing only, never proof of identity.
+#[derive(Clone)]
+struct LocalWeb(String);
+
+pub(super) fn local_web<B>(req: &mut Request<B>, scope: &str) -> bool {
+    if req.uri().authority().is_some() || req.uri().scheme().is_some() {
+        return false;
+    }
+    let Some(uri) = req
+        .uri()
+        .path_and_query()
+        .and_then(|v| v.as_str().strip_prefix(&format!("/local/{scope}")))
+        .filter(|target| target.starts_with("/api/v1/"))
+        .and_then(|target| target.parse().ok())
+    else {
+        return false;
+    };
+    *req.uri_mut() = uri;
+    req.extensions_mut().insert(LocalWeb(scope.to_owned()));
+    true
+}
+
 pub(super) struct Source<'a> {
     pub host: &'a str,
     pub browser: bool,
+    local: Option<&'a str>,
 }
 
 impl<'a> Source<'a> {
@@ -138,7 +162,11 @@ impl<'a> Source<'a> {
         let browser =
             origin.is_some() || (req.method() == Method::GET && site == Some("same-origin"));
         Ok((
-            Self { host, browser },
+            Self {
+                host,
+                browser,
+                local: req.extensions().get::<LocalWeb>().map(|v| v.0.as_str()),
+            },
             client_ip(headers, endpoint, peer, host)?,
         ))
     }
@@ -152,7 +180,9 @@ impl<'a> Source<'a> {
             if auth.is_some() || site.is_some_and(|v| v != "same-origin") {
                 return Err(Forbidden);
             }
-            return Ok(Transport::Web(Cookies::parse(cookie, csrf, self.host)?));
+            return Ok(Transport::Web(Cookies::parse(
+                cookie, csrf, self.host, self.local,
+            )?));
         }
         if cookie.is_some()
             || csrf.is_some()
@@ -192,7 +222,12 @@ pub(super) struct Cookies<'a> {
 }
 
 impl<'a> Cookies<'a> {
-    fn parse(header: Option<&'a str>, csrf: Option<&'a str>, host: &'a str) -> Result<Self> {
+    fn parse(
+        header: Option<&'a str>,
+        csrf: Option<&'a str>,
+        host: &'a str,
+        local: Option<&'a str>,
+    ) -> Result<Self> {
         let mut jar = Self {
             host,
             csrf,
@@ -203,6 +238,7 @@ impl<'a> Cookies<'a> {
             signed_out: None,
         };
         if let Some(header) = header {
+            let marker = local.map(|label| format!("yiwo_signed_out_{label}"));
             for pair in header.split(';') {
                 let (name, value) = pair.trim().split_once('=').ok_or(Forbidden)?;
                 let slot = match name {
@@ -210,7 +246,9 @@ impl<'a> Cookies<'a> {
                     "yiwo_setup" => &mut jar.setup,
                     "yiwo_session" => &mut jar.access,
                     "yiwo_refresh" => &mut jar.refresh,
-                    "yiwo_signed_out" => &mut jar.signed_out,
+                    name if name == marker.as_deref().unwrap_or("yiwo_signed_out") => {
+                        &mut jar.signed_out
+                    }
                     _ => continue,
                 };
                 if value.is_empty() || slot.replace(value).is_some() {

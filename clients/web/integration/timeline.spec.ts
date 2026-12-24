@@ -160,8 +160,11 @@ test("lost acknowledgement never resubmits and a draft stays in its own room", a
     (route) => route.fulfill({ status: 403 }),
     { times: 1 },
   );
-  await expect(page.getByText("Refresh projects")).toBeVisible();
-  await page.getByText("Refresh projects").click();
+  await expect(page.getByRole("alert")).toContainText("Access changed");
+  await expect(page.getByText("Refresh access")).toBeVisible();
+  const back = page.getByText("Back to available projects");
+  await expect(back).toHaveClass(/primary/);
+  await back.click();
   await page
     .getByRole("button", { name: new RegExp(sid.slice(0, 10)) })
     .click();
@@ -178,7 +181,12 @@ test("idle snapshot denial removes a visible timeline even with empty event page
     route.fulfill({ status: 403 }),
   );
   await expect(page.getByTestId("session-id")).toHaveCount(0);
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Access changed");
+  await expect(
+    page.getByText("Your device is still online.", { exact: false }),
+  ).toBeVisible();
+  await page.getByText("Refresh access").click();
+  await expect(page.getByText("Refresh projects")).toBeVisible();
 });
 test("release of Interrupt cannot send the next draft", async ({ page }) => {
   await room(page);
@@ -230,8 +238,14 @@ test("queue metadata preserves live and reopened turn activity", async ({
   await room(page);
   const sid = await page.getByTestId("session-id").innerText();
   const status = await page.evaluate(async (sessionId) => {
-    const url = "/api/v1/sessions/" + sessionId;
-    const who = await (await fetch("/api/v1/auth/browser")).json();
+    const url =
+      `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/sessions/` +
+      sessionId;
+    const who = await (
+      await fetch(
+        `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
+      )
+    ).json();
     const headers = {
       "X-CSRF-Token": who.csrfToken,
       "X-Yiwo-Device": who.deviceId,

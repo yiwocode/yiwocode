@@ -214,6 +214,7 @@ impl Error {
             Self::Cleanup(primary, _) => {
                 return format!("{}。注销失败，请检查设备权限", primary.localized());
             }
+            Self::DraftStorage(_) => "未能保存本地草稿，请检查受保护存储或其他打开的终端",
             Self::Vault => {
                 "无法读取受保护的登录，请检查客户端目录权限，或执行 yiwo logout 后重新登录"
             }

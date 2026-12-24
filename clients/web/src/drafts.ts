@@ -70,9 +70,39 @@ function delivery(value: unknown) {
   return { delivery };
 }
 
-function restore(raw: string, scope: string): Saved {
+// An authorized handoff can recover text only through the unsent list.
+// Never carry over inputs, pending requests, delivery mode or an answer.
+function switched(
+  previous: string | null,
+  room: Snapshot,
+  body: Composition,
+): Saved {
+  const result = empty();
+  if (!previous || !room.native || !draftScope(room)) return result;
+  const [epoch, binding, profile, , target, reset = 0] = JSON.parse(previous);
+  if (
+    epoch !== room.epoch ||
+    reset !== room.draftReset ||
+    binding === room.bindingId ||
+    // A round trip between snapshots returns to the original profile.
+    !(profile === "rpi" || profile === "claude") ||
+    !(room.profile === "rpi" || room.profile === "claude") ||
+    target?.host !== room.native.host ||
+    target?.root !== room.native.root
+  )
+    return result;
+  result.composition.unsent = [
+    body.draft,
+    ...body.unsent.map((item) =>
+      typeof item === "string" ? item : item.value,
+    ),
+  ].filter(Boolean);
+  return result;
+}
+
+function restore(raw: string, scope: string, room: Snapshot): Saved {
   const data = record(JSON.parse(raw));
-  check(data.scope === scope);
+  const previous = text(data.scope);
   const { composition, selection, reading, focus, expanded } = record(
     data.saved,
   );
@@ -133,7 +163,9 @@ function restore(raw: string, scope: string): Saved {
     check(typeof top === "number" && Number.isFinite(top) && top >= 0);
     saved.reading = { item, seq, offset, top, through: sequence(through) };
   }
-  return saved;
+  return previous === scope
+    ? saved
+    : switched(previous, room, saved.composition);
 }
 
 export function recover(body: Composition): Partial<Saved> {
@@ -320,13 +352,16 @@ export class Drafts {
     const previous = this.entries.get(sid);
     if (scope !== null && this.generation === generation) {
       if (previous) {
-        if (previous.scope === scope) initial = { ...previous.data };
+        if (previous.scope === scope && previous.draftReset === room.draftReset)
+          initial = { ...previous.data };
+        else
+          initial = switched(previous.scope, room, previous.data.composition);
       } else if (scope) {
         try {
           const raw = sessionStorage.getItem(
             this.marked.has(sid) ? marked : base,
           );
-          if (raw) initial = restore(raw, scope);
+          if (raw) initial = restore(raw, scope, room);
         } catch {
           // Ignore unavailable, malformed or mismatched tab data.
         }
@@ -339,6 +374,7 @@ export class Drafts {
         return () => listeners.delete(listener);
       },
       scope,
+      draftReset: room.draftReset,
       ...(scope &&
         previous?.scope === scope &&
         previous.answer &&
@@ -370,7 +406,10 @@ export class Drafts {
           return;
         try {
           const { composition, focus, reading } = entry.data;
-          const hasDraft = composition.draft || composition.inputs;
+          const hasDraft =
+            composition.draft ||
+            composition.inputs ||
+            composition.unsent.length;
           const key = hasDraft ? marked : base;
           sessionStorage.removeItem(hasDraft ? base : marked);
           if (
@@ -412,6 +451,7 @@ export type SessionDraft = {
     files: { project: boolean; name: string; digest: string }[];
   };
   scope: string | null;
+  draftReset: number;
   data: Saved;
   subscribe: (listener: () => void) => () => void;
   activate: () => void;

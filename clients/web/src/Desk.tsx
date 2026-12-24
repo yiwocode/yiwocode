@@ -151,7 +151,9 @@ export function Desk({ links, user, t, busy, expired }: Props) {
   const restoreSessions = useRef(false);
   const restoreAdd = useRef(false);
   const [pending, setPending] = useState(true);
-  const [failed, setFailed] = useState<false | "conflict" | "error">(false);
+  const [failed, setFailed] = useState<
+    false | "conflict" | "error" | "restricted"
+  >(false);
   const generation = useRef(0);
   const [drafts] = useState(() => new Drafts(user));
   const [seen] = useState(() => new Map<string, number>());
@@ -199,25 +201,45 @@ export function Desk({ links, user, t, busy, expired }: Props) {
     } catch (error) {
       if (ticket !== generation.current) return;
       setView(undefined);
-      const lost =
+      if (
         error instanceof IdentityChanged ||
-        (error instanceof Failure &&
-          (error.status === 401 ||
-            (error.status === 403 &&
-              !(await current(user).catch(() => null)))));
-      if (ticket !== generation.current) return;
-      if (lost) {
+        (error instanceof Failure && error.status === 401)
+      ) {
         clearIdentity();
         return;
       }
       remember(user);
       if (
-        target &&
         error instanceof Failure &&
-        [403, 404].includes(error.status)
+        (error.status === 403 || (target && error.status === 404))
       ) {
-        drafts.delete(target);
-        seen.delete(target);
+        if (target) {
+          drafts.delete(target);
+          seen.delete(target);
+        }
+        try {
+          await current(user);
+          if (ticket !== generation.current) return;
+          if (target) {
+            // Purge inaccessible siblings before a later grant can revive them.
+            const fresh = await library(user);
+            if (ticket !== generation.current) return;
+            retain(fresh.sessions);
+            if (location.hash)
+              history.replaceState(null, "", location.pathname);
+            setFailed("restricted");
+            return;
+          }
+        } catch (reason) {
+          if (ticket !== generation.current) return;
+          if (
+            reason instanceof IdentityChanged ||
+            (reason instanceof Failure && [401, 403].includes(reason.status))
+          )
+            clearIdentity();
+          else setFailed("error");
+          return;
+        }
       }
       setFailed(
         error instanceof Failure && error.status === 409 ? "conflict" : "error",
@@ -485,21 +507,76 @@ export function Desk({ links, user, t, busy, expired }: Props) {
           </div>
         )}
         <div tabIndex={-1} ref={panel}>
-          {failed && (
+          {failed === "restricted" ? (
             <>
-              <p role="alert">
-                {failed === "conflict"
-                  ? t(
-                      "Conflict. Check the current state and any external use before retrying.",
-                      "发生冲突。请先核对当前状态和外部占用情况。",
-                    )
-                  : t(
-                      "Unable to confirm access or result. Refresh before trying again.",
-                      "无法确认权限或结果。请刷新后再试。",
-                    )}
-              </p>
-              {refresh}
+              <div className="crumb">
+                <strong>{t("Access changed", "权限已变化")}</strong>
+                <span>● {t("Connected", "已连接")}</span>
+              </div>
+              <section className="setup restricted">
+                <span className="mark" aria-hidden="true">
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="24"
+                    height="24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  >
+                    <path d="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 15v2" />
+                  </svg>
+                </span>
+                <h2>
+                  {t("This session is no longer available", "此会话已无法访问")}
+                </h2>
+                <p role="alert">
+                  {t(
+                    "Access changed. The session and its drafts have been removed from this view.",
+                    "权限已变化，相关内容和草稿已从当前视图移除。",
+                  )}
+                </p>
+                <div className="notice">
+                  {t(
+                    "Your device is still online. You can continue in other authorized projects.",
+                    "当前设备仍在线。你可以继续使用其他已授权项目。",
+                  )}
+                </div>
+                <div className="foot">
+                  <button
+                    onClick={() =>
+                      void show(async () => {
+                        await current(user);
+                        return { catalog: await library(user) };
+                      })
+                    }
+                  >
+                    {t("Refresh access", "刷新权限")}
+                  </button>
+                  <button className="primary" onClick={home}>
+                    {t("Back to available projects", "返回可用项目")}
+                  </button>
+                </div>
+              </section>
             </>
+          ) : (
+            failed && (
+              <>
+                <p role="alert">
+                  {failed === "conflict"
+                    ? t(
+                        "Conflict. Check the current state and any external use before retrying.",
+                        "发生冲突。请先核对当前状态和外部占用情况。",
+                      )
+                    : t(
+                        "Unable to confirm access or result. Refresh before trying again.",
+                        "无法确认权限或结果。请刷新后再试。",
+                      )}
+                </p>
+                {refresh}
+              </>
+            )
           )}
           {pending && <p role="status">{t("Loading…", "正在加载…")}</p>}
           {view &&
@@ -877,15 +954,21 @@ export function Desk({ links, user, t, busy, expired }: Props) {
         <p
           className="origin"
           hidden={
-            !!view &&
-            ("room" in view ? !!view.room.native : view.adding || view.picking)
+            failed === "restricted" ||
+            (!!view &&
+              ("room" in view
+                ? !!view.room.native
+                : view.adding || view.picking))
           }
         >
           {user.serverId}
         </p>
         <div
           className="scratch"
-          hidden={!!view && ("room" in view || view.adding || view.picking)}
+          hidden={
+            failed === "restricted" ||
+            (!!view && ("room" in view || view.adding || view.picking))
+          }
         >
           <label>
             {t("Draft", "草稿")}

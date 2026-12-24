@@ -205,6 +205,9 @@ pub struct Snapshot {
     pub server_id: Id,
     /// Restore generation.
     pub epoch: Id,
+    /// Latest project revision that interrupted the owner's execution access.
+    #[serde(default)]
+    pub draft_reset: u64,
     /// Target session.
     pub session_id: Id,
     /// Last contiguous applied sequence.

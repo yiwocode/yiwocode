@@ -73,8 +73,14 @@ test("stale browser refreshes without replay after a second device edits", async
         ++cancels === 1
       ) {
         const status = await other.evaluate(async (id) => {
-          const url = "/api/v1/sessions/" + id;
-          const who = await (await fetch("/api/v1/auth/browser")).json();
+          const url =
+            `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/sessions/` +
+            id;
+          const who = await (
+            await fetch(
+              `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
+            )
+          ).json();
           const headers = {
             "X-CSRF-Token": who.csrfToken,
             "X-Yiwo-Device": who.deviceId,
@@ -164,19 +170,28 @@ test("a shared controller answers input without authority to approve", async ({
   const sid = await page.getByTestId("session-id").innerText();
   expect(
     await page.evaluate(async (id) => {
-      const who = await (await fetch("/api/v1/auth/browser")).json();
+      const who = await (
+        await fetch(
+          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
+        )
+      ).json();
       return (
-        await fetch("/api/v1/sessions/" + id + "/members/peer", {
-          method: "PUT",
-          headers: {
-            "X-CSRF-Token": who.csrfToken,
-            "X-Yiwo-Device": who.deviceId,
-            "Content-Type": "application/json",
-            "Idempotency-Key": "grant-control",
-            "If-Match": '"1"',
+        await fetch(
+          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/sessions/` +
+            id +
+            "/members/peer",
+          {
+            method: "PUT",
+            headers: {
+              "X-CSRF-Token": who.csrfToken,
+              "X-Yiwo-Device": who.deviceId,
+              "Content-Type": "application/json",
+              "Idempotency-Key": "grant-control",
+              "If-Match": '"1"',
+            },
+            body: JSON.stringify({ scope: "control", approve: false }),
           },
-          body: JSON.stringify({ scope: "control", approve: false }),
-        })
+        )
       ).status;
     }, sid),
   ).toBe(200);
@@ -203,9 +218,16 @@ test("a shared controller answers input without authority to approve", async ({
       .poll(() =>
         controller.evaluate(
           async ({ sid, key }) => {
-            const who = await (await fetch("/api/v1/auth/browser")).json();
+            const who = await (
+              await fetch(
+                `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
+              )
+            ).json();
             const saved = await fetch(
-              "/api/v1/sessions/" + sid + "/commands/" + key,
+              `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/sessions/` +
+                sid +
+                "/commands/" +
+                key,
               { headers: { "X-Yiwo-Device": who.deviceId } },
             );
             return (await saved.json()).state;

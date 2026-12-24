@@ -260,16 +260,19 @@ test("project access changes only discard drafts for sessions no longer authoriz
     workspaceId: "2".repeat(32),
     name: "Library",
   };
-  const sessions = [project, other].map(({ name, workspaceId }, index) => ({
-    id: String(index + 3).repeat(32),
-    workspaceId,
-    title: name + " note",
-    lastSeq: 0,
-    profileId: "mock",
-    profileRevision: 1,
-    model: "compact",
-  }));
+  const sessions = [project, other, { ...other, name: "Sibling" }].map(
+    ({ name, workspaceId }, index) => ({
+      id: String(index + 3).repeat(32),
+      workspaceId,
+      title: name + " note",
+      lastSeq: 0,
+      profileId: "mock",
+      profileRevision: 1,
+      model: "compact",
+    }),
+  );
   let revoked = false;
+  let offlineCheck = false;
   let execute = true;
   try {
     const address = server.httpServer.address();
@@ -277,6 +280,9 @@ test("project access changes only discard drafts for sessions no longer authoriz
       throw new Error("Missing local preview");
     await page.route("**/api/v1/**", async (route) => {
       const path = route.request().url().split("api/v1/")[1]!;
+      if (offlineCheck && path === "auth/browser") return route.abort();
+      if (offlineCheck && path.endsWith("/snapshot"))
+        return route.fulfill({ status: 403 });
       if (path === "auth/browser") return route.fulfill({ json: identity });
       if (path === "projects")
         return route.fulfill({
@@ -286,6 +292,8 @@ test("project access changes only discard drafts for sessions no longer authoriz
         return route.fulfill({
           json: { ...empty, items: revoked ? sessions.slice(0, 1) : sessions },
         });
+      if (path.endsWith("/snapshot") && revoked)
+        return route.fulfill({ status: 404 });
       if (path.endsWith("/snapshot"))
         return route.fulfill({
           json: {
@@ -332,6 +340,14 @@ test("project access changes only discard drafts for sessions no longer authoriz
       await message.fill(name + " draft");
       await back.click();
     }
+    offlineCheck = true;
+    await note("Library").click();
+    await expect(page.getByRole("alert")).toContainText("Unable to confirm");
+    offlineCheck = false;
+    await page.getByRole("button", { name: "Refresh projects" }).click();
+    await note("Garden").click();
+    await expect(message).toHaveValue("Garden draft");
+    await back.click();
     await page.getByRole("link", { name: /Library/ }).click();
     await expect(page.getByText(/Codex is missing/)).toBeVisible();
     execute = false;
@@ -351,6 +367,22 @@ test("project access changes only discard drafts for sessions no longer authoriz
     await back.click();
     await note("Library").click();
     await expect(message).toHaveValue("");
+    await message.fill("private work");
+    await back.click();
+    await note("Sibling").click();
+    await message.fill("another draft");
+    revoked = true;
+    await expect(page.getByRole("alert")).toContainText("Access changed");
+    // Regrant before any user action on the restricted screen.
+    revoked = false;
+    await page.getByText("Back to available projects").click();
+    for (const name of ["Library", "Sibling", "Garden"]) {
+      await note(name).click();
+      await expect(message).toHaveValue(
+        name === "Garden" ? "Garden draft" : "",
+      );
+      await back.click();
+    }
   } finally {
     await server.close();
   }

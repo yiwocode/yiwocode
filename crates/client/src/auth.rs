@@ -298,7 +298,7 @@ impl Wire {
                     }
                     let mut session = book.session(&self.server, &self.user)?;
                     if let Some(pair) = pair {
-                        let saved = Vault::open(self).await.and_then(|v| v.save(&pair));
+                        let saved = Vault::open(self).await.and_then(|v| v.replace_login(&pair));
                         if saved.is_ok() {
                             session.keep_managed(raw);
                             self.managed = true;

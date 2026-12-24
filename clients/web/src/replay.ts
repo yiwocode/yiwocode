@@ -567,6 +567,7 @@ export async function advance(
     check(visible.through >= next.through);
     if (
       visible.shared !== next.shared ||
+      visible.draftReset !== next.draftReset ||
       visible.bindingId !== next.bindingId ||
       visible.profile !== next.profile ||
       visible.profileRevision !== next.profileRevision ||

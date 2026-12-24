@@ -161,7 +161,25 @@ impl Room {
         self.replay.snapshot().session_id.as_str()
     }
     pub(super) fn resume(&mut self, draft: &str, mut position: Position) {
-        if position.scope.as_ref() != Some(&self.scope()) {
+        let current = self.scope();
+        if position.scope.as_ref() != Some(&current) {
+            if !self.read_only()
+                && self.coding()
+                && position.scope.as_ref().is_some_and(|prior| {
+                    prior.epoch == current.epoch
+                        && prior.draft_reset == current.draft_reset
+                        && prior.session == current.session
+                        && prior.binding != current.binding
+                        && prior.host == current.host
+                        && prior.root == current.root
+                        && matches!(
+                            (prior.profile.as_str(), current.profile.as_str()),
+                            ("rpi" | "claude", "rpi" | "claude")
+                        )
+                })
+            {
+                self.hold_unsent(draft, &position);
+            }
             return;
         }
         if self.read_only() {
@@ -175,10 +193,33 @@ impl Room {
         self.check_work();
     }
 
+    // A handoff never populates the new editor or reuses file selections.
+    fn hold_unsent(&mut self, draft: &str, old: &Position) {
+        if self.recovery_notice.is_none() {
+            self.notice.clear();
+        }
+        let scope = self.scope();
+        let (text, saved) = old.recoverable_text(draft);
+        let saved = std::iter::once(text)
+            .chain(saved)
+            .filter(|s| !s.is_empty())
+            .map(|s| (s, Default::default()))
+            .collect::<std::collections::VecDeque<_>>();
+        if !saved.is_empty() {
+            self.position.drafts = Some(Box::new(crate::connections::SessionDrafts {
+                epoch: scope.epoch,
+                binding: scope.binding,
+                submitted: None,
+                saved,
+            }));
+        }
+    }
+
     fn scope(&self) -> RoomScope {
         let state = self.snapshot();
         let b = &state.binding;
         RoomScope {
+            draft_reset: state.draft_reset,
             epoch: state.epoch.as_str().into(),
             session: self.id().into(),
             binding: b.binding_id.as_str().into(),
@@ -324,6 +365,10 @@ impl Room {
         let previous = self.replay.snapshot();
         let (replay, view) = wire.live_snapshot(token, self.id()).await?;
         let state = replay.snapshot();
+        if previous.draft_reset != state.draft_reset {
+            // A regrant cannot authorize an editor opened before the loss.
+            return Err(Error::Denied);
+        }
         // A command revision conflict alone says nothing about access. Only
         // invalidate cached content when a fresh snapshot changes its scope.
         self.invalidated = previous.epoch != state.epoch
@@ -334,6 +379,26 @@ impl Room {
             && (state.through_seq < previous.through_seq || state.revision < previous.revision)
         {
             return Err(Error::Conflict);
+        }
+        let switched = state.binding != previous.binding || previous.epoch != state.epoch;
+        // Two transfers between snapshots may end on the original profile.
+        let transferred = previous.binding.binding_id != state.binding.binding_id
+            && previous.epoch == state.epoch
+            && coding::enabled(previous)
+            && coding::enabled(state)
+            && matches!(
+                (
+                    previous.binding.profile_id.as_str(),
+                    state.binding.profile_id.as_str()
+                ),
+                ("rpi" | "claude", "rpi" | "claude")
+            )
+            && previous.binding.host == state.binding.host
+            && previous.binding.root == state.binding.root;
+        // A private transfer can be reopened through resume, even if a
+        // modal must close or a subsequent history read is interrupted.
+        if transferred {
+            self.invalidated = false;
         }
         // Never route a partially typed member ID to room shortcuts on a
         // background update. Keep the original confirmation revisions.
@@ -353,20 +418,6 @@ impl Room {
             }
             panel.stale(state);
         }
-        let switched = state.binding != previous.binding || previous.epoch != state.epoch;
-        let transferred = switched
-            && previous.epoch == state.epoch
-            && coding::enabled(previous)
-            && coding::enabled(state)
-            && matches!(
-                (
-                    previous.binding.profile_id.as_str(),
-                    state.binding.profile_id.as_str()
-                ),
-                ("rpi", "claude") | ("claude", "rpi")
-            )
-            && previous.binding.host == state.binding.host
-            && previous.binding.root == state.binding.root;
         if !transferred
             && (self.coding() || coding::enabled(state))
             && (switched || self.coding() != coding::enabled(state))
@@ -418,19 +469,20 @@ impl Room {
             self.coding.refresh(previous, state);
             self.activity = rows;
             self.replay = replay;
-            self.check_submission();
-            self.check_work();
             if transferred {
                 self.coding = coding::Editor::default();
-                self.position.restrict();
+                let old = std::mem::take(&mut self.position);
+                let text = std::mem::take(&mut self.draft);
+                self.hold_unsent(&text, &old);
                 self.position.scope = Some(self.scope());
-                self.draft.clear();
                 self.editing = true;
             } else if self.read_only() || switched {
                 self.editing = false;
                 self.preview = None;
                 self.settings = Overrides::default();
             }
+            self.check_submission();
+            self.check_work();
         }
         self.invalidated = false;
         changed |= self.readings.replace(view, switched);
@@ -1098,6 +1150,22 @@ impl Desk {
         match result {
             Ok(redraw) => Ok(redraw),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => Err(e.into()),
+            Err(error @ (Error::Denied | Error::Missing | Error::Status(403 | 404))) => {
+                self.return_to = None;
+                self.notice.clear();
+                let access = super::switcher::refresh_access(&wire, &mut session, prompts).await;
+                if let Some(notice) = &room.recovery_notice {
+                    self.notice =
+                        format!("{notice}   {}", access.err().unwrap_or(error).localized());
+                    self.panel = Panel::Services;
+                } else if let Err(reason) = access {
+                    self.notice = reason.localized();
+                    self.panel = Panel::Services;
+                } else {
+                    self.panel = Panel::Restricted;
+                }
+                Ok(true)
+            }
             Err(error) => {
                 self.notice = ui_format!(
                     "Reconnect and check history before retrying. {}",
@@ -1114,7 +1182,8 @@ impl Desk {
     }
 
     pub(super) fn quitting(&self) -> bool {
-        matches!(&self.panel,Panel::Room(room) if !room.editing && room.transfer.is_none() && room.inputs.is_none() && room.actions.is_none() && !room.tools.as_ref().is_some_and(Settings::typing))
+        matches!(self.panel, Panel::Restricted)
+            || matches!(&self.panel,Panel::Room(room) if !room.editing && room.transfer.is_none() && room.inputs.is_none() && room.actions.is_none() && !room.tools.as_ref().is_some_and(Settings::typing))
     }
 }
 

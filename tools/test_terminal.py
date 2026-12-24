@@ -1359,6 +1359,38 @@ class TerminalTests(unittest.TestCase):
         self.assertIsNotNone(current["activeTurn"])
         self.stop()
 
+    def test_revocation_forgets_hidden_session_before_regrant(self):
+        import test_projects
+
+        project = self.project()
+        self.register("member", self.address, self.db, "member")
+        membership = test_projects.ProjectTests.membership
+        membership(self, project, "member", "execute", 1, "allow")
+        actor = test_projects.ProjectTests.login(self, self.address, "member")
+        for key in ("first", "second"):
+            self.request(self.address, "sessions", 201, {**actor, "Idempotency-Key": key},
+                         dict(workspaceId=project["workspaceId"], profileId="mock", title=key))
+        self.start()
+        self.choose(b"j")
+        self.expect("Enter reopen", b"l")
+        self.expect("Esc home   q disconnect", b"\r")
+        self.expect("Ctrl-S send", b"e")
+        self.expect("> hidden", b"hidden")
+        self.expect("Esc home   q disconnect", b"\x1b")
+        self.expect("s switch", b"\x1b")
+        self.expect("Enter reopen", b"l")
+        self.expect("Enter reopen", b"j")
+        self.expect("Esc home   q disconnect", b"\r")
+        membership(self, project, "member", None, 2, "remove")
+        self.expect("r refresh access")
+        membership(self, project, "member", "execute", 3, "again")
+        self.expect("Enter project", b"\r")
+        self.expect("s switch", b"\x1b")
+        self.expect("Enter reopen", b"l")
+        self.expect("Esc home   q disconnect", b"\r")
+        self.assertNotIn(b"hidden", self.expect("Ctrl-S send", b"e"))
+        self.stop(b"\x03")
+
     def test_shared_view_revoked(self):
         import test_projects
 
@@ -1392,8 +1424,13 @@ class TerminalTests(unittest.TestCase):
         self.expect("Reading from ", b"\r")
         self.request(self.address, path, 204, {**self.admin, "Idempotency-Key": "hide", "If-Match": '"2"'},
                      method="DELETE")
-        self.expect("Enter choose")
-        self.choose(cached=True)
+        restricted = self.expect("r refresh access")
+        self.assertIn(b"Access changed", restricted)
+        self.assertIn(b"Device online", restricted)
+        self.assertNotIn(b"shared message", restricted)
+        self.assertNotIn(sid.encode(), restricted)
+        self.expect("Enter project", b"r")
+        self.expect("s switch", b"\x1b")
         self.assertIn(b"No sessions", self.expect("Enter reopen", b"l"))
         self.stop()
 
@@ -2775,7 +2812,10 @@ class TerminalTests(unittest.TestCase):
     def test_rpi_refused_draft(self):
         self.coding_session_replay(False, rpi=True, refusal=True)
 
-    def exercise_selected_context(self, acl, version, uploaded, removed, posted):
+    def test_execution_loss_at_final_file_check(self):
+        self.coding_session_replay(False, composer=True, reset=True)
+
+    def exercise_selected_context(self, acl, version, uploaded, removed, posted, reset):
         path = self.root / "example.txt"
         path.write_text("DEVICE")
         unwanted = self.root / "other.txt"
@@ -2802,6 +2842,17 @@ class TerminalTests(unittest.TestCase):
         step("This turn only", b"\t/reasoning\r")
         step("Reasoning low", b'\x1b[B\r')
         self.assertFalse(uploaded)
+        if reset is not None:
+            reset.set()
+            step("r refresh access", b"\r")
+            self.assertFalse(uploaded)
+            self.assertEqual(len(posted), 1)  # Only session creation.
+            step("Enter project", b"r")
+            step("s switch", b"\x1b")
+            step("Enter reopen", b"l")
+            self.assertNotIn(b"Compare", self.expect("Enter send", b"\r"))
+            self.stop(b"\x03")
+            return
         version[0] = "c"
         step("Target or file changed", b'\r')
         self.assertFalse(uploaded)
@@ -2910,7 +2961,7 @@ class TerminalTests(unittest.TestCase):
         self.stop(b"\x03")
 
     def coding_session_replay(self, deny, rpi=False, refusal=False, oversized=False, composer=False, controls=False,
-                              late=None, occupancy=False, limited=False, quote=False):
+                              late=None, occupancy=False, limited=False, quote=False, reset=False):
         # Controlled HTTP projections exercise the full-screen client only.
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from urllib.parse import parse_qs, urlsplit
@@ -2975,6 +3026,10 @@ class TerminalTests(unittest.TestCase):
                                                 accessToken="token", refreshToken="refresh", accessExpiresAt=expiry,
                                                 refreshExpiresAt=expiry))
                 if composer and self.path.endswith("/inputs/context"):
+                    # Lose and regain execution during reference verification.
+                    # Only the final pre-upload snapshot reflects this change.
+                    if reset and release.is_set():
+                        snap["draftReset"] = 3
                     item = dict(path="example.txt", name="example.txt", mediaType="text/plain", size=6,
                                 sha256=hashlib.sha256(b"REMOTE").hexdigest(), version=version[0] * 64)
                     return self.reply(200, dict(sessionId=sid, items=[item]))
@@ -3399,7 +3454,8 @@ class TerminalTests(unittest.TestCase):
                 if controls:
                     return self.exercise_running_controls(snap, posted, turn, prompt, fresh_enter)
                 if composer:
-                    return self.exercise_selected_context(acl, version, uploaded, removed, posted)
+                    return self.exercise_selected_context(acl, version, uploaded, removed, posted,
+                                                          release if reset else None)
                 self.expect("> iqv", b"iqv")
                 self.expect("> fix", b"\x1b[200~\nfix\x1b[201~")
                 self.assertEqual(len(posted), 1)

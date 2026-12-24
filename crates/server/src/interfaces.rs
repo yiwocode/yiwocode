@@ -89,7 +89,7 @@ pub(crate) async fn serve<
         + PlaybackStore
         + crate::application::login::SetupStore,
 >(
-    (listen, tls): (std::net::SocketAddr, Option<Tls>),
+    (listen, tls, server_id): (std::net::SocketAddr, Option<Tls>, Option<&str>),
     publish: impl FnOnce(std::net::SocketAddr, bool) -> io::Result<F>,
     auto_mock: bool,
     handoff: crate::application::login::delivery::Receive,
@@ -153,7 +153,7 @@ pub(crate) async fn serve<
 
     // Borrow the one service for the lifetime of this listener. Dropping the
     // set cancels every remaining connection before bootstrap closes SQLite.
-    let api = http::Api::new(login, verify, handoff);
+    let api = http::Api::new(login, verify, handoff, server_id.filter(|_| tls.is_none()));
     let (shutdown, stopping) = tokio::sync::watch::channel(());
     let mut clients = FuturesUnordered::new();
     // Drop the actual worker, including any held service guard, before

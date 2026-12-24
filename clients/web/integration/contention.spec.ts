@@ -107,19 +107,28 @@ test("keyboard and browser contend at the same revision and recover historical a
     await expect(decision).toContainText(actorId("member"));
     await expect(decision).not.toContainText(binding);
     const status = await page.evaluate(async (id) => {
-      const who = await (await fetch("/api/v1/auth/browser")).json();
+      const who = await (
+        await fetch(
+          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
+        )
+      ).json();
       return (
-        await fetch("/api/v1/sessions/" + id + "/members/member", {
-          method: "PUT",
-          headers: {
-            "X-CSRF-Token": who.csrfToken,
-            "X-Yiwo-Device": who.deviceId,
-            "Content-Type": "application/json",
-            "Idempotency-Key": "downgrade",
-            "If-Match": '"2"',
+        await fetch(
+          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/sessions/` +
+            id +
+            "/members/member",
+          {
+            method: "PUT",
+            headers: {
+              "X-CSRF-Token": who.csrfToken,
+              "X-Yiwo-Device": who.deviceId,
+              "Content-Type": "application/json",
+              "Idempotency-Key": "downgrade",
+              "If-Match": '"2"',
+            },
+            body: JSON.stringify({ scope: "control", approve: false }),
           },
-          body: JSON.stringify({ scope: "control", approve: false }),
-        })
+        )
       ).status;
     }, sid);
     expect(status).toBe(200);

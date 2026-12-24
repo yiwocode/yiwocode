@@ -84,6 +84,25 @@ impl Row {
     }
 }
 
+// Check the device separately from session access. Retire all inaccessible
+// drafts before the user can disconnect or a later grant can restore access.
+pub(super) async fn refresh_access(
+    wire: &Wire,
+    session: &mut Session<'_>,
+    prompts: &mut Prompts,
+) -> Result<(), Error> {
+    let token = session.token().ok_or(Error::Denied)?;
+    if let Err(error) = wire.request("auth/target", None, Some(token), 204).await {
+        if matches!(error, Error::Denied) {
+            session.clear();
+        }
+        return Err(error);
+    }
+    let rows = wire.session_summaries(token, prompts).await?;
+    reconcile(session, &rows);
+    Ok(())
+}
+
 pub(super) fn reconcile(session: &mut Session<'_>, summaries: &[Summary]) {
     session.retain_sessions(&summaries.iter().map(|s| s.id.as_str()).collect());
     for row in summaries.iter().filter(|s| !s.editable()) {

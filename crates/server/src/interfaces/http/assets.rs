@@ -2,12 +2,12 @@
 use super::Reply;
 
 #[cfg(not(embedded_web))]
-pub(super) fn get(_: &str) -> Option<Reply> {
+pub(super) fn get(_: &str, _: Option<&str>) -> Option<Reply> {
     None
 }
 
 #[cfg(embedded_web)]
-pub(super) fn get(path: &str) -> Option<Reply> {
+pub(super) fn get(path: &str, scope: Option<&str>) -> Option<Reply> {
     use hyper::header::HeaderValue;
     macro_rules! asset {
         ($name:literal) => {
@@ -20,7 +20,12 @@ pub(super) fn get(path: &str) -> Option<Reply> {
         "/app.css" => ("text/css; charset=utf-8", asset!("app.css")),
         _ => return None,
     };
-    let mut reply = Reply::new(data.to_owned());
+    let mut reply = Reply::new(match scope {
+        Some(label) if kind.starts_with("text/html") => {
+            data.replacen("<html ", &format!(r#"<html data-yiwo-local="{label}" "#), 1)
+        }
+        _ => data.to_owned(),
+    });
     for (name, value) in [
         ("content-type", kind),
         ("x-yiwo-web-version", crate::VERSION),
