@@ -307,6 +307,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
 }
 
 const NATIVE_NOTIFICATION_SCHEMA: &str = include_str!("database/050_native_notifications.sql");
+const HISTORY_READ_SCHEMA: &str = include_str!("database/051_history_reads.sql");
 const NATIVE_TRANSFER_SCHEMA: &str = include_str!("database/049_native_transfers.sql");
 const NATIVE_HISTORY_SCHEMA: &str = include_str!("database/048_native_history.sql");
 const ACP_SCHEMA: &str = include_str!("database/047_acp.sql");
@@ -461,6 +462,11 @@ async fn verify_identity_objects(
             },
             ADMINISTRATION_SCHEMA,
             RETENTION_SCHEMA,
+            if devices == RENEWAL_SCHEMA {
+                HISTORY_READ_SCHEMA
+            } else {
+                ""
+            },
             if devices == RENEWAL_SCHEMA {
                 RPI_SCHEMA
             } else {
@@ -774,6 +780,10 @@ const PLAN: &[migrations::Migration] = &[
     migrations::Migration {
         version: 50,
         sql: NATIVE_NOTIFICATION_SCHEMA,
+    },
+    migrations::Migration {
+        version: 51,
+        sql: HISTORY_READ_SCHEMA,
     },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {

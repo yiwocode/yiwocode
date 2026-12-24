@@ -196,6 +196,24 @@ class ProjectTests(unittest.TestCase):
         page("file", 404, self.admin, path=path, offset=10)
         self.assertEqual((folder / name).read_bytes(), data)
 
+    def test_lists_read_committed_access_while_writer_is_busy(self):
+        (self.parent / "history").mkdir()
+        project = self.register("history", "history")
+        session = self.request(self.address, "sessions", 201,
+                               {**self.admin, "Idempotency-Key": "create"},
+                               dict(workspaceId=project["workspaceId"], profileId="mock"))[0]
+        with closing(sqlite3.connect(self.db)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            for path, expected in (("projects", project), ("sessions", session)):
+                with self.subTest(path=path):
+                    rows = self.request(self.address, path, 200, self.admin)[0]["items"]
+                    self.assertEqual([row["id"] for row in rows], [expected["id"]])
+                    self.assertEqual(self.request(self.address, path, 200, self.member)[0]["items"], [])
+            path = "sessions/" + session["id"]
+            self.assertEqual(self.request(self.address, path, 200, self.admin)[0]["id"], session["id"])
+            self.request(self.address, path, 404, self.member)
+            writer.rollback()
+
     def test_snapshot_and_events(self):
         (self.parent / "history").mkdir()
         p = self.register("history", "history")
