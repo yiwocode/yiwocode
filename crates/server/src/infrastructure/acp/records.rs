@@ -175,8 +175,18 @@ impl Acp {
         let user = match id(&u["sessionUpdate"])? {
             "agent_message_chunk" => false,
             "user_message_chunk" if self.phase == Phase::Loading => true,
-            "agent_thought_chunk"
-            | "available_commands_update"
+            "agent_thought_chunk" => {
+                let content = &u["content"];
+                if self.phase == Phase::Prompt
+                    && content["type"] == "text"
+                    && visible(content)?
+                    && let Some(text) = content["text"].as_str()
+                {
+                    self.thought = Some(Zeroizing::new(text.into()));
+                }
+                return Ok(None);
+            }
+            "available_commands_update"
             | "current_mode_update"
             | "config_option_update"
             | "session_info_update" => return Ok(None),

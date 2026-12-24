@@ -62,6 +62,7 @@ pub(crate) struct Live {
     file: PathBuf,
     effort: String,
     turn: String,
+    thinking: Blocks,
     terminal: Option<Event>,
     verify: Zeroizing<Vec<u8>>,
 }
@@ -103,6 +104,7 @@ impl Live {
                 file: PathBuf::new(),
                 effort: effort.into(),
                 turn: String::new(),
+                thinking: Blocks::default(),
                 terminal: None,
                 verify: Zeroizing::default(),
             };
@@ -288,6 +290,13 @@ impl Live {
                 self.rpc.phase = Phase::Closed;
                 return Ok(terminal);
             }
+            // The verified RPC stream has indexed deltas. End content is
+            // cumulative and must never be appended a second time.
+            if frame["type"] == "message_update"
+                && let Some(signal) = self.thinking.observe(&frame)
+            {
+                return Ok(Event::Thinking(signal));
+            }
             let terminal = match event {
                 None | Some(StreamEvent::MessageStarted | StreamEvent::MessageCompleted) => {
                     continue;
@@ -303,5 +312,58 @@ impl Live {
             self.verify = self.rpc.probe()?;
         }
         Err(RpiError::Limit.into())
+    }
+}
+
+// RPi 0.1.11 sends bare indexed starts and deltas. Latch an explicit
+// redaction or a conflicting snapshot through the end of that index,
+// including across interleaved text and duplicate start records.
+#[derive(Default)]
+struct Blocks(std::collections::BTreeMap<usize, bool>);
+
+impl Blocks {
+    fn observe(&mut self, frame: &Value) -> Option<crate::domain::display::thinking::Signal> {
+        use crate::domain::display::thinking::Signal;
+        let update = &frame["assistantMessageEvent"];
+        let index = usize::try_from(update["contentIndex"].as_u64()?).ok()?;
+        if index >= 1024 {
+            return None;
+        }
+        let kind = update["type"].as_str()?;
+        if kind == "thinking_end" {
+            self.0.remove(&index);
+            return Some(Signal::End);
+        }
+        if !matches!(kind, "thinking_start" | "thinking_delta") {
+            return None;
+        }
+        let snapshots = [frame.get("message"), update.get("partial")];
+        let verified = snapshots.iter().any(Option::is_some);
+        let visible = frame.as_object()?.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "type" | "usage" | "assistantMessageEvent" | "message"
+            )
+        }) && update
+            .as_object()?
+            .keys()
+            .all(|key| matches!(key.as_str(), "type" | "contentIndex" | "delta" | "partial"))
+            && snapshots.into_iter().flatten().all(|snapshot| {
+                let block = &snapshot["content"][index];
+                block["type"] == "thinking" && block.get("redacted").is_none_or(|v| v == false)
+            });
+        if kind == "thinking_start" {
+            let prior = self.0.get(&index).copied();
+            self.0.insert(index, visible && prior.unwrap_or(true));
+            return prior.is_none().then_some(Signal::Start);
+        }
+        if !visible {
+            self.0.insert(index, false);
+            return None;
+        }
+        if !self.0.get(&index).copied().unwrap_or(verified) {
+            return None;
+        }
+        Some(Signal::Delta(update["delta"].as_str()?.into()))
     }
 }

@@ -66,6 +66,7 @@ pub(in crate::infrastructure::login) struct Running {
     stopping: Option<Instant>,
     text: bool,
     extra: bool,
+    thinking: crate::domain::display::thinking::Thinking,
 }
 
 pub(super) async fn check_edit(
@@ -176,6 +177,16 @@ pub(in crate::infrastructure::login) async fn poll(
         let mut running = store.4.active.swap_remove(i);
         let (visible, done) = running.advance(store, clock).await?;
         changed |= visible;
+        if done {
+            let recent = &mut store.4.recent_thinking;
+            recent.retain(|(id, _, _)| *id != running.job.session);
+            recent.truncate(31);
+            recent.push_front((
+                running.job.session,
+                running.job.command.clone(),
+                std::mem::take(&mut running.thinking),
+            ));
+        }
         if !done {
             store.4.active.push(running);
         } else if let Live::Acp(live) = running.process
@@ -554,6 +565,7 @@ impl Preparing {
             stopping: None,
             text: false,
             extra: false,
+            thinking: Default::default(),
         };
         if sent.is_err() {
             running.unknown(store, clock).await?;
@@ -565,6 +577,13 @@ impl Preparing {
 }
 
 impl Running {
+    pub(in crate::infrastructure::login) fn thinking(
+        &self,
+        command: &str,
+    ) -> Option<&crate::domain::display::thinking::Thinking> {
+        (self.job.command == command).then_some(&self.thinking)
+    }
+
     pub(in crate::infrastructure::login) fn reading(
         &self,
         command: &str,

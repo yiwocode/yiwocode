@@ -652,6 +652,14 @@ impl Room {
             draft.resize(3, String::new());
             focus += 1;
         }
+        if matches!(self.coding.focus, Focus::Draft) {
+            self.coding.thinking.render(
+                &mut footer,
+                self.readings.thinking(),
+                width,
+                height.saturating_sub(draft.len() + 5),
+            );
+        }
         footer.truncate(height.saturating_sub(draft.len() + 1));
         let hints = footer.len();
         if height > hints + draft.len() + 1 {
@@ -1021,12 +1029,32 @@ fn timeline(
             }
             let mut detail = Line::new(m.id, usize::MAX);
             detail.tone = Tone::Detail;
-            markdown::append(rows, detail, &text, width);
+            append_outcome(rows, detail, &text, width);
         }
         if messages.peek().is_some() {
             lines(rows, m.id, usize::MAX - 1, "", width);
         }
     }
+}
+
+// Wrap the historical counters between measurements whenever possible.
+// Preserve byte offsets for reading anchors across viewport changes.
+fn append_outcome(rows: &mut Rows, mut detail: Line, text: &str, width: usize) {
+    let mut start = 0;
+    for (index, _) in text.match_indices("  ") {
+        if text[start..index].width() > width {
+            break;
+        }
+        let tail = &text[index + 2..];
+        let end = index + 2 + tail.find("  ").unwrap_or(tail.len());
+        if text[start..end].width() > width {
+            detail.offset = start;
+            markdown::append(rows, detail.clone(), &text[start..index], width);
+            start = index + 2;
+        }
+    }
+    detail.offset = start;
+    markdown::append(rows, detail, &text[start..], width);
 }
 
 fn tool(rows: &mut Rows, state: &Snapshot, entry: &Entry, width: usize, expanded: bool) {

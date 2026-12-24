@@ -1,5 +1,6 @@
 //! Bounded display data and identity rules, independent of wire encodings.
 pub(crate) mod context;
+pub(crate) mod thinking;
 pub(crate) mod usage;
 use super::handoff::eligible;
 use std::collections::HashSet;
@@ -16,6 +17,7 @@ pub enum Kind {
     Panel,
     Progress,
     Notification,
+    Thinking,
 }
 impl Kind {
     /// All v1 types. Use only when the negotiated intersection is complete.
@@ -27,6 +29,7 @@ impl Kind {
         Self::Panel,
         Self::Progress,
         Self::Notification,
+        Self::Thinking,
     ];
 }
 
@@ -114,7 +117,9 @@ impl Item {
                 text,
             } if key == "context.state" && text == "compressing" => text.len(),
             Content::Text { kind, text }
-                if *kind != Kind::Metric && ext && valid_text(text, 4096) =>
+                if !matches!(kind, Kind::Metric | Kind::Thinking)
+                    && ext
+                    && valid_text(text, 4096) =>
             {
                 text.len()
             }

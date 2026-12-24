@@ -1,5 +1,5 @@
 //! A single stdin submission to one exact Grok Build conversation. Only
-//! visible text streams. Continuation requires a verified, clean exit.
+//! visible answer and display deltas stream. Continuation requires a verified, clean exit.
 mod history;
 mod process;
 #[cfg(all(test, unix))]
@@ -199,15 +199,14 @@ impl Live {
             let reader = self.reader.as_mut().ok_or(Error::Identity)?;
             let mut buf = Zeroizing::new([0; 8192]);
             loop {
+                if let Some(event) = reader.pending.pop_front() {
+                    return Ok(event);
+                }
                 let len = child.output.read(&mut buf[..]).await?;
                 if len == 0 {
                     break;
                 }
-                let offset = reader.text.len();
                 reader.feed(self.generation as u64, &buf[..len])?;
-                if reader.text.len() > offset {
-                    return Ok(Event::Text(reader.text[offset..].to_owned()));
-                }
             }
             drop(child.guard.join().await?);
             let report = self

@@ -1,5 +1,5 @@
 //! One supervised Pi SDK run per durable delivery. No transcript leaves the
-//! native directory except authorized text deltas and validated usage.
+//! native directory except authorized answer and display deltas and validated usage.
 mod process;
 #[cfg(test)]
 mod tests;
@@ -70,6 +70,11 @@ enum Frame {
     },
     Started {
         entry: String,
+    },
+    ThinkingStart,
+    ThinkingEnd,
+    ThinkingDelta {
+        text: String,
     },
     Text {
         text: String,
@@ -304,6 +309,7 @@ impl Live {
     }
 
     fn observe(&mut self, frame: Frame) -> Result<Option<Event>> {
+        use crate::domain::display::thinking::Signal;
         match frame {
             Frame::Started { entry } if self.entry.is_none() && valid_entry(&entry) => {
                 let native = format!("{}-{entry}", self.id);
@@ -317,6 +323,9 @@ impl Live {
                 self.used = used;
                 self.revision = self.revision.checked_add(1).ok_or(Error::Protocol)?;
             }
+            Frame::ThinkingStart => return Ok(Some(Event::Thinking(Signal::Start))),
+            Frame::ThinkingEnd => return Ok(Some(Event::Thinking(Signal::End))),
+            Frame::ThinkingDelta { text } => return Ok(Some(Event::Thinking(Signal::Delta(text)))),
             Frame::Text { text } if !text.is_empty() && self.bytes + text.len() <= 65536 => {
                 self.bytes += text.len();
                 return Ok(Some(Event::Text(text)));

@@ -420,6 +420,7 @@ function BoundRoom({
       return;
     sending.current = true;
     const command = crypto.randomUUID();
+    let refresh = true;
     const value = draft;
     // Retire the sendable draft before any asynchronous work. Only a
     // definite refusal may put it back, and newer edits always win.
@@ -456,6 +457,9 @@ function BoundRoom({
       if (nativeDraft) drafts.settle(state, command, { revision, turnId });
       if (!mounted.current) return;
       accepted(revision);
+      // Keep the current reader mounted through queue-only edits. The
+      // next poll still gates further commands on this receipt revision.
+      refresh = !action.type.startsWith("queue.");
       if (
         !nativeDraft &&
         ["turn.start", "turn.follow_up", "turn.steer", "queue.add"].includes(
@@ -523,8 +527,10 @@ function BoundRoom({
       if (mounted.current) {
         if (action.type === "turn.start" && settings.changed) settings.set({});
         wait(false);
-        online(false);
-        wake((n) => n + 1);
+        if (refresh) {
+          online(false);
+          wake((n) => n + 1);
+        }
         if (document.activeElement === document.body)
           (readOnly ? activity : composer).current?.focus();
       }

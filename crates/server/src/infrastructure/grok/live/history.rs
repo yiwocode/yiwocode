@@ -194,6 +194,9 @@ fn verify(added: &[u8], prompt: &str, reply: &str) -> Result<()> {
             {
                 sent = true
             }
+            // Build may append a reminder after a long answer. Require
+            // the exact synthetic envelope, never a second indexed prompt.
+            Some("user") if answered && reminder(&v) => (),
             Some("reasoning") if sent && !answered => (),
             Some("assistant")
                 if sent && !answered && v["model_id"] == GROK_MODEL && v["content"] == reply =>
@@ -207,6 +210,24 @@ fn verify(added: &[u8], prompt: &str, reply: &str) -> Result<()> {
         return Err(Error::Identity);
     }
     Ok(())
+}
+
+fn reminder(v: &serde_json::Value) -> bool {
+    v.as_object().is_some_and(|map| map.len() == 3)
+        && v["synthetic_reason"] == "system_reminder"
+        && v["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.len() == 1)
+        && v["content"][0]
+            .as_object()
+            .is_some_and(|map| map.len() == 2)
+        && v["content"][0]["type"] == "text"
+        && v["content"][0]["text"].as_str().is_some_and(|s| {
+            let s = s.trim();
+            s.starts_with("<system-reminder>")
+                && s.ends_with("</system-reminder>")
+                && !s.contains("<user_query>")
+        })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -233,6 +254,22 @@ fn grok_history_checks_exact_visible_prompt_reply_and_model() {
 {"type":"assistant","content":"world","model_id":"grok-4.7"}
 "#;
     assert!(verify(turn, "hello", "world").is_ok());
+    let reminder=br#"{"type":"user","synthetic_reason":"system_reminder","content":[{"type":"text","text":"<system-reminder>\nExample\n</system-reminder>"}]}"#;
+    assert!(verify(&[turn.as_slice(), reminder].concat(), "hello", "world").is_ok());
+    for invalid in [
+        r#"{"type":"user","content":[]}"#,
+        r#"{"type":"user","synthetic_reason":"system_reminder","content":[{"type":"text","text":"extra"}]}"#,
+        r#"{"type":"user","prompt_index":1,"synthetic_reason":"system_reminder","content":[{"type":"text","text":"<system-reminder>x</system-reminder>"}]}"#,
+    ] {
+        assert!(
+            verify(
+                &[turn.as_slice(), invalid.as_bytes()].concat(),
+                "hello",
+                "world"
+            )
+            .is_err()
+        );
+    }
     assert!(verify(turn, "another", "world").is_err());
     assert!(verify(turn, "hello", "private").is_err());
     assert!(

@@ -1,5 +1,5 @@
 // Embedded by the server. Only the installed SDK and host account are trusted.
-// Do not forward SDK diagnostics, thoughts, credentials or raw tool records.
+// Do not forward SDK diagnostics, hidden blocks, credentials or raw tool records.
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -202,6 +202,27 @@ if (!id) {
           generation,
           entry: entry.id,
         });
+      }
+    }
+    if (event.type === "message_update") {
+      const update = event.assistantMessageEvent;
+      const block = update.partial?.content?.[update.contentIndex];
+      if (
+        running &&
+        m.role === "assistant" &&
+        m.provider === provider &&
+        m.model === name &&
+        block?.type === "thinking"
+      ) {
+        if (update.type === "thinking_start") send("thinking_start");
+        if (update.type === "thinking_end") send("thinking_end");
+        if (
+          update.type === "thinking_delta" &&
+          (block.redacted === undefined || block.redacted === false) &&
+          typeof update.delta === "string" &&
+          update.delta
+        )
+          send("thinking_delta", { text: update.delta });
       }
     }
     if (

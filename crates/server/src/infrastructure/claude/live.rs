@@ -230,7 +230,26 @@ impl Live {
             let body = bytes.strip_suffix(b"\n").ok_or(ClaudeError::Protocol)?;
             let mut frame = yiwocode_protocol::checked_json(body).map_err(ClaudeError::from)?;
             identity::verify(&frame, &self.workspace, self.model)?;
-            let Some(event) = ordered(&mut self.rpc, &mut self.early, &mut frame)? else {
+            let prior = self.rpc.message.thinking();
+            let observed = ordered(&mut self.rpc, &mut self.early, &mut frame)?;
+            let current = self.rpc.message.thinking();
+            use crate::domain::display::thinking::Signal;
+            if prior != current {
+                return Ok(Event::Thinking(if current {
+                    Signal::Start
+                } else {
+                    Signal::End
+                }));
+            }
+            if current
+                && frame["type"] == "stream_event"
+                && frame["event"]["type"] == "content_block_delta"
+                && frame["event"]["delta"]["type"] == "thinking_delta"
+                && let Some(part) = frame["event"]["delta"]["thinking"].as_str()
+            {
+                return Ok(Event::Thinking(Signal::Delta(part.into())));
+            }
+            let Some(event) = observed else {
                 continue;
             };
             match event {

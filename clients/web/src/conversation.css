@@ -924,3 +924,76 @@
 .thread-actions a {
   white-space: nowrap;
 }
+
+.thread .thinking {
+  flex: none;
+  border-inline-start: 3px solid var(--orange);
+  padding: 0 8px;
+  margin: 4px 0;
+  color: var(--action);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  background: var(--soft);
+  border-radius: 0 8px 8px 0;
+}
+.thinking > div:first-child,
+.thread .thinking button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  white-space: nowrap;
+  min-height: 32px;
+}
+.thread .thinking button {
+  padding: 2px 4px;
+  color: var(--action);
+  background: transparent;
+  font-size: inherit;
+}
+.thinking button[aria-expanded],
+.thinking strong {
+  flex: 1;
+}
+.thinking button span {
+  min-width: 0;
+  color: var(--muted);
+  overflow: hidden;
+  font-weight: 400;
+}
+.thinking-full,
+.thinking-fixed {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-color: var(--muted) var(--soft);
+  overflow-anchor: none;
+  color: var(--ink);
+  padding: 0 6px 4px;
+  max-height: min(32dvh, 18rem);
+}
+.thinking-fixed {
+  height: min(16dvh, 6.8rem);
+}
+
+@media (max-height: 660px) {
+  .thread:has(.thinking) {
+    overflow-y: auto;
+  }
+  .thread:has(.thinking) .thread-log {
+    min-height: 2.5rem;
+    padding-block: 2px;
+  }
+  .thread:has(.thinking) .composer textarea {
+    height: 1.6em;
+  }
+  .thread:has(.thinking) .thread-actions {
+    min-height: 38px;
+  }
+  .thinking-full,
+  .thinking-fixed {
+    max-height: clamp(3rem, calc(100dvh - 424px), 7rem);
+  }
+}

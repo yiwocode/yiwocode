@@ -80,7 +80,7 @@ impl Wire {
     ) -> Result<Zeroizing<Vec<u8>>, Error> {
         let get = Request::builder().method("GET").header(
             "yiwo-display-kinds",
-            "metric,status,badge,widget,panel,progress,notification",
+            "metric,status,badge,widget,panel,progress,notification,thinking",
         );
         self.transmit(get, path, None, Some(token), 200).await
     }

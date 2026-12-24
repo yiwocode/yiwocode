@@ -45,8 +45,12 @@ pub(crate) async fn read(
         .as_ref()
         .map(|(profile, _, _)| profile.as_str())
     {
-        Some(id) if id == "mock" || id.starts_with("mock-") => {}
-        Some(id) if super::coding::namespace(id).is_some() => kinds.retain(|k| *k == Kind::Metric),
+        Some(id) if id == "mock" || id.starts_with("mock-") => {
+            kinds.retain(|k| *k != Kind::Thinking)
+        }
+        Some(id) if super::coding::namespace(id).is_some() => {
+            kinds.retain(|k| matches!(k, Kind::Metric | Kind::Thinking))
+        }
         _ => kinds.clear(),
     }
     if session.shared_revision.is_some() {

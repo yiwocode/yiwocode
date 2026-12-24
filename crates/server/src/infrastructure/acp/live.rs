@@ -270,6 +270,11 @@ impl Live {
             let grant = access(&self.scope, self.session.as_deref());
             let before = self.rpc.context;
             let event = self.rpc.receive(1, grant, &line)?;
+            if let Some(text) = self.rpc.thought.take() {
+                return Ok(Event::Thinking(
+                    crate::domain::display::thinking::Signal::Delta(text.to_string()),
+                ));
+            }
             if self.rpc.context != before && self.rpc.phase == Phase::Prompt {
                 self.revision = self
                     .revision
@@ -280,7 +285,10 @@ impl Live {
             match event {
                 Some(AcpEvent::Text(text)) if !text.is_empty() => return Ok(Event::Text(text)),
                 Some(AcpEvent::Permission(ticket)) => {
-                    self.pending = Some((self.rpc.reject(grant, &ticket)?, 0, true))
+                    self.pending = Some((self.rpc.reject(grant, &ticket)?, 0, true));
+                    return Ok(Event::Thinking(
+                        crate::domain::display::thinking::Signal::Transition,
+                    ));
                 }
                 Some(AcpEvent::Reply(reply)) => self.pending = Some((reply, 0, false)),
                 Some(AcpEvent::Completed) => return Ok(Event::Completed(None)),

@@ -1,7 +1,14 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { Copy } from "./Access";
 
-type Presentation = { theme: string; zh: boolean; enter: boolean };
+export type ThinkingMode = "compact" | "fixed" | "status";
+export const ThinkingPreference = createContext<ThinkingMode>("compact");
+type Presentation = {
+  theme: string;
+  zh: boolean;
+  enter: boolean;
+  thinking: ThinkingMode;
+};
 export const EnterSends = createContext(false);
 export function EnterHelp({ t }: { t: Copy }) {
   return useContext(EnterSends)
@@ -37,11 +44,20 @@ function load(key: string): Presentation | undefined {
     typeof data.zh === "boolean" &&
     typeof data.enter === "boolean"
   )
-    return { theme: data.theme, zh: data.zh, enter: data.enter };
+    return {
+      theme: data.theme,
+      zh: data.zh,
+      enter: data.enter,
+      thinking:
+        data.thinking === "fixed" || data.thinking === "status"
+          ? data.thinking
+          : "compact",
+    };
 }
 
 export function usePresentation(owner: string) {
   const [choices, setChoices] = useState(() => new Map<string, Presentation>());
+  const [unavailable, setUnavailable] = useState<string>();
   const [stored, setStored] = useState<{
     owner: string;
     key: string;
@@ -55,7 +71,10 @@ export function usePresentation(owner: string) {
         if (current) setStored({ owner, key, value: load(key) });
       })
       .catch(() => {
-        if (current) setStored(undefined);
+        if (current) {
+          setStored(undefined);
+          setUnavailable(owner);
+        }
       });
     return () => {
       current = false;
@@ -67,6 +86,7 @@ export function usePresentation(owner: string) {
       theme: "system",
       zh: navigator.language.startsWith("zh"),
       enter: false,
+      thinking: "compact" as const,
     };
   function choose(next: Presentation) {
     setChoices((previous) => {
@@ -90,7 +110,12 @@ export function usePresentation(owner: string) {
     choose(next);
     return true;
   }
-  return { value, choose, save };
+  return {
+    value,
+    choose,
+    save,
+    ready: !!saved || unavailable === owner || choices.has(owner),
+  };
 }
 
 function editor() {
@@ -246,6 +271,23 @@ export function Preferences({
               >
                 <option value="en">English</option>
                 <option value="zh">中文</option>
+              </select>
+            </label>
+            <label className="policy-row">
+              {t("Thinking display", "思考显示")}
+              <select
+                value={editing.thinking}
+                onChange={(e) =>
+                  set({ ...editing, thinking: e.target.value as ThinkingMode })
+                }
+              >
+                <option value="compact">
+                  {t("Compact · Expand to read", "精简 · 可展开")}
+                </option>
+                <option value="fixed">
+                  {t("Fixed · Scroll to read", "固定区域 · 可滚动")}
+                </option>
+                <option value="status">{t("Status only", "只显示状态")}</option>
               </select>
             </label>
             <label className="policy-row">

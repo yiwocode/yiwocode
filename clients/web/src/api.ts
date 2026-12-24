@@ -173,7 +173,7 @@ export async function request(
     if (write || session?.state !== "authenticated") throw new Failure(0);
     headers.set(
       "Yiwo-Display-Kinds",
-      "metric,status,badge,widget,panel,progress,notification",
+      "metric,status,badge,widget,panel,progress,notification,thinking",
     );
   }
   if (mutation) {

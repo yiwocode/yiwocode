@@ -10,12 +10,30 @@ pub(crate) enum Theme {
     Dark,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) enum ThinkingMode {
+    #[default]
+    Compact,
+    Fixed,
+    Status,
+}
+impl ThinkingMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => text("Compact", "精简"),
+            Self::Fixed => text("Fixed", "固定区域"),
+            Self::Status => text("Status only", "只显示状态"),
+        }
+    }
+}
 #[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Preferences {
     pub chinese: bool,
     pub theme: Theme,
     pub plain: bool,
+    #[serde(default)]
+    pub thinking: ThinkingMode,
     #[serde(skip)]
     force_plain: bool,
 }
@@ -41,6 +59,7 @@ impl Preferences {
         let force_plain = env::var_os("NO_COLOR").is_some_and(|s| !s.is_empty());
         Self {
             chinese,
+            thinking: Default::default(),
             theme,
             plain: force_plain,
             force_plain,
@@ -49,6 +68,7 @@ impl Preferences {
 
     pub fn restore(mut self, saved: Self) -> Self {
         self.theme = saved.theme;
+        self.thinking = saved.thinking;
         self.chinese = saved.chinese;
         self.plain = self.force_plain || saved.plain;
         self
@@ -76,6 +96,13 @@ impl Preferences {
                     Theme::System => Theme::Light,
                     Theme::Light => Theme::Dark,
                     Theme::Dark => Theme::System,
+                }
+            }
+            5 => {
+                self.thinking = match self.thinking {
+                    ThinkingMode::Compact => ThinkingMode::Fixed,
+                    ThinkingMode::Fixed => ThinkingMode::Status,
+                    ThinkingMode::Status => ThinkingMode::Compact,
                 }
             }
             4 if !self.force_plain => self.plain = !self.plain,

@@ -556,7 +556,16 @@ impl Live {
         } else {
             None
         };
-        Ok(match self.adapter.notify(method, p)? {
+        let event = self.adapter.notify(method, p)?;
+        if p["item"]["type"] == "reasoning" {
+            use crate::domain::display::thinking::Signal;
+            match method {
+                "item/started" => return Ok(Some(Event::Thinking(Signal::Start))),
+                "item/completed" => return Ok(Some(Event::Thinking(Signal::End))),
+                _ => (),
+            }
+        }
+        Ok(match event {
             // The platform has one assistant item per turn. Keep native
             // commentary and final answers separate in the persisted text.
             Some(CodexEvent::Stream(StreamEvent::MessageStarted))

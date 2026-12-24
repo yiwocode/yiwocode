@@ -10,6 +10,7 @@ pub(crate) enum Event {
         crate::application::login::follow_up::LiveAction,
     ),
     Text(String),
+    Thinking(crate::domain::display::thinking::Signal),
     Tool {
         ordinal: u16,
         stage: ToolStage,

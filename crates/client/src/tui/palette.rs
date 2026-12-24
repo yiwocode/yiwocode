@@ -63,7 +63,7 @@ impl Action {
         match self {
             Self::Switch => "sessions",
             Self::Delivery => "delivery",
-            Self::Preferences => "settings preferences language theme color appearance",
+            Self::Preferences => "settings preferences language theme color appearance thinking",
             Self::Profiles => "profiles defaults agents models",
             Self::Policy => "server settings policy limits",
             Self::Devices => "devices revoke",

@@ -68,6 +68,11 @@ pub(super) struct Pool {
     pub(super) acp: Vec<std::sync::Weak<()>>,
     pub idle: Vec<Resident>,
     pub pending: Option<super::dispatch::coding::Preparing>,
+    pub recent_thinking: std::collections::VecDeque<(
+        SessionId,
+        String,
+        crate::domain::display::thinking::Thinking,
+    )>,
     pub active: Vec<super::dispatch::coding::Running>,
 }
 

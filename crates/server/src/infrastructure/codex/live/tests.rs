@@ -1024,3 +1024,20 @@ async fn interrupted_approval_still_rejects_uncertain_or_conflicting_effects() {
         assert!(live.decide(key, true).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn reasoning_boundaries_only_expose_activity() {
+    use crate::domain::display::thinking::Signal;
+    let (mut live, mut peer) = active().await;
+    let value = json!({"type":"reasoning","id":"r","content":["hidden"]});
+    peer.send(item("item/started", value.clone())).await;
+    assert!(matches!(
+        next(&mut live).await,
+        Event::Thinking(Signal::Start)
+    ));
+    peer.send(item("item/completed", value)).await;
+    assert!(matches!(
+        next(&mut live).await,
+        Event::Thinking(Signal::End)
+    ));
+}

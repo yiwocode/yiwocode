@@ -51,7 +51,7 @@ async function runRoom(page: Page, scenario: "delivery" | "focus") {
     const events: object[] = [],
       commands: object[] = [];
     let revision = 1,
-      turnId = "initial",
+      turnId = "1".repeat(32),
       state = "waiting_approval",
       approvalId = "decision",
       inputId = "";
@@ -121,6 +121,26 @@ async function runRoom(page: Page, scenario: "delivery" | "focus") {
           ...scope,
           revision,
           throughSeq: events.length,
+          display:
+            turnId === "1".repeat(32)
+              ? {
+                  version: 1,
+                  kind: "display",
+                  type: "display.updated",
+                  sessionId,
+                  bindingId: binding.bindingId,
+                  serial: revision,
+                  throughSeq: events.length,
+                  items: [],
+                  thinking: {
+                    turnId,
+                    revision: 2,
+                    status: "ended",
+                    text: "Example",
+                    limited: false,
+                  },
+                }
+              : undefined,
           binding,
           recentItems: [],
           openItems: [],
@@ -382,6 +402,7 @@ async function runRoom(page: Page, scenario: "delivery" | "focus") {
     await page
       .getByRole("button", { name: /Remove Device.*notes.txt/ })
       .click();
+    await button("Expand thinking").click();
     await button("Add to queue").click();
     await expect(draft).toHaveValue("");
     await expect
@@ -418,6 +439,7 @@ async function runRoom(page: Page, scenario: "delivery" | "focus") {
     await button("Cancel item").click();
     await expect(page.getByRole("dialog")).toContainText("Queue is empty");
     await button("Back to chat").click();
+    await expect(button("Collapse thinking")).toBeVisible();
     await expect(draft).toHaveValue("ordinary draft");
     await button("Later").click();
     await page.locator("#site-inbox").click();

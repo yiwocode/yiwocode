@@ -116,11 +116,119 @@ pub(super) async fn prepare(
     Ok(())
 }
 
+// Queue changes advance last_seq without inserting into events. Seek
+// once in the session/sequence index before applying authorization to
+// that row. Never fall through to an earlier, readable turn.
+const THINKING_TURN: &str = "SELECT t.command_id,t.turn_id FROM events e
+         JOIN turns t ON t.session_id=e.session_id AND t.turn_id=e.turn_id
+         JOIN commands c ON c.command_id=t.command_id AND c.session_id=t.session_id
+         JOIN dispatch_grants g ON g.command_id=c.command_id JOIN device_families f ON f.login_id=c.login_id
+         JOIN users u ON u.user_id=c.user_id AND u.credential_version=f.credential_version
+         WHERE e.session_id=?1 AND e.seq=(
+             SELECT max(seq) FROM events WHERE session_id=?1 AND seq<=?2
+         ) AND e.revision>?3 AND c.user_id=?4 AND c.binding_id=?5
+         AND g.acl_revision>=?6 AND f.user_id=c.user_id AND f.revoked_at IS NULL AND f.expires_at>?7";
+
+// A client reconnect may read the latest turn while the service still holds
+// it. Reauthorize the dispatching login, grant, binding and session epoch.
+pub(in crate::infrastructure::login) async fn thinking(
+    db: &mut SqliteConnection,
+    r: &mut Recovery,
+    user: &str,
+    now: i64,
+    pool: &super::super::coding::Pool,
+) -> ProjectResult<()> {
+    let Data::Snapshot {
+        binding,
+        active,
+        archived: false,
+        shared: false,
+        coding: Some(_),
+        ..
+    } = &r.data
+    else {
+        return Ok(());
+    };
+    if !r.kinds.contains(&Kind::Thinking) {
+        return Ok(());
+    }
+    let Some(frame) = &mut r.display else {
+        return Ok(());
+    };
+    let row: Option<(String, String)> = sqlx::query_as(THINKING_TURN)
+        .bind(r.session.encode())
+        .bind(r.high)
+        .bind(r.last_transition)
+        .bind(user)
+        .bind(&binding.binding)
+        .bind(r.owner_access_loss)
+        .bind(now)
+        .fetch_optional(db)
+        .await?;
+    if let Some((command, turn)) = row {
+        if active.as_ref().is_some_and(|t| t.turn != turn) {
+            return Ok(());
+        }
+        let live = pool.active.iter().find_map(|run| run.thinking(&command));
+        let running = live.is_some()
+            && active
+                .as_ref()
+                .is_some_and(|t| t.turn == turn && t.state == "running");
+        let cached = || {
+            pool.recent_thinking
+                .iter()
+                .find(|(id, key, _)| *id == r.session && *key == command)
+                .map(|(_, _, value)| value)
+        };
+        frame.thinking = live.or_else(cached).and_then(|t| t.read(&turn, running));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::display::{Content, Scope};
     use sqlx::Connection;
+
+    #[tokio::test]
+    async fn thinking_skips_queue_gaps_but_never_a_newer_turn() -> sqlx::Result<()> {
+        let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+        sqlx::raw_sql("
+            CREATE TABLE events(session_id, seq, revision, turn_id, PRIMARY KEY(session_id,seq));
+            CREATE TABLE turns(session_id, turn_id, command_id);
+            CREATE TABLE commands(command_id, session_id, user_id, binding_id, login_id);
+            CREATE TABLE dispatch_grants(command_id, acl_revision);
+            CREATE TABLE device_families(login_id, user_id, credential_version, revoked_at, expires_at);
+            CREATE TABLE users(user_id, credential_version);
+            INSERT INTO events VALUES ('s',2,2,'one'),('other',4,4,'one'),('s',6,6,'two');
+            INSERT INTO turns VALUES ('s','one','c'),('s','two','new');
+            INSERT INTO commands VALUES ('c','s','owner','binding','login');
+            INSERT INTO dispatch_grants VALUES ('c',1);
+            INSERT INTO device_families VALUES ('login','owner',1,NULL,100);
+            INSERT INTO users VALUES ('owner',1);
+        ").execute(&mut db).await?;
+        for (high, transition, now, visible) in [
+            (2, 0, 1, true),
+            (5, 0, 1, true),
+            (5, 2, 1, false),
+            (5, 0, 100, false),
+            (6, 0, 1, false),
+        ] {
+            let row: Option<(String, String)> = sqlx::query_as(THINKING_TURN)
+                .bind("s")
+                .bind(high)
+                .bind(transition)
+                .bind("owner")
+                .bind("binding")
+                .bind(1)
+                .bind(now)
+                .fetch_optional(&mut db)
+                .await?;
+            assert_eq!(row.is_some(), visible);
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn native_totals_require_the_current_authorized_binding_and_negotiation()

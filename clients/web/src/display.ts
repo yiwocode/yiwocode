@@ -108,6 +108,32 @@ export function identity(item: Reading) {
   return [item.key, item.scope, item.turnId].join("/");
 }
 
+function parseThinking(raw: unknown) {
+  const value = record(raw);
+  fields(value, ["turnId", "revision", "status", "limited", "text"]);
+  const { turnId, status, limited, text } = value;
+  valid(typeof turnId === "string" && /^[0-9a-f]{32}$/.test(turnId));
+  valid(
+    status === "active" ||
+      status === "ended" ||
+      status === "receiving" ||
+      status === "idle",
+  );
+  valid(typeof limited === "boolean");
+  valid(
+    typeof text === "string" && new TextEncoder().encode(text).length <= 65536,
+  );
+  // Permit joiners in visible text, excluding them from credential checks.
+  if (text) safe(text.replace(/\u200d/gu, ""), 65536);
+  return {
+    turnId,
+    status,
+    limited,
+    text,
+    revision: positive(value.revision),
+  } as const;
+}
+
 export function parseDisplay(
   raw: unknown,
   sid: string,
@@ -127,6 +153,7 @@ export function parseDisplay(
       "throughSeq",
       "items",
       "contextCoverage",
+      "thinking",
     ]);
     valid(
       data.version === 1 &&
@@ -163,7 +190,9 @@ export function parseDisplay(
       !context.some((item) => item.key === "context.state") ||
         context.length === 1,
     );
-    return { serial, items, coverage };
+    const thinking =
+      data.thinking === undefined ? undefined : parseThinking(data.thinking);
+    return { serial, items, coverage, ...(thinking && { thinking }) };
   } catch (error) {
     if (!(error instanceof Failure)) throw error;
     // Reject the full projection without interrupting the conversation.

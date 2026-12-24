@@ -20,6 +20,9 @@ enum Block {
 }
 
 impl Message {
+    pub(super) fn thinking(&self) -> bool {
+        matches!(self.block, Some(Block::Thinking))
+    }
     pub(super) fn partial_text(&self) -> bool {
         matches!(self.block, Some(Block::Text)) && self.offset > self.start()
     }
