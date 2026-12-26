@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 const VERSION: &str = "1.5.30";
 
-fn commands() -> Result<[Command; 3]> {
+pub(super) fn commands() -> Result<[Command; 3]> {
     let search = env::var_os("PATH").unwrap_or_default();
     let dirs: Vec<_> = env::split_paths(&search)
         .filter(|d| d.is_absolute())

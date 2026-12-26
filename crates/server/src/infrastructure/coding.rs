@@ -59,6 +59,7 @@ pub(crate) enum ToolStage {
     Snapshot(&'static str),
     Output,
     Completed(Option<i32>),
+    Reported(String),
     Failed,
 }
 

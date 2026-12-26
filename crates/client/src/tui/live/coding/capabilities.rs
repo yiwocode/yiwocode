@@ -271,12 +271,26 @@ impl Menu {
             self.filter,
             shown.len()
         ));
+        let agy = super::agy(state) && report.ready;
+        let agy_tools = agy && self.has("toolEvents");
         wrap(
             &mut frame.rows,
-            tr(
-                "Not verified: recheck host. Not integrated: update YiwoCode.",
-                "尚未核实请复查主机，尚未接入请更新 YiwoCode。",
-            ),
+            if agy && !agy_tools {
+                tr(
+                    "This server supports AGY text only. Tools are disabled.",
+                    "此服务器仅支持 AGY 文本对话，工具已停用。",
+                )
+            } else if agy_tools {
+                tr(
+                    "AGY lists tools only during a live turn. Ask in a message. Host permissions apply and requests for approval are denied.",
+                    "AGY 仅在轮次运行时报告工具。可在消息中提出请求。按主机权限执行，需审批的操作会被拒绝。",
+                )
+            } else {
+                tr(
+                    "Not verified: recheck host. Not integrated: update YiwoCode.",
+                    "尚未核实请复查主机，尚未接入请更新 YiwoCode。",
+                )
+            },
             frame.width.max(1),
         );
         if super::rpi(state) && report.ready && report.observed.is_empty() {
@@ -295,7 +309,23 @@ impl Menu {
                 break;
             }
             if let Some(kind) = kind {
-                frame.rows.push(format!("{} · {key}", kind.label()));
+                let label = if agy
+                    && matches!(
+                        key,
+                        "tools.read" | "tools.edit" | "tools.write" | "tools.shell"
+                    ) {
+                    match kind {
+                        _ if !agy_tools => State::NotIntegrated.label(),
+                        State::Busy => {
+                            tr("Listed · host policy applies", "已列出 · 受主机权限约束")
+                        }
+                        State::Unknown => tr("Check during a turn", "运行时可查"),
+                        _ => kind.label(),
+                    }
+                } else {
+                    kind.label()
+                };
+                frame.rows.push(format!("{label} · {key}"));
             } else {
                 wrap(
                     &mut frame.rows,

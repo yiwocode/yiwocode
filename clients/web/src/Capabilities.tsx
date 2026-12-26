@@ -210,6 +210,9 @@ export function CapabilityDetails({
 }) {
   const [search, filter] = useState("");
   const { loading, report } = availability;
+  const agy = agent === "AGY" && report?.status === "ready";
+  const agyTools =
+    agy && report.features.get("toolEvents")?.effective === "available";
   const rows = Array.from(report?.features ?? [])
     .filter(([name]) =>
       name.toLowerCase().includes(search.trim().toLowerCase()),
@@ -249,10 +252,20 @@ export function CapabilityDetails({
           onChange={(e) => filter(e.target.value)}
         />
         <small>
-          {t(
-            "Only available actions can run. Unverified items need a host check. Missing integration requires a YiwoCode update.",
-            "仅可用操作能执行。未核实的项目需复查主机，尚未接入的项目需更新 YiwoCode。",
-          )}
+          {agy && !agyTools
+            ? t(
+                "This server supports AGY text only. Tools are disabled.",
+                "此服务器仅支持 AGY 文本对话，工具已停用。",
+              )
+            : agyTools
+              ? t(
+                  "AGY lists tools only during a live turn. Ask in a message. Host permissions apply and requests for approval are denied.",
+                  "AGY 仅在轮次运行时报告工具。可在消息中提出请求。按主机权限执行，需审批的操作会被拒绝。",
+                )
+              : t(
+                  "Only available actions can run. Unverified items need a host check. Missing integration requires a YiwoCode update.",
+                  "仅可用操作能执行。未核实的项目需复查主机，尚未接入的项目需更新 YiwoCode。",
+                )}
         </small>
         <ul tabIndex={0}>
           {report?.observed?.length === 0 && (
@@ -276,7 +289,21 @@ export function CapabilityDetails({
           {rows.map(([name, row]) => (
             <li key={name}>
               <code>{name}</code>
-              {row.effective === "available" ? (
+              {agy &&
+              [
+                "tools.read",
+                "tools.edit",
+                "tools.write",
+                "tools.shell",
+              ].includes(name) ? (
+                !agyTools || row.integration !== "available" ? (
+                  t("Not integrated", "尚未接入")
+                ) : row.reported === "available" ? (
+                  t("Listed · host policy applies", "已列出 · 受主机权限约束")
+                ) : (
+                  t("Check during a turn", "运行时可查")
+                )
+              ) : row.effective === "available" ? (
                 <strong>{t("Available", "可用")}</strong>
               ) : row.reported === "unknown" ? (
                 t("Not verified", "尚未核实")

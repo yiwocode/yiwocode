@@ -58,7 +58,7 @@ fn frozen(state: &Snapshot) -> bool {
 fn has_tool_output(state: &Snapshot) -> bool {
     !matches!(
         Agent::for_profile(state.binding.profile_id.as_str()),
-        Some(Agent::Acp | Agent::Grok | Agent::Agy)
+        Some(Agent::Acp | Agent::Grok)
     )
 }
 
@@ -1098,7 +1098,7 @@ mod tests {
     }
 
     #[test]
-    fn agy_text_only_hides_tool_output_and_ignores_both_shortcuts() {
+    fn agy_text_input_keeps_tool_history_accessible() {
         let mut session = room_with(1, "ok", |state| {
             state["binding"]["profileId"] = json!("agy");
             state["binding"]["provider"] = json!("agy");
@@ -1107,12 +1107,13 @@ mod tests {
         });
         assert!(enabled(session.snapshot()));
         let flags = session.menu_flags();
-        assert!(flags.plain_native && !flags.tools);
+        assert!(flags.plain_native && flags.tools);
         let event = Event::Key(KeyEvent::new(Key::Char('o'), KeyModifiers::CONTROL));
         assert!(matches!(session.edit_coding(event, false), Command::Stay));
-        assert!(!session.tools_expanded());
+        assert!(session.tools_expanded());
         key(&mut session, Key::Tab);
-        key(&mut session, Key::Char('o'));
+        let input = Event::Key(KeyEvent::new(Key::Char('o'), KeyModifiers::NONE));
+        assert!(matches!(session.edit_coding(input, false), Command::Back));
         assert!(!session.tools_expanded());
     }
 

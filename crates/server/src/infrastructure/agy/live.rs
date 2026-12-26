@@ -1,8 +1,11 @@
 //! Explicit local AGY conversation selection. No user input is delivered
 //! until the host login, native init and workspace all match the binding.
 mod process;
+mod review;
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(target_os = "linux")]
+pub(crate) mod worker;
 use super::{Agy, AgyError, MAX_FRAME, Phase, StreamEvent, records};
 use crate::{
     domain::native::AGY_MODEL,
@@ -20,7 +23,17 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-const POLICY: &str = r#"{"permissions":{"deny":["read_file(*)","write_file(*)","read_url(*)","execute_url(*)","download_url(*)","command(*)","mcp(*)"]}}"#;
+// Permission arrays in --settings replace host rules in 1.5.30.
+// Never supply them. Headless Ask is a native refusal.
+#[cfg(any(target_os = "linux", windows))]
+const OPTIONS: [&str; 6] = [
+    "--mode",
+    "accept-edits",
+    "--model",
+    AGY_MODEL,
+    "--settings",
+    r#"{"enableTerminalSandbox":true}"#,
+];
 type Result<T> = std::result::Result<T, Error>;
 #[derive(thiserror::Error)]
 pub(crate) enum Error {
@@ -52,6 +65,7 @@ impl std::fmt::Debug for Error {
 }
 
 pub(crate) struct Live {
+    review: review::Review,
     rpc: Agy,
     guard: supervisor::Guard,
     input: Option<ChildStdin>,
@@ -100,7 +114,7 @@ fn restore(mut rpc: Agy, stored: &str, generation: i64, position: i64) -> Result
         .checked_add(previous)
         .ok_or(Error::Identity)?;
     // A partially streamed interrupted step also occupies its index.
-    rpc.identity.interrupted_step = position.checked_sub(1);
+    rpc.identity.occupied_step = position.checked_sub(1);
     let next = rpc
         .identity
         .generation
@@ -110,6 +124,24 @@ fn restore(mut rpc: Agy, stored: &str, generation: i64, position: i64) -> Result
 }
 
 impl Live {
+    pub(crate) fn bind(&mut self, reader: crate::infrastructure::roots::inputs::Workspace) {
+        self.review.reader = Some(reader);
+    }
+
+    pub(crate) fn inventory(&self) -> Vec<&'static str> {
+        if self.terminal.is_some() || self.guard.exited() {
+            return vec![];
+        }
+        self.rpc
+            .coding
+            .as_ref()
+            .map(|t| t.inventory())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn denied(&self) -> bool {
+        self.rpc.coding.as_ref().is_some_and(|tools| tools.denied)
+    }
     pub(crate) fn reading(&self) -> (u16, Option<crate::domain::display::Item>) {
         if self.terminal.is_some() || self.guard.exited() {
             return (self.revision + 1, None);
@@ -123,7 +155,7 @@ impl Live {
 
     pub(crate) fn position(&self) -> Option<i64> {
         let identity = &self.rpc.identity;
-        let occupied = identity.last_step.max(identity.interrupted_step)?;
+        let occupied = identity.last_step.max(identity.occupied_step)?;
         i64::try_from(occupied.checked_add(1)?).ok()
     }
 
@@ -150,13 +182,22 @@ impl Live {
         if let Some((binding, generation, position)) = stored {
             rpc = restore(rpc, binding, generation, position)?;
         }
-        command
-            .current_dir(path)
-            .stdin(Stdio::piped())
-            .args(rpc.args())
-            .args(["--mode", "plan", "--model", AGY_MODEL, "--settings", POLICY]);
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            rpc.coding = Some(Box::default());
+            #[cfg(target_os = "linux")]
+            {
+                command = worker::wrap(&command, &rpc);
+            }
+            #[cfg(windows)]
+            command.args(rpc.args()).args(OPTIONS);
+        }
+        #[cfg(not(any(target_os="linux",windows)))]
+        command.args(rpc.args()).args(["--mode","plan","--model",AGY_MODEL,"--settings",r#"{"permissions":{"deny":["read_file(*)","write_file(*)","read_url(*)","execute_url(*)","download_url(*)","command(*)","mcp(*)"]}}"#]);
+        command.current_dir(path).stdin(Stdio::piped());
         let child = Owned::launch(command, permit).await?;
         let mut live = Self {
+            review: Default::default(),
             rpc,
             guard: child.guard,
             input: child.input,
@@ -238,6 +279,10 @@ impl Live {
     // Each pending read and final wait is retained across scheduler polls.
     pub(crate) async fn next(&mut self) -> Result<Event> {
         for _ in 0..32 {
+            self.review.poll().await?;
+            if let Some(event) = self.rpc.coding.as_mut().and_then(|t| t.events.pop_front()) {
+                return Ok(event);
+            }
             if self.terminal.is_some() {
                 self.input.take();
                 self.eof().await?;
@@ -257,6 +302,9 @@ impl Live {
             let mut next = None;
             let before = self.rpc.confirmed_step();
             let events = self.rpc.feed(self.rpc.identity.generation.get(), &line)?;
+            if let Some((path, edit)) = self.rpc.coding.as_mut().and_then(|t| t.sample.take()) {
+                self.review.start(path, edit);
+            }
             if self.rpc.confirmed_step() != before {
                 self.revision = self
                     .revision
@@ -269,7 +317,12 @@ impl Live {
                     StreamEvent::TurnStarted => next = Some(Event::Started(self.turn.clone())),
                     StreamEvent::Text(text) => next = Some(Event::Text(text)),
                     StreamEvent::MessageStarted | StreamEvent::MessageCompleted => (),
-                    StreamEvent::TurnCompleted => self.terminal = Some(Event::Completed(None)),
+                    StreamEvent::TurnCompleted => {
+                        if let Some(tools) = &mut self.rpc.coding {
+                            self.review.finish(&mut tools.events);
+                        }
+                        self.terminal = Some(Event::Completed(None));
+                    }
                     StreamEvent::TurnInterrupted => self.terminal = Some(Event::Interrupted),
                     StreamEvent::TurnFailed => self.terminal = Some(Event::Failed),
                     _ => return Err(AgyError::Unsupported.into()),

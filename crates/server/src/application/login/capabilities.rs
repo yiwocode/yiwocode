@@ -36,6 +36,8 @@ pub(crate) struct Scope {
     pub observed_mcp: Vec<String>,
     pub pending_mcp: bool,
     pub pending_codex: Option<&'static str>,
+    // None denotes the text-only transport. An empty list awaits a live inventory.
+    pub agy_tools: Option<Vec<&'static str>>,
 }
 
 pub(crate) struct Plan {
@@ -181,6 +183,13 @@ impl Scope {
             selected.is_some_and(|m| m.inputs.contains(&"image")) as u8,
             selected.is_some_and(|m| m.inputs.contains(&"audio")) as u8,
         ]);
+        if self.provider == Provider::Agy {
+            stamp.update([u8::from(self.agy_tools.is_some())]);
+        }
+        for feature in self.agy_tools.iter().flatten() {
+            stamp.update((feature.len() as u64).to_be_bytes());
+            stamp.update(feature.as_bytes());
+        }
         self.generation = data_encoding::HEXLOWER.encode(&stamp.finalize());
         // Only verified features of this particular transport. CLI inventory
         // alone is never positive evidence. ACP must have completed initialize.
@@ -208,7 +217,15 @@ impl Scope {
             }
             Provider::Grok | Provider::Acp => observations.push("thinking.text"),
             Provider::Codex => observations.push("thinking.status"),
-            Provider::Agy => (),
+            Provider::Agy => {
+                if let Some(tools) = &self.agy_tools {
+                    observations.push("toolEvents");
+                    // Discovery proves the model can request a tool. Only AGY
+                    // knows the permission decision for a particular operation.
+                    implemented.extend(["tools.read", "tools.edit", "tools.write", "tools.shell"]);
+                    supplied.extend(tools.iter().copied());
+                }
+            }
         }
         if matches!(self.provider, Provider::Pi | Provider::Acp) {
             observations.extend(["context.used", "context.limit"]);
@@ -470,6 +487,7 @@ mod tests {
             observed_mcp: vec![],
             pending_mcp: false,
             pending_codex: None,
+            agy_tools: None,
         }
     }
     fn reading(status: Status) -> Reading {
@@ -528,6 +546,54 @@ mod tests {
         s.approval = Some(true);
         s.pending_mcp = true;
         assert!(yes(&s.report(reading(Status::Ready)), "mcp.call"));
+    }
+
+    #[test]
+    fn agy_discovery_is_live_evidence_only() {
+        let mut absent = scope(Provider::Agy);
+        absent.state = "running".into();
+        let before = absent.report(reading(Status::Ready));
+        assert!(!yes(&before, "toolEvents"));
+        for key in ["tools.read", "tools.shell", "tools.edit", "tools.write"] {
+            assert_ne!(
+                before.catalog.features[key].integration,
+                Decision::Available
+            );
+        }
+        let mut live = scope(Provider::Agy);
+        live.state = "running".into();
+        live.agy_tools = Some(vec!["tools.read", "tools.shell"]);
+        let mut idle = scope(Provider::Agy);
+        idle.agy_tools = Some(vec![]);
+        let ready = idle.report(reading(Status::Ready));
+        assert!(yes(&ready, "toolEvents"));
+        assert_ne!(
+            ready.catalog.features["tools.shell"].reported,
+            Decision::Available
+        );
+        let current = live.report(reading(Status::Ready));
+        assert_ne!(before.scope.generation, current.scope.generation);
+        assert_eq!(
+            current.catalog.features["tools.read"].reported,
+            Decision::Available
+        );
+        assert_ne!(
+            before.catalog.features["tools.read"].reported,
+            Decision::Available
+        );
+        assert_ne!(
+            current.catalog.features["tools.write"].reported,
+            Decision::Available
+        );
+        for key in [
+            "tools.shell",
+            "tools.read",
+            "approval.allowOnce",
+            "approval.deny",
+            "input.lines",
+        ] {
+            assert!(!yes(&current, key));
+        }
     }
 
     #[test]

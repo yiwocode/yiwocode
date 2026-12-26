@@ -759,8 +759,8 @@ export function NativeSetup({
                         )
                       : provider === "agy"
                         ? t(
-                            "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
-                            "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
+                            "Check /status for tool support. Host rules may allow edits, commands, other files or network access. Requests needing approval are denied. Start a new session after a service restart.",
+                            "用 /status 查看工具支持。主机规则可能允许编辑、运行命令、访问其他文件或网络。需要审批时会被拒绝。服务重启后请新建会话。",
                           )
                         : provider === "claude"
                           ? t(

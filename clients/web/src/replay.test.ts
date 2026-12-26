@@ -1042,3 +1042,22 @@ test("Claude accepts an explicit project quote but never a device file or model 
     vi.unstubAllGlobals();
   }
 });
+
+test("AGY turn completion preserves a native permission refusal", () => {
+  const timeline = nativeTimeline();
+  const items = ["turn.accepted", "turn.started", "turn.completed"].map(
+    (type, i) => ({
+      ...first,
+      type,
+      seq: i + 1,
+      itemId: "",
+      payload: { revision: 1, ...(i === 2 && { permissionDenied: true }) },
+    }),
+  );
+  const replay = applyPage(
+    { ...timeline, native: { ...timeline.native!, provider: "agy" } },
+    "a",
+    { ...scope, highSeq: 3, throughSeq: 3, items },
+  );
+  expect(replay.activity.at(-1)?.permissionDenied).toBe(true);
+});

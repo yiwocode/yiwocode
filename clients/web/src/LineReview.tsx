@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -54,7 +55,7 @@ export type ReviewActions = {
   sid: string;
   t: Copy;
   hasReference: (path: string) => boolean;
-  quote: (ref: Reference) => void;
+  quote: ((ref: Reference) => void) | undefined;
   anchor: Anchor;
 };
 type Props = ReviewActions & {
@@ -235,7 +236,7 @@ function Rows({
     });
   }
   async function submit() {
-    if (!start || !end || busy) return;
+    if (!quote || !start || !end || busy) return;
     wait(true);
     const controller = new AbortController();
     pending.current = controller;
@@ -272,7 +273,7 @@ function Rows({
         <bdi>
           {path} · {ref.version.slice(0, 8)}
         </bdi>
-        {canQuote && (
+        {quote && canQuote && (
           <>
             <button
               disabled={!start}
@@ -328,7 +329,7 @@ function Rows({
               className={"code-row " + (kind ?? "")}
               data-selected={selected}
             >
-              {n !== undefined ? (
+              {n !== undefined && quote ? (
                 <button
                   aria-label={t("Line ", "第 ") + n + t("", " 行")}
                   aria-pressed={selected}
@@ -337,7 +338,7 @@ function Rows({
                   {n}
                 </button>
               ) : (
-                <i />
+                <i>{n}</i>
               )}
               <code>
                 {patch !== undefined ? (
@@ -440,6 +441,14 @@ export function ReplyChanges({
   if (!files[0]) return null;
   return (
     <a className="reply-changes" href={href + report.turnId}>
+      {patch.includes("\nAGY reported path.") && (
+        <small>
+          {t(
+            "AGY paths · Workspace diff may include other edits",
+            "AGY 报告的路径 · 工作区差异可能包含其他编辑",
+          )}
+        </small>
+      )}
       <bdi>{printable(paths[0]!)}</bdi>
       <Excerpt patch={files[0]} />
       {paths[1] && (
@@ -455,6 +464,39 @@ export function ReplyChanges({
     </a>
   );
 }
+
+// Bound the number of nodes for large patches. Preserve the exact diff text
+// even when it exceeds the highlighting budget.
+export const PatchLines = memo(function PatchLines({
+  patch,
+}: {
+  patch: string;
+}) {
+  const nodes: ReactNode[] = [];
+  let start = 0;
+  while (start < patch.length && nodes.length < 2000) {
+    const newline = patch.indexOf("\n", start);
+    const end = newline < 0 ? patch.length : newline + 1;
+    const line = patch.slice(start, end);
+    nodes.push(
+      <span
+        key={start}
+        className={
+          line.startsWith("+")
+            ? "added"
+            : line.startsWith("-")
+              ? "deleted"
+              : undefined
+        }
+      >
+        {line}
+      </span>,
+    );
+    start = end;
+  }
+  nodes.push(patch.slice(start));
+  return nodes;
+});
 
 export function TurnReports({
   stage,
@@ -517,8 +559,8 @@ export function TurnReports({
   const reportKey = selected && "turn/" + selected.turn + "/" + selected.seq;
   const { restore } = actions;
   useLayoutEffect(() => {
-    if ((result || failed) && (!show || !section)) restore();
-  }, [result, failed, show, section, restore]);
+    if ((result || failed) && (!show || !section || !actions.quote)) restore();
+  }, [result, failed, show, section, restore, actions.quote]);
   function navigate(next: string) {
     location.hash =
       "#session/" + sid + "/review/" + (next ? "turn/" + next : "all");
@@ -576,10 +618,22 @@ export function TurnReports({
           </div>
           {show && (
             <>
-              {stage && section && (
-                <button onClick={() => stage(selected)}>
-                  {t("Stage this turn", "暂存本轮")}
-                </button>
+              {selected.files.some((f) =>
+                f.patch.includes("\nAGY reported path."),
+              ) ? (
+                <p>
+                  {t(
+                    "AGY reported these paths. Workspace comparisons may include other edits. Review the current files before staging.",
+                    "AGY 报告了这些路径。工作区差异可能包含其他编辑，暂存前请核对当前文件。",
+                  )}
+                </p>
+              ) : (
+                stage &&
+                section && (
+                  <button onClick={() => stage(selected)}>
+                    {t("Stage this turn", "暂存本轮")}
+                  </button>
+                )
               )}
               <div className="pane-title">
                 {t("Agent report", "智能体报告")} · {selected.files.length}
@@ -610,12 +664,18 @@ export function TurnReports({
               </div>
               {section ? (
                 <div className="pane-diff">
-                  <LineReview
-                    key={selected.seq + ":" + section.path}
-                    {...actions}
-                    hash={reportKey ?? actions.hash}
-                    {...section}
-                  />
+                  {!actions.quote ? (
+                    <pre tabIndex={0}>
+                      <PatchLines patch={section.patch} />
+                    </pre>
+                  ) : (
+                    <LineReview
+                      key={selected.seq + ":" + section.path}
+                      {...actions}
+                      hash={reportKey ?? actions.hash}
+                      {...section}
+                    />
+                  )}
                 </div>
               ) : (
                 <p>

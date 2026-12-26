@@ -37,6 +37,7 @@ printf '%s\n' '{{"event":"step_update","step_update":{{"conversation_id":"{ID}",
         crate::domain::display::Content::Metric { value: 0., .. }
     ));
     let mut live = Live {
+        review: Default::default(),
         rpc,
         guard: child.guard,
         input: child.input,

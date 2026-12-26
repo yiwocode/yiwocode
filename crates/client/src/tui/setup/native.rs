@@ -1061,6 +1061,8 @@ impl Setup {
                         "  Text input · Review workspace tool requests",
                         "  文本输入 · 工作区工具需要审批",
                     )
+                } else if self.agent == Agent::Agy {
+                    tr("  Host may allow edits, commands, other files and network · /status","  主机可能允许编辑、运行命令、访问其他文件或网络 · /status")
                 } else {
                     tr("  Text only · No tools", "  仅文本 · 无工具")
                 }

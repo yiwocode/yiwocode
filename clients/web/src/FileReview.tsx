@@ -1,6 +1,5 @@
 import { highlight } from "./highlight";
 import {
-  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -24,6 +23,7 @@ import type { ReviewPosition } from "./drafts";
 import { reviewHref, reviewRoute, type useReviewTabs } from "./reviewRoute";
 import {
   LineReview,
+  PatchLines,
   TurnReports,
   type Anchor,
   type ReviewActions,
@@ -584,35 +584,6 @@ function Contents({
   }
 }
 
-// Bound the number of nodes for large patches. Preserve the exact diff text
-// even when it exceeds the highlighting budget.
-const PatchLines = memo(function PatchLines({ patch }: { patch: string }) {
-  const nodes: ReactNode[] = [];
-  let start = 0;
-  while (start < patch.length && nodes.length < 2000) {
-    const newline = patch.indexOf("\n", start);
-    const end = newline < 0 ? patch.length : newline + 1;
-    const line = patch.slice(start, end);
-    nodes.push(
-      <span
-        key={start}
-        className={
-          line.startsWith("+")
-            ? "added"
-            : line.startsWith("-")
-              ? "deleted"
-              : undefined
-        }
-      >
-        {line}
-      </span>,
-    );
-    start = end;
-  }
-  nodes.push(patch.slice(start));
-  return nodes;
-});
-
 type PaneProps = {
   position: ReviewPosition;
   git: Destination | undefined;
@@ -625,6 +596,7 @@ type PaneProps = {
   composer: RefObject<HTMLTextAreaElement | null>;
   tabs: ReturnType<typeof useReviewTabs>;
   hasReference: ReviewActions["hasReference"];
+  reviewOnly?: boolean | undefined;
   quote?: ReviewActions["quote"] | undefined;
 };
 
@@ -640,6 +612,7 @@ export function ReviewPane({
   tabs,
   revision,
   hasReference,
+  reviewOnly,
   quote,
 }: PaneProps) {
   const route = reviewRoute(hash);
@@ -713,6 +686,7 @@ export function ReviewPane({
           fileMatch={fileMatch}
           position={position[route.mode]}
           hasReference={hasReference}
+          reviewOnly={reviewOnly}
           quote={quote}
           anchors={position.anchors}
         />
@@ -759,9 +733,13 @@ function PaneContent({
   fileMatch,
   position,
   hasReference,
+  reviewOnly,
   quote,
   anchors,
-}: Pick<PaneProps, "user" | "t" | "sid" | "hash" | "quote" | "hasReference"> & {
+}: Pick<
+  PaneProps,
+  "user" | "t" | "sid" | "hash" | "quote" | "hasReference" | "reviewOnly"
+> & {
   stage: ((report: Report | null) => void) | undefined;
   anchors: RefObject<{ files: Anchor; review: Anchor }>;
   initial: ReviewRequest;
@@ -891,23 +869,24 @@ function PaneContent({
   const inFolder =
     query.kind === "search" || (query.kind === "tree" && query.cursor);
   const denied = error !== undefined && ![400, 409, 422].includes(error);
-  const actions = quote
-    ? {
-        user,
-        t,
-        sid,
-        hasReference,
-        quote,
-        clear,
-        hash,
-        restore,
-        anchor: anchors.current[files ? "files" : "review"],
-      }
-    : undefined;
+  const actions =
+    quote || reviewOnly
+      ? {
+          user,
+          t,
+          sid,
+          hasReference,
+          quote,
+          clear,
+          hash,
+          restore,
+          anchor: anchors.current[files ? "files" : "review"],
+        }
+      : undefined;
   const wrap = (body: ReactNode) =>
     actions && query.kind === "git" ? (
       <TurnReports
-        stage={stage}
+        stage={reviewOnly ? undefined : stage}
         requested={reviewRoute(hash)?.turn}
         actions={actions}
         worktree={(
@@ -1024,7 +1003,7 @@ function PaneContent({
                   sid={sid}
                   page={result.page}
                   go={go}
-                  actions={actions}
+                  actions={quote ? actions : undefined}
                   fileMatch={fileMatch}
                 />
                 {result.page.kind === "file" && (

@@ -356,7 +356,7 @@ async fn schedule(
     } else if target.namespace == "grok-native" {
         (grok::prepare(store, &target).await?, false)
     } else if target.namespace == "agy-native" {
-        (agy::prepare(store, &target).await?, false)
+        (agy::prepare(store, &target, session).await?, false)
     } else if target.namespace == "claude-native" {
         let workspace = target.directory.clone();
         let workspace_id: String =
@@ -757,6 +757,23 @@ impl Preparing {
 }
 
 impl Running {
+    pub(in crate::infrastructure::login) fn agy_tools(
+        &self,
+        session: SessionId,
+        native: &str,
+        generation: i64,
+    ) -> Option<Vec<&'static str>> {
+        if self.job.session == session
+            && self.target.thread == native
+            && self.lease.generation == generation
+            && self.stopping.is_none()
+            && let Live::Agy(peer) = &self.process
+        {
+            return Some(peer.inventory());
+        }
+        None
+    }
+
     pub(in crate::infrastructure::login) fn pending_codex(
         &self,
         session: SessionId,

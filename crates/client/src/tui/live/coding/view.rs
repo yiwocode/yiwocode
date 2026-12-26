@@ -29,6 +29,7 @@ fn label(state: &Snapshot, last: Option<&str>) -> &'static str {
 fn outcome(last: Option<&str>) -> &'static str {
     match last {
         Some("turn.interrupted") => tr("Interrupted", "已中断"),
+        Some("permission.denied") => tr("Permission denied", "操作被拒绝"),
         Some("turn.completed") => tr("Completed", "已完成"),
         Some("turn.failed") => tr("Failed", "失败"),
         Some("dispatch.unknown") => tr("Outcome unknown", "结果未知"),
@@ -865,8 +866,8 @@ fn history(
             )
         } else if super::agy(state) {
             tr(
-                "  Ask a question. Text only · No tools.",
-                "  输入问题。仅文本 · 无工具。",
+                "  Check /status for tools. Host policy applies. Approval requests are denied.",
+                "  用 /status 查看工具支持。操作遵循主机策略，需要审批时会被拒绝。",
             )
         } else {
             tr(
@@ -921,7 +922,7 @@ fn history(
     timeline(&mut rows, state, log, width, expanded);
     if !expanded
         && state.active_turn.is_none()
-        && !super::plain_input(state)
+        && super::has_tool_output(state)
         && let Some(reply) = state
             .open_items
             .last()
@@ -1095,7 +1096,9 @@ fn timeline(
                 .find(|e| matches!(e,Entry::Outcome{turn,..} if turn==m.turn))
         {
             let mut text = outcome(Some(kind)).to_string();
-            if *permission_denied {
+            if *permission_denied && super::agy(state) {
+                text=tr("AGY denied an operation. Check host permissions and review changes before continuing.", "AGY 已拒绝操作。继续前请检查主机权限并核对变更。").into();
+            } else if *permission_denied {
                 text.push_str(tr(
                     " · ACP permission request denied",
                     " · 已拒绝 ACP 权限请求",

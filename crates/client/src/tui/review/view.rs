@@ -210,13 +210,20 @@ impl Position {
                 self.index + 1,
                 len
             )
-        } else if matches!(page, Page::Diff(_)) && self.can_quote {
+        } else if matches!(page,Page::Diff(d) if d.patch.as_ref().is_some_and(|s|s.contains("\nAGY reported path.")))
+        {
             tr(
-                " No matching lines  w all  n file  t reports  g Git  f refresh  BS back  Esc",
-                " 无匹配行  w 全部  n 文件  t 报告  g 提交  f 刷新  退格返回  Esc",
+                " AGY paths · May include other edits  w all  n file  t reports  BS back  Esc",
+                " AGY 报告路径 · 可能包含其他编辑  w 全部  n 文件  t 报告  退格返回  Esc",
             )
             .into()
-        } else if matches!(page, Page::Status(_)) && self.can_quote {
+        } else if matches!(page, Page::Diff(_)) && self.reports {
+            tr(
+                " Review only  w all  n file  t reports  g Git  f refresh  BS back  Esc",
+                " 只读  w 全部  n 文件  t 报告  g 提交  f 刷新  退格返回  Esc",
+            )
+            .into()
+        } else if matches!(page, Page::Status(_)) && self.reports {
             tr(
                 " Enter open   t reports   g commit   c evidence   f refresh   BS back   Esc chat",
                 " Enter 打开   t 轮次报告   g 提交   c 证据   f 刷新   退格返回   Esc 会话",

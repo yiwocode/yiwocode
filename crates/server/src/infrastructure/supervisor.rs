@@ -99,6 +99,8 @@ pub(crate) type Reservation = std::sync::Arc<std::sync::OnceLock<std::sync::Arc<
 // Keep custody in the same worker as the process, even if its caller is
 // cancelled between spawn and receiving the pipes.
 struct Custody {
+    #[cfg(target_os = "linux")]
+    agy_worker: bool,
     reservation: Option<Reservation>,
     writer: Option<std::fs::File>,
     permit: Permit,
@@ -148,6 +150,12 @@ impl Owned {
             if send.is_closed() {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
+            #[cfg(target_os = "linux")]
+            let agy_worker = command.get_program() == "/proc/self/exe"
+                && command
+                    .get_args()
+                    .next()
+                    .is_some_and(|arg| arg == "--internal-agy-worker");
             #[cfg(unix)]
             let mut child = {
                 let mut cmd = command;
@@ -178,6 +186,8 @@ impl Owned {
                 child,
                 cancel,
                 Custody {
+                    #[cfg(target_os = "linux")]
+                    agy_worker,
                     permit,
                     writer,
                     reservation,
@@ -245,6 +255,8 @@ fn supervise(
     // Do not reap until the whole group has been signalled. Holding the
     // leader prevents its numeric process group id from being recycled.
     let mut interrupted = false;
+    #[cfg(target_os = "linux")]
+    let mut stopping = None;
     let observed = loop {
         match waitid(
             WaitId::Pid(id),
@@ -260,6 +272,14 @@ fn supervise(
             Err(e) => break Err(io::Error::from(e)),
             Ok(None) => {}
         }
+        #[cfg(target_os = "linux")]
+        if let Some(deadline) = stopping {
+            if std::time::Instant::now() >= deadline {
+                break Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
         match cancel.recv_timeout(Duration::from_millis(5)) {
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Ok(Control::Interrupt) if !interrupted => {
@@ -267,6 +287,12 @@ fn supervise(
                     break Err(io::Error::from(e));
                 }
                 interrupted = true;
+            }
+            #[cfg(target_os = "linux")]
+            _ if custody.agy_worker => {
+                // Let the subreaper collect descendants outside this process group.
+                let _ = rustix::process::kill_process(id, Signal::TERM);
+                stopping = Some(std::time::Instant::now() + Duration::from_secs(2));
             }
             _ => break Err(io::Error::from(io::ErrorKind::Interrupted)),
         }
@@ -288,6 +314,16 @@ fn supervise(
             return Err(error.into());
         }
     };
+    #[cfg(target_os = "linux")]
+    if custody.agy_worker {
+        if !matches!(status.code(), Some(0..=2)) {
+            custody.quarantine();
+            return Err(io::Error::other("AGY cleanup unconfirmed").into());
+        }
+        if stopping.is_some() {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
+    }
     observed?;
     if interrupted && status.code() == Some(1) {
         return Err(Error::ExitOneAfterInterrupt);
