@@ -44,6 +44,7 @@ pub(super) enum Entry {
         kind: String,
         usage: Option<String>,
         permission_denied: bool,
+        rate_limited: bool,
     },
     Refused {
         interrupted: bool,
@@ -441,7 +442,8 @@ fn entry(event: &Value, kind: &str, state: &Snapshot) -> Result<Entry, Error> {
             Entry::Outcome {
                 turn,
                 kind: kind.into(),
-                permission_denied: (super::acp(state) || super::agy(state)) && body["permissionDenied"] == true,
+                rate_limited:super::grok(state) && kind=="dispatch.unknown" && body["rateLimited"]==true,
+                permission_denied: (super::acp(state) || super::agy(state) || super::grok(state)) && body["permissionDenied"] == true,
                 usage,
             }
         }

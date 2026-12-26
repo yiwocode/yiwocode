@@ -1,5 +1,5 @@
-//! A single stdin submission to one exact Grok Build conversation. Only
-//! visible answer and display deltas stream. Continuation requires a verified, clean exit.
+//! A single stdin submission to one exact Grok Build conversation.
+//! Tools and text stream before verification. Continuation requires a verified, clean exit.
 mod history;
 mod process;
 #[cfg(all(test, unix))]
@@ -59,6 +59,40 @@ impl std::fmt::Debug for Error {
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
+fn configure(cmd: &mut Command, mode: &str, id: &str) {
+    cmd.args([
+        "-m",
+        GROK_MODEL,
+        "--output-format",
+        "streaming-json",
+        "--no-memory",
+        "--no-subagents",
+        "--disable-web-search",
+        "--tools",
+        "read_file,write,search_replace,run_terminal_cmd",
+        "--permission-mode",
+        "dontAsk",
+        "-p",
+        "-",
+        mode,
+        id,
+    ]);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn run(parent: &str, mode: &str, session: &str) -> std::process::ExitCode {
+    use std::process::ExitCode;
+    if !super::uuid(session) || !matches!(mode, "--session-id" | "--resume") {
+        return ExitCode::from(2);
+    }
+    let Ok([mut cmd, _, _]) = process::commands() else {
+        return ExitCode::from(2);
+    };
+    configure(&mut cmd, mode, session);
+    supervisor::worker::run(parent, cmd, 130)
+}
+
 pub(crate) async fn create(workspace: &Path) -> Result<String> {
     let (_, _, owner) = timeout(Duration::from_secs(8), process::verify()).await??;
     let mut raw = [0u8; 16];
@@ -82,6 +116,8 @@ pub(crate) async fn create(workspace: &Path) -> Result<String> {
     .await?
 }
 
+type Verified = (String, Option<Event>);
+
 pub(crate) struct Live {
     pub(crate) generation: i64,
     pub(crate) completed: Option<(String, String)>,
@@ -92,7 +128,9 @@ pub(crate) struct Live {
     prompt: Zeroizing<String>,
     turn: String,
     started: bool,
-    checking: Option<JoinHandle<Result<String>>>,
+    checking: Option<JoinHandle<Result<Verified>>>,
+    pub(crate) denied: bool,
+    terminal: Option<Event>,
     request: Option<String>,
     usage: Option<NativeTotals>,
 }
@@ -103,6 +141,7 @@ impl Live {
         binding: &str,
         generation: i64,
         prior: Option<(String, String)>,
+        tools: bool,
     ) -> Result<Self> {
         let (mut cmd, permit, owner) = timeout(Duration::from_secs(8), process::verify()).await??;
         let (epoch, id) = binding.split_once('/').ok_or(Error::Identity)?;
@@ -120,10 +159,30 @@ impl Live {
             reader.identity.request = Some(request.clone());
         }
         reader.live = true;
-        cmd.current_dir(workspace)
-            .args(["-m", GROK_MODEL, "--disallowed-tools", "write"])
-            .args(reader.args())
-            .stdin(Stdio::piped());
+        if !tools {
+            cmd.args(["-m", GROK_MODEL, "--disallowed-tools", "write"])
+                .args(reader.args());
+        } else {
+            #[cfg(not(any(target_os = "linux", windows)))]
+            return Err(Error::Version);
+            #[cfg(any(target_os = "linux", windows))]
+            {
+                let mode = if reader.resumed {
+                    "--resume"
+                } else {
+                    "--session-id"
+                };
+                #[cfg(target_os = "linux")]
+                {
+                    cmd = supervisor::worker::wrap(&cmd, "--internal-grok-worker");
+                    cmd.args([mode, id]);
+                }
+                #[cfg(windows)]
+                configure(&mut cmd, mode, id);
+                reader.tools = Some(Default::default());
+            }
+        }
+        cmd.current_dir(workspace).stdin(Stdio::piped());
         let id = id.to_owned();
         let history = tokio::task::spawn_blocking(move || {
             History::open(
@@ -144,6 +203,8 @@ impl Live {
             turn: String::new(),
             started: false,
             checking: None,
+            denied: false,
+            terminal: None,
             request: None,
             usage: None,
             completed: None,
@@ -176,6 +237,12 @@ impl Live {
         Ok(())
     }
 
+    pub(crate) fn rate_limited(&self) -> bool {
+        self.reader
+            .as_ref()
+            .is_some_and(|reader| reader.rate_limited)
+    }
+
     pub(crate) fn interrupt(&mut self, turn: &str) -> Result<()> {
         if self.turn != turn {
             return Err(Error::Identity);
@@ -190,6 +257,9 @@ impl Live {
     // Each poll can be dropped. Keep EOF, the worker join and history check
     // in the receiver. Never promote an interrupted pipe to native success.
     pub(crate) async fn next(&mut self) -> Result<Event> {
+        if let Some(event) = self.terminal.take() {
+            return Ok(event);
+        }
         let child = self.child.as_mut().ok_or(Error::Identity)?;
         if !self.started {
             self.started = true;
@@ -208,32 +278,54 @@ impl Live {
                 }
                 reader.feed(self.generation as u64, &buf[..len])?;
             }
-            drop(child.guard.join().await?);
-            let report = self
-                .reader
-                .take()
-                .ok_or(Error::Identity)?
-                .finish_report(true)?;
-            let GrokOutcome::Completed { text, resume } = report.outcome else {
+            let exit = child.guard.join().await;
+            let mut reader = self.reader.take().ok_or(Error::Identity)?;
+            let tools = reader.tools.take().unwrap_or_default();
+            if reader.phase == super::Phase::InterruptEnd
+                && reader.line.is_empty()
+                && matches!(exit, Err(supervisor::Error::ExitOneAfterInterrupt))
+            {
                 return Ok(Event::Interrupted);
+            }
+            drop(exit?);
+            if reader.phase == super::Phase::Cancelled && reader.line.is_empty() && !tools.refused {
+                return Ok(Event::Interrupted);
+            }
+            let refused = reader.phase == super::Phase::Cancelled;
+            let text = if refused {
+                if !tools.complete() {
+                    return Err(Error::Identity);
+                }
+                std::mem::take(&mut *reader.text)
+            } else {
+                let report = reader.finish_report(true)?;
+                let GrokOutcome::Completed { text, resume } = report.outcome else {
+                    return Err(Error::Identity);
+                };
+                self.request = resume.request;
+                self.usage = report.counters.usage().map(NativeTotals::grok);
+                text
             };
-            self.request = resume.request;
-            self.usage = report.counters.usage().map(NativeTotals::grok);
+            self.denied = tools.denied;
             let history = self.history.take().ok_or(Error::Identity)?;
             let prompt = std::mem::take(&mut self.prompt);
             self.checking = Some(tokio::task::spawn_blocking(move || {
-                history.finish(&prompt, &text)
+                let digest = history.finish(&prompt, &text, &tools.calls, refused)?;
+                Ok((digest, tools.patch()))
             }));
         }
-        let digest = self.checking.as_mut().ok_or(Error::Identity)?.await??;
+        let (digest, patch) = self.checking.as_mut().ok_or(Error::Identity)?.await??;
         self.checking = None;
-        self.completed = Some((
-            self.request
-                .take()
-                .ok_or(Error::Identity)?
-                .to_ascii_lowercase(),
-            digest,
-        ));
-        Ok(Event::Completed(self.usage.take()))
+        let terminal = if let Some(request) = self.request.take() {
+            self.completed = Some((request.to_ascii_lowercase(), digest));
+            Event::Completed(self.usage.take())
+        } else {
+            Event::Interrupted
+        };
+        if let Some(patch) = patch {
+            self.terminal = Some(terminal);
+            return Ok(patch);
+        }
+        Ok(terminal)
     }
 }

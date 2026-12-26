@@ -11,7 +11,7 @@ pub(super) async fn transition(
     stage: &str,
     now: i64,
 ) -> ProjectResult<bool> {
-    if matches!(step, Step::Unknown) {
+    if matches!(step, Step::Unknown { .. }) {
         // Never release older work automatically after an uncertain attempt.
         block(tx, job, now).await?;
         return Ok(false);
@@ -44,7 +44,7 @@ pub(super) async fn transition(
                 .bind(seq).bind(now).bind(revision).bind(revision).bind(&job.command).execute(&mut **tx).await?.rows_affected())?;
             return Ok(false);
         }
-        Step::Unknown => return Ok(false),
+        Step::Unknown { .. } => return Ok(false),
     };
     let seq = event(tx, &job.command, kind, now, true).await?;
     sqlx::query("INSERT INTO dispatch_audit(command_id,seq,state,recorded_at) VALUES(?,?,?,?)")

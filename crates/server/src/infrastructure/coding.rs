@@ -1,5 +1,6 @@
 //! Verified observations shared by live native text receivers.
 pub(crate) mod changes;
+pub(crate) mod display;
 mod totals;
 #[cfg(target_os = "linux")]
 pub(crate) mod workspace;

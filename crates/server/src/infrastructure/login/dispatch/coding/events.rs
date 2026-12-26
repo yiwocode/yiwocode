@@ -24,6 +24,9 @@ impl Running {
         if let super::Live::Acp(peer) = &self.process {
             cx.permission_denied = peer.denied();
         }
+        if let super::Live::Grok(peer) = &self.process {
+            cx.permission_denied = peer.denied;
+        }
         if let super::Live::Agy(peer) = &self.process {
             cx.permission_denied = peer.denied();
         }

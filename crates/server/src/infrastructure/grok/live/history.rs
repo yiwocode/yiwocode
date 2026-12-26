@@ -1,4 +1,5 @@
 //! Select only the exact host-owned history for this workspace and UUID.
+use super::super::tools::Receipt;
 use super::{Error, Result};
 use crate::domain::native::GROK_MODEL;
 use sha2::{Digest, Sha256};
@@ -151,7 +152,13 @@ impl History {
             _ => Err(Error::Identity),
         }
     }
-    pub(super) fn finish(self, prompt: &str, reply: &str) -> Result<String> {
+    pub(super) fn finish(
+        self,
+        prompt: &str,
+        reply: &str,
+        calls: &[Receipt],
+        refused: bool,
+    ) -> Result<String> {
         if epoch()? != self.owner {
             return Err(Error::Identity);
         }
@@ -164,7 +171,7 @@ impl History {
         } else {
             &bytes
         };
-        verify(added, prompt, reply)?;
+        verify_tools(added, prompt, reply, calls, refused)?;
         Ok(hash(&bytes))
     }
 }
@@ -173,7 +180,20 @@ fn hash(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+#[cfg(test)]
 fn verify(added: &[u8], prompt: &str, reply: &str) -> Result<()> {
+    verify_tools(added, prompt, reply, &[], false)
+}
+
+fn verify_tools(
+    added: &[u8],
+    prompt: &str,
+    reply: &str,
+    mut calls: &[Receipt],
+    refused: bool,
+) -> Result<()> {
+    let mut offset = 0;
+    let mut pending = std::collections::BTreeMap::new();
     let mut sent = false;
     let mut answered = false;
     for line in added.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
@@ -194,19 +214,57 @@ fn verify(added: &[u8], prompt: &str, reply: &str) -> Result<()> {
             {
                 sent = true
             }
-            // Build may append a reminder after a long answer. Require
-            // the exact synthetic envelope, never a second indexed prompt.
-            Some("user") if answered && reminder(&v) => (),
-            Some("reasoning") if sent && !answered => (),
+            Some("user") if sent && pending.is_empty() && reminder(&v) => (),
+            Some("reasoning") if sent && !answered && pending.is_empty() => (),
             Some("assistant")
-                if sent && !answered && v["model_id"] == GROK_MODEL && v["content"] == reply =>
+                if sent && !answered && pending.is_empty() && v["model_id"] == GROK_MODEL =>
             {
-                answered = true
+                let text = v["content"].as_str().ok_or(Error::Identity)?;
+                if !reply[offset..].starts_with(text) {
+                    return Err(Error::Identity);
+                }
+                offset += text.len();
+                if let Some(batch) = v.get("tool_calls") {
+                    let batch = batch
+                        .as_array()
+                        .filter(|a| !a.is_empty())
+                        .ok_or(Error::Identity)?;
+                    for entry in batch {
+                        let (call, rest) = calls.split_first().ok_or(Error::Identity)?;
+                        let args = entry["arguments"].as_str().ok_or(Error::Identity)?;
+                        let decoded = yiwocode_protocol::checked_json(args.as_bytes())
+                            .map_err(super::super::GrokError::Json)?;
+                        if call.offset != offset
+                            || entry["id"] != call.id
+                            || entry["name"] != call.name
+                            || decoded
+                                != yiwocode_protocol::checked_json(call.args.as_bytes())
+                                    .map_err(super::super::GrokError::Json)?
+                            || pending
+                                .insert(call.id.as_str(), call.result.ok_or(Error::Identity)?)
+                                .is_some()
+                        {
+                            return Err(Error::Identity);
+                        }
+                        calls = rest;
+                    }
+                } else if text.trim().is_empty() {
+                    return Err(Error::Identity);
+                } else {
+                    answered = true;
+                }
+            }
+            Some("tool_result") => {
+                let id = v["tool_call_id"].as_str().ok_or(Error::Identity)?;
+                let output = v["content"].as_str().ok_or(Error::Identity)?;
+                if pending.remove(id) != Some(Sha256::digest(output).into()) {
+                    return Err(Error::Identity);
+                }
             }
             _ => return Err(Error::Identity),
         }
     }
-    if !answered {
+    if answered == refused || !calls.is_empty() || !pending.is_empty() || offset != reply.len() {
         return Err(Error::Identity);
     }
     Ok(())
@@ -305,4 +363,46 @@ fn grok_history_accepts_direct_files_and_rejects_aliases() {
         assert!(read(&root.join("link")).is_err());
     }
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn grok_history_requires_the_exact_call_batch_results_and_answer() {
+    let calls = ["a", "b"].map(|id| Receipt {
+        id: id.into(),
+        name: "read_file",
+        args: Zeroizing::new(r#"{"target_file":"src.py"}"#.into()),
+        offset: 3,
+        result: Some(Sha256::digest(id).into()),
+    });
+    let receipt = r#"{"type":"user","content":[{"type":"text","text":"<user_query>\nhello\n</user_query>"}],"prompt_index":0}
+{"type":"assistant","content":"one","model_id":"grok-4.7","tool_calls":[{"id":"a","name":"read_file","arguments":"{\"target_file\":\"src.py\"}"},{"id":"b","name":"read_file","arguments":"{\"target_file\":\"src.py\"}"}]}
+{"type":"tool_result","tool_call_id":"b","content":"b"}
+{"type":"tool_result","tool_call_id":"a","content":"a"}
+"#;
+    let turn = format!(r#"{receipt}{{"type":"assistant","content":"two","model_id":"grok-4.7"}}"#);
+    let valid = |s: &str| verify_tools(s.as_bytes(), "hello", "onetwo", &calls, false).is_ok();
+    assert!(valid(&turn));
+    for blank in ["", "  "] {
+        assert!(
+            verify_tools(
+                turn.replace("two", blank).as_bytes(),
+                "hello",
+                &format!("one{blank}"),
+                &calls,
+                false
+            )
+            .is_err()
+        );
+    }
+    assert!(!valid(receipt));
+    assert!(!valid(&turn.replace("src.py", "other.py")));
+    assert!(!valid(&turn.replace("read_file", "write")));
+    assert!(!valid(
+        &turn.replace(r#""content":"b""#, r#""content":"a""#)
+    ));
+    assert!(!valid(
+        &turn.replace(r#""tool_call_id":"b""#, r#""tool_call_id":"a""#)
+    ));
+    assert!(!valid(&turn.replace("two", "three")));
+    assert!(verify(turn.as_bytes(), "hello", "onetwo").is_err());
 }

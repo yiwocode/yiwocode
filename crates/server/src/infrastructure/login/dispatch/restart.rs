@@ -50,7 +50,9 @@ pub(super) async fn recover(
             {
                 Step::Requeue
             }
-            ("attempting" | "dispatched", Some(value)) if value == generation => Step::Unknown,
+            ("attempting" | "dispatched", Some(value)) if value == generation => Step::Unknown {
+                rate_limited: false,
+            },
             _ => return Err(Failure::InvalidState.into()),
         };
         // Release exactly the old claim. A different holder is not ours.

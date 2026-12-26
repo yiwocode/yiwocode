@@ -4,7 +4,12 @@ use super::{Error, Live, ProjectResult, Store, Target, Task, native_error};
 use crate::infrastructure::grok::live::Live as Grok;
 use sqlx::SqliteConnection;
 
-pub(super) async fn prepare(store: &mut Store, target: &Target) -> ProjectResult<Task> {
+pub(super) async fn prepare(
+    store: &mut Store,
+    target: &Target,
+    command: &str,
+) -> ProjectResult<Task> {
+    let tools = tools_enabled(&mut store.0, command).await?;
     let cwd = target.directory.clone();
     let id = target.thread.clone();
     let valid = target.model == crate::domain::native::GROK_MODEL && target.effort == "default";
@@ -28,7 +33,7 @@ pub(super) async fn prepare(store: &mut Store, target: &Target) -> ProjectResult
             ),
             _ => return Err(Error::Conflict),
         };
-        let peer = Grok::open(&cwd, &id, generation, prior)
+        let peer = Grok::open(&cwd, &id, generation, prior, tools)
             .await
             .map_err(native_error)?;
         Ok((Live::Grok(Box::new(peer)), None))
@@ -54,4 +59,42 @@ pub(super) async fn finish(
     .execute(db)
     .await?;
     Ok(n.rows_affected() == 1)
+}
+
+// A missing snapshot is a text-only submission, including pre-upgrade work.
+async fn tools_enabled(db: &mut SqliteConnection, command: &str) -> ProjectResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM grok_tool_scopes WHERE command_id=? AND scope='workspace-v1')",
+    )
+    .bind(command)
+    .fetch_one(db)
+    .await?)
+}
+
+#[tokio::test]
+async fn grok_upgrade_keeps_unsent_text_only_work_on_its_original_scope() {
+    use sqlx::{Connection, Executor};
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    db.execute("CREATE TABLE commands(command_id TEXT PRIMARY KEY,operation TEXT);
+        INSERT INTO commands VALUES('immediate','turn.start'),('queued','queue.add'),('edited','queue.update');").await.unwrap();
+    db.execute(include_str!("../../../database/059_grok_tools.sql"))
+        .await
+        .unwrap();
+    for id in ["immediate", "queued", "edited"] {
+        let new_id = format!("new-{id}");
+        sqlx::query("INSERT INTO commands SELECT ?,operation FROM commands WHERE command_id=?")
+            .bind(&new_id)
+            .bind(id)
+            .execute(&mut db)
+            .await
+            .unwrap();
+        crate::infrastructure::login::parameters::grok_scope(&mut db, &new_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            tools_enabled(&mut db, &new_id).await.unwrap(),
+            cfg!(any(target_os = "linux", windows))
+        );
+        assert!(!tools_enabled(&mut db, id).await.unwrap(), "{id}");
+    }
 }

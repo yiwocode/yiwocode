@@ -24,7 +24,11 @@ pub(super) async fn plan(
     let row=sqlx::query(
         "SELECT s.workspace_id,s.revision,b.native_id,b.binding_id,b.profile_id,b.profile_revision,b.model,b.namespace,x.effort,
         b.since_revision=1 AND EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported, coalesce(t.state,'idle') AS state,coalesce(n.generation,0) AS lease,
-        (EXISTS(SELECT 1 FROM handoff_holds h WHERE h.session_id=s.session_id) OR EXISTS(SELECT 1 FROM unresolved_handoffs h WHERE h.session_id=s.session_id)) AS held,
+        (EXISTS(SELECT 1 FROM handoff_holds h WHERE h.session_id=s.session_id) OR EXISTS(SELECT 1 FROM unresolved_handoffs h WHERE h.session_id=s.session_id)
+         OR (b.namespace='grok-native' AND t.state IS NULL AND n.generation IS NOT NULL AND NOT EXISTS(
+             SELECT 1 FROM commands c JOIN dispatch_attempts a ON a.command_id=c.command_id
+             JOIN grok_history h ON h.command_id=c.command_id
+             WHERE c.binding_id=b.binding_id AND a.generation=n.generation))) AS held,
         coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=w.project_id),1) AS acl,
         CASE WHEN t.state='running' AND o.state='attempting' AND NOT EXISTS(
               SELECT 1 FROM commands child WHERE child.session_id=t.session_id AND child.turn_id=t.turn_id

@@ -93,6 +93,11 @@ export function NativeComposer({
       target.provider === "pi") &&
     active?.state === "unknown";
   const agent = agentNames[target.provider];
+  const grokDraftOnly =
+    target.provider === "grok" &&
+    !active &&
+    state.through > 0 &&
+    !availability.has("turn.start");
   const projectFiles =
     target.provider === "codex" ||
     ((target.provider === "claude" ||
@@ -433,6 +438,7 @@ export function NativeComposer({
       inspect(true);
       return;
     }
+    if (grokDraftOnly) return;
     if (draft.trim() === "/compact" && route.kind === "action") {
       warn(compactHint);
       return;
@@ -1118,6 +1124,7 @@ export function NativeComposer({
             )}
             <div id="operation-search" />
             {enter &&
+              !grokDraftOnly &&
               !readOnly &&
               !active &&
               !delivery &&
@@ -1149,7 +1156,8 @@ export function NativeComposer({
                 {target.provider === "pi" ||
                 target.provider === "rpi" ||
                 target.provider === "claude" ||
-                target.provider === "agy"
+                target.provider === "agy" ||
+                target.provider === "grok"
                   ? t(" · Text input", " · 文本输入")
                   : target.provider !== "codex" &&
                     t(" · Text only", " · 仅文本")}
@@ -1161,6 +1169,23 @@ export function NativeComposer({
               {archived
                 ? t("Archived session", "已归档会话")
                 : t("View only", "仅可查看")}
+            </strong>
+          ) : grokDraftOnly && draft.trim() !== "/status" ? (
+            <strong className="draft-only">
+              {availability.loading
+                ? t(
+                    "Draft only · Checking Grok…",
+                    "仅保留草稿 · 正在检查 Grok…",
+                  )
+                : availability.report?.status !== "ready"
+                  ? t(
+                      "Draft only · Recheck /status",
+                      "仅保留草稿 · 请用 /status 复查",
+                    )
+                  : t(
+                      "Draft only · Start a new session for new work",
+                      "仅保留草稿 · 新任务请新建会话",
+                    )}
             </strong>
           ) : active ? (
             action && choice ? (

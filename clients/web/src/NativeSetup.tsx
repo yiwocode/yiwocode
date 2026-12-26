@@ -754,8 +754,8 @@ export function NativeSetup({
                       )
                     : provider === "grok"
                       ? t(
-                          "No tool approval. If the login or history changes, start a new session.",
-                          "不授予工具权限。登录或历史发生变化后请新建会话。",
+                          "Check /status for tools. Host rules may allow edits, commands, other files or network access. Operations needing approval stop. If login or history changes, start a new session.",
+                          "用 /status 查看工具支持。主机规则可能允许编辑、运行命令、访问其他文件或网络。需要审批时操作会停止。登录或历史发生变化后请新建会话。",
                         )
                       : provider === "agy"
                         ? t(

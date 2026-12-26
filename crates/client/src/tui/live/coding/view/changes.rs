@@ -34,6 +34,15 @@ pub(super) fn append_review(rows: &mut Rows, log: &history::History, width: usiz
         line.text = crate::tui::screen::visible(text, width);
         push(rows, line);
     };
+    if patch.contains("\nGrok edit excerpt.") {
+        add(
+            Tone::Heading,
+            super::tr(
+                "Grok edit excerpts · Check full lines in the worktree",
+                "Grok 编辑片段 · 请在工作树中核对完整行",
+            ),
+        );
+    }
     if patch.contains("\nAGY reported path.") {
         add(
             Tone::Heading,

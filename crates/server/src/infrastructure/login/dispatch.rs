@@ -180,7 +180,7 @@ enum Step {
     Attempt,
     Cancel,
     Requeue,
-    Unknown,
+    Unknown { rate_limited: bool },
 }
 
 async fn transition(
@@ -193,7 +193,7 @@ async fn transition(
         Step::Claim => ("claimed", "dispatch.claimed"),
         Step::Attempt => ("attempting", "dispatch.attempting"),
         Step::Requeue => ("queued", "dispatch.requeued"),
-        Step::Unknown => ("unknown", "dispatch.unknown"),
+        Step::Unknown { .. } => ("unknown", "dispatch.unknown"),
         Step::Cancel => ("cancelled", "turn.interrupted"),
     };
     one(sqlx::query("UPDATE outbox SET state=? WHERE command_id=?")
@@ -205,8 +205,8 @@ async fn transition(
     if queued::transition(tx, job, &step, stage, now).await? {
         return Ok(());
     }
-    let changed = matches!(step, Step::Cancel | Step::Unknown);
-    if matches!(step, Step::Unknown) {
+    let changed = matches!(step, Step::Cancel | Step::Unknown { .. });
+    if matches!(step, Step::Unknown { .. }) {
         interactions::invalidate(tx, &job.command, now).await?;
         follow_up::recover(tx, &job.command, now).await?;
         one(sqlx::query("UPDATE turns SET state='unknown' WHERE command_id=? AND state IN ('accepted','running','waiting_approval','waiting_input','cancelling')")
@@ -229,9 +229,24 @@ async fn transition(
     .bind(job.session.encode())
     .fetch_one(&mut **tx)
     .await?;
-    one(sqlx::query("INSERT INTO events(session_id,seq,command_id,turn_id,recorded_at,kind,revision,payload)
-            SELECT session_id,?,command_id,turn_id,?,?,?,json_object('revision',?) FROM commands WHERE command_id=?")
-        .bind(seq).bind(now).bind(kind).bind(revision).bind(revision).bind(&job.command).execute(&mut **tx).await?.rows_affected())?;
+    let payload = if matches!(step, Step::Unknown { rate_limited: true }) {
+        serde_json::json!({"revision":revision,"rateLimited":true})
+    } else {
+        serde_json::json!({"revision":revision})
+    };
+    one(sqlx::query(
+        "INSERT INTO events(session_id,seq,command_id,turn_id,recorded_at,kind,revision,payload)
+            SELECT session_id,?,command_id,turn_id,?,?,?,? FROM commands WHERE command_id=?",
+    )
+    .bind(seq)
+    .bind(now)
+    .bind(kind)
+    .bind(revision)
+    .bind(payload.to_string())
+    .bind(&job.command)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected())?;
     sqlx::query("INSERT INTO dispatch_audit(command_id,seq,state,recorded_at) VALUES(?,?,?,?)")
         .bind(&job.command)
         .bind(seq)

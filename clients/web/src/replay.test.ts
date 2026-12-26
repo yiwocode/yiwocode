@@ -1043,21 +1043,50 @@ test("Claude accepts an explicit project quote but never a device file or model 
   }
 });
 
-test("AGY turn completion preserves a native permission refusal", () => {
+test.each([
+  ["agy", "turn.completed"],
+  ["grok", "turn.completed"],
+  ["grok", "turn.interrupted"],
+] as const)(
+  "%s %s preserves a native permission refusal",
+  (provider, terminal) => {
+    const timeline = nativeTimeline();
+    const items = ["turn.accepted", "turn.started", terminal].map(
+      (type, i) => ({
+        ...first,
+        type,
+        seq: i + 1,
+        itemId: "",
+        payload: { revision: 1, ...(i === 2 && { permissionDenied: true }) },
+      }),
+    );
+    const replay = applyPage(
+      { ...timeline, native: { ...timeline.native!, provider } },
+      "a",
+      { ...scope, highSeq: 3, throughSeq: 3, items },
+    );
+    expect(replay.activity.at(-1)?.permissionDenied).toBe(true);
+  },
+);
+
+test("Grok rate limits retain the uncertain dispatch", () => {
   const timeline = nativeTimeline();
-  const items = ["turn.accepted", "turn.started", "turn.completed"].map(
+  const items = ["turn.accepted", "turn.started", "dispatch.unknown"].map(
     (type, i) => ({
       ...first,
       type,
       seq: i + 1,
       itemId: "",
-      payload: { revision: 1, ...(i === 2 && { permissionDenied: true }) },
+      payload: { revision: 1, ...(i === 2 && { rateLimited: true }) },
     }),
   );
   const replay = applyPage(
-    { ...timeline, native: { ...timeline.native!, provider: "agy" } },
+    { ...timeline, native: { ...timeline.native!, provider: "grok" } },
     "a",
     { ...scope, highSeq: 3, throughSeq: 3, items },
   );
-  expect(replay.activity.at(-1)?.permissionDenied).toBe(true);
+  expect(replay.activity.at(-1)).toMatchObject({
+    type: "dispatch.unknown",
+    rateLimited: true,
+  });
 });

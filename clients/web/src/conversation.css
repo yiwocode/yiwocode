@@ -476,6 +476,11 @@
     grid-column: 2;
     grid-row: 1 / 3;
   }
+  .composer > footer > strong.draft-only {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    font-size: 13px;
+  }
   .conversation .crumb bdi,
   .conversation .crumb a {
     max-width: 22%;

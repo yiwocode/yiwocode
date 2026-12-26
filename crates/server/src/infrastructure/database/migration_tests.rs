@@ -1412,6 +1412,8 @@ async fn rpi_inputs_upgrade_preserves_prior_database_and_rejects_altered_views()
         (56, true),
         (57, false),
         (57, true),
+        (58, false),
+        (58, true),
     ] {
         let fixture = Fixture::new(if drift {
             "pi-inputs-drift"

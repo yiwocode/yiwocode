@@ -154,7 +154,9 @@ pub(super) async fn change(
     let state = if matches!(action, Queue::Cancel { .. }) {
         "cancelled"
     } else {
-        if !native {
+        if profile == "grok" {
+            parameters::grok_scope(tx, &command).await?;
+        } else if !native {
             let (settings, _) = parameters::resolve(tx, &id, Default::default()).await?;
             parameters::snapshot(tx, &command, settings).await?;
         }

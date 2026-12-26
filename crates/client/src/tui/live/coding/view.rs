@@ -284,7 +284,7 @@ impl Room {
             frame
                 .rows
                 .push(tr("  r   Refresh session", "  r   核对会话状态").into());
-            frame.keys = if active {
+            frame.keys = if active || self.grok_draft_only().is_some() {
                 tr(" Esc draft ", " Esc 返回草稿 ")
             } else {
                 tr(
@@ -366,6 +366,8 @@ impl Room {
             } else {
                 hint.into()
             });
+        } else if let Some(reason) = self.grok_draft_only() {
+            wrap(&mut footer, reason, width);
         } else if super::frozen(state) {
             wrap(
                 &mut footer,
@@ -386,8 +388,8 @@ impl Room {
                     )
                 } else if super::grok(state) {
                     tr(
-                        "! Check Grok history on the host. Do not resend.",
-                        "! 请在主机上核对 Grok 历史，不要重发。",
+                        "! Check Grok history and Tab /diff. Do not resend.",
+                        "! 核对主机上的 Grok 历史和 Tab /diff 变更，不要重发。",
                     )
                 } else {
                     tr(
@@ -426,7 +428,9 @@ impl Room {
             ));
         }
         let title = match mode {
-            _ if super::frozen(state) => tr("Draft only", "仅编辑草稿"),
+            _ if super::frozen(state) || self.grok_draft_only().is_some() => {
+                tr("Draft only", "仅编辑草稿")
+            }
             Some(Delivery::Queue) => tr(
                 "Enter queue · Platform sends after this turn",
                 "Enter 排队 · 本轮结束后由平台发送",
@@ -513,7 +517,7 @@ impl Room {
             !super::plain_input(state),
             reading.is_some() || expanded,
         );
-        if super::frozen(state) {
+        if super::frozen(state) || self.grok_draft_only().is_some() {
             frame.keys = tr(
                 " Tab actions   Ctrl+P switch   Esc home ",
                 " Tab 操作   Ctrl+P 切换会话   Esc 首页 ",
@@ -856,8 +860,8 @@ fn history(
             )
         } else if super::grok(state) {
             tr(
-                "  Ask a question. Text only · No tool approval.",
-                "  输入问题。仅文本 · 不授予工具权限。",
+                "  Check /status for tools. Host policy applies. Operations needing approval stop.",
+                "  用 /status 查看工具支持。操作遵循主机策略，需要审批时会停止。",
             )
         } else if rpi(state) || super::pi(state) {
             tr(
@@ -1088,6 +1092,7 @@ fn timeline(
                 kind,
                 usage,
                 permission_denied,
+                rate_limited,
                 ..
             }) = log
                 .entries
@@ -1096,7 +1101,13 @@ fn timeline(
                 .find(|e| matches!(e,Entry::Outcome{turn,..} if turn==m.turn))
         {
             let mut text = outcome(Some(kind)).to_string();
-            if *permission_denied && super::agy(state) {
+            if *rate_limited && super::grok(state) {
+                text=tr("Grok reported a usage limit. Check history and changes. Wait for access before new work.", "Grok 已达到用量限制。请核对历史和变更，等待恢复后再开始新任务。").into();
+            } else if *permission_denied && super::grok(state) {
+                text=if *kind=="turn.interrupted" {tr("Grok stopped without approval. Review changes and host permissions, then start a new session.","Grok 未获得审批，已停止。请核对变更和主机权限，再新建会话。")}else{tr("Grok denied an operation. Check host permissions and review changes before continuing.","Grok 已拒绝操作。继续前请检查主机权限并核对变更。")}.into();
+            } else if super::grok(state) && kind == "turn.interrupted" {
+                text=tr("Grok interrupted. Review partial changes and start a new session for new work.", "Grok 已中断。请核对已产生的变更，新任务请新建会话。").into();
+            } else if *permission_denied && super::agy(state) {
                 text=tr("AGY denied an operation. Check host permissions and review changes before continuing.", "AGY 已拒绝操作。继续前请检查主机权限并核对变更。").into();
             } else if *permission_denied {
                 text.push_str(tr(

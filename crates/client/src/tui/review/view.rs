@@ -210,6 +210,13 @@ impl Position {
                 self.index + 1,
                 len
             )
+        } else if matches!(page,Page::Diff(d) if d.patch.as_ref().is_some_and(|s|s.contains("\nGrok edit excerpt.")))
+        {
+            tr(
+                " Grok excerpts · Check full lines  w all  n file  t reports  BS back  Esc",
+                " Grok 编辑片段 · 请核对完整行  w 全部  n 文件  t 报告  退格返回  Esc",
+            )
+            .into()
         } else if matches!(page,Page::Diff(d) if d.patch.as_ref().is_some_and(|s|s.contains("\nAGY reported path.")))
         {
             tr(

@@ -402,6 +402,15 @@ async fn grok_rejects_nul_before_accepting_or_replacing_work() -> sqlx::Result<(
         SELECT session_id,owner_id,workspace_id,'First',profile_id,profile_revision,model,1000,create_key FROM coding_opens;
         INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
         SELECT printf('%032x',4),session_id,profile_id,profile_revision,model,'grok-native','fixture' FROM sessions").await?;
+    let directory = root.0.with_file_name("allowed");
+    fs::create_dir_all(directory.join("root")).unwrap();
+    let parent = crate::infrastructure::roots::Parent::open(&directory, &root.0).unwrap();
+    sqlx::query("UPDATE projects SET parent_identity=?, root_identity=?")
+        .bind(&parent.identity)
+        .bind(parent.identify("root").unwrap())
+        .execute(service.db())
+        .await?;
+    service.flow.store.2 = Some(parent);
     let user = actor(&mut service, 1).await;
     let bad = json!([{"type":"text","text":"a\u{0}b"}]);
     let binding = format!("{:032x}", 4);
@@ -441,6 +450,39 @@ async fn grok_rejects_nul_before_accepting_or_replacing_work() -> sqlx::Result<(
         (SELECT count(*) FROM queue_entries),(SELECT count(*) FROM dispatch_attempts) FROM sessions")
         .fetch_one(service.db()).await?;
     assert_eq!(counts, (3, 2, 1, 0));
+    let mut replacement = request(
+        "replace",
+        3,
+        "queue.update",
+        json!({"entryId":pending.turn_id,"content":[{"type":"text","text":"replace"}]}),
+    );
+    replacement.checked_binding = Some(binding);
+    service.flow.submit(&user, &replacement).await.unwrap();
+    let scopes: Vec<String> = sqlx::query_scalar(
+        "SELECT operation FROM commands JOIN grok_tool_scopes USING(command_id)
+         WHERE scope='workspace-v1' ORDER BY revision",
+    )
+    .fetch_all(service.db())
+    .await?;
+    if cfg!(any(target_os = "linux", windows)) {
+        assert_eq!(scopes, ["turn.start", "queue.add", "queue.update"]);
+        assert!(
+            service
+                .db()
+                .execute("DELETE FROM grok_tool_scopes")
+                .await
+                .is_err()
+        );
+        assert!(
+            service
+                .db()
+                .execute("INSERT OR REPLACE INTO grok_tool_scopes SELECT * FROM grok_tool_scopes")
+                .await
+                .is_err()
+        );
+    } else {
+        assert!(scopes.is_empty());
+    }
     service.close().await.unwrap();
     Ok(())
 }
