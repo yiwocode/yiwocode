@@ -1,6 +1,7 @@
 //! One supervised app-server, private thread and operation. The caller owns
 //! authority, durable dispatch records and recovery after uncertain writes.
 mod delivery;
+mod permissions;
 mod questions;
 #[cfg(test)]
 mod tests;
@@ -232,9 +233,22 @@ impl Live {
     }
 
     async fn response(&mut self, id: u64) -> Result<Value> {
+        // The new thread ID may only become known after a settings change.
+        // Retain just the conflicting IDs within the bounded setup exchange.
+        let mut conflicts = Vec::new();
         for _ in 0..128 {
             let mut frame = self.read().await?;
             if frame.get("id").is_none() {
+                if id == 3 && frame["method"] == "thread/settings/updated" {
+                    let params = &frame["params"];
+                    let thread = params["threadId"]
+                        .as_str()
+                        .filter(|s| s.len() <= 128 && identifier(s))
+                        .ok_or(CodexError::Protocol)?;
+                    if !self.matches_settings(&params["threadSettings"]) {
+                        conflicts.push(thread.to_owned());
+                    }
+                }
                 if matches!(
                     frame["method"].as_str(),
                     Some("turn/started" | "turn/completed" | "item/started")
@@ -248,6 +262,12 @@ impl Live {
             }
             if frame.get("error").is_some() {
                 return Err(CodexError::Rejected.into());
+            }
+            if conflicts
+                .iter()
+                .any(|s| frame["result"]["thread"]["id"] == s.as_str())
+            {
+                return Err(CodexError::Protocol.into());
             }
             return Ok(frame["result"].take());
         }
@@ -307,35 +327,56 @@ impl Live {
             .as_str()
             .filter(|s| identifier(s) && s.len() <= 128)
             .ok_or(CodexError::Protocol)?;
-        let sandbox = &result["sandbox"];
         if (!self.adapter.thread.is_empty() && id != self.adapter.thread)
             || thread["status"]["type"] != "idle"
             || thread["ephemeral"] != false
             || thread["cwd"] != self.cwd
-            || result["cwd"] != self.cwd
-            || result["model"] != self.model
-            || result["modelProvider"] != "openai"
+            || !self.matches_environment(&thread["environments"])
+            || !self.matches_scope(&result, &result["sandbox"])
             || thread["modelProvider"] != "openai"
             || (!thread["model"].is_null() && thread["model"] != self.model)
             || !thread["turns"].as_array().is_some_and(Vec::is_empty)
             || result
                 .get("runtimeWorkspaceRoots")
                 .is_some_and(|v| v != &json!([self.cwd]))
-            || result["approvalPolicy"] != policy()
-            || result["approvalsReviewer"] != "user"
-            || sandbox["type"] != "workspaceWrite"
-            || sandbox["networkAccess"] != false
-            || sandbox["excludeSlashTmp"] != true
-            || sandbox["excludeTmpdirEnvVar"] != true
-            || !sandbox["writableRoots"]
-                .as_array()
-                .is_some_and(|roots| roots.iter().all(|p| p == &self.cwd))
         {
             return Err(CodexError::Protocol.into());
         }
         self.adapter.thread = id.into();
         self.adapter.phase = Phase::Ready;
         Ok(id.into())
+    }
+
+    fn matches_environment(&self, selection: &Value) -> bool {
+        // The pinned servers may omit the selection. An explicit empty
+        // selection means no environment, not an implicit local one.
+        selection.is_null()
+            || matches!(selection.as_array().map(Vec::as_slice),
+            Some([env]) if env["environmentId"] == "local"
+                && env["cwd"] == self.cwd
+                && env["runtimeWorkspaceRoots"] == json!([self.cwd]))
+    }
+
+    fn matches_settings(&self, settings: &Value) -> bool {
+        self.matches_environment(&settings["environments"])
+            && self.matches_scope(settings, &settings["sandboxPolicy"])
+    }
+
+    // A settings notification must not silently switch the target or
+    // broaden the workspace policy after the original thread handshake.
+    fn matches_scope(&self, settings: &Value, policy_value: &Value) -> bool {
+        settings["cwd"] == self.cwd
+            && settings["model"] == self.model
+            && settings["modelProvider"] == "openai"
+            && settings["approvalPolicy"] == policy()
+            && settings["approvalsReviewer"] == "user"
+            && policy_value["type"] == "workspaceWrite"
+            && policy_value["networkAccess"] == false
+            && policy_value["excludeSlashTmp"] == true
+            && policy_value["excludeTmpdirEnvVar"] == true
+            && policy_value["writableRoots"]
+                .as_array()
+                .is_some_and(|roots| roots.iter().all(|p| p == &self.cwd))
     }
 
     pub(crate) fn version(&self) -> &'static str {
@@ -350,6 +391,10 @@ impl Live {
             effort,
         )
         .await
+    }
+
+    pub(crate) fn pending_feature(&self, key: u64) -> Option<&'static str> {
+        self.tools.pending_feature(key)
     }
 
     /// Consume exactly one native decision under renewed authorization.
@@ -468,6 +513,12 @@ impl Live {
         if p["threadId"] != self.adapter.thread {
             return Ok(None);
         }
+        if method == "thread/settings/updated" {
+            if !self.matches_settings(&p["threadSettings"]) {
+                return Err(CodexError::Protocol.into());
+            }
+            return Ok(None);
+        }
         if method == "model/rerouted" {
             return Err(CodexError::Unsupported.into());
         }
@@ -519,6 +570,10 @@ impl Live {
             | "item/completed"
             | "item/agentMessage/delta"
             | "item/commandExecution/outputDelta"
+            | "item/commandExecution/terminalInteraction"
+            | "item/fileChange/outputDelta"
+            | "item/fileChange/patchUpdated"
+            | "turn/plan/updated"
             | "turn/diff/updated" => {
                 if self.adapter.phase != Phase::Active || p["turnId"] != self.adapter.turn {
                     return Err(CodexError::Protocol.into());
@@ -526,6 +581,9 @@ impl Live {
                 if let Some(compact) = &mut self.compact {
                     compact.item(method, p, &mut self.adapter)?;
                     return Ok(None);
+                }
+                if method == "turn/plan/updated" {
+                    return Ok(Some(self.tools.plan(p)?));
                 }
                 if method == "turn/diff/updated" {
                     // Turn diffs are complete snapshots. Repeated notifications
@@ -544,9 +602,13 @@ impl Live {
                     }));
                 }
                 if self.tools.handles(method, p)? {
-                    return self
-                        .tools
-                        .update(&mut self.adapter, method, p, self.interrupt);
+                    return self.tools.update(
+                        &mut self.adapter,
+                        method,
+                        p,
+                        self.interrupt,
+                        &self.cwd,
+                    );
                 }
                 if p["item"]["type"] == "agentMessage"
                     && p["item"]["delivery"] == "async"

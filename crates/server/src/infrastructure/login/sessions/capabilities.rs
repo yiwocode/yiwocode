@@ -121,7 +121,19 @@ pub(super) async fn plan(
     } else {
         Default::default()
     };
+    let pending_codex = if provider == Provider::Codex && request.is_some() {
+        let native: &str = row.try_get("native_id")?;
+        let generation = row.try_get("lease")?;
+        store
+            .4
+            .active
+            .iter()
+            .find_map(|r| r.pending_codex(session, native, generation))
+    } else {
+        None
+    };
     let scope = Scope {
+        pending_codex,
         imported: row.try_get("imported")?,
         observed_mcp,
         pending_mcp,

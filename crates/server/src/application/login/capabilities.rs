@@ -35,6 +35,7 @@ pub(crate) struct Scope {
     pub imported: bool,
     pub observed_mcp: Vec<String>,
     pub pending_mcp: bool,
+    pub pending_codex: Option<&'static str>,
 }
 
 pub(crate) struct Plan {
@@ -155,6 +156,7 @@ impl Scope {
             &self.generation,
             &self.state,
             self.question.as_deref().unwrap_or_default(),
+            self.pending_codex.unwrap_or_default(),
             probe.version.as_deref().unwrap_or_default(),
         ] {
             stamp.update((field.len() as u64).to_be_bytes());
@@ -212,7 +214,39 @@ impl Scope {
             observations.extend(["context.used", "context.limit"]);
         }
         if self.provider == Provider::Codex {
-            observations.push("context.limit");
+            observations.extend([
+                "context.limit",
+                "event.item.started",
+                "event.item.completed",
+                "event.item.commandExecution.outputDelta",
+                "event.item.commandExecution.terminalInteraction",
+                "event.item.fileChange.outputDelta",
+                "event.item.fileChange.patchUpdated",
+                "event.turn.diff.updated",
+                "event.turn.plan.updated",
+            ]);
+            let requests = [
+                "item.commandExecution.requestApproval",
+                "item.fileChange.requestApproval",
+                "item.permissions.requestApproval",
+                "item.tool.requestUserInput",
+            ];
+            supplied.extend(requests);
+            implemented.extend(requests);
+            // Only the live responder can act, including refusal-only
+            // decisions. This does not confer a right to grant permissions.
+            if let Some(feature) = self.pending_codex
+                && requests.contains(&feature)
+            {
+                let available = if feature == "item.tool.requestUserInput" {
+                    self.state == "waiting_input" && self.question.is_some()
+                } else {
+                    self.state == "waiting_approval" && self.approval.is_some()
+                };
+                if available {
+                    enabled.push(feature);
+                }
+            }
         }
         if !matches!(self.provider, Provider::Agy | Provider::Acp) {
             observations.extend(["usage", "usage.input", "usage.output"]);
@@ -343,6 +377,9 @@ impl Scope {
         if self.provider == Provider::Codex {
             let mut features = vec![
                 "session.compact.start",
+                "tools.shell",
+                "tools.edit",
+                "tools.write",
                 "input.file",
                 "input.projectFile",
                 "input.lines",
@@ -350,7 +387,7 @@ impl Scope {
             ];
             if let Some(model) = selected {
                 if model.inputs.contains(&"image") {
-                    features.push("input.image");
+                    features.extend(["input.image", "tools.image"]);
                 } else {
                     implemented.push("input.image");
                     absent.push("input.image");
@@ -432,6 +469,7 @@ mod tests {
             imported: false,
             observed_mcp: vec![],
             pending_mcp: false,
+            pending_codex: None,
         }
     }
     fn reading(status: Status) -> Reading {
@@ -490,6 +528,36 @@ mod tests {
         s.approval = Some(true);
         s.pending_mcp = true;
         assert!(yes(&s.report(reading(Status::Ready)), "mcp.call"));
+    }
+
+    #[test]
+    fn codex_decisions_are_specific_to_the_active_request() {
+        let mut s = scope(Provider::Codex);
+        s.state = "waiting_approval".into();
+        s.pending_codex = Some("item.fileChange.requestApproval");
+        s.approval = Some(false);
+        let report = s.report(reading(Status::Ready));
+        assert!(yes(&report, "item.fileChange.requestApproval"));
+        assert!(yes(&report, "approval.deny"));
+        for feature in [
+            "item.commandExecution.requestApproval",
+            "item.tool.requestUserInput",
+            "approval.allowOnce",
+            "tools.shell",
+        ] {
+            assert!(!yes(&report, feature));
+        }
+        let r = scope(Provider::Codex).report(reading(Status::Ready));
+        for feature in [
+            "tools.edit",
+            "tools.write",
+            "tools.shell",
+            "event.item.fileChange.patchUpdated",
+            "event.item.commandExecution.terminalInteraction",
+        ] {
+            assert!(yes(&r, feature), "{feature}");
+        }
+        assert!(!yes(&r, "item.fileChange.requestApproval"));
     }
 
     #[test]

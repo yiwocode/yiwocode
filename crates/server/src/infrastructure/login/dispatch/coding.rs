@@ -757,6 +757,24 @@ impl Preparing {
 }
 
 impl Running {
+    pub(in crate::infrastructure::login) fn pending_codex(
+        &self,
+        session: SessionId,
+        native: &str,
+        generation: i64,
+    ) -> Option<&'static str> {
+        if self.job.session == session
+            && self.target.thread == native
+            && self.lease.generation == generation
+            && self.stopping.is_none()
+            && let Some((key, false)) = self.decision
+            && let Live::Codex(peer) = &self.process
+        {
+            return peer.pending_feature(key);
+        }
+        None
+    }
+
     pub(in crate::infrastructure::login) fn observed_mcp(
         &self,
         session: SessionId,
