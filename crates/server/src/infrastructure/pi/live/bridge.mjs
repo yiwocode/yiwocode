@@ -39,7 +39,7 @@ const {
   SessionManager,
   ModelRuntime,
 } = await import(pathToFileURL(join(sdk, "dist", "index.js")));
-const { cwd, directory, id, history, subagent } = await read();
+const { cwd, directory, id, history, subagent, workspace } = await read();
 const settings = SettingsManager.create(agentDir, agentDir);
 const provider = settings.getDefaultProvider();
 const name = settings.getDefaultModel();
@@ -74,7 +74,7 @@ if (
   settingsManager.getProviderRetrySettings().maxRetries !== 0
 )
   fail();
-function resources() {
+function resources(coding = false) {
   return new DefaultResourceLoader({
     cwd: agentDir,
     agentDir,
@@ -84,11 +84,14 @@ function resources() {
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
-    systemPrompt:
-      "Respond in plain text. Tools and workspace access are disabled.",
+    systemPrompt: coding
+      ? "Use only the supplied workspace tools for coding tasks. Use relative paths. Each operation needs user approval. Never repeat a denied operation. Report actual test results."
+      : "Respond in plain text. Tools and workspace access are disabled.",
   });
 }
-const resourceLoader = resources();
+const toolDefinitions = sdkTools(workspace);
+const toolNames = toolDefinitions.map(t => t.name);
+const resourceLoader = resources(toolNames.length > 0);
 await resourceLoader.reload();
 function digest(file) {
   const info = lstatSync(file);
@@ -146,10 +149,12 @@ const { session, modelFallbackMessage } = await createAgentSession({
   resourceLoader,
   model,
   noTools: "all",
-  tools: [],
+  tools: toolNames,
+  customTools: toolDefinitions,
 });
-session.setActiveToolsByName([]);
-checkTools(session, []);
+session.setActiveToolsByName(toolNames);
+checkTools(session, toolNames);
+session.agent.toolExecution = "sequential";
 if (
   modelFallbackMessage ||
   session.model?.id !== name ||
@@ -395,7 +400,8 @@ if (!id) {
       if (
         m.provider !== provider ||
         m.model !== name ||
-        !["stop", "aborted", "error"].includes(reason)
+        (!["stop", "aborted", "error"].includes(reason) &&
+          !(workspace && reason === "toolUse"))
       )
         fail();
       if (

@@ -93,6 +93,7 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> R
 
 pub(super) fn reply(catalog: Catalog) -> String {
     let Catalog {
+        workspace_tools,
         grant,
         directory,
         probe,
@@ -138,6 +139,9 @@ pub(super) fn reply(catalog: Catalog) -> String {
         "git": directory.git, "canManage": grant.manage, "version": probe.version,
         "status": status, "models": models, "profiles": profiles
     });
+    if let Some(available) = workspace_tools {
+        response["workspaceTools"] = json!(available);
+    }
     if let Some(revision) = probe.profile_revision {
         response["profileRevision"] = json!(revision);
     }

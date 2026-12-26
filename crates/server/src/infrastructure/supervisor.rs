@@ -49,11 +49,17 @@ impl Guard {
     }
 
     pub(crate) async fn join(&mut self) -> Result<Permit, Error> {
-        (&mut self.worker).await?
+        successful((&mut self.worker).await??)
     }
 
     pub(crate) async fn wait(self) -> Result<Permit, Error> {
-        self.worker.await?
+        successful(self.worker.await??)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn tool_status(self) -> Result<Option<i32>, Error> {
+        let (_, status) = self.worker.await??;
+        Ok(status.code())
     }
 }
 
@@ -73,9 +79,18 @@ enum Control {
     Interrupt,
 }
 
+type Reaped = (Permit, std::process::ExitStatus);
+
+fn successful((permit, status): Reaped) -> Result<Permit, Error> {
+    if !status.success() {
+        return Err(Error::Rejected);
+    }
+    Ok(permit)
+}
+
 pub(crate) struct Guard {
     _live: mpsc::Sender<Control>,
-    worker: JoinHandle<Result<Permit, Error>>,
+    worker: JoinHandle<Result<Reaped, Error>>,
 }
 
 // Keep custody in the same worker as the process, even if its caller is
@@ -170,13 +185,12 @@ fn supervise(
     mut child: Box<dyn ChildWrapper>,
     cancel: mpsc::Receiver<Control>,
     custody: Custody,
-) -> Result<Permit, Error> {
+) -> Result<Reaped, Error> {
     // JobObject spawns suspended and only resumes after assignment. Both
     // try_wait and kill wait for the job, including descendants.
     let cause = loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(custody.permit),
-            Ok(Some(_)) => return Err(Error::Rejected),
+            Ok(Some(status)) => return Ok((custody.permit, status)),
             Err(e) => break e,
             Ok(None) => {}
         }
@@ -196,7 +210,7 @@ fn supervise(
     mut child: Child,
     cancel: mpsc::Receiver<Control>,
     custody: Custody,
-) -> Result<Permit, Error> {
+) -> Result<Reaped, Error> {
     let id = Pid::from_child(&child);
     // Do not reap until the whole group has been signalled. Holding the
     // leader prevents its numeric process group id from being recycled.
@@ -248,10 +262,7 @@ fn supervise(
     if interrupted && status.code() == Some(1) {
         return Err(Error::ExitOneAfterInterrupt);
     }
-    if !status.success() {
-        return Err(Error::Rejected);
-    }
-    Ok(custody.permit)
+    Ok((custody.permit, status))
 }
 
 #[cfg(all(test, unix))]

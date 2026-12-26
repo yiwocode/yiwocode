@@ -868,7 +868,10 @@ export function NativeComposer({
             ) : (
               <>
                 {agent} · {target.model} · {target.effort}
-                {target.provider !== "codex" && t(" · Text only", " · 仅文本")}
+                {target.provider === "pi" || target.provider === "rpi"
+                  ? t(" · Text input", " · 文本输入")
+                  : target.provider !== "codex" &&
+                    t(" · Text only", " · 仅文本")}
               </>
             )}
           </small>

@@ -362,11 +362,7 @@ function BoundRoom({
   const files = useFiles(configurable && ready);
   const selected = files.items.length > 0;
   const responds =
-    (configurable ||
-      (state.native &&
-        state.native.provider !== "rpi" &&
-        state.native.provider !== "pi" &&
-        !readOnly)) &&
+    (configurable || (state.native && !readOnly)) &&
     !state.archived &&
     !!state.active &&
     !!(state.controls.approval || state.controls.input);

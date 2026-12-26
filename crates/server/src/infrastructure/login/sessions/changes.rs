@@ -104,7 +104,7 @@ pub(super) async fn turns(db: &mut SqliteConnection, session: &Session) -> Proje
         let Some(execution) = super::super::replay::execution(session, &row)? else {
             continue;
         };
-        if execution.provider != "codex" {
+        if !matches!(execution.provider, "codex" | "pi" | "rpi") {
             continue;
         }
         let Some(seq) = row.try_get::<Option<i64>, _>("report")? else {

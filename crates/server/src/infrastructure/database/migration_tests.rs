@@ -1369,3 +1369,35 @@ async fn rename_rejects_legacy_schema_drift() -> sqlx::Result<()> {
     close(db).await.unwrap();
     Ok(())
 }
+
+#[tokio::test]
+async fn pi_tools_upgrade_preserves_prior_database_and_rejects_altered_views() -> sqlx::Result<()> {
+    for drift in [false, true] {
+        let fixture = Fixture::new(if drift { "pi-tools-drift" } else { "pi-tools" });
+        fixture.run(&super::PLAN[..54]).await.unwrap();
+        let data = fixture.0.join("data");
+        if drift {
+            let _lock = data::lock(&data).unwrap();
+            let mut db = options(&fixture.file()).connect().await?;
+            db.execute("DROP VIEW live_requests; CREATE VIEW live_requests AS SELECT 1")
+                .await?;
+            db.close().await?;
+            drop(_lock);
+            assert!(fixture.run(super::PLAN).await.is_err());
+            continue;
+        }
+        let before = fs::read(fixture.file()).unwrap();
+        fixture.run(super::PLAN).await.unwrap();
+        let _lock = data::lock(&data).unwrap();
+        let mut db = options(&fixture.file()).connect().await?;
+        super::check_identity_schema(&mut db).await.unwrap();
+        let sql: String =
+            sqlx::query_scalar("SELECT sql FROM sqlite_schema WHERE name='live_requests'")
+                .fetch_one(&mut db)
+                .await?;
+        assert!(sql.contains("'pi-native'") && sql.contains("'rpi-native'"));
+        assert!(before == fs::read(data.join("yiwocode.v54.recovery")).unwrap());
+        db.close().await?;
+    }
+    Ok(())
+}

@@ -11,9 +11,6 @@ pub(super) enum Kind {
 }
 
 pub(super) fn request(state: &Snapshot) -> Option<&Approval> {
-    if super::rpi(state) || super::pi(state) {
-        return None;
-    }
     let [request] = state.approvals.as_slice() else {
         return None;
     };
@@ -173,17 +170,10 @@ impl Review {
             }
             Kind::Interrupt => {
                 detail.push(
-                    if super::rpi(state) || super::pi(state) {
-                        tr(
-                            "! Stop this response. Keep the draft and queued messages.",
-                            "! 停止本轮回答，保留草稿和排队消息。",
-                        )
-                    } else {
-                        tr(
-                            "! Completed changes remain. Queued messages are kept.",
-                            "! 已完成的修改不会撤销。排队消息仍会保留。",
-                        )
-                    }
+                    tr(
+                        "! Completed changes remain. Queued messages are kept.",
+                        "! 已完成的修改不会撤销。排队消息仍会保留。",
+                    )
                     .into(),
                 );
                 tr("Review interruption", "核对中断目标")
@@ -319,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn rpi_is_text_only_and_requires_a_complete_current_binding() {
+    fn rpi_approval_requires_a_complete_current_binding() {
         let mut state = pending();
         state.binding.profile_id = String::from("rpi").try_into().unwrap();
         state.binding.profile_revision = 1;
@@ -328,7 +318,7 @@ mod tests {
         assert!(!super::super::enabled(&state));
         state.binding.provider = Some(String::from("rpi").try_into().unwrap());
         assert!(super::super::enabled(&state));
-        assert!(Review::open(&state, Kind::Approve).is_none());
+        assert!(Review::open(&state, Kind::Approve).is_some());
         assert!(Review::open(&state, Kind::Interrupt).is_some());
         state.binding.profile_revision = 2;
         assert!(!super::super::enabled(&state));

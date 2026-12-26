@@ -21,6 +21,10 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+pub(super) fn message_digest(message: &Value) -> Option<String> {
+    session::digest(std::slice::from_ref(message))
+}
+
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(thiserror::Error)]
@@ -52,6 +56,14 @@ impl std::fmt::Debug for Error {
 }
 
 pub(crate) struct Live {
+    #[cfg(target_os = "linux")]
+    tools: Option<crate::infrastructure::coding::workspace::Workspace>,
+    pub(crate) history: Option<String>,
+    seal: bool,
+    verifying: bool,
+    prior: Option<String>,
+    entries: usize,
+    prompt: Zeroizing<String>,
     rpc: Rpi,
     read: BufReader<Box<dyn AsyncRead + Send + Sync + Unpin>>,
     write: Box<dyn AsyncWrite + Send + Sync + Unpin>,
@@ -84,6 +96,8 @@ impl Live {
                 rpc = rpc.resume(id)?;
             }
             let turns = prior.map_or(&[][..], |(_, history)| history);
+            #[cfg(target_os = "linux")]
+            let mut tools = None;
             let (child, file) = process::launch(
                 workspace,
                 sessions,
@@ -91,9 +105,23 @@ impl Live {
                 effort,
                 prior.map(|(id, history)| (id, !history.is_empty())),
                 writer,
+                #[cfg(target_os = "linux")]
+                &mut tools,
             )
             .await?;
+            #[cfg(target_os = "linux")]
+            {
+                rpc.coding = tools.is_some();
+            }
             let mut live = Self {
+                #[cfg(target_os = "linux")]
+                tools,
+                history: None,
+                seal: rpc.coding || matches!(turns.last(), Some(Exchange::Sealed(_))),
+                verifying: false,
+                prior: None,
+                entries: 0,
+                prompt: Zeroizing::default(),
                 rpc,
                 read: BufReader::new(Box::new(child.output)),
                 write: Box::new(child.input.ok_or(RpiError::State)?),
@@ -161,9 +189,14 @@ impl Live {
         Ok(())
     }
 
-    fn history_matches(&self, messages: &[Value], turns: &[Exchange]) -> bool {
+    fn history_matches(&mut self, messages: &[Value], turns: &[Exchange]) -> bool {
         if turns.is_empty() {
             return messages.is_empty();
+        }
+        self.prior = session::digest(messages);
+        self.entries = messages.len();
+        if let Some(Exchange::Sealed(digest)) = turns.last() {
+            return self.prior.as_ref() == Some(digest);
         }
         let Some((system, history)) = messages.split_first() else {
             return false;
@@ -196,7 +229,12 @@ impl Live {
     }
 
     async fn read_frame(&mut self) -> Result<Value> {
-        let budget = MAX_FRAME - self.partial.len();
+        let limit = if self.seal && self.rpc.phase == Phase::History {
+            4 * 1024 * 1024
+        } else {
+            MAX_FRAME
+        };
+        let budget = limit - self.partial.len();
         (&mut self.read)
             .take(budget as u64)
             .read_until(b'\n', &mut self.partial)
@@ -217,6 +255,7 @@ impl Live {
             return Err(RpiError::State.into());
         }
         let frame = self.rpc.prompt(text)?;
+        self.prompt = Zeroizing::new(text.into());
         self.turn = format!("rpi-{turn}");
         self.send(&frame).await
     }
@@ -234,8 +273,20 @@ impl Live {
         {
             return Ok(());
         }
+        #[cfg(target_os = "linux")]
+        drop(self.tools.take());
         let frame = self.rpc.interrupt()?;
         self.send(&frame).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn decide(&mut self, key: u64, allow: bool) -> Result<()> {
+        self.tools
+            .as_mut()
+            .ok_or(RpiError::Protocol)?
+            .decide(key, allow)
+            .await?;
+        Ok(())
     }
 
     /// Retain partial reads and the terminal verification request across
@@ -270,10 +321,34 @@ impl Live {
                 self.verify.drain(..n);
                 continue;
             }
+            #[cfg(target_os = "linux")]
+            if self.rpc.phase == Phase::Tools
+                && let Some(tools) = &mut self.tools
+            {
+                use futures_util::FutureExt;
+                if let Some(event) = tools.next().now_or_never() {
+                    return Ok(event?);
+                }
+            }
             let frame = self.read_frame().await?;
             frames += 1;
             let event = self.rpc.accept(&frame)?;
             if let Some(mut terminal) = self.terminal.take() {
+                if self.verifying {
+                    let messages = frame["data"]["messages"]
+                        .as_array()
+                        .ok_or(RpiError::Protocol)?;
+                    let prefix = messages.get(..self.entries).ok_or(RpiError::Protocol)?;
+                    if !self.rpc.ready()
+                        || (self.entries != 0 && session::digest(prefix) != self.prior)
+                        || !session::verify_new(&messages[self.entries..], &self.prompt, &self.rpc)
+                    {
+                        return Err(RpiError::Protocol.into());
+                    }
+                    self.history = Some(session::digest(messages).ok_or(RpiError::Protocol)?);
+                    self.rpc.phase = Phase::Closed;
+                    return Ok(terminal);
+                }
                 let data = &frame["data"];
                 if !self.rpc.ready()
                     || data["thinkingLevel"] != self.effort
@@ -286,6 +361,12 @@ impl Live {
                         .rpc
                         .take_usage()
                         .and_then(crate::infrastructure::coding::NativeTotals::rpi);
+                }
+                if self.seal {
+                    self.verifying = true;
+                    self.verify = self.rpc.history()?;
+                    self.terminal = Some(terminal);
+                    continue;
                 }
                 self.rpc.phase = Phase::Closed;
                 return Ok(terminal);
@@ -308,6 +389,10 @@ impl Live {
                 Some(StreamEvent::TurnFailed) => Event::Failed,
                 _ => return Err(RpiError::Protocol.into()),
             };
+            #[cfg(target_os = "linux")]
+            if self.tools.as_ref().is_some_and(|t| !t.idle()) {
+                return Err(RpiError::Protocol.into());
+            }
             self.terminal = Some(terminal);
             self.verify = self.rpc.probe()?;
         }

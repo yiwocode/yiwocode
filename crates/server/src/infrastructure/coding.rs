@@ -1,5 +1,7 @@
 //! Verified observations shared by live native text receivers.
 mod totals;
+#[cfg(target_os = "linux")]
+pub(crate) mod workspace;
 pub(crate) use totals::NativeTotals;
 
 /// Only validated fields for authorized viewers. Do not log these values.
@@ -155,7 +157,15 @@ impl Live {
         match self {
             Self::Claude(live) => live.decide(key, allow).await?,
             Self::Codex(live) => live.decide(key, allow).await?,
-            Self::Acp(_) | Self::Pi(_) | Self::Grok(_) | Self::Agy(_) | Self::Rpi(_) => {
+            #[cfg(target_os = "linux")]
+            Self::Pi(live) => live.decide(key, allow).await?,
+            #[cfg(not(target_os = "linux"))]
+            Self::Pi(_) => return Err(Error::Unsupported),
+            #[cfg(target_os = "linux")]
+            Self::Rpi(live) => live.decide(key, allow).await?,
+            #[cfg(not(target_os = "linux"))]
+            Self::Rpi(_) => return Err(Error::Unsupported),
+            Self::Acp(_) | Self::Grok(_) | Self::Agy(_) => {
                 return Err(Error::Unsupported);
             }
         }

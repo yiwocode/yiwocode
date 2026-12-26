@@ -466,8 +466,8 @@ impl Room {
             format!("ACP / {}", model.as_str())
         } else if super::pi(state) {
             ui_format!(
-                "Pi / {} / {} · Text only",
-                "Pi / {} / {} · 仅文本",
+                "Pi / {} / {} · Text input",
+                "Pi / {} / {} · 文本输入",
                 model.as_str(),
                 effort.as_str()
             )
@@ -479,8 +479,8 @@ impl Room {
             format!("Claude Code / {}", model.as_str())
         } else if rpi(state) {
             ui_format!(
-                "RPi / {} / {} · Text only",
-                "RPi / {} / {} · 仅文本",
+                "RPi / {} / {} · Text input",
+                "RPi / {} / {} · 文本输入",
                 model.as_str(),
                 effort.as_str()
             )
@@ -842,7 +842,12 @@ fn history(
                 "  Ask a question. Text only · No tool approval.",
                 "  输入问题。仅文本 · 不授予工具权限。",
             )
-        } else if rpi(state) || super::pi(state) || super::agy(state) {
+        } else if rpi(state) || super::pi(state) {
+            tr(
+                "  Describe a change. Review any tool request before execution.",
+                "  描述希望修改的内容。工作区工具执行前需要审批。",
+            )
+        } else if super::agy(state) {
             tr(
                 "  Ask a question. Text only · No tools.",
                 "  输入问题。仅文本 · 无工具。",

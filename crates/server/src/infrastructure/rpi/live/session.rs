@@ -97,6 +97,7 @@ pub(super) fn prepare(
 /// Public text that the service observed for one dispatched turn. Thinking
 /// blocks have no public representation and must never be copied into events.
 pub(crate) enum Exchange {
+    Sealed(String),
     Turn {
         state: String,
         prompt: zeroize::Zeroizing<String>,
@@ -118,6 +119,7 @@ impl Exchange {
         }
         let stop = assistant["stopReason"].as_str();
         match self {
+            Self::Sealed(_) => false,
             Self::Turn {
                 state,
                 prompt,
@@ -138,6 +140,99 @@ impl Exchange {
             }
         }
     }
+}
+
+pub(super) fn digest(messages: &[super::Value]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = zeroize::Zeroizing::new(serde_json::to_vec(messages).ok()?);
+    Some(super::offers::hex(&Sha256::digest(&bytes)))
+}
+
+// RPi may temporarily narrow its tool catalog on resume and record
+// the change before the user input or between assistant messages.
+// These are not model replies. Keep them in the sealed history and
+// accept only the exact server-owned declarations.
+fn catalog_change(message: &super::Value, definitions: &[super::Value]) -> bool {
+    if message["role"] != "system"
+        || message["content"] != ""
+        || !message.as_object().is_some_and(|m| {
+            m.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "role" | "content" | "toolsAdded" | "toolsRemoved" | "timestamp"
+                )
+            })
+        })
+    {
+        return false;
+    }
+    let mut changed = false;
+    for key in ["toolsAdded", "toolsRemoved"] {
+        let Some(list) = message.get(key) else {
+            continue;
+        };
+        let Some(items) = list.as_array() else {
+            return false;
+        };
+        if items.is_empty() || items.len() > definitions.len() {
+            return false;
+        }
+        for item in items {
+            if !definitions.iter().any(|d| {
+                if key == "toolsAdded" {
+                    item == d
+                } else {
+                    item == &serde_json::json!({"name":d["name"]})
+                }
+            }) {
+                return false;
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(super) fn verify_new(messages: &[super::Value], prompt: &str, rpc: &super::Rpi) -> bool {
+    let Ok(definitions) = serde_json::from_str::<Vec<super::Value>>(include_str!(
+        "../../coding/workspace/catalog.json"
+    )) else {
+        return false;
+    };
+    let mut records = messages
+        .iter()
+        .filter(|m| !rpc.coding || !catalog_change(m, &definitions));
+    let Some(first) = records.next() else {
+        return false;
+    };
+    let user = if first["role"] == "system"
+        && first["content"] == ""
+        && first["sections"]["preamble"] == super::process::CODING
+    {
+        let Some(user) = records.next() else {
+            return false;
+        };
+        user
+    } else {
+        first
+    };
+    if user["role"] != "user" || !same_text(&user["content"], prompt, false) {
+        return false;
+    }
+    if !rpc.coding {
+        return records.next().is_some_and(|m| {
+            m["role"] == "assistant"
+                && m["model"] == rpc.model
+                && m["provider"] == rpc.provider
+                && same_text(&m["content"], &rpc.text, true)
+        }) && records.next().is_none();
+    }
+    let expected = &rpc.cycle.history;
+    !expected.is_empty()
+        && expected
+            .iter()
+            .all(|d| records.next().and_then(super::message_digest).as_ref() == Some(d))
+        && records.next().is_none()
 }
 
 fn same_text(content: &super::Value, mut expected: &str, assistant: bool) -> bool {
@@ -197,4 +292,52 @@ fn transferred_rpi_prompt_matches_native_parts_and_no_other_content() {
     reply["content"][1]["text"] = json!("OK");
     reply["content"][0]["type"] = json!("toolCall");
     assert!(!item.matches(&user, &reply));
+}
+
+#[test]
+fn history_rejects_edited_tool_results_and_duplicate_delivery() {
+    use serde_json::json;
+    let mut rpc = super::process::target("fixture/model", "max").unwrap();
+    rpc.coding = true;
+    let mut messages = vec![
+        json!({"role":"user","content":"repair"}),
+        json!({"role":"assistant","stopReason":"toolUse"}),
+        json!({"role":"toolResult","toolCallId":"first","isError":true}),
+        json!({"role":"assistant","stopReason":"stop"}),
+    ];
+    rpc.cycle.history = messages
+        .iter()
+        .skip(1)
+        .map(|m| super::message_digest(m).unwrap())
+        .collect();
+    assert!(verify_new(&messages, "repair", &rpc));
+    messages[2]["isError"] = json!(false);
+    assert!(!verify_new(&messages, "repair", &rpc));
+    messages[2]["isError"] = json!(true);
+    messages.insert(1, messages[0].clone());
+    assert!(!verify_new(&messages, "repair", &rpc));
+}
+
+#[test]
+fn verifies_rpi_tool_catalog_changes_around_a_refused_write() {
+    use serde_json::json;
+    let mut rpc = super::process::target("fixture/model", "max").unwrap();
+    rpc.coding = true;
+    let mut messages = vec![
+        json!({"role":"system","content":"","toolsRemoved":[{"name":"mcp__yiwo__edit"},{"name":"mcp__yiwo__run"}],"timestamp":1}),
+        json!({"role":"user","content":"create"}),
+        json!({"role":"assistant","stopReason":"toolUse"}),
+        json!({"role":"toolResult","toolCallId":"one","isError":true}),
+        json!({"role":"system","content":"","timestamp":2,"toolsAdded":[{"name":"mcp__yiwo__run","description":"Run a shell command in the workspace without network access.","parameters":{"type":"object","required":["command"],"properties":{"command":{"type":"string"}},"additionalProperties":false}}]}),
+        json!({"role":"assistant","stopReason":"stop"}),
+    ];
+    rpc.cycle.history = [2, 3, 5]
+        .map(|i| super::message_digest(&messages[i]).unwrap())
+        .to_vec();
+    assert!(verify_new(&messages, "create", &rpc));
+    messages[4]["toolsAdded"][0]["description"] = json!("altered");
+    assert!(!verify_new(&messages, "create", &rpc));
+    messages.remove(4);
+    messages[0]["toolsRemoved"][0]["name"] = json!("other");
+    assert!(!verify_new(&messages, "create", &rpc));
 }

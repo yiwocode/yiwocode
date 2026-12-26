@@ -309,7 +309,10 @@ class AuthorityTests(Restore, unittest.TestCase):
                        (sid, self.member_id, workspace))
             db.execute("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,"
                        "namespace,native_id) VALUES(?,?,'rpi',1,'local/test','rpi-native','local')", (binding, sid))
-            self.assertIsNone(db.execute("SELECT 1 FROM current_responders WHERE session_id=?", (sid,)).fetchone())
+            # The owner can review RPi calls, but a queued turn grants no live decision.
+            self.assertEqual(db.execute("SELECT target_id,approve FROM current_responders WHERE session_id=?",
+                                        (sid,)).fetchall(), [(self.member_id, 1)])
+            self.assertIsNone(db.execute("SELECT 1 FROM live_requests WHERE session_id=?", (sid,)).fetchone())
             for seq, operation in enumerate(("queue.add", "queue.update"), 1):
                 db.execute("INSERT INTO commands SELECT lower(hex(randomblob(16))),server_id,user_id,?,?,"
                            "device_id,0,client,login_id,?,?,randomblob(32),x'7b7d',?,lower(hex(randomblob(16))),"
@@ -339,6 +342,7 @@ class AuthorityTests(Restore, unittest.TestCase):
                                                "JOIN outbox USING(command_id)").fetchall(), [expected, expected])
                 self.assertFalse(check.execute("SELECT 1 FROM ready_dispatch").fetchall())
                 self.assertFalse(check.execute("SELECT 1 FROM dispatch_attempts").fetchall())
+                self.assertFalse(check.execute("SELECT 1 FROM live_requests").fetchall())
                 with self.assertRaises(sqlite3.IntegrityError):
                     check.execute("UPDATE outbox SET state='queued'")
 

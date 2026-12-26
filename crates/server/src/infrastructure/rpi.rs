@@ -54,6 +54,8 @@ enum Phase {
     Turn,
     Message,
     Streaming,
+    Tools,
+    Continue,
     TurnEnd,
     AgentEnd,
     Settle,
@@ -69,6 +71,9 @@ enum Outcome {
 }
 
 pub struct Rpi {
+    coding: bool,
+    cycle: events::Cycle,
+    output: Zeroizing<String>,
     generation: NonZeroU64,
     provider: String,
     model: String,
@@ -107,6 +112,9 @@ impl Rpi {
             model: model.into(),
             native: None,
             negotiated: false,
+            coding: false,
+            cycle: events::Cycle::default(),
+            output: Zeroizing::default(),
             count: None,
             #[cfg(all(feature = "rpi-acceptance", target_os = "linux"))]
             lab_history: false,
@@ -147,7 +155,12 @@ impl Rpi {
         !self.abort_requested
             && matches!(
                 self.phase,
-                Phase::Agent | Phase::Turn | Phase::Message | Phase::Streaming
+                Phase::Agent
+                    | Phase::Turn
+                    | Phase::Message
+                    | Phase::Streaming
+                    | Phase::Tools
+                    | Phase::Continue
             )
     }
     pub fn ready(&self) -> bool {
@@ -203,6 +216,8 @@ impl Rpi {
         self.outstanding = true;
         self.outcome = None;
         self.readings = readings::Readings::default();
+        self.cycle = events::Cycle::default();
+        self.output.clear();
         self.abort_requested = false;
         self.abort_ack = false;
         self.text = Zeroizing::default();

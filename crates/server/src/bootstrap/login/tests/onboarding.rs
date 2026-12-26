@@ -39,6 +39,7 @@ async fn observe(
         }],
     });
     Ok(Observation {
+        workspace_tools: None,
         request: plan.request,
         grant: plan.grant,
         directory,

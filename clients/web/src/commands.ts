@@ -140,7 +140,7 @@ export async function sendCommand(
       check(
         (state.native.provider === "pi" &&
           (action.type === "turn.steer" || action.type === "turn.follow_up")) ||
-          (state.native.provider === "claude" &&
+          (["claude", "pi", "rpi"].includes(state.native.provider) &&
             action.type === "approval.respond") ||
           action.type.startsWith("queue.") ||
           action.type === "turn.interrupt" ||

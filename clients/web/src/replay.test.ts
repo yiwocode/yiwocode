@@ -490,6 +490,24 @@ test("Codex approval scope and choices come from the current binding and turn", 
   });
   const options = ["allow", "deny"];
   expect(read({ options }).controls).toMatchObject({ canAllow: true });
+  for (const provider of ["pi", "rpi"]) {
+    const target = {
+      provider,
+      profileId: provider,
+      profileRevision: 1,
+      model: "local/demo-1",
+      effort: "off",
+    };
+    expect(read({ options }, target).controls).toMatchObject({
+      detail: approval.detail,
+      canAllow: true,
+    });
+    expect(read({}, target).controls).toMatchObject({
+      detail: approval.detail,
+      canAllow: false,
+    });
+    expect(() => read({ options, turnId: "old" }, target)).toThrow();
+  }
   for (const change of [
     { options: ["allow"] },
     { options: ["allow", "always"] },

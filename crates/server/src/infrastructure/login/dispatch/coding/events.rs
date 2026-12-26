@@ -261,6 +261,15 @@ impl Running {
             stream,
             StreamEvent::TurnCompleted | StreamEvent::TurnInterrupted | StreamEvent::TurnFailed
         ) {
+            if let super::Live::Rpi(peer) = &self.process
+                && let Some(digest) = &peer.history
+            {
+                sqlx::query("INSERT INTO pi_history(command_id,digest) VALUES(?,?)")
+                    .bind(command)
+                    .bind(digest)
+                    .execute(&mut **tx)
+                    .await?;
+            }
             if let super::Live::Pi(peer) = &self.process {
                 super::pi::finish(
                     tx,

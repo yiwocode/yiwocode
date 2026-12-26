@@ -29,6 +29,13 @@ pub(crate) fn hostname() -> io::Result<String> {
 }
 
 impl Host for SetupHost {
+    fn workspace_tools(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        #[cfg(target_os = "linux")]
+        return Box::pin(crate::infrastructure::coding::workspace::available());
+        #[cfg(not(target_os = "linux"))]
+        Box::pin(std::future::ready(false))
+    }
+
     fn probe(&self, provider: Provider) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>> {
         match provider {
             Provider::Rpi => Box::pin(crate::infrastructure::rpi::live::probe()),

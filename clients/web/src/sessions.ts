@@ -589,7 +589,10 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
       data,
       active,
       text(binding.bindingId),
-      native?.provider === "codex" || native?.provider === "claude",
+      native?.provider === "codex" ||
+        native?.provider === "claude" ||
+        native?.provider === "pi" ||
+        native?.provider === "rpi",
     ),
     shared: data.shared === true,
     epoch: text(data.epoch),
