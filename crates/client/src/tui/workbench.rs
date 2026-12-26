@@ -114,23 +114,26 @@ impl Desk {
     ) -> Result<(), Error> {
         let wire = Wire::new(self.target()?);
         let mut session = self.book.session(&wire.server, &wire.user)?;
-        let current = if let Panel::Room(room) = &mut self.panel {
+        let (current, require_editable) = if let Panel::Room(room) = &mut self.panel {
             room.save(&mut session);
-            room.id()
+            (room.id(), room.coding())
         } else {
-            ""
+            ("", false)
         };
         let token = Zeroizing::new(session.token().ok_or(Error::Denied)?.to_owned());
         let result = list
-            .refresh(&wire, &token, prompts, &mut session, current)
+            .refresh(
+                &wire,
+                &token,
+                prompts,
+                &mut session,
+                current,
+                require_editable,
+            )
             .await;
         // Once a catalog invalidates the current editor it cannot save the
         // draft again, even if access is restored before the next snapshot.
-        if matches!(result, Err(Error::Missing))
-            || result.is_ok()
-                && matches!(&self.panel, Panel::Room(room) if room.coding())
-                && !list.current_editable()
-        {
+        if matches!(result, Err(Error::Missing)) {
             self.panel = Panel::Home;
             self.notice = tr(
                 "Session access changed. Choose another session.",
@@ -208,14 +211,22 @@ impl Desk {
             if let Overlay::Sessions(list) = &mut overlay
                 && Instant::now() >= next
             {
-                self.refresh_picker(list, prompts).await?;
+                if let Err(error) = self.refresh_picker(list, prompts).await {
+                    if let Panel::Room(room) = &mut self.panel
+                        && room.lose_connection(&error)
+                    {
+                        return Ok(false);
+                    }
+                    return Err(error);
+                }
                 next = Instant::now() + Duration::from_secs(2);
             }
             self.render_overlay(&mut overlay)?;
             loop {
                 prompts.check().await?;
                 if self.due() && self.live(None, false, prompts).await? {
-                    if !matches!(self.panel, Panel::Room(_)) {
+                    // Close the picker before a menu action can become text.
+                    if !matches!(&self.panel, Panel::Room(room) if !room.offline) {
                         return Ok(false);
                     }
                     break;

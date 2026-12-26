@@ -5,6 +5,7 @@ mod composer;
 mod editor;
 pub(super) mod history;
 mod markdown;
+mod offline;
 mod recovery;
 mod review;
 mod thinking;
@@ -587,7 +588,7 @@ impl Room {
             Command::Copy(code) => {
                 // Recheck authorization and binding before exporting any content.
                 prompts.check().await?;
-                self.refresh(wire, token, true).await?;
+                self.refresh(wire, token, super::Refresh::Required).await?;
                 if !self.still_visible(code) {
                     self.notice = tr(
                         "Code changed or no longer available. Nothing copied.",
@@ -609,19 +610,7 @@ impl Room {
                 .into();
                 return Ok(());
             }
-            Command::Refresh if self.position.uncertain.is_some() => {
-                return self.check_unknown(wire, token).await;
-            }
-            Command::Refresh => {
-                self.notice = tr(
-                    "Session refreshed. No requests repeated.",
-                    "会话已刷新，未重发请求。",
-                )
-                .into();
-                self.refresh(wire, token, true).await?;
-                self.review_missing_pi();
-                return Ok(());
-            }
+            Command::Refresh => return self.recheck(wire, token).await,
             Command::Compact
             | Command::Send
             | Command::Apply(..)
@@ -939,6 +928,8 @@ mod tests {
             draft: String::new(),
             settings: Default::default(),
             preview: None,
+            offline: false,
+            drain_input: false,
             next: std::time::Instant::now(),
         }
     }

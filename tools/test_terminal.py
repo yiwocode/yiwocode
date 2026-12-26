@@ -2587,6 +2587,45 @@ class TerminalTests(unittest.TestCase):
         self.expect("s switch", b"\x1b")
         self.stop()
 
+    def test_editor_survives_service_outage(self):
+        self.env.pop("YIWO_EPHEMERAL")
+        self.project()
+        self.start()
+        self.choose()
+        self.profiles()
+        self.create()
+        self.expect("Ctrl-S send", b"e")
+        self.expect("before", b"before")
+        self.server_process.terminate()
+        self.assertEqual(self.server_process.wait(timeout=5), 0)
+        self.expect("Offline")
+        self.expect("before-away", b"-away")
+        self.expect("before-away!", b"\x13\r\t\x10!")
+        self.assertEqual(self.restart(), self.address)
+        self.expect("Ctrl-S send", b"\x12\x13")
+        self.expect("before-away!Z", b"Z")
+        self.server_process.terminate()
+        self.assertEqual(self.server_process.wait(timeout=5), 0)
+        self.expect("Offline")
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE device_tokens SET issued_at=1,access_until=901 "
+                       "WHERE consumed_at IS NULL")
+        self.assertEqual(self.restart(), self.address)
+        self.expect("Ctrl-S send")
+        self.expect("before-away!Z2", b"2")
+        self.server_process.terminate()
+        self.assertEqual(self.server_process.wait(timeout=5), 0)
+        self.expect("Offline")
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE device_families SET revoked_at=unixepoch() WHERE revoked_at IS NULL")
+        self.assertEqual(self.restart(), self.address)
+        self.expect("Enter choose", b"\x12")
+        self.assertNotIn(b"before-away", self.choose())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM commands").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (0,))
+        self.stop()
+
     def test_editor_survives_early_access_expiry(self):
         self.env.pop("YIWO_EPHEMERAL")
         self.project()
@@ -2963,6 +3002,24 @@ class TerminalTests(unittest.TestCase):
         self.assertNotIn(b"Example", self.expect("No matches", b"/"))
         self.stop(b"\x03")
 
+    def test_coding_offline_revoked_picker(self):
+        self.coding_session_replay(False, outage="revoked")
+
+    def test_coding_offline_restricted_picker(self):
+        self.coding_session_replay(False, outage="restricted")
+
+    def test_coding_offline_refresh(self):
+        self.coding_session_replay(False, outage="refresh")
+
+    def test_coding_offline_history(self):
+        self.coding_session_replay(False, outage="history")
+
+    def test_coding_offline_menu(self):
+        self.coding_session_replay(False, outage="menu")
+
+    def test_coding_offline_receipt(self):
+        self.coding_session_replay(False, outage="receipt")
+
     def test_coding_session_replay(self):
         self.coding_session_replay(False)
 
@@ -3139,7 +3196,7 @@ class TerminalTests(unittest.TestCase):
         self.stop(b"\x03")
 
     def coding_session_replay(self, deny, rpi=False, refusal=False, oversized=False, composer=False, controls=False,
-                              late=None, occupancy=False, limited=False, quote=False, reset=False):
+                              late=None, occupancy=False, limited=False, quote=False, reset=False, outage=None):
         # Controlled HTTP projections exercise the full-screen client only.
         from http.server import BaseHTTPRequestHandler, HTTPServer
         from urllib.parse import parse_qs, urlsplit
@@ -3159,6 +3216,9 @@ class TerminalTests(unittest.TestCase):
         workspace = dict(id=ws, default=True, execute=True, gitWrite=True, writableOverlap=False)
         if occupancy:
             workspace["busy"] = True
+        disconnected = threading.Event()
+        branch_reads = []
+        restricted = outage in ("revoked", "restricted")
         release = threading.Event()
         model, effort = ("second", "low") if deny else ("first", "high")
         agent = "rpi" if rpi else "codex"
@@ -3314,6 +3374,11 @@ class TerminalTests(unittest.TestCase):
                 self.do_GET()
 
             def do_GET(self):
+                if disconnected.is_set() and (outage != "history" or "/events?" in self.path):
+                    return
+                if restricted and self.path.endswith("/git/status"):
+                    branch_reads.append(self.path)
+                    return  # Drop the optional response for the remaining workspace.
                 if quote and self.path.endswith("/git-write-check"):
                     return self.reply(200, dict(writableOverlap=False))
                 if quote and self.path.endswith("/git/status"):
@@ -3341,6 +3406,9 @@ class TerminalTests(unittest.TestCase):
                                           recordedAt=1704067200, seq=3, read=False))
                     return self.reply(200, dict(items=items, nextCursor=None))
                 if "/projects?limit=" in self.path:
+                    if restricted and release.is_set():
+                        return self.reply(200, dict(items=[dict(id="9"*32, workspaceId="8"*32, name="Other",
+                                                               revision=1, aclRevision=1)]))
                     return self.reply(200, dict(items=[dict(id=project, workspaceId=ws, name="Example",
                                                            revision=1, aclRevision=1)]))
                 if self.path.endswith("/workspaces"):
@@ -3392,6 +3460,11 @@ class TerminalTests(unittest.TestCase):
                 if self.path.endswith("/sessions/" + sid):
                     return self.reply(200, session)
                 if self.path.endswith("/sessions?limit=100"):
+                    if restricted and release.is_set():
+                        items = [dict(session, id="7"*32, workspaceId="8"*32, title="Other")]
+                        if outage == "restricted":
+                            items.append(dict(session, shared=True))
+                        return self.reply(200, dict(items=items))
                     return self.reply(200, dict(items=[] if occupancy else [session]))
                 if self.path.endswith("/snapshot"):
                     if refusal and snap["activeTurn"] and (len(posted) != 3 or release.is_set()):
@@ -3408,6 +3481,9 @@ class TerminalTests(unittest.TestCase):
                     return self.reply(200, dict(serverId=server, sessionId=sid, epoch="e_1",
                         throughSeq=after+len(page), highSeq=len(events), items=page))
                 if receipts and self.path.endswith("/commands/" + receipts[0]["ack"]["requestId"]):
+                    if outage == "receipt" and not release.is_set():
+                        disconnected.set()
+                        return
                     if late and not release.is_set():
                         return self.reply(503)
                     return self.reply(200, receipts.pop())
@@ -3629,6 +3705,41 @@ class TerminalTests(unittest.TestCase):
                 self.assertRegex(session["title"], r"^Example · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$")
                 self.assertEqual(posted, [dict(workspaceId=ws, title=session["title"], profileId="codex",
                                                profileRevision=1, model=model, effort=effort)])
+                if outage:
+                    self.expect("> hello", b"hello")
+                    if restricted:
+                        release.set()
+                        self.expect("Session access changed", b"\x10")
+                        self.assertFalse(branch_reads)
+                        release.clear()
+                        self.expect("Enter reopen", b"l")
+                        view = self.expect("Enter send", b"\r")
+                        self.assertNotIn(b"> hello", view)
+                        self.assertEqual(len(posted), 1)
+                        self.stop(b"\x03")
+                        return
+                    if outage == "menu":
+                        self.expect("Insert newline", b"\t/newline")
+                    elif outage == "history":
+                        disconnected.set()
+                        event("turn.started")
+                        snap["revision"] += 1
+                    elif outage == "receipt":
+                        fresh_enter("Receipt unknown")
+                    disconnected.set()
+                    self.expect("Offline", b"\x12" if outage == "refresh" else b"")
+                    self.expect("Receipt unknown" if outage == "receipt" else "Draft only")
+                    self.expect("> hello!", b"\x12\t\x10\x13\r!")
+                    release.set()
+                    disconnected.clear()
+                    self.expect("Original request found" if outage == "receipt" else "Enter send",
+                                b"\x12\x13")
+                    self.expect("> hello!Z", b"Z")
+                    self.assertFalse(receipts)
+                    self.assertEqual([p["type"] for p in posted[1:]],
+                                     ["turn.start"] if outage == "receipt" else [])
+                    self.stop(b"\x03")
+                    return
                 if controls:
                     return self.exercise_running_controls(snap, posted, turn, prompt, fresh_enter)
                 if composer:

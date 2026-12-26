@@ -172,7 +172,11 @@ impl Room {
         };
         let active = state.active_turn.is_some();
         let approval = review::request(state).is_some();
-        let status = label(state, self.activity.history.result());
+        let status = if self.offline {
+            tr("Offline", "离线")
+        } else {
+            label(state, self.activity.history.result())
+        };
         let target = format!("{} / {}", host.as_str(), root.as_str());
         let id = format!("#{:.6}", self.id());
         let budget = frame
@@ -560,7 +564,14 @@ impl Room {
         let key = (width, expanded);
         let editor = &mut self.coding;
         if editor.cached != Some(key) {
-            editor.rows = history(state, &self.activity.history, &target, width, expanded);
+            editor.rows = history(
+                state,
+                &self.activity.history,
+                &target,
+                width,
+                expanded,
+                self.offline,
+            );
             if editor.rows.len() > ROWS {
                 editor.rows.pop_front();
                 if let Some(first) = editor.rows.front_mut() {
@@ -646,11 +657,45 @@ impl Room {
                 .into(),
             );
         }
+        let title = if self.offline {
+            frame.keys = Self::offline_keys().into();
+            footer.clear();
+            footer.push(
+                tr(
+                    "! Connection lost. Check results after reconnect. Nothing will be resent.",
+                    "! 连接中断。重连后请核对结果，不会自动重发。",
+                )
+                .into(),
+            );
+            if let Some(hint) = self.coding.size_hint {
+                footer.push(hint.into());
+            }
+            if self.position.uncertain.is_some() || self.position.pi_delivery.is_some() {
+                tr("Receipt unknown · Sending disabled", "回执未知 · 不会发送")
+            } else if active
+                || self.activity.history.result() == Some("dispatch.unknown")
+                || state.handoff.is_some()
+                || self
+                    .position
+                    .drafts
+                    .as_ref()
+                    .is_some_and(|d| d.submitted.is_some())
+            {
+                tr(
+                    "Check previous result · Sending disabled",
+                    "待核对上次结果 · 不会发送",
+                )
+            } else {
+                tr("Draft only · Sending disabled", "仅编辑草稿 · 不会发送")
+            }
+        } else {
+            title
+        };
         // Keep at least one output line and the caret when space is tight.
         let height = frame.height;
         let (mut draft, mut focus) =
             self.draft_rows(width, height.saturating_sub(footer.len() + 3).clamp(1, 4));
-        if self.draft.is_empty() {
+        if !self.offline && self.draft.is_empty() {
             draft[focus].push_str(tr(
                 " Type a message or / to find actions",
                 " 输入消息，/ 查找操作",
@@ -767,6 +812,7 @@ fn history(
     target: &str,
     width: usize,
     expanded: bool,
+    offline: bool,
 ) -> Rows {
     let mut rows = Rows::new();
     if state.through_seq == 0 && state.recent_items.is_empty() && state.state.as_str() == "archived"
@@ -780,7 +826,7 @@ fn history(
         );
         return rows;
     }
-    if state.through_seq == 0 && state.recent_items.is_empty() {
+    if !offline && state.through_seq == 0 && state.recent_items.is_empty() {
         let help = if super::claude(state) {
             tr(
                 "  Ask a question or request one new file. Review before writing.",
