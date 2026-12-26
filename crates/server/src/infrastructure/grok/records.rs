@@ -22,7 +22,40 @@ impl Grok {
                 }
                 Ok(())
             }
+            Some("error")
+                if self.live && self.phase == Phase::Streaming && v["cwd"] == self.identity.cwd =>
+            {
+                // The CLI may exit here without a request ID or terminal record.
+                // Surface only an advisory. Never allow continuation or resend.
+                self.rate_limited = v["message"].as_str().is_some_and(|message| {
+                    let message = Zeroizing::new(message.to_ascii_lowercase());
+                    [
+                        "rate limit",
+                        "usage limit",
+                        "rate_limit",
+                        "rate-limit",
+                        "too many requests",
+                    ]
+                    .iter()
+                    .any(|s| message.contains(s))
+                });
+                Err(GrokError::Uncertain)
+            }
             Some("available_commands") => Ok(()),
+            Some("tool_call" | "tool_call_update")
+                if self.tools.is_some() && self.phase == Phase::Streaming =>
+            {
+                self.tools.as_mut().ok_or(GrokError::State)?.record(
+                    v,
+                    &self.identity.cwd,
+                    self.text.len(),
+                    &mut self.pending,
+                )
+            }
+            Some("usage") if self.tools.is_some() => {
+                // Interim notices describe individual model steps.
+                readings::Counters::default().observe(&v["usage"], false)
+            }
             Some("usage") => self.counters.observe(&v["usage"], false),
             Some("text") if self.phase == Phase::Streaming => {
                 let part = v["data"].as_str().ok_or(GrokError::Protocol)?;
@@ -92,6 +125,21 @@ impl Grok {
     }
 
     fn end(&mut self, v: &Value) -> Result<()> {
+        // Build sends an empty request ID and no model totals on SIGINT.
+        // This record alone authorizes neither a result nor a continuation.
+        if self.tools.is_some()
+            && self.phase == Phase::Streaming
+            && v["stopReason"] == "cancelled"
+            && v["requestId"] == ""
+            && v["sessionId"] == self.identity.session
+            && v["cwd"] == self.identity.cwd
+            && v["usage_is_incomplete"].is_boolean()
+            && v.get("modelUsage").is_none()
+            && v.get("usage").is_none()
+        {
+            self.phase = Phase::InterruptEnd;
+            return Ok(());
+        }
         let request = v["requestId"]
             .as_str()
             .filter(|s| uuid(s))
@@ -111,7 +159,11 @@ impl Grok {
             return Err(GrokError::Protocol);
         }
         self.phase = match (&self.phase, v["stopReason"].as_str()) {
-            (Phase::Streaming, Some("end_turn")) if !self.text.is_empty() => Phase::End,
+            (Phase::Streaming, Some("end_turn"))
+                if !self.text.is_empty() && self.tools.as_ref().is_none_or(|t| t.complete()) =>
+            {
+                Phase::End
+            }
             (Phase::Streaming, Some("cancelled")) => Phase::Cancelled,
             (Phase::Refused, Some("cancelled")) => Phase::Denied,
             _ => return Err(GrokError::Protocol),

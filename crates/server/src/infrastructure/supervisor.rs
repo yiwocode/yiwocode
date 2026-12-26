@@ -1,4 +1,6 @@
 //! Own each native process group or job until cleanup, including on cancellation.
+#[cfg(target_os = "linux")]
+pub(crate) mod worker;
 #[cfg(windows)]
 use process_wrap::std::{ChildWrapper, CommandWrap, JobObject, KillOnDrop};
 #[cfg(unix)]
@@ -100,7 +102,7 @@ pub(crate) type Reservation = std::sync::Arc<std::sync::OnceLock<std::sync::Arc<
 // cancelled between spawn and receiving the pipes.
 struct Custody {
     #[cfg(target_os = "linux")]
-    agy_worker: bool,
+    subreaper: bool,
     reservation: Option<Reservation>,
     writer: Option<std::fs::File>,
     permit: Permit,
@@ -151,11 +153,10 @@ impl Owned {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
             #[cfg(target_os = "linux")]
-            let agy_worker = command.get_program() == "/proc/self/exe"
-                && command
-                    .get_args()
-                    .next()
-                    .is_some_and(|arg| arg == "--internal-agy-worker");
+            let subreaper = command.get_program() == "/proc/self/exe"
+                && command.get_args().next().is_some_and(|arg| {
+                    arg == "--internal-agy-worker" || arg == "--internal-grok-worker"
+                });
             #[cfg(unix)]
             let mut child = {
                 let mut cmd = command;
@@ -187,7 +188,7 @@ impl Owned {
                 cancel,
                 Custody {
                     #[cfg(target_os = "linux")]
-                    agy_worker,
+                    subreaper,
                     permit,
                     writer,
                     reservation,
@@ -289,7 +290,7 @@ fn supervise(
                 interrupted = true;
             }
             #[cfg(target_os = "linux")]
-            _ if custody.agy_worker => {
+            _ if custody.subreaper => {
                 // Let the subreaper collect descendants outside this process group.
                 let _ = rustix::process::kill_process(id, Signal::TERM);
                 stopping = Some(std::time::Instant::now() + Duration::from_secs(2));
@@ -315,10 +316,10 @@ fn supervise(
         }
     };
     #[cfg(target_os = "linux")]
-    if custody.agy_worker {
+    if custody.subreaper {
         if !matches!(status.code(), Some(0..=2)) {
             custody.quarantine();
-            return Err(io::Error::other("AGY cleanup unconfirmed").into());
+            return Err(io::Error::other("Native cleanup unconfirmed").into());
         }
         if stopping.is_some() {
             return Err(io::Error::from(io::ErrorKind::Interrupted).into());

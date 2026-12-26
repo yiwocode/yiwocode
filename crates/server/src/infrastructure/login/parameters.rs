@@ -84,3 +84,18 @@ pub(super) async fn snapshot(
     )?;
     Ok(())
 }
+
+/// Snapshot only the admitted tool set. Device and server authority are
+/// checked separately at dispatch. Native host policy still gates each tool.
+pub(super) async fn grok_scope(db: &mut SqliteConnection, command: &str) -> ProjectResult<()> {
+    if cfg!(any(target_os = "linux", windows)) {
+        one(sqlx::query(
+            "INSERT INTO grok_tool_scopes(command_id,scope) VALUES(?,'workspace-v1')",
+        )
+        .bind(command)
+        .execute(db)
+        .await?
+        .rows_affected())?;
+    }
+    Ok(())
+}

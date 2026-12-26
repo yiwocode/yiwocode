@@ -416,7 +416,9 @@ impl CommandStore for Store {
                     .execute(&mut *tx)
                     .await?;
             }
-            if !coding && profile != "rpi-probe" {
+            if profile == "grok" {
+                parameters::grok_scope(&mut tx, &command).await?;
+            } else if !coding && profile != "rpi-probe" {
                 let (launch, _) =
                     parameters::resolve(&mut tx, &id, overrides.unwrap_or_default()).await?;
                 parameters::snapshot(&mut tx, &command, launch).await?;

@@ -907,6 +907,7 @@ export function NativeSession(props: Props) {
               !readOnly &&
               (target.provider === "codex" ||
                 target.provider === "agy" ||
+                target.provider === "grok" ||
                 target.provider === "claude" ||
                 target.provider === "pi" ||
                 target.provider === "rpi") && (
@@ -1126,7 +1127,10 @@ export function NativeSession(props: Props) {
                 (item) => "path" in item && item.path === path,
               ) ?? false
             }
-            reviewOnly={target.provider === "agy" && !readOnly}
+            reviewOnly={
+              (target.provider === "agy" || target.provider === "grok") &&
+              !readOnly
+            }
             quote={
               !readOnly &&
               (target.provider === "codex" ||

@@ -58,7 +58,7 @@ fn frozen(state: &Snapshot) -> bool {
 fn has_tool_output(state: &Snapshot) -> bool {
     !matches!(
         Agent::for_profile(state.binding.profile_id.as_str()),
-        Some(Agent::Acp | Agent::Grok)
+        Some(Agent::Acp)
     )
 }
 
@@ -1308,6 +1308,32 @@ mod tests {
     }
 
     #[test]
+    fn grok_closed_history_keeps_a_draft_without_send() {
+        let mut session = room_with(1, "partial", |state| {
+            state["binding"]["profileId"] = json!("grok");
+            state["binding"]["provider"] = json!("grok");
+            state["binding"]["model"] = json!("grok-4.7");
+            state["binding"]["effort"] = json!("default");
+        });
+        assert!(!session.can_submit_draft());
+        assert!(!render(&mut session, 80, 24).keys.contains("send"));
+        session.coding.capabilities.enable("toolEvents");
+        session.insert_coding("saved");
+        assert!(!session.can_submit_draft());
+        let frame = render(&mut session, 80, 24);
+        assert!(!frame.keys.contains("send"));
+        assert!(
+            frame
+                .rows
+                .iter()
+                .any(|row| row.contains("new session") || row.contains("新建会话"))
+        );
+        assert_eq!(session.draft, "saved");
+        session.coding.capabilities.enable("turn.start");
+        assert!(session.can_submit_draft());
+    }
+
+    #[test]
     fn grok_unknown_keeps_drafts_without_delivery_actions() {
         let mut session = room_with(1, "partial", |state| {
             state["binding"]["profileId"] = json!("grok");
@@ -1524,6 +1550,7 @@ second")
     fn compact_menu_keeps_the_answer_or_the_current_reading_anchor() {
         let mut room = room(7, &format!("{}Latest answer", "Older row\n".repeat(45)));
         room.activity.history.entries.push(history::Entry::Outcome {
+            rate_limited: false,
             permission_denied: false,
             turn: "turn".into(),
             kind: "turn.completed".into(),

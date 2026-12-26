@@ -271,16 +271,28 @@ impl Menu {
             self.filter,
             shown.len()
         ));
-        let agy = super::agy(state) && report.ready;
-        let agy_tools = agy && self.has("toolEvents");
+        let policy = (super::agy(state) || super::grok(state)) && report.ready;
+        let host_tools = policy && self.has("toolEvents");
         wrap(
             &mut frame.rows,
-            if agy && !agy_tools {
+            if super::grok(state) && report.ready {
+                if host_tools {
+                    tr(
+                        "Ask Grok in a message. Host permissions apply. Operations needing approval stop.",
+                        "可在消息中向 Grok 提出请求。按主机权限执行，需要审批时操作会停止。",
+                    )
+                } else {
+                    tr(
+                        "This server supports Grok text only. Tools are disabled.",
+                        "此服务器仅支持 Grok 文本对话，工具已停用。",
+                    )
+                }
+            } else if policy && !host_tools {
                 tr(
                     "This server supports AGY text only. Tools are disabled.",
                     "此服务器仅支持 AGY 文本对话，工具已停用。",
                 )
-            } else if agy_tools {
+            } else if host_tools {
                 tr(
                     "AGY lists tools only during a live turn. Ask in a message. Host permissions apply and requests for approval are denied.",
                     "AGY 仅在轮次运行时报告工具。可在消息中提出请求。按主机权限执行，需审批的操作会被拒绝。",
@@ -309,13 +321,13 @@ impl Menu {
                 break;
             }
             if let Some(kind) = kind {
-                let label = if agy
+                let label = if policy
                     && matches!(
                         key,
                         "tools.read" | "tools.edit" | "tools.write" | "tools.shell"
                     ) {
                     match kind {
-                        _ if !agy_tools => State::NotIntegrated.label(),
+                        _ if !host_tools => State::NotIntegrated.label(),
                         State::Busy => {
                             tr("Listed · host policy applies", "已列出 · 受主机权限约束")
                         }
@@ -551,9 +563,36 @@ impl Room {
         None
     }
 
+    pub(super) fn grok_draft_only(&self) -> Option<&'static str> {
+        let state = self.snapshot();
+        let menu = &self.coding.capabilities;
+        if !super::grok(state)
+            || state.active_turn.is_some()
+            || state.through_seq == 0
+            || menu.has("turn.start")
+        {
+            return None;
+        }
+        Some(if menu.report.as_ref().is_some_and(|r| r.ready) {
+            tr(
+                "Draft kept. Start a new session for new work.",
+                "草稿已保留。新任务请新建会话。",
+            )
+        } else if menu.pending.is_some() || menu.scoped.is_none() {
+            tr("Draft kept. Checking Grok…", "草稿已保留。正在检测 Grok…")
+        } else {
+            tr(
+                "Draft kept. Recheck /status.",
+                "草稿已保留。请用 /status 复查。",
+            )
+        })
+    }
     pub(super) fn slash_submit(&mut self, action: Command) -> Command {
         if !matches!(action, Command::Send) {
             return action;
+        }
+        if self.grok_draft_only().is_some() && self.draft.trim() != "/status" {
+            return Command::Stay;
         }
         let menu = &mut self.coding.capabilities;
         let draft = self.draft.trim();

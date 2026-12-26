@@ -30,6 +30,7 @@ export type Timeline = Snapshot & {
     source: string;
     fragment: string;
     permissionDenied?: boolean;
+    rateLimited?: boolean;
     unsupportedQuestion?: boolean;
     toolBytes?: number;
     omitted?: boolean;
@@ -404,8 +405,12 @@ export function applyPage(
           toolBytes: new TextEncoder().encode(entry.detail).length,
         }),
         fragment,
+        ...(entry.type === "dispatch.unknown" &&
+          next.native.provider === "grok" &&
+          event.payload.rateLimited === true && { rateLimited: true }),
         ...((next.native.provider === "acp" ||
-          next.native.provider === "agy") &&
+          next.native.provider === "agy" ||
+          next.native.provider === "grok") &&
           event.payload.permissionDenied === true && {
             permissionDenied: true,
           }),

@@ -492,6 +492,7 @@ mod tests {
     fn compact_upload_keeps_latest_answer_above_three_files_and_two_draft_lines() {
         let mut room = room(4, "A long answer\nLatest answer");
         room.activity.history.entries.push(Entry::Outcome {
+            rate_limited: false,
             permission_denied: false,
             turn: "turn".into(),
             kind: "turn.completed".into(),

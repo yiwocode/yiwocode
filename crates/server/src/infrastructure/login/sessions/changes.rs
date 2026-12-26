@@ -33,7 +33,7 @@ pub(super) async fn read(
          JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=e.session_id
          WHERE e.session_id=? AND e.seq>? AND e.seq<=? AND e.kind='tool.completed'
          AND (json_extract(e.payload,'$.exitCode')=0 OR
-              (b.namespace='agy-native' AND json_type(e.payload,'$.exitCode') IS NULL))
+              (b.namespace IN ('agy-native','grok-native') AND json_type(e.payload,'$.exitCode') IS NULL))
          AND json_type(e.payload,'$.fileEvidence')='array'
          ORDER BY e.seq",
     )
@@ -113,7 +113,7 @@ pub(super) async fn turns(db: &mut SqliteConnection, session: &Session) -> Proje
         };
         if !matches!(
             execution.provider,
-            "codex" | "pi" | "rpi" | "claude" | "agy"
+            "codex" | "pi" | "rpi" | "claude" | "agy" | "grok"
         ) {
             continue;
         }

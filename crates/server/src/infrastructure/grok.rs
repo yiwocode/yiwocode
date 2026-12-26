@@ -3,6 +3,7 @@
 pub(crate) mod live;
 mod readings;
 mod records;
+mod tools;
 pub use readings::GrokReport;
 #[cfg(test)]
 mod tests;
@@ -84,6 +85,7 @@ enum Phase {
     End,
     Denied,
     Cancelled,
+    InterruptEnd,
     Closed,
 }
 
@@ -93,6 +95,8 @@ pub struct Grok {
     identity: GrokResume,
     resumed: bool,
     live: bool,
+    rate_limited: bool,
+    tools: Option<Box<tools::Tools>>,
     pending: std::collections::VecDeque<super::coding::Event>,
     phase: Phase,
     line: Zeroizing<Vec<u8>>,
@@ -122,6 +126,8 @@ impl Grok {
     fn from_identity(identity: GrokResume) -> Self {
         Self {
             live: false,
+            rate_limited: false,
+            tools: None,
             pending: Default::default(),
             resumed: identity.request.is_some(),
             identity,
@@ -193,7 +199,10 @@ impl Grok {
             .checked_sub(bytes.len())
             .ok_or(GrokError::Limit)?;
         for part in bytes.split_inclusive(|b| *b == b'\n') {
-            if matches!(self.phase, Phase::End | Phase::Denied | Phase::Cancelled) {
+            if matches!(
+                self.phase,
+                Phase::End | Phase::Denied | Phase::Cancelled | Phase::InterruptEnd
+            ) {
                 return Err(GrokError::Protocol);
             }
             if self.line.len() + part.len() > MAX_LINE {
@@ -214,6 +223,8 @@ impl Grok {
     /// stops and reaps the peer. This never asserts a native cancellation.
     pub fn close(&mut self) {
         self.line.zeroize();
+        self.pending.clear();
+        self.tools = None;
         self.text.zeroize();
         self.counters = Default::default();
         self.phase = Phase::Closed;

@@ -1037,8 +1037,8 @@ impl Setup {
                     )
                 } else if self.agent == Agent::Grok {
                     tr(
-                        "  Text only · No tool approval",
-                        "  仅文本 · 不授予工具权限",
+                        "  Check /status for tools · Host rules may allow edits, shell, other files or network access",
+                        "  用 /status 查看工具支持 · 主机可能允许编辑、运行命令、访问其他文件或网络",
                     )
                 } else if self.agent == Agent::Acp {
                     tr(
@@ -1118,8 +1118,8 @@ impl Setup {
                     &mut frame.rows,
                     if self.agent == Agent::Grok {
                         tr(
-                            "  If login or history changes, start a new session.",
-                            "  登录或历史发生变化后请新建会话。",
+                            "  Operations needing approval stop. If login or history changes, start a new session.",
+                            "  需要审批时操作会停止。登录或历史发生变化后请新建会话。",
                         )
                     } else if self.agent == Agent::Acp {
                         tr(

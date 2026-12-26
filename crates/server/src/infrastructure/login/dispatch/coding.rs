@@ -354,7 +354,7 @@ async fn schedule(
     let (pending, opening): (Task, bool) = if target.namespace == "pi-native" {
         (pi::prepare(store, &target).await?, false)
     } else if target.namespace == "grok-native" {
-        (grok::prepare(store, &target).await?, false)
+        (grok::prepare(store, &target, &job.command).await?, false)
     } else if target.namespace == "agy-native" {
         (agy::prepare(store, &target, session).await?, false)
     } else if target.namespace == "claude-native" {
@@ -856,7 +856,8 @@ impl Running {
     async fn unknown(&self, store: &mut Store, clock: &Clock) -> ProjectResult<(bool, bool)> {
         let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
         self.release(&mut tx).await?;
-        transition(&mut tx, &self.job, Step::Unknown, clock()?).await?;
+        let rate_limited = matches!(&self.process,Live::Grok(peer) if peer.rate_limited());
+        transition(&mut tx, &self.job, Step::Unknown { rate_limited }, clock()?).await?;
         commit(tx).await?;
         Ok((true, true))
     }

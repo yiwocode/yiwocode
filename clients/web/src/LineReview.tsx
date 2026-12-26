@@ -441,6 +441,14 @@ export function ReplyChanges({
   if (!files[0]) return null;
   return (
     <a className="reply-changes" href={href + report.turnId}>
+      {patch.includes("\nGrok edit excerpt.") && (
+        <small>
+          {t(
+            "Grok edit excerpts · Check full lines in the worktree",
+            "Grok 编辑片段 · 请在工作树中核对完整行",
+          )}
+        </small>
+      )}
       {patch.includes("\nAGY reported path.") && (
         <small>
           {t(
@@ -619,8 +627,17 @@ export function TurnReports({
           {show && (
             <>
               {selected.files.some((f) =>
-                f.patch.includes("\nAGY reported path."),
+                f.patch.includes("\nGrok edit excerpt."),
               ) ? (
+                <p>
+                  {t(
+                    "Grok reported edit fragments. Check the full lines in the worktree.",
+                    "Grok 报告了编辑片段，请在工作树中核对完整行。",
+                  )}
+                </p>
+              ) : selected.files.some((f) =>
+                  f.patch.includes("\nAGY reported path."),
+                ) ? (
                 <p>
                   {t(
                     "AGY reported these paths. Workspace comparisons may include other edits. Review the current files before staging.",

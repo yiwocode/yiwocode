@@ -34,6 +34,7 @@ pub(crate) enum Activity {
     NotDispatched { start_request: String },
     Interaction(String, bool),
     PermissionDenied,
+    RateLimited,
     UnsupportedQuestion,
     ToolName(String),
     Exit(i32),

@@ -183,6 +183,9 @@ impl Scope {
             selected.is_some_and(|m| m.inputs.contains(&"image")) as u8,
             selected.is_some_and(|m| m.inputs.contains(&"audio")) as u8,
         ]);
+        if self.provider == Provider::Grok {
+            stamp.update([u8::from(cfg!(any(target_os = "linux", windows)))]);
+        }
         if self.provider == Provider::Agy {
             stamp.update([u8::from(self.agy_tools.is_some())]);
         }
@@ -215,7 +218,16 @@ impl Scope {
             Provider::Pi | Provider::Rpi | Provider::Claude => {
                 observations.extend(["thinking.status", "thinking.text"])
             }
-            Provider::Grok | Provider::Acp => observations.push("thinking.text"),
+            Provider::Acp => observations.push("thinking.text"),
+            Provider::Grok => {
+                observations.push("thinking.text");
+                if cfg!(any(target_os = "linux", windows)) {
+                    observations.push("toolEvents");
+                    let tools = ["tools.read", "tools.edit", "tools.write", "tools.shell"];
+                    implemented.extend(tools);
+                    supplied.extend(tools);
+                }
+            }
             Provider::Codex => observations.push("thinking.status"),
             Provider::Agy => {
                 if let Some(tools) = &self.agy_tools {
@@ -546,6 +558,23 @@ mod tests {
         s.approval = Some(true);
         s.pending_mcp = true;
         assert!(yes(&s.report(reading(Status::Ready)), "mcp.call"));
+    }
+
+    #[test]
+    fn grok_reports_tools_without_granting_permission() {
+        let ready = scope(Provider::Grok).report(reading(Status::Ready));
+        let integrated = cfg!(any(target_os = "linux", windows));
+        assert_eq!(yes(&ready, "toolEvents"), integrated);
+        for key in ["tools.read", "tools.shell", "tools.edit", "tools.write"] {
+            assert_eq!(
+                ready.catalog.features[key].integration == Decision::Available,
+                integrated
+            );
+            assert!(!yes(&ready, key));
+        }
+        for key in ["approval", "approval.allowOnce", "approval.deny"] {
+            assert!(!yes(&ready, key));
+        }
     }
 
     #[test]

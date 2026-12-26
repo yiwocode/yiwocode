@@ -15,6 +15,16 @@ function result(event: Stream, t: Copy, agent: string) {
       "AGY denied an operation. Check host permissions and review changes before continuing.",
       "AGY 已拒绝操作。继续前请检查主机权限并核对变更。",
     );
+  if (event.permissionDenied && agent === "Grok")
+    return event.type === "turn.interrupted"
+      ? t(
+          "Grok stopped without approval. Review changes and host permissions, then start a new session.",
+          "Grok 未获得审批，已停止。请核对变更和主机权限，再新建会话。",
+        )
+      : t(
+          "Grok denied an operation. Check host permissions and review changes before continuing.",
+          "Grok 已拒绝操作。继续前请检查主机权限并核对变更。",
+        );
   if (event.permissionDenied && agent === "ACP") {
     if (event.type === "turn.completed")
       return t(
@@ -33,6 +43,13 @@ function result(event: Stream, t: Copy, agent: string) {
       );
   }
   switch (event.type) {
+    case "dispatch.unknown":
+      if (agent === "Grok" && event.rateLimited)
+        return t(
+          "Grok reported a usage limit. Check history and changes. Wait for access before new work.",
+          "Grok 已达到用量限制。请核对历史和变更，等待恢复后再开始新任务。",
+        );
+      return;
     case "turn.cancelling":
       if (event.unsupportedQuestion && agent === "Pi")
         return t(
@@ -53,6 +70,11 @@ function result(event: Stream, t: Copy, agent: string) {
     case "turn.interrupted":
       if (event.refusedRequest)
         return t("Cancelled before dispatch.", "已在发送给智能体之前取消。");
+      if (agent === "Grok")
+        return t(
+          "Grok interrupted. Review partial changes and start a new session for new work.",
+          "Grok 已中断。请核对已产生的变更，新任务请新建会话。",
+        );
       if (agent === "RPi" || agent === "Pi")
         return t("Turn interrupted.", "轮次已中断。");
       return t(

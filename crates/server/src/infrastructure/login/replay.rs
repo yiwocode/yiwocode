@@ -76,6 +76,7 @@ pub(crate) async fn read(
                  AND current.binding_id=c.binding_id) END AS current_binding,
              coalesce(json_extract(e.payload,'$.unsupportedQuestion')=1,0) AS unsupported_question,
              coalesce(json_type(e.payload,'$.permissionDenied')='true',0) AS permission_denied,
+             coalesce(json_type(e.payload,'$.rateLimited')='true',0) AS rate_limited,
              json_extract(e.payload,'$.nativeUsage') AS native_usage,
              json_extract(e.payload,'$.mockOutput') AS output,json_extract(e.payload,'$.mockCumulative') AS cumulative,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
@@ -284,6 +285,12 @@ fn body(
             if execution(session, row)?.is_none() {
                 return Ok(None);
             }
+            if kind == "dispatch.unknown"
+                && row.try_get::<bool, _>("rate_limited")?
+                && execution(session, row)?.is_some_and(|e| e.provider == "grok")
+            {
+                activity = Some(Activity::RateLimited);
+            }
             dispatch = Some((row.try_get("attempt_id")?, row.try_get("operation")?));
         }
         // The interrupt can have its own command. Only the original start's
@@ -351,7 +358,7 @@ fn body(
     }
     if matches!(kind, "turn.completed" | "turn.failed" | "turn.interrupted")
         && activity.is_none()
-        && execution(session, row)?.is_some_and(|e| matches!(e.provider, "acp" | "agy"))
+        && execution(session, row)?.is_some_and(|e| matches!(e.provider, "acp" | "agy" | "grok"))
         && row.try_get::<bool, _>("permission_denied")?
     {
         activity = Some(Activity::PermissionDenied);
