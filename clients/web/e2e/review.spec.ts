@@ -60,6 +60,18 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
       const request = route.request();
       const url = new URL(request.url());
       const path = url.pathname.slice("/api/v1/".length);
+      if (path === "projects/directories") {
+        expect(request.method()).toBe("PUT");
+        expect(request.postDataJSON()).toEqual({ path: "" });
+        return route.fulfill({
+          json: {
+            host: "worker",
+            path: "",
+            git: false,
+            directories: ["garden"],
+          },
+        });
+      }
       if (request.method() !== "GET") writes++;
       if (refuse && path.endsWith(refuse))
         return route.fulfill({ status: 403 });
@@ -119,9 +131,10 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
               {
                 path: filename,
                 patch:
-                  "index aaaaaaa..fffffff 100644\n@@ -1 +1 @@\n-" +
+                  "index aaaaaaa..fffffff 100644\n@@ -1 +1,251 @@\n-" +
                   key +
-                  "\n+<img />\n",
+                  "\n+<img />\n" +
+                  "+row\n".repeat(250),
               },
             ],
           })),
@@ -169,7 +182,13 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
       }
       if (path === workspace + "tree")
         return reply({
-          items: [{ name: filename, kind: "file" }],
+          items: [
+            ...Array.from({ length: version ? 27 : 0 }, (_, i) => ({
+              name: "a" + i + ".ts",
+              kind: "file",
+            })),
+            { name: filename, kind: "file" },
+          ],
           nextCursor: null,
         });
       if (
@@ -302,6 +321,14 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
     content = "row\n".repeat(249) + "needle\n";
     version = "3".repeat(64);
     await page.setViewportSize({ width: 1440, height: 900 });
+    const outer = pane.locator(".pane-scroll");
+    await page.goto(base + "/files");
+    await expect(pane.getByText(filename, { exact: true })).toBeVisible();
+    await outer.evaluate((el) => (el.scrollTop = 145));
+    await expect(outer).toHaveJSProperty("scrollTop", 145);
+    await draft.fill("draft parent update");
+    await draft.fill("private draft");
+    await expect(outer).toHaveJSProperty("scrollTop", 145);
     await page.goto(fileURL);
     const line = pane.getByRole("button", { name: "Line 1", exact: true });
     await line.click();
@@ -323,6 +350,21 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
     await expect(pane.locator('.review-list [aria-current="page"]')).toHaveText(
       filename,
     );
+    await page.getByRole("button", { name: "Expand sidebar" }).click();
+    const add = page.getByRole("button", { name: /Add project/ });
+    const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+    const neighbors = pane.locator(".file-neighbors .review-list");
+    await neighbors.evaluate((el) => (el.scrollTop = 192));
+    await expect(neighbors).toHaveJSProperty("scrollTop", 192);
+    await add.click();
+    await cancel.click();
+    await expect(line).toHaveAttribute("aria-pressed", "true");
+    await expect(neighbors).toHaveJSProperty("scrollTop", 192);
+    await add.click();
+    version = "5".repeat(64);
+    await cancel.click();
+    await expect(line).toHaveAttribute("aria-pressed", "false");
+    await line.click();
     const preview = await pane.locator(".line-review").boundingBox();
     const tree = await pane.locator(".review-list").boundingBox();
     expect(preview!.x + preview!.width).toBeLessThan(tree!.x);
@@ -355,14 +397,21 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
     await expect(draft).toBeFocused();
     await expect(draft).toHaveValue("private draft");
     await expect(page.getByText(/22222222/).first()).toBeVisible();
-    await page
+    const menu = page.getByRole("button", { name: "Menu", exact: true });
+    await menu.click();
+    await add.click();
+    await cancel.click();
+    const filesLink = page
       .locator(".thread-actions")
-      .getByRole("link", { name: "Files" })
-      .click();
+      .getByRole("link", { name: "Files" });
+    await expect(filesLink).toHaveAttribute("href", new URL(fileURL).hash);
+    await filesLink.click();
     await expect(line).toHaveAttribute("aria-pressed", "true");
     await pane.getByRole("button", { name: "Replace reference 1" }).click();
     await expect(draft).toBeFocused();
     await expect(page.getByText(/22222222/)).toHaveCount(1);
+    content = "<img />\n" + "row\n".repeat(250);
+    version = "6".repeat(64);
     const report = base + "/review/turn/";
     const select = pane.getByRole("combobox", { name: "Turn report" });
     refuse = "/changes";
@@ -378,6 +427,52 @@ test("session links reopen authorized reads and leave the draft untouched", asyn
     await expect(page).toHaveURL(report + "3".repeat(32));
     await page.reload();
     await expect(select).toHaveValue("3".repeat(32));
+    await line.click();
+    await page.setViewportSize({ width: 390, height: 560 });
+    const code = pane.locator(".line-review pre");
+    await code.evaluate((el) => (el.scrollTop = 350));
+    await outer.evaluate((el) => (el.scrollTop = 58));
+    await expect(code).toHaveJSProperty("scrollTop", 350);
+    await expect(outer).toHaveJSProperty("scrollTop", 58);
+    await menu.click();
+    await add.click();
+    await cancel.click();
+    await expect(select).toHaveValue("3".repeat(32));
+    await expect(line).toHaveAttribute("aria-pressed", "true");
+    await expect(code).toHaveJSProperty("scrollTop", 350);
+    await expect(outer).toHaveJSProperty("scrollTop", 58);
+    await pane.getByRole("link", { name: "Back to chat" }).click();
+    await menu.click();
+    await add.click();
+    await cancel.click();
+    await page
+      .locator(".thread-actions")
+      .getByRole("link", { name: "Changes" })
+      .click();
+    await expect(page).toHaveURL(base + "/review");
+    await expect(select).toHaveValue("3".repeat(32));
+    await expect(line).toHaveAttribute("aria-pressed", "true");
+    await expect(code).toHaveJSProperty("scrollTop", 350);
+    await expect(outer).toHaveJSProperty("scrollTop", 58);
+    await pane.getByRole("button", { name: "More lines" }).click();
+    await expect(code).toHaveJSProperty("scrollTop", 0);
+    await code.evaluate((el) => (el.scrollTop = 231));
+    await menu.click();
+    await add.click();
+    await cancel.click();
+    await expect(code).toHaveJSProperty("scrollTop", 231);
+    await expect(line).toHaveCount(0);
+    await pane.getByRole("button", { name: "Earlier lines" }).click();
+    await expect(line).toHaveAttribute("aria-pressed", "true");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await pane.getByRole("link", { name: "Back to chat" }).click();
+    await expect(draft).toHaveValue("private draft");
+    await page.goBack();
+    await expect(line).toHaveAttribute("aria-pressed", "true");
+    await select.selectOption("4".repeat(32));
+    await expect(select).toHaveValue("4".repeat(32));
+    await expect(line).toHaveAttribute("aria-pressed", "false");
+    await expect(code).toHaveJSProperty("scrollTop", 0);
     await select.selectOption("");
     await expect(page).toHaveURL(base + "/review/all");
     await page.reload();

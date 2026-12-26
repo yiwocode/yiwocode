@@ -25,6 +25,15 @@ import type { Timeline } from "./replay";
 import { reviewHref } from "./reviewRoute";
 
 export type Anchor = {
+  reading?: Readonly<{
+    hash: string;
+    path: string;
+    version: string;
+    top: number;
+    y: number;
+    x: number;
+  }>;
+  selectedAt?: string;
   path?: string;
   version?: string;
   start?: number;
@@ -38,6 +47,8 @@ function refused(error: unknown): error is Failure {
 }
 
 export type ReviewActions = {
+  hash: string;
+  restore: (same?: boolean, key?: string) => void;
   clear: (status: number) => void;
   user: Identity;
   sid: string;
@@ -69,6 +80,10 @@ export function LineReview(props: Props) {
       });
     return () => controller.abort();
   }, [user, sid, path, clear]);
+  const { restore } = props;
+  useLayoutEffect(() => {
+    if (status !== undefined) restore(false);
+  }, [status, restore]);
   if (status !== undefined)
     return (
       <>
@@ -103,6 +118,8 @@ function Rows({
   sid,
   user,
   anchor,
+  hash,
+  restore,
   clear,
 }: Props & { source: Source }) {
   const { content, ref } = source;
@@ -121,6 +138,7 @@ function Rows({
     }
   }, [content, offset]);
   const previous =
+    anchor.selectedAt === hash &&
     anchor.path === path &&
     anchor.version === ref.version &&
     anchor.start !== undefined &&
@@ -144,15 +162,47 @@ function Rows({
     0,
     list.findIndex((row) => row.number === (start ?? from)),
   );
-  const [top, move] = useState(Math.max(0, first - 5));
+  const [reading] = useState(() => {
+    const saved = anchor.reading;
+    return saved?.hash === hash &&
+      saved.path === path &&
+      saved.version === ref.version &&
+      saved.top < list.length
+      ? saved
+      : undefined;
+  });
+  const [top, move] = useState(reading?.top ?? Math.max(0, first - 5));
   const view = useRef<HTMLPreElement>(null);
   const limit = 160;
   const hunks = list.flatMap((row, i) => (row.hunk ? [i] : []));
   const next = hunks.find((i) => i > top);
   const prev = hunks.filter((i) => i < top).at(-1);
   useLayoutEffect(() => {
-    if (view.current) view.current.scrollTop = 0;
-  }, [top]);
+    restore(!!reading, hash);
+  }, [reading, restore, hash]);
+  useLayoutEffect(() => {
+    const el = view.current;
+    if (!el) return;
+    const saved = anchor.reading;
+    // Page changes start at zero. On remount restore the page independently
+    // of the selected line, which can be outside this 160-row window.
+    const resume = reading && saved?.top === top ? saved : undefined;
+    el.scrollTop = resume?.y ?? 0;
+    el.scrollLeft = resume?.x ?? 0;
+    const save = () => {
+      anchor.reading = {
+        hash,
+        path,
+        version: ref.version,
+        top,
+        y: el.scrollTop,
+        x: el.scrollLeft,
+      };
+    };
+    save();
+    el.addEventListener("scroll", save);
+    return () => el.removeEventListener("scroll", save);
+  }, [top, anchor, hash, path, ref.version, reading]);
   function select(n: number, shift: boolean) {
     const extending = (shift || extend) && start !== undefined;
     const a = extending ? Math.min(start, n) : n;
@@ -176,7 +226,13 @@ function Rows({
     finish(b);
     range(false);
     warn("");
-    Object.assign(anchor, { path, version: ref.version, start: a, end: b });
+    Object.assign(anchor, {
+      selectedAt: hash,
+      path,
+      version: ref.version,
+      start: a,
+      end: b,
+    });
   }
   async function submit() {
     if (!start || !end || busy) return;
@@ -456,6 +512,13 @@ export function TurnReports({
     (path) => !selected?.files.some((file) => file.path === path),
   );
   const show = turn !== "" && !!selected;
+  // Reply cards and the Changes tab may resolve the same report from
+  // different URLs. Tie its position to the actual authorized report.
+  const reportKey = selected && "turn/" + selected.turn + "/" + selected.seq;
+  const { restore } = actions;
+  useLayoutEffect(() => {
+    if ((result || failed) && (!show || !section)) restore();
+  }, [result, failed, show, section, restore]);
   function navigate(next: string) {
     location.hash =
       "#session/" + sid + "/review/" + (next ? "turn/" + next : "all");
@@ -550,6 +613,7 @@ export function TurnReports({
                   <LineReview
                     key={selected.seq + ":" + section.path}
                     {...actions}
+                    hash={reportKey ?? actions.hash}
                     {...section}
                   />
                 </div>

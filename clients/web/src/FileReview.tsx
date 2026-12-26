@@ -20,6 +20,7 @@ import {
   type Query,
   type Review,
 } from "./workspace";
+import type { ReviewPosition } from "./drafts";
 import { reviewHref, reviewRoute, type useReviewTabs } from "./reviewRoute";
 import {
   LineReview,
@@ -613,6 +614,7 @@ const PatchLines = memo(function PatchLines({ patch }: { patch: string }) {
 });
 
 type PaneProps = {
+  position: ReviewPosition;
   git: Destination | undefined;
   revision: number;
   user: Identity;
@@ -627,6 +629,7 @@ type PaneProps = {
 };
 
 export function ReviewPane({
+  position,
   git,
   user,
   t,
@@ -651,13 +654,6 @@ export function ReviewPane({
   useLayoutEffect(() => {
     request(undefined);
   }, [hash, connected, binding]);
-  const anchors = useRef<{ files: Anchor; review: Anchor }>({
-    files: {},
-    review: {},
-  });
-  useLayoutEffect(() => {
-    anchors.current = { files: {}, review: {} };
-  }, [connected, tabs.owner]);
   const pane = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   // Carry a search hit across the pane remount without sharing it in a link.
@@ -665,10 +661,6 @@ export function ReviewPane({
   useLayoutEffect(() => {
     fileMatch.current = undefined;
   }, [connected, tabs.owner]);
-  const scroll = useRef({
-    files: { hash: "", top: 0 },
-    review: { hash: "", top: 0 },
-  });
   const chat = "#session/" + sid;
   useLayoutEffect(() => {
     if (fileMatch.current?.hash !== hash) fileMatch.current = undefined;
@@ -719,10 +711,10 @@ export function ReviewPane({
           initial={route.query ?? (files ? root : { kind: "git" })}
           remember={tabs.remember}
           fileMatch={fileMatch}
-          position={scroll.current[route.mode]}
+          position={position[route.mode]}
           hasReference={hasReference}
           quote={quote}
-          anchors={anchors}
+          anchors={position.anchors}
         />
       ) : (
         <p role="status">
@@ -748,6 +740,14 @@ export function ReviewPane({
   );
 }
 
+function scrollRegions(pane: HTMLElement) {
+  return {
+    list: pane.querySelector(".review-list:has([aria-current])"),
+    neighbors: pane.querySelector(".file-neighbors"),
+    file: pane.querySelector(".pane-file"),
+  };
+}
+
 function PaneContent({
   stage,
   user,
@@ -767,7 +767,7 @@ function PaneContent({
   initial: ReviewRequest;
   remember: (allowed: boolean) => void;
   fileMatch: RefObject<FileMatch | undefined>;
-  position: { hash: string; top: number };
+  position: ReviewPosition["files"];
 }) {
   const [query, setQuery] = useState(initial);
   const [result, show] = useState<Awaited<ReturnType<typeof sessionReview>>>();
@@ -779,15 +779,12 @@ function PaneContent({
     (status: number) => {
       show(undefined);
       showFolder(undefined);
-      anchors.current = { files: {}, review: {} };
       fileMatch.current = undefined;
       remember(false);
       edit("");
-      position.hash = "";
-      position.top = 0;
       fail(status);
     },
-    [anchors, fileMatch, remember, position],
+    [fileMatch, remember],
   );
   const go = (next: ReviewRequest) => {
     show(undefined);
@@ -841,10 +838,51 @@ function PaneContent({
       });
     return () => controller.abort();
   }, [user, sid, query, remember, clear, hash, fileMatch]);
+  // Capture the visible layout on departure, before any of its independent
+  // scroll regions disappear. A loading placeholder cannot replace a snapshot.
+  const ready = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    if (result && scroll.current)
-      scroll.current.scrollTop = position.hash === hash ? position.top : 0;
-  }, [hash, result, position]);
+    const pane = scroll.current;
+    return () => {
+      if (!pane || !ready.current) return;
+      position.hash = ready.current;
+      position.top = pane.scrollTop;
+      const regions = scrollRegions(pane);
+      for (const key of ["list", "neighbors", "file"] as const)
+        position[key] = regions[key]?.scrollTop ?? 0;
+    };
+  }, [position]);
+  // Reports and versioned rows resolve after the outer request. Wait for
+  // the final content before the browser can clamp a saved offset.
+  const restore = useCallback(
+    (same = true, key = hash) => {
+      const pane = scroll.current;
+      if (!pane) return;
+      ready.current = key;
+      pane.scrollTop = same && position.hash === key ? position.top : 0;
+      if (!same || position.hash !== key) return;
+      const regions = scrollRegions(pane);
+      for (const key of ["list", "neighbors", "file"] as const) {
+        const el = regions[key];
+        const saved = position[key];
+        if (el && saved !== undefined) el.scrollTop = saved;
+      }
+    },
+    [hash, position],
+  );
+  const canQuote = !!quote;
+  useLayoutEffect(() => {
+    if (!result) return;
+    const page = result.page;
+    if (
+      canQuote &&
+      (query.kind === "git" ||
+        (page.kind === "file" && page.size > 0 && page.size <= 262144) ||
+        (page.kind === "diff" && page.patch))
+    )
+      return;
+    restore();
+  }, [result, canQuote, query, restore]);
   const files = initial.kind === "tree" || initial.kind === "file";
   const parent =
     "path" in query ? query.path.split("/").slice(0, -1).join("/") : "";
@@ -861,6 +899,8 @@ function PaneContent({
         hasReference,
         quote,
         clear,
+        hash,
+        restore,
         anchor: anchors.current[files ? "files" : "review"],
       }
     : undefined;
@@ -882,16 +922,7 @@ function PaneContent({
     );
   return (
     <>
-      <div
-        className="pane-scroll"
-        ref={scroll}
-        onScroll={(e) => {
-          if (result) {
-            position.hash = hash;
-            position.top = e.currentTarget.scrollTop;
-          }
-        }}
-      >
+      <div className="pane-scroll" ref={scroll}>
         {error !== undefined ? (
           <p role="alert">
             {error === 409

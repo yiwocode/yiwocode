@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useReducer, useRef } from "react";
+import { reviewPosition, type ReviewPosition } from "./drafts";
 import { id, type Identity } from "./api";
 import { sequence } from "./sessions";
 import { pathOf, type Query, type Scope } from "./workspace";
@@ -69,6 +70,8 @@ export function useReviewTabs(
   hash: string,
   user: Identity,
   binding: string,
+  position: ReviewPosition,
+  connected: boolean,
 ) {
   const owner = JSON.stringify([
     user.serverId,
@@ -77,25 +80,32 @@ export function useReviewTabs(
     sid,
     binding,
   ]);
-  const [saved, save] = useState<{
-    owner: string;
-    files?: string;
-    review?: string;
-  }>();
-  const active = saved?.owner === owner ? saved : undefined;
+  const [, refresh] = useReducer((revision: number) => revision + 1, 0);
+  const saved = position.tabs;
+  const active = connected && saved?.owner === owner ? saved : undefined;
+  // A remounted room starts pending. Only an actual disconnect withdraws
+  // its verified destinations and selections.
+  const wasConnected = useRef(false);
+  useLayoutEffect(() => {
+    if (wasConnected.current && !connected)
+      Object.assign(position, reviewPosition());
+    wasConnected.current = connected;
+  }, [connected, position]);
   const remember = useCallback(
     (allowed: boolean) => {
       const route = reviewRoute(hash);
-      if (!allowed) save(undefined);
-      else if (route?.sid === sid)
-        save((previous) => ({
-          ...(previous?.owner === owner && previous),
+      if (!allowed) Object.assign(position, reviewPosition());
+      else if (route?.sid === sid) {
+        position.tabs = {
+          ...(position.tabs?.owner === owner && position.tabs),
           owner,
           [route.mode]:
             route.turn !== undefined ? "#session/" + sid + "/review" : hash,
-        }));
+        };
+      }
+      refresh();
     },
-    [hash, owner, sid],
+    [hash, owner, sid, position],
   );
   return {
     owner,

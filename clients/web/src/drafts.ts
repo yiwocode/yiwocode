@@ -1,3 +1,4 @@
+import type { Anchor } from "./LineReview";
 import { restoreInputs, type TurnInputs } from "./turnInputs";
 import { record, text, type Identity } from "./api";
 import type { Delivery } from "./commands";
@@ -364,12 +365,17 @@ export class Drafts {
     const base = this.owner + sid;
     const marked = base + ":draft";
     let initial = empty();
+    let review = reviewPosition();
     const previous = this.entries.get(sid);
     if (scope !== null && this.generation === generation) {
       if (previous) {
-        if (previous.scope === scope && previous.draftReset === room.draftReset)
+        if (
+          previous.scope === scope &&
+          previous.draftReset === room.draftReset
+        ) {
           initial = { ...previous.data };
-        else
+          if (scope) review = reviewPosition(previous.review);
+        } else
           initial = switched(previous.scope, room, previous.data.composition);
       } else if (scope) {
         try {
@@ -384,6 +390,7 @@ export class Drafts {
     }
     const listeners = new Set<() => void>();
     const entry: SessionDraft = {
+      review,
       subscribe: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
@@ -457,7 +464,40 @@ export class Drafts {
   }
 }
 
+// Keep only navigation and selection metadata in this tab's live draft.
+// A new authorized snapshot and the current file version gate its use.
+type PanePosition = {
+  hash: string;
+  top: number;
+  list?: number;
+  neighbors?: number;
+  file?: number;
+};
+
+export type ReviewPosition = {
+  tabs:
+    Readonly<{ owner: string; files?: string; review?: string }> | undefined;
+  anchors: { current: Record<"files" | "review", Anchor> };
+  files: PanePosition;
+  review: PanePosition;
+};
+
+export function reviewPosition(previous?: ReviewPosition): ReviewPosition {
+  return {
+    tabs: previous?.tabs,
+    anchors: {
+      current: {
+        files: { ...previous?.anchors.current.files },
+        review: { ...previous?.anchors.current.review },
+      },
+    },
+    files: { hash: "", top: 0, ...previous?.files },
+    review: { hash: "", top: 0, ...previous?.review },
+  };
+}
+
 export type SessionDraft = {
+  review: ReviewPosition;
   // A deferred answer may follow the same pending question in this tab.
   // Keep it outside Saved so sessionStorage never receives the answer.
   answer?: { id: string; turnId: string; value: string };
