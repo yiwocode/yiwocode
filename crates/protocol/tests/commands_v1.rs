@@ -25,7 +25,7 @@ fn equivalent_commands_keep_the_authenticated_context_off_the_wire() {
         device: "device-a".to_owned(),
     };
     let samples = samples();
-    assert_eq!(samples.len(), 12);
+    assert_eq!(samples.len(), 13);
     for sample in samples {
         let bytes = serde_json::to_vec(&sample).unwrap();
         let http = Command::decode(HTTP, &actor, &bytes).unwrap();

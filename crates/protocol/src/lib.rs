@@ -7,6 +7,7 @@ pub mod error;
 pub mod events;
 pub mod http;
 mod json;
+pub mod native;
 mod value;
 
 pub use json::checked_json;

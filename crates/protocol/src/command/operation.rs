@@ -69,6 +69,9 @@ pub enum Part {
     deny_unknown_fields
 )]
 pub enum Operation {
+    /// Negotiated native operation. Requires a current typed descriptor.
+    #[serde(rename = "native.action")]
+    Native(Box<crate::native::Action>),
     /// Begin a new turn.
     #[serde(rename = "turn.start")]
     Start {

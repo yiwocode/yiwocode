@@ -189,6 +189,14 @@ fn operation(name: String, payload: Value) -> Result<Operation, DecodeError> {
     {
         return Err(DecodeError::InvalidPayload);
     }
+    if name == "native.action"
+        && (!payload["input"]["kind"].is_string()
+            || payload["input"]
+                .get("arguments")
+                .is_some_and(|a| !a.as_str().is_some_and(|s| s.chars().count() <= 4096)))
+    {
+        return Err(DecodeError::InvalidPayload);
+    }
     if name == "dispatch.resolve"
         && (payload["decision"] != "closeWithoutRetry" || payload["acknowledgeRisk"] != true)
     {
