@@ -20,6 +20,7 @@ pub(super) struct Tools {
 struct Tool {
     command: Option<(String, String)>,
     changes: String,
+    process: Option<String>,
     // Proposals get an ordinal only when the native item actually starts.
     ordinal: Option<u16>,
     streamed_newline: Option<bool>,
@@ -39,6 +40,9 @@ enum Request {
         refusal: &'static str,
     },
     Question(questions::Questions),
+    Permissions {
+        declined: bool,
+    },
     // Closed by a native decline during interruption. The RPC ID may
     // still receive a resolution, but can never receive a decision.
     Interrupted,
@@ -64,20 +68,56 @@ pub(super) fn visible(text: &str) -> String {
     value
 }
 
-fn changes(item: &Value) -> Result<String> {
+fn display_path(path: &str, cwd: &str) -> String {
+    let raw = Path::new(path);
+    let relative = raw.strip_prefix(cwd).unwrap_or(raw);
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return String::from("[outside workspace]");
+    }
+    Value::from(relative.to_string_lossy().as_ref()).to_string()
+}
+
+fn changes(item: &Value, cwd: &str) -> Result<String> {
     let mut files = String::new();
     for change in item["changes"].as_array().ok_or(CodexError::Protocol)? {
         let kind = field(&change["kind"]["type"])?;
         let path = field(&change["path"])?;
-        files.push_str(&format!("{kind} {path}"));
-        if let Some(target) = change["kind"]["movePath"].as_str() {
-            files.push_str(&format!(" → {target}"));
+        if !matches!(kind, "add" | "update" | "delete") {
+            return Err(CodexError::Protocol.into());
+        }
+        files.push_str(&format!("{kind} {}", display_path(path, cwd)));
+        // Both pinned v2 schemas use move_path. Preserve compatibility
+        // with older camel-case input without accepting ambiguity.
+        let source = &change["kind"];
+        let target = match (&source["move_path"], &source["movePath"]) {
+            (Value::Null, v) | (v, Value::Null) => v,
+            _ => return Err(CodexError::Protocol.into()),
+        };
+        let mut diff = change["diff"].as_str().ok_or(CodexError::Protocol)?;
+        if !target.is_null() {
+            if kind != "update" {
+                return Err(CodexError::Protocol.into());
+            }
+            let target = field(target)?;
+            files.push_str(&format!(" → {}", display_path(target, cwd)));
+            // Codex appends this redundant host path outside the hunks.
+            // Strip only the exact trailer matching the structured move.
+            if let Some(body) = diff
+                .strip_suffix(target)
+                .and_then(|s| s.strip_suffix("\n\nMoved to: "))
+            {
+                diff = body;
+            }
         }
         files.push('\n');
-        files.push_str(change["diff"].as_str().ok_or(CodexError::Protocol)?);
+        files.push_str(diff);
         files.push('\n');
     }
-    Ok(files)
+    Ok(visible(&files))
 }
 
 impl Tools {
@@ -105,8 +145,11 @@ impl Tools {
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let key = NEXT.fetch_add(1, Ordering::Relaxed);
-        if method == "item/tool/requestUserInput" {
-            // Native questions have no item/started notification. Reserve
+        if matches!(
+            method,
+            "item/tool/requestUserInput" | "item/permissions/requestApproval"
+        ) {
+            // Standalone native requests have no item/started notification. Reserve
             // their item ID without inventing a tool or a completed item.
             if self.items.contains_key(item)
                 || adapter.seen.len() >= 256
@@ -114,13 +157,39 @@ impl Tools {
             {
                 return Err(CodexError::Protocol.into());
             }
-            let (questions, event) = questions::Questions::parse(key, p)?;
+            let (request, event) = if method == "item/tool/requestUserInput" {
+                let (questions, event) = questions::Questions::parse(key, p)?;
+                (Request::Question(questions), event)
+            } else {
+                if !p["startedAtMs"].is_i64() {
+                    return Err(CodexError::Protocol.into());
+                }
+                let mut detail = format!("Codex · permission request\n{}", field(&p["cwd"])?);
+                permissions::describe(&mut detail, &p["permissions"])?;
+                permissions::context(&mut detail, p)?;
+                if let Some(reason) = p["reason"].as_str() {
+                    detail.push_str(&format!("\n{reason}"));
+                }
+                detail.push_str("\nOutside the permitted operation. Decline only.");
+                let detail = visible(&detail);
+                if detail.chars().count() > 16384 {
+                    return Err(CodexError::Limit.into());
+                }
+                (
+                    Request::Permissions { declined: false },
+                    Event::Approval {
+                        key,
+                        detail,
+                        allow: false,
+                    },
+                )
+            };
             self.pending.insert(
                 key,
                 Ticket {
                     id: id.clone(),
                     item: item.into(),
-                    request: Request::Question(questions),
+                    request,
                 },
             );
             return Ok(event);
@@ -149,6 +218,7 @@ impl Tools {
                 Tool {
                     command: Some((command.into(), location.into())),
                     changes: String::new(),
+                    process: None,
                     ordinal: None,
                     streamed_newline: None,
                     decision: None,
@@ -187,6 +257,7 @@ impl Tools {
                     Some(kind) => field(kind)?,
                 };
                 let allow = kind == "command"
+                    && permissions::known_command(p)
                     && accepts("accept")
                     && (p["environmentId"].is_null() || p["environmentId"] == "local")
                     && tool.decision.is_none()
@@ -200,7 +271,12 @@ impl Tools {
                     && p["proposedNetworkPolicyAmendments"].is_null()
                     && p["grantRoot"].is_null()
                     && p["sandboxPermissions"].is_null();
-                (format!("Codex · {kind}\n{at}\n{command}"), allow)
+                let preview = if kind == "writeStdin" {
+                    "Terminal input withheld"
+                } else {
+                    command
+                };
+                (format!("Codex · {kind}\n{at}\n{preview}"), allow)
             }
             // Native in-scope patches already run inside the workspace policy.
             // An explicit file grant could enlarge that policy.
@@ -213,17 +289,9 @@ impl Tools {
         if let Some(reason) = p["reason"].as_str() {
             detail.push_str(&format!("\n{reason}"));
         }
-        for field in [
-            "networkApprovalContext",
-            "additionalPermissions",
-            "grantRoot",
-        ] {
-            if !p[field].is_null() {
-                detail.push_str(&format!("\n{field} {}", p[field]));
-            }
-        }
+        permissions::context(&mut detail, p)?;
         detail.push_str(if allow {
-            "\nRun once. This command may change workspace files."
+            "\nRun once. This command may change workspace files. Network access is disabled. No extra write roots."
         } else {
             "\nOutside the permitted operation. Decline only."
         });
@@ -249,8 +317,33 @@ impl Tools {
         Ok(Event::Approval { key, detail, allow })
     }
 
+    pub(super) fn pending_feature(&self, key: u64) -> Option<&'static str> {
+        let ticket = self.pending.get(&key)?;
+        match ticket.request {
+            Request::Approval { sent: None, .. } => {
+                Some(if self.items.get(&ticket.item)?.command.is_some() {
+                    "item.commandExecution.requestApproval"
+                } else {
+                    "item.fileChange.requestApproval"
+                })
+            }
+            Request::Permissions { declined: false } => Some("item.permissions.requestApproval"),
+            Request::Question(_) => Some("item.tool.requestUserInput"),
+            _ => None,
+        }
+    }
+
     pub(super) fn decision(&mut self, key: u64, allow: bool) -> Result<Zeroizing<Vec<u8>>> {
         let ticket = self.pending.get_mut(&key).ok_or(CodexError::State)?;
+        if let Request::Permissions { declined } = &mut ticket.request {
+            if *declined || allow {
+                return Err(CodexError::State.into());
+            }
+            *declined = true;
+            return Ok(line(
+                json!({"id":ticket.id,"result":{"permissions":{},"scope":"turn"}}),
+            )?);
+        }
         let Request::Approval {
             allow: permitted,
             sent,
@@ -294,6 +387,34 @@ impl Tools {
         Ok(Event::Resolved(key))
     }
 
+    fn next_ordinal(&mut self) -> Result<u16> {
+        self.started = self.started.checked_add(1).ok_or(CodexError::Limit)?;
+        Ok(self.started)
+    }
+
+    pub(super) fn plan(&mut self, p: &Value) -> Result<Event> {
+        let mut text = match &p["explanation"] {
+            Value::String(v) => format!("{v}\n"),
+            Value::Null => String::new(),
+            _ => return Err(CodexError::Protocol.into()),
+        };
+        for step in p["plan"].as_array().ok_or(CodexError::Protocol)? {
+            let status = field(&step["status"])?;
+            if !matches!(status, "pending" | "inProgress" | "completed") {
+                return Err(CodexError::Protocol.into());
+            }
+            text.push_str(&format!("[{status}] {}\n", field(&step["step"])?));
+        }
+        if text.is_empty() {
+            text.push_str("Plan cleared");
+        }
+        Ok(Event::Tool {
+            ordinal: self.next_ordinal()?,
+            stage: ToolStage::Snapshot("Plan update"),
+            text: visible(&text),
+        })
+    }
+
     pub(super) fn handles(&self, method: &str, p: &Value) -> Result<bool> {
         let item = &p["item"];
         let tool = matches!(
@@ -307,7 +428,15 @@ impl Tools {
         {
             return Err(CodexError::Protocol.into());
         }
-        Ok(method == "item/commandExecution/outputDelta" || tool)
+        Ok(tool
+            || matches!(item["type"].as_str(), Some("imageView" | "sleep"))
+            || matches!(
+                method,
+                "item/commandExecution/outputDelta"
+                    | "item/commandExecution/terminalInteraction"
+                    | "item/fileChange/outputDelta"
+                    | "item/fileChange/patchUpdated"
+            ))
     }
 
     pub(super) fn update(
@@ -316,24 +445,86 @@ impl Tools {
         method: &str,
         p: &Value,
         interrupting: bool,
+        cwd: &str,
     ) -> Result<Option<Event>> {
-        if method == "item/commandExecution/outputDelta" {
-            let tool = self
-                .items
-                .get_mut(field(&p["itemId"])?)
-                .filter(|t| t.command.is_some())
-                .ok_or(CodexError::Protocol)?;
+        if !matches!(method, "item/started" | "item/completed") {
+            let id = field(&p["itemId"])?;
+            let tool = self.items.get_mut(id).ok_or(CodexError::Protocol)?;
             let ordinal = tool.ordinal.ok_or(CodexError::Protocol)?;
-            let delta = field(&p["delta"])?;
-            tool.streamed_newline = Some(delta.ends_with('\n'));
+            let text = match (method, tool.command.is_some()) {
+                ("item/commandExecution/outputDelta", true)
+                | ("item/fileChange/outputDelta", false) => {
+                    let delta = field(&p["delta"])?;
+                    tool.streamed_newline = Some(delta.ends_with('\n'));
+                    delta.into()
+                }
+                ("item/fileChange/patchUpdated", false) => {
+                    let revised = changes(p, cwd)?;
+                    if tool.changes == revised {
+                        return Ok(None);
+                    }
+                    if self.pending.values().any(|ticket| ticket.item == id) {
+                        return Err(CodexError::Protocol.into());
+                    }
+                    tool.changes = revised;
+                    format!("\nPatch updated\n{}", tool.changes)
+                }
+                ("item/commandExecution/terminalInteraction", true) => {
+                    let process = field(&p["processId"])?;
+                    if !p["stdin"].is_string()
+                        || tool
+                            .process
+                            .as_deref()
+                            .is_some_and(|saved| saved != process)
+                    {
+                        return Err(CodexError::Protocol.into());
+                    }
+                    tool.process = Some(process.into());
+                    // Never project stdin, even for a tool with visible output.
+                    String::from("\nTerminal interaction (input withheld)\n")
+                }
+                _ => return Err(CodexError::Protocol.into()),
+            };
             return Ok(Some(Event::Tool {
                 ordinal,
                 stage: ToolStage::Output,
-                text: delta.into(),
+                text,
             }));
         }
         let item = &p["item"];
         let id = field(&item["id"])?;
+        if let Some(kind @ ("imageView" | "sleep")) = item["type"].as_str() {
+            let (label, description) = if kind == "imageView" {
+                (
+                    "Image view",
+                    visible(&display_path(field(&item["path"])?, cwd)),
+                )
+            } else {
+                (
+                    "Sleep",
+                    format!(
+                        "{} ms",
+                        item["durationMs"].as_u64().ok_or(CodexError::Protocol)?
+                    ),
+                )
+            };
+            let start = match method {
+                "item/started" if p["startedAtMs"].is_i64() => Some(self.next_ordinal()?),
+                "item/completed" if p["completedAtMs"].is_i64() => None,
+                _ => return Err(CodexError::Protocol.into()),
+            };
+            let ordinal = adapter.observation(item, start)?;
+            let (stage, text) = if start.is_some() {
+                (ToolStage::Started(label), format!("{description}\n"))
+            } else {
+                (ToolStage::Completed(None), format!("{label} completed"))
+            };
+            return Ok(Some(Event::Tool {
+                ordinal,
+                stage,
+                text,
+            }));
+        }
         if method == "item/started" {
             adapter.notify(method, p)?;
             let (command, changes, name, text) = if item["type"] == "commandExecution" {
@@ -348,24 +539,31 @@ impl Tools {
             } else {
                 (
                     None,
-                    changes(item)?,
+                    changes(item, cwd)?,
                     "File change",
                     String::from("Applying file changes\n"),
                 )
             };
-            // The adapter admits at most 256 distinct items per turn.
-            self.started += 1;
+            let process = item
+                .get("processId")
+                .filter(|v| !v.is_null())
+                .map(field)
+                .transpose()?
+                .map(str::to_owned);
+            self.next_ordinal()?;
             if let Some(tool) = self.items.get_mut(id) {
                 if tool.ordinal.is_some() || tool.command != command {
                     return Err(CodexError::Protocol.into());
                 }
                 tool.ordinal = Some(self.started);
+                tool.process = process;
             } else {
                 self.items.insert(
                     id.into(),
                     Tool {
                         command,
                         changes,
+                        process,
                         ordinal: Some(self.started),
                         streamed_newline: None,
                         decision: None,
@@ -390,7 +588,13 @@ impl Tools {
             return Err(CodexError::Protocol.into());
         }
         if let Some((command, cwd)) = &tool.command
-            && (item["command"] != command.as_str() || item["cwd"] != cwd.as_str())
+            && (item["command"] != command.as_str()
+                || item["cwd"] != cwd.as_str()
+                || (!item["processId"].is_null()
+                    && tool
+                        .process
+                        .as_deref()
+                        .is_some_and(|id| item["processId"] != id)))
         {
             return Err(CodexError::Protocol.into());
         }
@@ -434,6 +638,18 @@ impl Tools {
             }
             text.push_str("Command ");
         } else {
+            let final_patch = changes(item, cwd)?;
+            if tool.streamed_newline == Some(false) {
+                text.push('\n');
+            }
+            if !final_patch.is_empty() {
+                text.push_str(if status == "completed" {
+                    "Final patch\n"
+                } else {
+                    "Requested patch (application unconfirmed)\n"
+                });
+                text.push_str(&final_patch);
+            }
             text.push_str("File change ");
         }
         text.push_str(status);

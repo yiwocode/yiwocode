@@ -1,4 +1,5 @@
 //! Scripted peer. Does not open a native thread, run commands or contact a model.
+mod changes;
 mod questions;
 use super::*;
 use crate::infrastructure::coding::{Delivery, Input, ToolStage};

@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 pub(super) enum Kind {
     Message,
     AsyncQuestion(Zeroizing<[u8; 32]>),
+    Observation(u16, Zeroizing<[u8; 32]>),
     User,
     Reasoning,
     Command,
@@ -336,6 +337,35 @@ impl Codex {
             }
             _ => Err(CodexError::Protocol),
         }
+    }
+
+    // A live display item has no decision ticket. Correlate the full
+    // identity at both edges without extending read-only replay support.
+    pub(super) fn observation(&mut self, item: &Value, start: Option<u16>) -> Result<u16> {
+        // Real v2 items gain an inner completedAtMs on completion. Bind
+        // the immutable fields here and the complete final item below.
+        let signature = fingerprint(&json!([
+            item["type"],
+            item["path"],
+            item["durationMs"],
+            item["startedAtMs"]
+        ]))?;
+        if let Some(ordinal) = start {
+            self.open_kind(item, Kind::Observation(ordinal, signature))?;
+            return Ok(ordinal);
+        }
+        let entry = self
+            .items
+            .remove(id(&item["id"])?)
+            .ok_or(CodexError::Protocol)?;
+        let Kind::Observation(ordinal, expected) = entry.kind else {
+            return Err(CodexError::Protocol);
+        };
+        if signature != expected {
+            return Err(CodexError::Protocol);
+        }
+        self.completed[entry.position] = Some(fingerprint(item)?);
+        Ok(ordinal)
     }
 
     fn complete(&mut self, value: &Value) -> Result<Option<CodexEvent>> {
