@@ -57,7 +57,10 @@ pub(crate) trait Host: Send + Sync {
     fn claude_shell(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         Box::pin(std::future::ready(false))
     }
-    fn workspace_tools(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
+    fn workspace_tools(
+        &self,
+        provider: Provider,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
     fn inspect(&self, path: &str, identity: Option<&str>) -> io::Result<Directory>;
     fn probe(&self, provider: Provider) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>>;
 }
@@ -115,14 +118,15 @@ impl Plan {
         } else {
             None
         };
-        let workspace_tools = if matches!(
-            self.request,
-            Request::Native(_, Intent::Inspect(Provider::Pi | Provider::Rpi, _))
-        ) && probe
-            .as_ref()
-            .is_some_and(|p| p.status == crate::domain::native::Status::Ready)
+        let workspace_tools = if let Request::Native(
+            _,
+            Intent::Inspect(provider @ (Provider::Pi | Provider::Rpi), _),
+        ) = self.request
+            && probe
+                .as_ref()
+                .is_some_and(|p| p.status == crate::domain::native::Status::Ready)
         {
-            Some(self.host.workspace_tools().await)
+            Some(self.host.workspace_tools(provider).await)
         } else {
             None
         };

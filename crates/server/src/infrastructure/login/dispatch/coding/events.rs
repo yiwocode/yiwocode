@@ -133,8 +133,10 @@ impl Running {
                     cx.append(tx, "tool.started", Some(&id), json!({"name":name}), false)
                         .await?;
                 }
-                cx.append(tx, "tool.delta", Some(&id), json!({"text":text}), false)
-                    .await?;
+                if !text.is_empty() {
+                    cx.append(tx, "tool.delta", Some(&id), json!({"text":text}), false)
+                        .await?;
+                }
                 let (kind, payload) = match stage {
                     ToolStage::Completed(Some(code)) => {
                         ("tool.completed", json!({"exitCode":code}))

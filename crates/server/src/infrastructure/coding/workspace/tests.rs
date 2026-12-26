@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::symlink;
 
 #[tokio::test]
 async fn only_an_approved_file_change_reports_a_patch() {

@@ -1,0 +1,75 @@
+;; RPi 0.1.11 host ABI v1. Only the RPC UI capability is required.
+;; The serialized event is carried as a string, never parsed by the guest.
+(module
+  (import "rpi" "rpi_host_call" (func $rpc (param i32 i32) (result i64)))
+  (memory (export "memory") 4 4)
+  (data (i32.const 32) "{\"call\":\"on\",\"args\":{\"event\":\"tool_call\"}}")
+  (data (i32.const 128) "{\"call\":\"on\",\"args\":{\"event\":\"session_start\"}}")
+  (data (i32.const 256) "{\"ok\":true}")
+  (data (i32.const 320) "{}")
+  (data (i32.const 384) "{\"block\":true,\"reason\":\"Denied for this request. Stop now. A new user request can start a new call with fresh approval.\"}")
+  (data (i32.const 512) "{\"call\":\"ui.notify\",\"args\":{\"message\":\"yiwo-@TAG@:")
+  (data (i32.const 704) "{\"call\":\"ui.confirm\",\"args\":{\"title\":\"yiwo-@TAG@\",\"message\":\"")
+  (data (i32.const 896) "\"}}")
+  (data (i32.const 928) "{\"ok\":{\"subscriptionId\":")
+  (global $first (mut i32) (i32.const 1))
+
+  ;; Dispatch is serial. Finish copying the event before the host writes
+  ;; the reply into the same 64 KiB scratch area. Oversize calls trap.
+  (func (export "rpi_alloc") (param $size i32) (result i32)
+    (if (i32.gt_u (local.get $size) (i32.const 65536)) (then unreachable))
+    (i32.const 196608))
+  (func (export "rpi_dealloc") (param i32 i32))
+  (func $len (param $p i32) (result i32) (local $n i32)
+    (loop $next
+      (if (i32.load8_u (i32.add (local.get $p) (local.get $n))) (then
+        (local.set $n (i32.add (local.get $n) (i32.const 1)))
+        (br $next))))
+    (local.get $n))
+  (func $result (param $p i32) (result i64)
+    (i64.or (i64.shl (i64.extend_i32_u (local.get $p)) (i64.const 32))
+      (i64.extend_i32_u (call $len (local.get $p)))))
+  (func $starts (param $reply i64) (param $prefix i32) (result i32)
+    (local $p i32)
+    (local.set $p (i32.wrap_i64 (i64.shr_u (local.get $reply) (i64.const 32))))
+    (if (i32.lt_u (i32.wrap_i64 (local.get $reply)) (call $len (local.get $prefix)))
+      (then (return (i32.const 0))))
+    (loop $match
+      (if (i32.load8_u (local.get $prefix)) (then
+        (if (i32.ne (i32.load8_u (local.get $p)) (i32.load8_u (local.get $prefix)))
+          (then (return (i32.const 0))))
+        (local.set $p (i32.add (local.get $p) (i32.const 1)))
+        (local.set $prefix (i32.add (local.get $prefix) (i32.const 1)))
+        (br $match))))
+    (i32.const 1))
+  (func $subscribe (param $p i32)
+    (if (i32.eqz (call $starts (call $rpc (local.get $p) (call $len (local.get $p))) (i32.const 928)))
+      (then unreachable)))
+  (func (export "rpi_extension_init") (result i64)
+    (call $subscribe (i32.const 32))
+    (call $subscribe (i32.const 128))
+    (call $result (i32.const 256)))
+
+  (func (export "rpi_dispatch") (param $p i32) (param $n i32) (result i64)
+    (local $prefix i32) (local $out i32) (local $byte i32) (local $reply i64)
+    (local.set $prefix (select (i32.const 512) (i32.const 704) (global.get $first)))
+    (memory.copy (i32.const 1024) (local.get $prefix) (call $len (local.get $prefix)))
+    (local.set $out (i32.add (i32.const 1024) (call $len (local.get $prefix))))
+    (loop $copy
+      (local.set $byte (i32.load8_u (local.get $p)))
+      (if (i32.or (i32.eq (local.get $byte) (i32.const 34))
+                  (i32.eq (local.get $byte) (i32.const 92))) (then
+        (i32.store8 (local.get $out) (i32.const 92))
+        (local.set $out (i32.add (local.get $out) (i32.const 1)))))
+      (i32.store8 (local.get $out) (local.get $byte))
+      (local.set $out (i32.add (local.get $out) (i32.const 1)))
+      (local.set $p (i32.add (local.get $p) (i32.const 1)))
+      (br_if $copy (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+    (memory.copy (local.get $out) (i32.const 896) (i32.const 3))
+    (local.set $reply (call $rpc (i32.const 1024) (i32.sub (local.get $out) (i32.const 1021))))
+    (global.set $first (i32.const 0))
+    (if (i32.and
+      (i32.eq (i32.wrap_i64 (local.get $reply)) (call $len (i32.const 256)))
+      (call $starts (local.get $reply) (i32.const 256)))
+      (then (return (call $result (i32.const 320)))))
+    (call $result (i32.const 384))))

@@ -1,9 +1,15 @@
 //! One RPC dispatch. Only a supervised workspace may continue after tool use.
 use super::{MAX_TEXT, Outcome, Phase, Result, Rpi, RpiError, StreamEvent, Value};
 
+struct Invocation {
+    name: String,
+    stage: u8,
+    outcome: Option<(bool, Value)>,
+}
+
 #[derive(Default)]
 pub(super) struct Cycle {
-    calls: std::collections::BTreeMap<String, (String, u8)>,
+    calls: std::collections::BTreeMap<String, Invocation>,
     message: Option<Value>,
     results: Vec<Value>,
     rounds: u16,
@@ -29,12 +35,20 @@ impl Cycle {
                     let name = part["name"].as_str().ok_or(RpiError::Protocol)?;
                     if !matches!(
                         name,
-                        "mcp__yiwo__read"
-                            | "mcp__yiwo__edit"
-                            | "mcp__yiwo__write"
-                            | "mcp__yiwo__run"
-                    ) || self.calls.len() >= 16
-                        || self.calls.insert(id.into(), (name.into(), 0)).is_some()
+                        "read" | "write" | "edit" | "bash" | "ls" | "grep" | "find" | "mcp"
+                    ) && !(name.starts_with("mcp__") && super::identifier(name))
+                        || self.calls.len() >= 16
+                        || self
+                            .calls
+                            .insert(
+                                id.into(),
+                                Invocation {
+                                    name: name.into(),
+                                    stage: 0,
+                                    outcome: None,
+                                },
+                            )
+                            .is_some()
                     {
                         return Err(RpiError::Protocol);
                     }
@@ -59,7 +73,7 @@ impl Cycle {
         let kind = frame["type"].as_str().ok_or(RpiError::Protocol)?;
         if kind == "turn_end" {
             if self.message.take().as_ref() != Some(&frame["message"])
-                || self.calls.values().any(|(_, stage)| *stage != 4)
+                || self.calls.values().any(|call| call.stage != 4)
                 || frame["toolResults"].as_array() != Some(&self.results)
             {
                 return Err(RpiError::Protocol);
@@ -77,16 +91,30 @@ impl Cycle {
             frame
         };
         let id = body["toolCallId"].as_str().ok_or(RpiError::Protocol)?;
-        let (name, stage) = self.calls.get_mut(id).ok_or(RpiError::Protocol)?;
+        let Invocation {
+            name,
+            stage,
+            outcome,
+        } = self.calls.get_mut(id).ok_or(RpiError::Protocol)?;
         if body["toolName"] != name.as_str() {
             return Err(RpiError::Protocol);
         }
         match (*stage, kind) {
             (0, "tool_execution_start") => *stage = 1,
             (1, "tool_execution_update") => {}
-            (1, "tool_execution_end") if body["isError"].is_boolean() => *stage = 2,
+            (1, "tool_execution_end") if body["result"]["content"].is_array() => {
+                *outcome = Some((
+                    body["isError"].as_bool().ok_or(RpiError::Protocol)?,
+                    body["result"]["content"].clone(),
+                ));
+                *stage = 2;
+            }
             (2, "message_start") if body["role"] == "toolResult" => *stage = 3,
             (3, "message_end") if body["role"] == "toolResult" => {
+                let (failed, content) = outcome.take().ok_or(RpiError::Protocol)?;
+                if body["isError"] != failed || body["content"] != content {
+                    return Err(RpiError::Protocol);
+                }
                 *stage = 4;
                 self.results.push(body.clone());
             }
@@ -150,7 +178,12 @@ impl Rpi {
                 }
             }
             (Phase::Message, Some("message_start" | "message_end"))
-                if matches!(msg["role"].as_str(), Some("system" | "user")) => {}
+                if matches!(msg["role"].as_str(), Some("system" | "user")) =>
+            {
+                if self.coding && v["type"] == "message_end" && msg["role"] == "system" {
+                    self.cycle.record(msg)?;
+                }
+            }
             (Phase::Message, Some("message_start")) if self.assistant(msg) => {
                 self.phase = Phase::Streaming;
                 event = Some(MessageStarted);
@@ -242,4 +275,39 @@ impl Rpi {
         }
         Ok(event)
     }
+}
+
+#[test]
+fn native_read_and_edit_participate_in_the_verified_tool_cycle() {
+    let mut cycle = Cycle::default();
+    let message = serde_json::json!({"content":[
+        {"type":"toolCall","name":"read","id":"c1","arguments":{"path":"example.txt"}},
+        {"type":"toolCall","name":"edit","id":"c2","arguments":{"path":"example.txt","edits":[{"oldText":"a","newText":"b"}]}}
+    ]});
+    assert!(cycle.start(&message, "").is_ok());
+}
+
+#[test]
+fn result_in_history_must_match_the_observed_tool_outcome() {
+    use serde_json::json;
+    let mut cycle = Cycle::default();
+    cycle
+        .start(
+            &json!({"content":[{"type":"toolCall","id":"one","name":"read"}]}),
+            "",
+        )
+        .unwrap();
+    cycle
+        .observe(&json!({"type":"tool_execution_start","toolCallId":"one","toolName":"read"}))
+        .unwrap();
+    cycle.observe(&json!({"type":"tool_execution_end","toolCallId":"one","toolName":"read","isError":true,"result":{"content":[]}})).unwrap();
+    let result = json!({"role":"toolResult","toolCallId":"one","toolName":"read","isError":false,"content":[]});
+    cycle
+        .observe(&json!({"type":"message_start","message":result}))
+        .unwrap();
+    assert!(
+        cycle
+            .observe(&json!({"type":"message_end","message":result}))
+            .is_err()
+    );
 }

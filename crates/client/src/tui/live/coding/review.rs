@@ -160,8 +160,14 @@ impl Review {
                     detail.push(format!("  {}", escape(line)));
                 }
                 detail.push(
-                    if super::claude(state)
+                    if super::rpi(state) && operation.as_str().contains("\nHost access · ") {
+                        tr(
+                            "! Runs on the host. May access other files and the network.",
+                            "! 在主机上运行，可能访问其他文件和网络。",
+                        )
+                    } else if super::claude(state)
                         && operation.as_str().starts_with("Claude Code · Read\n")
+                        || super::rpi(state) && operation.as_str().starts_with("RPi · read\n")
                         || super::pi(state)
                             && operation
                                 .as_str()

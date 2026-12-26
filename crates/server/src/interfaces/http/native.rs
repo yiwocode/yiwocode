@@ -81,10 +81,14 @@ pub(super) fn capabilities(report: crate::application::login::capabilities::Repo
         Status::Unsupported => "unsupported",
         Status::Unavailable => "unavailable",
     };
-    Reply::new(json!({
+    let mut body = json!({
         "sessionId":s.session.encode(),"bindingId":s.binding,"profileId":s.profile,"profileRevision":s.profile_revision,
         "model":s.model,"effort":s.effort,"revision":s.revision,"generation":s.generation,
         "status":status,"version":report.version,"state":s.state,"literal":report.literal,
         "capabilityCatalog":report.catalog
-    }).to_string())
+    });
+    if s.provider == crate::domain::native::Provider::Rpi && report.status == Status::Ready {
+        body["observedMcpTools"] = json!(s.observed_mcp);
+    }
+    Reply::new(body.to_string())
 }

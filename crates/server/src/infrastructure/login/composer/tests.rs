@@ -51,7 +51,7 @@ async fn mixed_inputs_pin_the_file_identity_contents_and_binding() {
         {"type":"file","attachmentId":key}
     ],"overrides":{"reasoning":"medium"}}}))
     .unwrap();
-    let act = || action(&body).unwrap();
+    let act = || action("codex-native", &body).unwrap();
     for current in [
         plan(File("changed", "one"), "first"),
         plan(File("remote-marker", "two"), "first"),
@@ -60,9 +60,13 @@ async fn mixed_inputs_pin_the_file_identity_contents_and_binding() {
         let replaced = current.inspect(paths.clone()).await.unwrap();
         assert!(matches!(act().verify(&replaced), Err(Error::Expired)));
     }
-    let Delivery::Message(items) =
-        assemble(act(), refs, vec![(id, object("local-marker"))]).unwrap()
-    else {
+    let Delivery::Message(items) = assemble(
+        "codex-native",
+        act(),
+        refs,
+        vec![(id, object("local-marker"))],
+    )
+    .unwrap() else {
         panic!("expected message")
     };
     let [
@@ -99,10 +103,13 @@ fn commands_reject_silent_fallback_duplicates_and_unexpected_overrides() {
         json!({"content":[compact],"overrides":{"reasoning":"high"}}),
     ] {
         let bytes = serde_json::to_vec(&json!({"payload":payload})).unwrap();
-        assert!(action(&bytes).is_err());
+        assert!(action("codex-native", &bytes).is_err());
     }
     let bytes = serde_json::to_vec(&json!({"payload":{"content":[compact]}})).unwrap();
-    assert!(matches!(action(&bytes), Ok(Action::Compact)));
+    assert!(matches!(
+        action("codex-native", &bytes),
+        Ok(Action::Compact)
+    ));
 }
 
 #[tokio::test]
@@ -138,7 +145,7 @@ async fn line_reference_delivers_only_the_pinned_inclusive_range() {
             {"type":"text","text":"explain"},
             {"type":"line_reference","path":"same.txt","version":version,"startLine":start,"endLine":end}
         ]}})).unwrap();
-        action(&body)
+        action("codex-native", &body)
     };
     for (start, end) in [(0, 1), (3, 2), (3, 5)] {
         assert!(selected(start, end).and_then(|a| a.verify(&refs)).is_err());
@@ -151,7 +158,9 @@ async fn line_reference_delivers_only_the_pinned_inclusive_range() {
         selected(2, 3).unwrap().verify(&replaced),
         Err(Error::Expired)
     ));
-    let Delivery::Message(items) = assemble(selected(2, 3).unwrap(), refs, vec![]).unwrap() else {
+    let Delivery::Message(items) =
+        assemble("codex-native", selected(2, 3).unwrap(), refs, vec![]).unwrap()
+    else {
         panic!("expected message")
     };
     let [_, Input::Text(lines)] = items.as_slice() else {
@@ -174,4 +183,30 @@ async fn line_reference_delivers_only_the_pinned_inclusive_range() {
         ))]))
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn rpi_selection_never_decodes_a_literal_slash() {
+    let original = plan(File("sample", "one"), "first");
+    for kind in ["file_reference", "line_reference"] {
+        let refs = original.inspect(vec!["same.txt".into()]).await.unwrap();
+        let mut part =
+            json!({"type":kind,"path":"same.txt","version":HEXLOWER.encode(&refs[0].version)});
+        if kind == "line_reference" {
+            part["startLine"] = json!(1);
+            part["endLine"] = json!(1);
+        }
+        let body = serde_json::to_vec(&json!({"type":"turn.start","payload":{"content":[
+            {"type":"text","text":"//literal"},part
+        ]}}))
+        .unwrap();
+        for provider in ["pi-native", "claude-native", "codex-native"] {
+            assert!(action(provider, &body).is_ok());
+        }
+        assert!(matches!(action("rpi-native", &body), Err(Error::Invalid)));
+        assert!(matches!(
+            assemble("rpi-native", parse(&body).unwrap(), refs, vec![]),
+            Err(Error::Invalid)
+        ));
+    }
 }

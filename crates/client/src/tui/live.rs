@@ -491,6 +491,12 @@ impl Room {
                 actions.refresh(state, &mut self.position);
             }
             let was_archived = previous.state.as_str() == "archived";
+            if state.active_turn.is_none()
+                || previous.active_turn.as_ref().map(|t| &t.turn_id)
+                    != state.active_turn.as_ref().map(|t| &t.turn_id)
+            {
+                self.coding.expire_receipt(&mut self.notice);
+            }
             self.coding.refresh(previous, state);
             self.activity = rows;
             self.replay = replay;

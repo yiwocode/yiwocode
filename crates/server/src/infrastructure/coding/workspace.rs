@@ -1,5 +1,4 @@
-//! A private single-run channel for native Pi SDK tools and the RPi
-//! built-in MCP client. Neither the model nor a client supplies a program.
+//! A private single-run channel for native Pi SDK tools. Neither the model nor a client supplies a program.
 mod sandbox;
 
 use super::{
@@ -13,10 +12,9 @@ use std::{
     env, fs,
     future::Future,
     io,
-    os::{fd::AsRawFd, unix::fs::symlink},
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
     pin::Pin,
-    process::Command,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -105,47 +103,6 @@ impl Workspace {
 
     pub(crate) fn directory(&self) -> &Path {
         &self.directory.0
-    }
-
-    pub(crate) fn configure_rpi(&self, cmd: &mut Command, node: &Path) -> io::Result<()> {
-        let agent = env::var_os("RPI_CODING_AGENT_DIR")
-            .map(PathBuf::from)
-            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".rpi/agent")))
-            .filter(|p| p.is_absolute())
-            .ok_or(io::ErrorKind::NotFound)?;
-        let dir = self.directory();
-        for name in ["auth.json", "models.json"] {
-            let file = agent.join(name);
-            if file.try_exists()? {
-                symlink(file, dir.join(name))?;
-            }
-        }
-        fs::write(
-            dir.join("settings.json"),
-            r#"{"compaction":{"enabled":false},"retry":{"enabled":false}}"#,
-        )?;
-        let script = dir.join("tools.mjs");
-        fs::write(
-            &script,
-            concat!(
-                "const catalog = ",
-                include_str!("workspace/catalog.json"),
-                ";\n",
-                include_str!("workspace/tools.mjs"),
-                "\n",
-                include_str!("workspace/mcp.mjs")
-            ),
-        )?;
-        let config = serde_json::json!({"mcpServers":{"yiwo":{"command":node,"args":[script],"exposure":"direct","timeout":600}}});
-        fs::write(dir.join("mcp.json"), serde_json::to_vec(&config)?)?;
-        cmd.arg("--agent-dir").arg(dir).args([
-            "--no-builtin-tools",
-            "-e",
-            "builtin:mcp",
-            "--tools",
-            "mcp__yiwo__read,mcp__yiwo__write,mcp__yiwo__edit,mcp__yiwo__run",
-        ]);
-        Ok(())
     }
 
     pub(crate) fn idle(&self) -> bool {

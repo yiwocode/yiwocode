@@ -22,8 +22,8 @@ pub(super) async fn plan(
     let mut tx = store.0.begin().await?;
     let server = writers::authorize(&mut tx, actor, session, clock, exposure, store.3).await?;
     let row=sqlx::query(
-        "SELECT s.workspace_id,s.revision,b.binding_id,b.profile_id,b.profile_revision,b.model,b.namespace,x.effort,
-        coalesce(t.state,'idle') AS state,coalesce(n.generation,0) AS lease,
+        "SELECT s.workspace_id,s.revision,b.native_id,b.binding_id,b.profile_id,b.profile_revision,b.model,b.namespace,x.effort,
+        b.since_revision=1 AND EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported, coalesce(t.state,'idle') AS state,coalesce(n.generation,0) AS lease,
         (EXISTS(SELECT 1 FROM handoff_holds h WHERE h.session_id=s.session_id) OR EXISTS(SELECT 1 FROM unresolved_handoffs h WHERE h.session_id=s.session_id)) AS held,
         coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=w.project_id),1) AS acl,
         CASE WHEN t.state='running' AND o.state='attempting' AND NOT EXISTS(
@@ -101,7 +101,30 @@ pub(super) async fn plan(
     } else {
         None
     };
+    let (observed_mcp, pending_mcp) = if provider == Provider::Rpi {
+        let native: &str = row.try_get("native_id")?;
+        let generation = row.try_get("lease")?;
+        store
+            .4
+            .active
+            .iter()
+            .find_map(|r| r.observed_mcp(session, native, generation))
+            .or_else(|| {
+                store
+                    .4
+                    .recent_mcp
+                    .iter()
+                    .find(|(id, name, n, _)| *id == session && name == native && *n == generation)
+                    .map(|(_, _, _, items)| (items.clone(), false))
+            })
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
     let scope = Scope {
+        imported: row.try_get("imported")?,
+        observed_mcp,
+        pending_mcp,
         session,
         provider,
         binding: row.try_get("binding_id")?,

@@ -3195,6 +3195,21 @@ class RpiReplayTests(NativeReplayTests):
         self.check_attempts(1)
         self.assertEqual([event for event in self.received() if event != "probe"], ["resume", "prompt fresh"])
 
+        # The transcript shows a description of the selected line. Native
+        # continuation must match the exact delivered input, including bytes.
+        (self.parent / "repo" / "selected.txt").write_text("first\nsecond\n")
+        review = self.path + "/inputs/review?path=selected.txt"
+        item = self.request(self.address, review, 200, self.member)[0]["items"][0]
+        quote = dict(type="line_reference", path="selected.txt", startLine=2, endLine=2,
+                     version=item["version"])
+        self.submit(self.command("quoted", content=[dict(type="text", text="explain"), quote]))
+        self.wait_for(None)
+        self.assertEqual(self.receipt("quoted")["state"], "completed")
+        self.assertIn("second", path.read_text())
+        self.finish("return")
+        self.check_attempts(3)
+        self.assertIn("prompt return", self.received())
+
     def test_dispatched_resume_requires_original_history(self):
         self.create_session()
         self.finish("first")

@@ -7,6 +7,7 @@ import "./capabilities.css";
 
 type Feature = { reported: string; integration: string; effective: string };
 type Report = {
+  observed?: string[] | undefined;
   status: string;
   version: string;
   generation: string;
@@ -61,7 +62,21 @@ export function parseReport(
     );
     features.set(name, { reported, integration, effective });
   }
+  const observed = data.observedMcpTools;
+  if (observed !== undefined)
+    check(
+      state.native?.provider === "rpi" &&
+        data.status === "ready" &&
+        Array.isArray(observed) &&
+        observed.length <= 64 &&
+        observed.every(
+          (item) =>
+            typeof item === "string" &&
+            /^mcp__[A-Za-z0-9._-]{1,123}$/.test(item),
+        ),
+    );
   return {
+    observed: observed as string[] | undefined,
     status: text(data.status),
     version: data.version === null ? "" : text(data.version),
     literal: data.literal,
@@ -240,6 +255,24 @@ export function CapabilityDetails({
           )}
         </small>
         <ul tabIndex={0}>
+          {report?.observed?.length === 0 && (
+            <li>
+              {t(
+                "MCP tools appear when RPi reports them during a turn. Each call needs approval.",
+                "RPi 在会话运行时报告 MCP 工具，每次调用均需审批。",
+              )}
+            </li>
+          )}
+          {report?.observed
+            ?.filter((name) =>
+              name.toLowerCase().includes(search.trim().toLowerCase()),
+            )
+            .map((name) => (
+              <li key={name}>
+                <code>{name}</code>
+                {t("Observed · approval required", "曾报告 · 需要审批")}
+              </li>
+            ))}
           {rows.map(([name, row]) => (
             <li key={name}>
               <code>{name}</code>

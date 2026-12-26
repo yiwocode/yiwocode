@@ -148,66 +148,60 @@ pub(super) fn digest(messages: &[super::Value]) -> Option<String> {
     Some(super::offers::hex(&Sha256::digest(&bytes)))
 }
 
-// RPi may temporarily narrow its tool catalog on resume and record
-// the change before the user input or between assistant messages.
-// These are not model replies. Keep them in the sealed history and
-// accept only the exact server-owned declarations.
-fn catalog_change(message: &super::Value, definitions: &[super::Value]) -> bool {
-    if message["role"] != "system"
-        || message["content"] != ""
-        || !message.as_object().is_some_and(|m| {
-            m.keys().all(|k| {
-                matches!(
-                    k.as_str(),
-                    "role" | "content" | "toolsAdded" | "toolsRemoved" | "timestamp"
-                )
+// Match the native stream in order, including additions and removals
+// from the operator's MCP inventory. No model-generated name is evidence.
+fn declaration(message: &super::Value) -> bool {
+    message["content"] == ""
+        && if let Some(sections) = message.get("sections") {
+            sections["preamble"] == super::process::CODING
+        } else {
+            ["toolsAdded", "toolsRemoved"].iter().any(|key| {
+                message[*key]
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty())
+            }) && message.as_object().is_some_and(|obj| {
+                obj.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "role" | "content" | "timestamp" | "toolsAdded" | "toolsRemoved"
+                    )
+                })
             })
-        })
-    {
-        return false;
-    }
-    let mut changed = false;
-    for key in ["toolsAdded", "toolsRemoved"] {
-        let Some(list) = message.get(key) else {
-            continue;
-        };
-        let Some(items) = list.as_array() else {
-            return false;
-        };
-        if items.is_empty() || items.len() > definitions.len() {
-            return false;
         }
-        for item in items {
-            if !definitions.iter().any(|d| {
-                if key == "toolsAdded" {
-                    item == d
-                } else {
-                    item == &serde_json::json!({"name":d["name"]})
-                }
-            }) {
-                return false;
-            }
-            changed = true;
-        }
-    }
-    changed
 }
 
 pub(super) fn verify_new(messages: &[super::Value], prompt: &str, rpc: &super::Rpi) -> bool {
-    let Ok(definitions) = serde_json::from_str::<Vec<super::Value>>(include_str!(
-        "../../coding/workspace/catalog.json"
-    )) else {
-        return false;
-    };
-    let mut records = messages
-        .iter()
-        .filter(|m| !rpc.coding || !catalog_change(m, &definitions));
+    if rpc.coding {
+        let mut expected = rpc.cycle.history.iter();
+        let mut user = false;
+        for message in messages {
+            match message["role"].as_str() {
+                Some("user") if !user && same_text(&message["content"], prompt, false) => {
+                    user = true;
+                    continue;
+                }
+                Some("system") if declaration(message) => (),
+                Some("assistant" | "toolResult") if user => (),
+                _ => return false,
+            }
+            if !expected
+                .next()
+                .is_some_and(|d| super::message_digest(message).as_ref() == Some(d))
+            {
+                return false;
+            }
+        }
+        return user
+            && expected.next().is_none()
+            && messages.last().is_some_and(|m| m["role"] == "assistant");
+    }
+    let mut records = messages.iter();
     let Some(first) = records.next() else {
         return false;
     };
     let user = if first["role"] == "system"
         && first["content"] == ""
-        && first["sections"]["preamble"] == super::process::CODING
+        && first["sections"]["preamble"] == super::process::PREAMBLE
     {
         let Some(user) = records.next() else {
             return false;
@@ -219,20 +213,12 @@ pub(super) fn verify_new(messages: &[super::Value], prompt: &str, rpc: &super::R
     if user["role"] != "user" || !same_text(&user["content"], prompt, false) {
         return false;
     }
-    if !rpc.coding {
-        return records.next().is_some_and(|m| {
-            m["role"] == "assistant"
-                && m["model"] == rpc.model
-                && m["provider"] == rpc.provider
-                && same_text(&m["content"], &rpc.text, true)
-        }) && records.next().is_none();
-    }
-    let expected = &rpc.cycle.history;
-    !expected.is_empty()
-        && expected
-            .iter()
-            .all(|d| records.next().and_then(super::message_digest).as_ref() == Some(d))
-        && records.next().is_none()
+    records.next().is_some_and(|m| {
+        m["role"] == "assistant"
+            && m["model"] == rpc.model
+            && m["provider"] == rpc.provider
+            && same_text(&m["content"], &rpc.text, true)
+    }) && records.next().is_none()
 }
 
 fn same_text(content: &super::Value, mut expected: &str, assistant: bool) -> bool {
@@ -324,14 +310,14 @@ fn verifies_rpi_tool_catalog_changes_around_a_refused_write() {
     let mut rpc = super::process::target("fixture/model", "max").unwrap();
     rpc.coding = true;
     let mut messages = vec![
-        json!({"role":"system","content":"","toolsRemoved":[{"name":"mcp__yiwo__edit"},{"name":"mcp__yiwo__run"}],"timestamp":1}),
+        json!({"role":"system","content":"","toolsRemoved":[{"name":"mcp__fixture__edit"},{"name":"mcp__fixture__run"}],"timestamp":1}),
         json!({"role":"user","content":"create"}),
         json!({"role":"assistant","stopReason":"toolUse"}),
         json!({"role":"toolResult","toolCallId":"one","isError":true}),
-        json!({"role":"system","content":"","timestamp":2,"toolsAdded":[{"name":"mcp__yiwo__run","description":"Run a shell command in the workspace without network access.","parameters":{"type":"object","required":["command"],"properties":{"command":{"type":"string"}},"additionalProperties":false}}]}),
+        json!({"role":"system","content":"","timestamp":2,"toolsAdded":[{"name":"mcp__fixture__run","description":"Run a shell command in the workspace without network access.","parameters":{"type":"object","required":["command"],"properties":{"command":{"type":"string"}},"additionalProperties":false}}]}),
         json!({"role":"assistant","stopReason":"stop"}),
     ];
-    rpc.cycle.history = [2, 3, 5]
+    rpc.cycle.history = [0, 2, 3, 4, 5]
         .map(|i| super::message_digest(&messages[i]).unwrap())
         .to_vec();
     assert!(verify_new(&messages, "create", &rpc));

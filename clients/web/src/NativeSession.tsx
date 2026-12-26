@@ -132,18 +132,25 @@ function Decision({
         <div>
           {target.host} / {target.root} ·{" "}
           {canAllow
-            ? (target.provider === "claude" &&
-                detail.startsWith("Claude Code · Read\n")) ||
-              (target.provider === "pi" &&
-                detail.split("\n")[1]?.startsWith("Read "))
+            ? target.provider === "rpi" && detail.includes("\nHost access · ")
               ? t(
-                  "Shares the requested file content with this model.",
-                  "会向当前模型发送请求的文件内容。",
+                  "Runs on the host. May access other files and the network.",
+                  "在主机上运行，可能访问其他文件和网络。",
                 )
-              : t(
-                  "This operation may run code or change files.",
-                  "该操作可能执行代码或修改文件。",
-                )
+              : (target.provider === "claude" &&
+                    detail.startsWith("Claude Code · Read\n")) ||
+                  (target.provider === "rpi" &&
+                    detail.startsWith("RPi · read\n")) ||
+                  (target.provider === "pi" &&
+                    detail.split("\n")[1]?.startsWith("Read "))
+                ? t(
+                    "Shares the requested file content with this model.",
+                    "会向当前模型发送请求的文件内容。",
+                  )
+                : t(
+                    "This operation may run code or change files.",
+                    "该操作可能执行代码或修改文件。",
+                  )
             : t(
                 "This operation cannot be authorized here.",
                 "无法在此授权该操作。",
@@ -222,9 +229,17 @@ function Question({
               "Claude Code is waiting for an answer",
               "Claude Code 正在等待回答",
             )
-          : state.native?.provider === "pi"
-            ? t("Pi extension is waiting for an answer", "Pi 扩展正在等待回答")
-            : t("Codex is waiting for an answer", "Codex 正在等待回答")}
+          : state.native?.provider === "rpi"
+            ? t(
+                "RPi extension is waiting for an answer",
+                "RPi 扩展正在等待回答",
+              )
+            : state.native?.provider === "pi"
+              ? t(
+                  "Pi extension is waiting for an answer",
+                  "Pi 扩展正在等待回答",
+                )
+              : t("Codex is waiting for an answer", "Codex 正在等待回答")}
       </strong>
       <pre>{printable(input.prompt)}</pre>
       {open ? (
@@ -946,7 +961,8 @@ export function NativeSession(props: Props) {
             {!readOnly &&
               (target.provider === "codex" ||
                 target.provider === "claude" ||
-                target.provider === "pi") &&
+                target.provider === "pi" ||
+                target.provider === "rpi") &&
               active?.state === "waiting_input" &&
               state.controls.input && (
                 <Question
@@ -1057,7 +1073,9 @@ export function NativeSession(props: Props) {
           {empty && (
             <p>
               <EnterHelp t={t} />
-              {(target.provider === "claude" || target.provider === "pi") &&
+              {(target.provider === "claude" ||
+                target.provider === "pi" ||
+                target.provider === "rpi") &&
                 availability.has("input.projectFile") &&
                 t(
                   " · Type @ to include project text.",
@@ -1110,7 +1128,9 @@ export function NativeSession(props: Props) {
             quote={
               !readOnly &&
               (target.provider === "codex" ||
-                ((target.provider === "claude" || target.provider === "pi") &&
+                ((target.provider === "claude" ||
+                  target.provider === "pi" ||
+                  target.provider === "rpi") &&
                   availability.has("input.lines"))) &&
               props.ready &&
               !props.blocked &&

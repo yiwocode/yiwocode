@@ -191,6 +191,19 @@ pub(in crate::infrastructure::login) async fn poll(
         let (visible, done) = running.advance(store, clock).await?;
         changed |= visible;
         if done {
+            let recent = &mut store.4.recent_mcp;
+            recent.retain(|(id, ..)| *id != running.job.session);
+            if let Live::Rpi(peer) = &running.process
+                && !peer.inventory().0.is_empty()
+            {
+                recent.truncate(31);
+                recent.push_front((
+                    running.job.session,
+                    running.target.thread.clone(),
+                    running.lease.generation,
+                    peer.inventory().0.to_vec(),
+                ));
+            }
             let recent = &mut store.4.recent_thinking;
             recent.retain(|(id, _, _)| *id != running.job.session);
             recent.truncate(31);
@@ -213,6 +226,12 @@ pub(in crate::infrastructure::login) async fn poll(
         }
     }
     if let Some(mut p) = store.4.pending.take() {
+        // A preparation poll can start an operator-configured MCP process.
+        // Drop the entire future if the queue head, authority, or capacity
+        // changed since the previous poll, before allowing any more work.
+        if p.target.namespace == "rpi-native" && !p.can_prepare_rpi(store, clock, limits).await? {
+            return Ok((changed, true));
+        }
         let ready = match &mut p.pending {
             Pending::Receiver(task) => task.as_mut().now_or_never().map(Some),
             Pending::Resident(task) => task
@@ -237,10 +256,10 @@ pub(in crate::infrastructure::login) async fn poll(
 fn admitted(target: &Target, raw: &[u8]) -> ProjectResult<(bool, bool)> {
     let extended = matches!(
         target.namespace.as_str(),
-        "codex-native" | "claude-native" | "pi-native"
+        "codex-native" | "claude-native" | "pi-native" | "rpi-native"
     ) && super::super::composer::extended(raw)?;
     let allowed = if extended {
-        match super::super::composer::action(raw) {
+        match super::super::composer::action(&target.namespace, raw) {
             Ok(_) => true,
             Err(Error::Invalid) => false,
             Err(e) => return Err(e),
@@ -281,7 +300,7 @@ async fn schedule(
     if target.as_ref().is_some_and(|t| {
         matches!(
             t.namespace.as_str(),
-            "grok-native" | "agy-native" | "pi-native"
+            "grok-native" | "agy-native" | "pi-native" | "rpi-native"
         )
     }) && full(&mut tx, limits, false).await?
     {
@@ -376,6 +395,17 @@ async fn schedule(
             false,
         )
     } else if target.namespace == "rpi-native" {
+        let workspace_id: String =
+            sqlx::query_scalar("SELECT workspace_id FROM sessions WHERE session_id=?")
+                .bind(session.encode())
+                .fetch_one(&mut store.0)
+                .await?;
+        let reader = locations::resolve(
+            &mut store.0,
+            store.2.as_ref().ok_or(Error::Missing)?,
+            &workspace_id,
+        )
+        .await?;
         let dir = store
             .2
             .as_deref()
@@ -406,7 +436,7 @@ async fn schedule(
                     writer = Some(history.writer);
                     dir = history.directory;
                 }
-                let live = Rpi::open(
+                let mut live = Rpi::open(
                     &workspace,
                     &dir,
                     &model,
@@ -416,6 +446,7 @@ async fn schedule(
                 )
                 .await
                 .map_err(native_error)?;
+                live.bind(reader);
                 Ok((Live::Rpi(Box::new(live)), None))
             }),
             false,
@@ -452,6 +483,27 @@ async fn schedule(
 }
 
 impl Preparing {
+    async fn can_prepare_rpi(
+        &self,
+        store: &mut Store,
+        clock: &Clock,
+        limits: crate::MockLimits,
+    ) -> ProjectResult<bool> {
+        let scope = store.exposure();
+        let mut tx = store.0.begin().await?;
+        let ready:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ready_dispatch WHERE session_id=? AND command_id=? AND namespace='rpi-native')")
+            .bind(self.job.session.encode()).bind(&self.job.command).fetch_one(&mut *tx).await?;
+        let allowed = ready
+            && !full(&mut tx, limits, false).await?
+            && !store.4.slots_full(&mut tx, limits, false, false).await?
+            && target(&mut tx, &self.job, clock()?, scope, store.2.as_ref())
+                .await?
+                .as_ref()
+                == Some(&self.target);
+        tx.rollback().await?;
+        Ok(allowed)
+    }
+
     async fn launch(
         mut self,
         store: &mut Store,
@@ -550,7 +602,10 @@ impl Preparing {
             return Ok(false);
         }
         if resident.is_none() && full(&mut tx, limits, false).await? {
-            if matches!(live, Live::Grok(_) | Live::Agy(_) | Live::Pi(_)) {
+            if matches!(
+                live,
+                Live::Grok(_) | Live::Agy(_) | Live::Pi(_) | Live::Rpi(_)
+            ) {
                 // Never retain a preverified native login across a capacity wait.
                 tx.rollback().await?;
                 return Ok(false);
@@ -559,9 +614,12 @@ impl Preparing {
             store.4.pending = Some(self);
             return Ok(false);
         }
+        if extended && let Live::Rpi(peer) = &mut live {
+            peer.require_history_seal();
+        }
         let (delivery, effort) = if let Some(checked) = checked {
             checked
-        } else if extended && matches!(live, Live::Claude(_) | Live::Pi(_)) {
+        } else if extended && matches!(live, Live::Claude(_) | Live::Pi(_) | Live::Rpi(_)) {
             let input =
                 super::super::composer::prepare(&mut tx, job.session, store.2.as_ref(), &raw)
                     .await?;
@@ -699,6 +757,24 @@ impl Preparing {
 }
 
 impl Running {
+    pub(in crate::infrastructure::login) fn observed_mcp(
+        &self,
+        session: SessionId,
+        native: &str,
+        generation: i64,
+    ) -> Option<(Vec<String>, bool)> {
+        if self.job.session == session
+            && self.target.thread == native
+            && self.lease.generation == generation
+            && self.stopping.is_none()
+            && let Live::Rpi(peer) = &self.process
+        {
+            let (names, pending) = peer.inventory();
+            return Some((names.to_vec(), pending));
+        }
+        None
+    }
+
     pub(in crate::infrastructure::login) fn thinking(
         &self,
         command: &str,
@@ -852,7 +928,7 @@ impl Running {
             && matches!(state.as_str(), "waiting_approval" | "waiting_input")
             && let Some((key, false)) = self.decision
         {
-            let verified = if matches!(self.process, Live::Claude(_)) {
+            let verified = if matches!(self.process, Live::Claude(_) | Live::Rpi(_)) {
                 checked
             } else {
                 Some(true)
@@ -860,10 +936,11 @@ impl Running {
             match interactions::prepare(&mut tx, &self.job.command, now, scope, verified).await? {
                 interactions::Action::Check => {
                     tx.rollback().await?;
-                    let Live::Claude(peer) = &self.process else {
-                        return Err(Failure::InvalidState.into());
-                    };
-                    self.checking = Some(Box::pin(peer.check_approval(key)));
+                    self.checking = Some(match &self.process {
+                        Live::Claude(peer) => Box::pin(peer.check_approval(key)),
+                        Live::Rpi(peer) => Box::pin(peer.check_approval(key)),
+                        _ => return Err(Failure::InvalidState.into()),
+                    });
                     return Ok((true, false));
                 }
                 interactions::Action::Obsolete => {

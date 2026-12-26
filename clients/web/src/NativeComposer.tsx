@@ -95,7 +95,9 @@ export function NativeComposer({
   const agent = agentNames[target.provider];
   const projectFiles =
     target.provider === "codex" ||
-    ((target.provider === "claude" || target.provider === "pi") &&
+    ((target.provider === "claude" ||
+      target.provider === "pi" ||
+      target.provider === "rpi") &&
       availability.has("input.projectFile"));
   const {
     draft,
@@ -843,7 +845,9 @@ export function NativeComposer({
         {deleted && <div role="status">{deleted}</div>}
         {inputs.invalid && !busy && (
           <div role="alert">
-            {target.provider === "claude" || target.provider === "pi"
+            {target.provider === "claude" ||
+            target.provider === "pi" ||
+            target.provider === "rpi"
               ? t(
                   "Use @ to include project text. Device files are unavailable.",
                   "用 @ 引用项目文本。当前不可添加设备文件。",

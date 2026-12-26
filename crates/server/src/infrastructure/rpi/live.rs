@@ -1,5 +1,7 @@
 //! One supervised RPi process per authorized open or dispatch. The caller
 //! owns the durable attempt and must reconcile uncertain delivery.
+#[cfg(target_os = "linux")]
+mod gate;
 pub(crate) mod offers;
 mod process;
 mod session;
@@ -8,6 +10,8 @@ mod tests;
 
 use super::{MAX_FRAME, Phase, Rpi, RpiError, StreamEvent, Value};
 use crate::infrastructure::{coding::Event, data, supervisor};
+#[cfg(target_os = "linux")]
+pub(crate) use process::available;
 pub(crate) use process::probe;
 pub(crate) use session::Exchange;
 use std::{
@@ -57,7 +61,7 @@ impl std::fmt::Debug for Error {
 
 pub(crate) struct Live {
     #[cfg(target_os = "linux")]
-    tools: Option<crate::infrastructure::coding::workspace::Workspace>,
+    tools: Option<gate::Gate>,
     pub(crate) history: Option<String>,
     seal: bool,
     verifying: bool,
@@ -76,7 +80,7 @@ pub(crate) struct Live {
     turn: String,
     thinking: Blocks,
     terminal: Option<Event>,
-    verify: Zeroizing<Vec<u8>>,
+    outgoing: Zeroizing<Vec<u8>>,
 }
 
 impl Live {
@@ -134,7 +138,7 @@ impl Live {
                 turn: String::new(),
                 thinking: Blocks::default(),
                 terminal: None,
-                verify: Zeroizing::default(),
+                outgoing: Zeroizing::default(),
             };
             live.initialize(sessions, file.as_deref(), turns).await?;
             Ok(live)
@@ -158,6 +162,13 @@ impl Live {
     ) -> Result<()> {
         let probe = self.rpc.probe()?;
         self.send(&probe).await?;
+        #[cfg(target_os = "linux")]
+        if self.tools.is_some() {
+            let startup = self.read_frame().await?;
+            if !self.tools.as_ref().is_some_and(|gate| gate.ready(&startup)) {
+                return Err(RpiError::Protocol.into());
+            }
+        }
         let frame = self.read_frame().await?;
         self.rpc.accept(&frame)?;
         let data = &frame["data"];
@@ -186,7 +197,19 @@ impl Live {
         {
             return Err(RpiError::Protocol.into());
         }
+        #[cfg(target_os = "linux")]
+        if matches!(turns.last(), Some(Exchange::Sealed(_)))
+            && let Some(gate) = &mut self.tools
+        {
+            for message in messages {
+                gate.catalog(message);
+            }
+        }
         Ok(())
+    }
+
+    pub(crate) fn require_history_seal(&mut self) {
+        self.seal = true;
     }
 
     fn history_matches(&mut self, messages: &[Value], turns: &[Exchange]) -> bool {
@@ -273,20 +296,94 @@ impl Live {
         {
             return Ok(());
         }
-        #[cfg(target_os = "linux")]
-        drop(self.tools.take());
         let frame = self.rpc.interrupt()?;
-        self.send(&frame).await
+        self.send(&frame).await?;
+        // RPi's abort and its extension UI waiter are independent.
+        #[cfg(target_os = "linux")]
+        if let Some(gate) = &mut self.tools {
+            if !gate.check_batch().await {
+                return Err(RpiError::State.into());
+            }
+            if let Some(cancel) = gate.cancel() {
+                self.reply(cancel).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bind(&mut self, reader: crate::infrastructure::roots::inputs::Workspace) {
+        #[cfg(target_os = "linux")]
+        if let Some(gate) = &mut self.tools {
+            gate.reader = Some(reader);
+        }
+        #[cfg(not(target_os = "linux"))]
+        drop(reader);
+    }
+
+    pub(crate) fn inventory(&self) -> (&[String], bool) {
+        #[cfg(target_os = "linux")]
+        if let Some(gate) = &self.tools {
+            return gate.inventory();
+        }
+        (&[], false)
+    }
+
+    pub(crate) fn check_approval(
+        &self,
+        key: u64,
+    ) -> impl Future<Output = bool> + Send + Sync + use<> {
+        #[cfg(target_os = "linux")]
+        let check = self
+            .tools
+            .as_ref()
+            .filter(|_| !self.exited())
+            .map(|gate| gate.check(key));
+        async move {
+            #[cfg(target_os = "linux")]
+            if let Some(check) = check {
+                return check.await;
+            }
+            let _ = key;
+            false
+        }
     }
 
     #[cfg(target_os = "linux")]
     pub(crate) async fn decide(&mut self, key: u64, allow: bool) -> Result<()> {
-        self.tools
+        if (allow && !self.check_approval(key).await)
+            || (!allow
+                && !self
+                    .tools
+                    .as_ref()
+                    .ok_or(RpiError::State)?
+                    .check_batch()
+                    .await)
+        {
+            return Err(RpiError::State.into());
+        }
+        let frame = self
+            .tools
             .as_mut()
-            .ok_or(RpiError::Protocol)?
-            .decide(key, allow)
-            .await?;
-        Ok(())
+            .ok_or(RpiError::State)?
+            .decision(key, allow)?;
+        self.reply(frame).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn answer(&mut self, key: u64, value: &str) -> Result<()> {
+        let gate = self.tools.as_mut().ok_or(RpiError::State)?;
+        if !gate.check_batch().await {
+            return Err(RpiError::State.into());
+        }
+        let frame = gate.answer(key, value)?;
+        self.reply(frame).await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn reply(&mut self, value: Value) -> Result<()> {
+        let mut line = Zeroizing::new(serde_json::to_vec(&value).map_err(RpiError::from)?);
+        line.push(b'\n');
+        self.send(&line).await
     }
 
     /// Retain partial reads and the terminal verification request across
@@ -313,26 +410,44 @@ impl Live {
                 tokio::task::yield_now().await;
                 frames = 0;
             }
-            if !self.verify.is_empty() {
-                let n = self.write.write(&self.verify).await?;
+            if !self.outgoing.is_empty() {
+                #[cfg(target_os = "linux")]
+                if let Some(gate) = &mut self.tools {
+                    gate.check_cancellation().await?;
+                }
+                let n = self.write.write(&self.outgoing).await?;
                 if n == 0 {
                     return Err(io::Error::from(io::ErrorKind::WriteZero).into());
                 }
-                self.verify.drain(..n);
+                self.outgoing.drain(..n);
                 continue;
             }
             #[cfg(target_os = "linux")]
-            if self.rpc.phase == Phase::Tools
-                && let Some(tools) = &mut self.tools
+            if let Some(tools) = &mut self.tools
+                && let Some(event) = tools.poll().await?
             {
-                use futures_util::FutureExt;
-                if let Some(event) = tools.next().now_or_never() {
-                    return Ok(event?);
-                }
+                return Ok(event);
             }
             let frame = self.read_frame().await?;
             frames += 1;
+            #[cfg(target_os = "linux")]
+            if frame["type"] == "extension_ui_request"
+                && let Some(gate) = &mut self.tools
+            {
+                if self.rpc.abort_requested {
+                    // A fresh dispatch poll can drop this future at any await.
+                    // Persist both the authorization check and the unsent bytes.
+                    self.outgoing = gate.defer_cancellation(&frame)?;
+                } else {
+                    gate.extension(frame)?;
+                }
+                continue;
+            }
             let event = self.rpc.accept(&frame)?;
+            #[cfg(target_os = "linux")]
+            if let Some(gate) = &mut self.tools {
+                gate.observe(&frame)?;
+            }
             if let Some(mut terminal) = self.terminal.take() {
                 if self.verifying {
                     let messages = frame["data"]["messages"]
@@ -364,7 +479,7 @@ impl Live {
                 }
                 if self.seal {
                     self.verifying = true;
-                    self.verify = self.rpc.history()?;
+                    self.outgoing = self.rpc.history()?;
                     self.terminal = Some(terminal);
                     continue;
                 }
@@ -394,7 +509,7 @@ impl Live {
                 return Err(RpiError::Protocol.into());
             }
             self.terminal = Some(terminal);
-            self.verify = self.rpc.probe()?;
+            self.outgoing = self.rpc.probe()?;
         }
         Err(RpiError::Limit.into())
     }

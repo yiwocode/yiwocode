@@ -527,7 +527,18 @@ test("Codex creation, streamed results, decisions and interruption stay bound to
     event("turn.started");
     await expect(button("Confirm interrupt")).toHaveCount(0);
     await expect(button("Interrupt")).toBeEnabled();
-    await page.locator(".turn-result summary").click();
+    const receipts = page.locator("details.turn-result");
+    await expect(receipts.locator("summary")).toHaveText(
+      "Decision and reply receipts · 2",
+    );
+    await expect(receipts.locator("div").first()).not.toBeVisible();
+    await receipts.locator("summary").click();
+    await expect(receipts.locator("div")).toHaveCount(2);
+    await expect(receipts.locator("div").first()).toBeVisible();
+    await page
+      .locator(".turn-result summary")
+      .filter({ hasText: "Usage" })
+      .click();
     await expect(page.locator(".turn-result details")).toContainText(
       "Output · Turn · Native · 0 tokens",
     );

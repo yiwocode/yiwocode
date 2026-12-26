@@ -732,45 +732,50 @@ export function NativeSetup({
                     .map((i) => inputNames[i])
                     .join(t(", ", "、"))}
             </strong>{" "}
-            {rpi && !native?.workspaceTools
+            {provider === "rpi" && !native?.workspaceTools
               ? t(
-                  "Chat only on this host. Check Linux user namespaces, bubblewrap, Python 3, Bash and Node, then recheck the host.",
-                  "此主机目前仅可对话。请检查 Linux 用户命名空间、bubblewrap、Python 3、Bash 和 Node 后重新检测。",
+                  "Chat only. Check the RPi 0.1.11 permission hook on Linux and recheck the host.",
+                  "仅对话。请检查 Linux 主机的 RPi 0.1.11 审批扩展后重新检测。",
                 )
-              : provider === "acp"
+              : rpi && !native?.workspaceTools
                 ? t(
-                    "Permission requests denied. Model checked at creation. After a restart, archive and verify the original history to reconnect.",
-                    "自动拒绝权限请求。创建时核对模型。重启后可归档并核对原历史来重新连接。",
+                    "Chat only on this host. Check Linux user namespaces, bubblewrap, Python 3, Bash and Node, then recheck the host.",
+                    "此主机目前仅可对话。请检查 Linux 用户命名空间、bubblewrap、Python 3、Bash 和 Node 后重新检测。",
                   )
-                : provider === "pi"
+                : provider === "acp"
                   ? t(
-                      "Pi SDK · Steer and Follow-up are available during a turn. Workspace tools require approval.",
-                      "Pi SDK · 运行期间可引导或追加后续输入。工作区工具需经审批。",
+                      "Permission requests denied. Model checked at creation. After a restart, archive and verify the original history to reconnect.",
+                      "自动拒绝权限请求。创建时核对模型。重启后可归档并核对原历史来重新连接。",
                     )
-                  : provider === "grok"
+                  : provider === "pi"
                     ? t(
-                        "No tool approval. If the login or history changes, start a new session.",
-                        "不授予工具权限。登录或历史发生变化后请新建会话。",
+                        "Pi SDK · Steer and Follow-up are available during a turn. Workspace tools require approval.",
+                        "Pi SDK · 运行期间可引导或追加后续输入。工作区工具需经审批。",
                       )
-                    : provider === "agy"
+                    : provider === "grok"
                       ? t(
-                          "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
-                          "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
+                          "No tool approval. If the login or history changes, start a new session.",
+                          "不授予工具权限。登录或历史发生变化后请新建会话。",
                         )
-                      : provider === "claude"
+                      : provider === "agy"
                         ? t(
-                            "Review file operations and answer questions here. Check /status for shell availability. Start a new session after a server restart.",
-                            "可审批文件操作、回答问题。用 /status 查看命令执行能力。服务重启后请新建会话。",
+                            "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
+                            "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
                           )
-                        : rpi
+                        : provider === "claude"
                           ? t(
-                              `${name} workspace tools require approval. Creating a session sends no message.`,
-                              `${name} 工作区工具需经审批。创建会话不会发送消息。`,
+                              "Review file operations and answer questions here. Check /status for shell availability. Start a new session after a server restart.",
+                              "可审批文件操作、回答问题。用 /status 查看命令执行能力。服务重启后请新建会话。",
                             )
-                          : t(
-                              "Setup sends no message and grants no file or tool access.",
-                              "设置不会发送消息，也不会授予文件或工具访问权限。",
-                            )}
+                          : rpi
+                            ? t(
+                                `${name} tools need approval. Host commands and MCP can reach other files and the network.`,
+                                `${name} 工具需经审批。主机命令和 MCP 可访问其他文件和网络。`,
+                              )
+                            : t(
+                                "Setup sends no message and grants no file or tool access.",
+                                "设置不会发送消息，也不会授予文件或工具访问权限。",
+                              )}
           </p>
         )}
         {ready && createAllowed && !manage && !editing && (
