@@ -430,6 +430,14 @@ export const Messages = memo(function Messages({
   composer: Composer;
 }) {
   const labeled = new Set<string>();
+  const receipts = new Map<string, Stream[]>();
+  for (const event of activity) {
+    if (event.type === "approval.resolved" || event.type === "input.resolved") {
+      const list = receipts.get(event.turnId) ?? [];
+      list.push(event);
+      receipts.set(event.turnId, list);
+    }
+  }
   return (
     <div data-testid="messages">
       {transcript(messages, activity).map((row) => {
@@ -454,6 +462,26 @@ export const Messages = memo(function Messages({
             </div>
           );
         if ("event" in row) {
+          if (
+            row.event.type === "approval.resolved" ||
+            row.event.type === "input.resolved"
+          ) {
+            const list = receipts.get(row.event.turnId)!;
+            if (list[0] !== row.event) return null;
+            return (
+              <details key={seq} data-seq={seq} className="turn-result">
+                <summary>
+                  {t("Decision and reply receipts", "审批与答复回执")} ·{" "}
+                  {list.length}
+                </summary>
+                {list.map((event) => (
+                  <div key={event.seq}>
+                    {result(event, t, agent)} · #{event.seq}
+                  </div>
+                ))}
+              </details>
+            );
+          }
           const value = result(row.event, t, agent);
           return value ? (
             <div key={seq} className="turn-result" data-seq={seq}>

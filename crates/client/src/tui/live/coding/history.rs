@@ -34,6 +34,7 @@ pub(super) enum Entry {
         result: Option<String>,
     },
     Interaction {
+        receipt: bool,
         turn: String,
         seq: u64,
         label: String,
@@ -350,9 +351,10 @@ fn entry(event: &Value, kind: &str, state: &Snapshot) -> Result<Entry, Error> {
     let origin = || activity_attribution(event).map_err(|_| Error::Protocol);
     Ok(match kind {
         "turn.cancelling" if body["unsupportedQuestion"] == true => Entry::Interaction {
+            receipt:false,
             turn: turn()?,
             seq: seq()?,
-            label: if super::pi(state) {tr("Pi extension question unavailable. No answer sent.","Pi 扩展问题不可用。未发送回答。")} else if super::claude(state) {tr("Claude Code asked an unsupported question. No answer sent. Ask for a simpler question.", "Claude Code 的问题格式不受支持。未发送回答，请要求简化问题。")} else {tr(
+            label: if super::rpi(state) {tr("RPi extension question unavailable. No answer sent.","RPi 扩展问题不可用。未发送回答。")} else if super::pi(state) {tr("Pi extension question unavailable. No answer sent.","Pi 扩展问题不可用。未发送回答。")} else if super::claude(state) {tr("Claude Code asked an unsupported question. No answer sent. Ask for a simpler question.", "Claude Code 的问题格式不受支持。未发送回答，请要求简化问题。")} else {tr(
                 "Codex asked a question without a reply ID. No answer sent.",
                 "Codex 提问缺少回复标识，未发送回答。",
             )}
@@ -378,6 +380,7 @@ fn entry(event: &Value, kind: &str, state: &Snapshot) -> Result<Entry, Error> {
                 _ => tr("Question withdrawn", "问题已撤回"),
             };
             Entry::Interaction {
+                receipt:kind.ends_with(".resolved"),
                 turn: turn()?,
                 seq: seq()?,
                 label: format!("{label} · #{id:.8}"),
@@ -692,6 +695,7 @@ mod tests {
         let mut room = room(11, "answer");
         let mut log = History::default();
         let events = [
+            ("input.resolved", "", json!({"inputId":"reply"})),
             ("tool.started", "file", json!({"name":"File change"})),
             ("tool.started", "test", json!({"name":"Command"})),
             ("tool.delta", "test", json!({"text":"first\nnext\nthird\n"})),
@@ -732,11 +736,13 @@ mod tests {
                     "子 Agent · agent · 已中断"
                 ))
         );
+        assert!(!summary.contains("#reply"));
         assert!(!summary.contains("first"));
         room.position.expanded = true;
         let expanded = render(&mut room, 117, 32).rows.join("\n");
         assert!(expanded.contains(tr("History", "历史")) && expanded.contains("first"));
         assert!(expanded.contains("answer") && !expanded.contains(['\x1b', '\x07']));
+        assert!(expanded.contains("#reply"));
         assert_eq!(expanded.matches("Command").count(), 1);
     }
 

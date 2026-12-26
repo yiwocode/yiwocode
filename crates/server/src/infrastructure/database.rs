@@ -307,6 +307,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
 }
 
 const NATIVE_NOTIFICATION_SCHEMA: &str = include_str!("database/050_native_notifications.sql");
+const RPI_INPUTS_SCHEMA: &str = include_str!("database/058_rpi_inputs.sql");
 const PI_INPUTS_SCHEMA: &str = include_str!("database/057_pi_inputs.sql");
 const CLAUDE_INPUTS_SCHEMA: &str = include_str!("database/056_claude_inputs.sql");
 const PI_TOOLS_SCHEMA: &str = include_str!("database/055_pi_tools.sql");
@@ -370,7 +371,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usiz
         db,
         RENEWAL_SCHEMA,
         MANAGED_BRANCH_SCHEMA,
-        Some(PI_INPUTS_SCHEMA),
+        Some(RPI_INPUTS_SCHEMA),
     )
     .await
 }
@@ -410,7 +411,12 @@ async fn verify_identity_objects(
             } else {
                 ""
             },
-            if interactions == Some(PI_INPUTS_SCHEMA) {
+            if interactions == Some(RPI_INPUTS_SCHEMA) {
+                RPI_INPUTS_SCHEMA
+            } else {
+                ""
+            },
+            if interactions == Some(PI_INPUTS_SCHEMA) || interactions == Some(RPI_INPUTS_SCHEMA) {
                 PI_INPUTS_SCHEMA
             } else if interactions == Some(CLAUDE_INPUTS_SCHEMA) {
                 CLAUDE_INPUTS_SCHEMA
@@ -863,6 +869,10 @@ const PLAN: &[migrations::Migration] = &[
         version: 57,
         sql: PI_INPUTS_SCHEMA,
     },
+    migrations::Migration {
+        version: 58,
+        sql: RPI_INPUTS_SCHEMA,
+    },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;
@@ -924,6 +934,14 @@ async fn open_with(
             } else if step.sql == PI_TOOLS_SCHEMA {
                 verify_identity_objects(&mut db, RENEWAL_SCHEMA, MANAGED_BRANCH_SCHEMA, None)
                     .await?;
+            } else if step.sql == RPI_INPUTS_SCHEMA {
+                verify_identity_objects(
+                    &mut db,
+                    RENEWAL_SCHEMA,
+                    MANAGED_BRANCH_SCHEMA,
+                    Some(PI_INPUTS_SCHEMA),
+                )
+                .await?;
             } else if step.sql == PI_INPUTS_SCHEMA {
                 verify_identity_objects(
                     &mut db,

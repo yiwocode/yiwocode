@@ -167,7 +167,8 @@ export async function sendCommand(
         (state.native.provider === "pi" &&
           (action.type === "turn.steer" || action.type === "turn.follow_up")) ||
           ((state.native.provider === "claude" ||
-            state.native.provider === "pi") &&
+            state.native.provider === "pi" ||
+            state.native.provider === "rpi") &&
             (action.type === "input.respond" ||
               (action.type === "turn.start" &&
                 !action.payload.overrides &&

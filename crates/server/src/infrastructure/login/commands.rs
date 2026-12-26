@@ -323,7 +323,7 @@ impl CommandStore for Store {
             {
                 if !matches!(
                     super::coding::namespace(&profile),
-                    Some("codex-native" | "claude-native" | "pi-native")
+                    Some("codex-native" | "claude-native" | "pi-native" | "rpi-native")
                 ) {
                     return Err(Error::Unsupported);
                 }

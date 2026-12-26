@@ -5,7 +5,8 @@ use serde_json::Value;
 use std::{num::NonZeroU64, time::Instant};
 use yiwocode_protocol::events::snapshot::ReplyFormat;
 
-pub(super) struct Dialogs {
+pub(crate) struct Dialogs {
+    label: &'static str,
     rpc: Pi,
     sequence: u64,
     open: Option<PiDialog>,
@@ -13,8 +14,9 @@ pub(super) struct Dialogs {
 }
 
 impl Dialogs {
-    pub(super) fn new(generation: u64) -> Self {
+    pub(crate) fn new(generation: u64) -> Self {
         Self {
+            label: "Pi",
             rpc: Pi::new(NonZeroU64::new(generation).unwrap_or(NonZeroU64::MIN)),
             // Workspace approvals use ordinals 1 through 64.
             sequence: 64,
@@ -23,11 +25,18 @@ impl Dialogs {
         }
     }
 
-    pub(super) fn pending(&self) -> bool {
+    pub(crate) fn rpi() -> Self {
+        Self {
+            label: "RPi",
+            ..Self::new(1)
+        }
+    }
+
+    pub(crate) fn pending(&self) -> bool {
         self.open.is_some()
     }
 
-    pub(super) fn request(&mut self, request: Value) -> Result<Event> {
+    pub(crate) fn request(&mut self, mut request: Value) -> Result<Event> {
         if self.pending() {
             return Err(Error::Protocol);
         }
@@ -40,6 +49,17 @@ impl Dialogs {
             )
         {
             return Ok(Event::UnsupportedQuestion);
+        }
+        // RPi encodes absent optional strings as null. The Pi SDK
+        // omits them. Preserve the stricter checks on all required fields.
+        if self.label == "RPi"
+            && let Some(object) = request.as_object_mut()
+        {
+            for key in ["placeholder", "prefill"] {
+                if object.get(key).is_some_and(Value::is_null) {
+                    object.remove(key);
+                }
+            }
         }
         let Ok(Some(PiEvent::Dialog(dialog))) = self.rpc.inquiry(&request) else {
             return Ok(Event::UnsupportedQuestion);
@@ -56,7 +76,8 @@ impl Dialogs {
             DialogKind::Editor => ("Editor", ReplyFormat::Editor),
         };
         let detail = format!(
-            "Pi extension · {kind}\n{}\n{}",
+            "{} extension · {kind}\n{}\n{}",
+            self.label,
             dialog.title(),
             dialog.detail()
         );
@@ -81,7 +102,7 @@ impl Dialogs {
         })
     }
 
-    pub(super) fn answer(&mut self, key: u64, value: &str) -> Result<Value> {
+    pub(crate) fn answer(&mut self, key: u64, value: &str) -> Result<Value> {
         let dialog = self
             .open
             .as_ref()
@@ -107,7 +128,7 @@ impl Dialogs {
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    pub(super) fn resolve(&mut self, key: u64) -> Result<Event> {
+    pub(crate) fn resolve(&mut self, key: u64) -> Result<Event> {
         if !self.sent || key != self.sequence || self.open.take().is_none() {
             return Err(Error::Protocol);
         }
@@ -154,4 +175,24 @@ fn dialog_answers_are_single_use_and_never_grant_a_tool() {
         dialogue.request(secret),
         Ok(Event::UnsupportedQuestion)
     ));
+}
+
+#[test]
+fn rpi_optional_dialog_fields_may_be_explicitly_null() {
+    let mut dialogs = Dialogs::rpi();
+    for (method, field, reply) in [
+        ("input", "placeholder", "fixture"),
+        ("editor", "prefill", "two\nlines"),
+    ] {
+        let request = serde_json::json!({"type":"extension_ui_request", "id":method,
+            "method":method, "title":"Test", (field):null});
+        let Event::Question { key, .. } = dialogs.request(request).unwrap() else {
+            panic!()
+        };
+        let response = dialogs.answer(key, reply).unwrap();
+        assert_eq!(response["id"], method);
+        assert_eq!(response["value"], reply);
+        assert!(response.get("confirmed").is_none());
+        dialogs.resolve(key).unwrap();
+    }
 }

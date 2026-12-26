@@ -1403,9 +1403,16 @@ async fn pi_tools_upgrade_preserves_prior_database_and_rejects_altered_views() -
 }
 
 #[tokio::test]
-async fn pi_inputs_upgrade_preserves_prior_database_and_rejects_altered_views() -> sqlx::Result<()>
+async fn rpi_inputs_upgrade_preserves_prior_database_and_rejects_altered_views() -> sqlx::Result<()>
 {
-    for (prior, drift) in [(55, false), (55, true), (56, false), (56, true)] {
+    for (prior, drift) in [
+        (55, false),
+        (55, true),
+        (56, false),
+        (56, true),
+        (57, false),
+        (57, true),
+    ] {
         let fixture = Fixture::new(if drift {
             "pi-inputs-drift"
         } else {
@@ -1433,7 +1440,7 @@ async fn pi_inputs_upgrade_preserves_prior_database_and_rejects_altered_views() 
                 .fetch_one(&mut db)
                 .await?;
         assert!(
-            sql.contains("'claude-native','pi-native') AND r.kind='input'")
+            sql.contains("'claude-native','pi-native','rpi-native') AND r.kind='input'")
                 && sql.contains("'rpi-native'")
         );
         assert!(before == fs::read(data.join(format!("yiwocode.v{prior}.recovery"))).unwrap());

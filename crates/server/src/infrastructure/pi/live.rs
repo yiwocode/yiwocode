@@ -1,6 +1,6 @@
 //! One supervised Pi SDK run per durable delivery. No transcript leaves the
 //! native directory except authorized answer and display deltas and validated usage.
-mod dialogs;
+pub(crate) mod dialogs;
 mod process;
 #[cfg(test)]
 mod tests;

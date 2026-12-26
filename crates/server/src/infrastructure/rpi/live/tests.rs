@@ -86,7 +86,7 @@ fn a_dispatched_binding_requires_exactly_one_owned_native_history() {
     }
 }
 
-fn peer() -> (Live, tokio::io::DuplexStream) {
+pub(super) fn peer() -> (Live, tokio::io::DuplexStream) {
     let (client, server) = duplex(65536);
     let (read, write) = split(client);
     let rpc = process::target("test-local/model-v1.0", "max")
@@ -115,7 +115,7 @@ fn peer() -> (Live, tokio::io::DuplexStream) {
             turn: String::new(),
             thinking: Blocks::default(),
             terminal: None,
-            verify: Zeroizing::default(),
+            outgoing: Zeroizing::default(),
         },
         server,
     )

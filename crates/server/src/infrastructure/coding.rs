@@ -179,7 +179,11 @@ impl Live {
             Self::Codex(live) => live.answer(key, value).await?,
             Self::Claude(live) => live.answer(key, value).await?,
             Self::Pi(live) => live.answer(key, value).await?,
-            Self::Acp(_) | Self::Grok(_) | Self::Agy(_) | Self::Rpi(_) => {
+            #[cfg(target_os = "linux")]
+            Self::Rpi(live) => live.answer(key, value).await?,
+            #[cfg(not(target_os = "linux"))]
+            Self::Rpi(_) => return Err(Error::Unsupported),
+            Self::Acp(_) | Self::Grok(_) | Self::Agy(_) => {
                 return Err(Error::Unsupported);
             }
         }

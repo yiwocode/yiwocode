@@ -5,7 +5,7 @@ pub(super) mod view;
 
 use super::{
     Command, Error, Event, Focus, Frame, Key, KeyEventKind, KeyModifiers, Lookup, Prompts, Room,
-    Snapshot, Wire, command_id, rpi, tr, wrap,
+    Snapshot, Wire, command_id, tr, wrap,
 };
 use crate::{
     inputs::{
@@ -93,14 +93,6 @@ impl Room {
         }
         if super::project_only(access.state) && !matches!(key, '@' | 'm') {
             self.notice = tr("Use @ to include project text.", "使用 @ 发送项目文本。").into();
-            return Ok(());
-        }
-        if rpi(access.state) {
-            self.notice = tr(
-                "RPi accepts text input. Describe the file or command in your message.",
-                "RPi 接收文本输入。请在消息中说明文件或命令。",
-            )
-            .into();
             return Ok(());
         }
         let ctx = &self.position.context;

@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 pub(super) const PREAMBLE: &str =
     "Respond to the user in plain text. Tools and workspace access are disabled.";
-pub(super) const CODING: &str = "Use the provided workspace tools when asked to code. Use relative paths and request only necessary operations. Each call requires approval. Do not retry a refusal. Report actual test results.";
+pub(super) const CODING: &str = "Use the provided workspace tools when asked to code. Use relative paths and request only necessary operations. Each call requires approval. After denial stop that action for this turn. If the user explicitly asks again in a later turn, request a new call and wait for fresh approval. Report actual test results.";
 const VERSION: &str = "0.1.11";
 const NO_MODELS: &[u8] =
     b"No models available. Use /login to log into a provider via OAuth or API key. See:";
@@ -200,6 +200,43 @@ pub(crate) async fn probe() -> Probe {
     }
 }
 
+/// Check the actual permission hook without starting MCP, host plugins,
+/// a session, or an inference request. Dispatch repeats this handshake.
+#[cfg(target_os = "linux")]
+pub(crate) async fn available(parent: PathBuf) -> bool {
+    static PROBES: Semaphore = Semaphore::const_new(2);
+    async fn check(parent: PathBuf) -> Result<bool> {
+        let (mut cmd, permit) = verified(&PROBES).await?;
+        let (cmd, gate) = tokio::task::spawn_blocking(move || {
+            cmd.arg("--no-session");
+            let gate = super::gate::Gate::configure(&mut cmd, &parent, true);
+            (cmd, gate)
+        })
+        .await?;
+        let Some(gate) = gate? else { return Ok(false) };
+        let child = Owned::launch(cmd, permit).await?;
+        let mut input = child.input.ok_or(RpiError::State)?;
+        input
+            .write_all(b"{\"type\":\"get_state\",\"id\":\"1-1\"}\n")
+            .await?;
+        drop(input);
+        let out = bounded(child.output, MAX_FRAME).await?;
+        drop(child.guard.wait().await?);
+        let mut lines = out.split(|b| *b == b'\n');
+        let frame = yiwocode_protocol::checked_json(lines.next().ok_or(RpiError::Protocol)?)
+            .map_err(RpiError::from)?;
+        let state = yiwocode_protocol::checked_json(lines.next().ok_or(RpiError::Protocol)?)
+            .map_err(RpiError::from)?;
+        Ok(gate.ready(&frame)
+            && inspect(&state).is_ok()
+            && lines.next() == Some(&[][..])
+            && lines.next().is_none())
+    }
+    timeout(Duration::from_millis(3800), check(parent))
+        .await
+        .is_ok_and(|v| v.unwrap_or(false))
+}
+
 pub(super) async fn launch(
     workspace: &Path,
     dir: &Path,
@@ -207,9 +244,7 @@ pub(super) async fn launch(
     effort: &str,
     prior: Option<(&str, bool)>,
     writer: Option<std::fs::File>,
-    #[cfg(target_os = "linux")] tools: &mut Option<
-        crate::infrastructure::coding::workspace::Workspace,
-    >,
+    #[cfg(target_os = "linux")] tools: &mut Option<super::gate::Gate>,
 ) -> Result<(Owned, Option<PathBuf>)> {
     static RUNNING: Semaphore = Semaphore::const_new(8);
     let (mut cmd, permit) = verified(&RUNNING).await?;
@@ -229,18 +264,15 @@ pub(super) async fn launch(
     .await?;
     let path = path?;
     #[cfg(target_os = "linux")]
-    if prior.is_some()
-        && writer.is_none()
-        && let Some(node) = crate::infrastructure::coding::workspace::node()
-    {
-        *tools = crate::infrastructure::coding::workspace::Workspace::open(
-            dir.parent().ok_or(RpiError::State)?,
-            workspace,
-            "RPi",
-        )?;
-        if let Some(gate) = tools {
-            gate.configure_rpi(&mut cmd, &node)?;
-        }
+    if prior.is_some() && writer.is_none() {
+        let parent = dir.parent().ok_or(RpiError::State)?.to_owned();
+        let (prepared, gate) = tokio::task::spawn_blocking(move || {
+            let gate = super::gate::Gate::configure(&mut cmd, &parent, false);
+            (cmd, gate)
+        })
+        .await?;
+        cmd = prepared;
+        *tools = gate?;
     }
     #[cfg(target_os = "linux")]
     let enabled = tools.is_some();

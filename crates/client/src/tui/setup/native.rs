@@ -1045,12 +1045,18 @@ impl Setup {
                         "  Text only · Permission requests denied · Model checked at creation",
                         "  仅文本 · 自动拒绝权限请求 · 创建时核对模型",
                     )
-                } else if matches!(self.agent, Agent::Pi | Agent::Rpi) && !data.workspace_tools {
+                } else if self.agent == Agent::Rpi {
+                    if data.workspace_tools {
+                        tr("  Review host tools · Commands and MCP may access other files and the network", "  审批主机工具 · 命令和 MCP 可访问其他文件和网络")
+                    } else {
+                        tr("  Chat only · Check RPi 0.1.11 permission hook on Linux. r recheck", "  仅对话 · 请检查 Linux 主机的 RPi 0.1.11 审批扩展，按 r 重新检测")
+                    }
+                } else if self.agent == Agent::Pi && !data.workspace_tools {
                     tr(
                         "  Chat only · Check Linux userns, bwrap, Python 3, Bash and Node. r recheck",
                         "  仅对话 · 检查 Linux 用户命名空间、bwrap、Python 3、Bash 和 Node。r 重新检测",
                     )
-                } else if matches!(self.agent, Agent::Pi | Agent::Rpi) {
+                } else if self.agent == Agent::Pi {
                     tr(
                         "  Text input · Review workspace tool requests",
                         "  文本输入 · 工作区工具需要审批",

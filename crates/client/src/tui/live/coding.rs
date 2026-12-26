@@ -63,11 +63,11 @@ fn has_tool_output(state: &Snapshot) -> bool {
 }
 
 fn project_only(state: &Snapshot) -> bool {
-    claude(state) || pi(state)
+    claude(state) || pi(state) || rpi(state)
 }
 
 fn plain_input(state: &Snapshot) -> bool {
-    rpi(state) || grok(state) || agy(state) || acp(state)
+    grok(state) || agy(state) || acp(state)
 }
 
 fn rpi(state: &Snapshot) -> bool {
@@ -158,6 +158,7 @@ pub(super) struct Editor {
     thinking: thinking::Viewport,
     focus: Focus,
     waiting_to_send: bool,
+    receipt_notice: Option<String>,
     size_hint: Option<&'static str>,
     context_visible: bool,
     start: usize,
@@ -200,6 +201,12 @@ impl Editor {
     }
     pub(super) fn at_editor(&self) -> bool {
         matches!(self.focus, Focus::Draft) && !self.capabilities.details()
+    }
+
+    pub(super) fn expire_receipt(&mut self, notice: &mut String) {
+        if self.receipt_notice.take().as_ref() == Some(notice) {
+            notice.clear();
+        }
     }
 
     pub(super) fn refresh(&mut self, before: &Snapshot, after: &Snapshot) {
@@ -865,7 +872,8 @@ impl Room {
                     "Decision received. Check the tool result.",
                     "决定已受理。请核对工具结果。",
                 )
-                .into()
+                .into();
+                self.coding.receipt_notice = Some(self.notice.clone());
             }
         };
         self.refresh_after_write(wire, token).await

@@ -410,7 +410,8 @@ export function applyPage(
           }),
         ...((next.native.provider === "codex" ||
           next.native.provider === "claude" ||
-          next.native.provider === "pi") &&
+          next.native.provider === "pi" ||
+          next.native.provider === "rpi") &&
           entry.type === "turn.cancelling" &&
           event.payload.unsupportedQuestion === true && {
             unsupportedQuestion: true,

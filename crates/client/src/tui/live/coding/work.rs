@@ -2,7 +2,7 @@
 //! answering a prompt never borrows the ordinary draft as its input buffer.
 use super::{
     Command, Control, Delivery, Event, Flags, Focus, Frame, Key, KeyEventKind, KeyModifiers, Kind,
-    Room, Snapshot, editor, review, rpi, tr, wrap,
+    Room, Snapshot, editor, review, tr, wrap,
 };
 use crate::{
     connections::{DeferredReply, Position},
@@ -15,8 +15,7 @@ pub(super) fn question(state: &Snapshot) -> Option<&Input> {
         return None;
     };
     let turn = state.active_turn.as_ref()?;
-    (!rpi(state)
-        && turn.state.as_str() == "waiting_input"
+    (turn.state.as_str() == "waiting_input"
         && turn.turn_id == input.turn_id
         && !input.prompt.as_str().trim().is_empty())
     .then_some(input)
@@ -150,6 +149,7 @@ impl Room {
             _ => tr("Request accepted.", "请求已受理。"),
         }
         .into();
+        self.coding.receipt_notice = Some(self.notice.clone());
     }
 
     pub(in crate::tui) fn open_question(&mut self) {

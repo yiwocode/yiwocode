@@ -32,6 +32,9 @@ pub(crate) struct Scope {
     pub question: Option<String>,
     pub correlated: bool,
     pub steer: bool,
+    pub imported: bool,
+    pub observed_mcp: Vec<String>,
+    pub pending_mcp: bool,
 }
 
 pub(crate) struct Plan {
@@ -102,7 +105,10 @@ impl Plan {
         let probe = self.host.probe(self.scope.provider).await;
         let workspace_tools = probe.status == Status::Ready
             && match self.scope.provider {
-                Provider::Pi | Provider::Rpi => self.host.workspace_tools().await,
+                Provider::Rpi if self.scope.imported => false,
+                Provider::Pi | Provider::Rpi => {
+                    self.host.workspace_tools(self.scope.provider).await
+                }
                 Provider::Claude => self.host.claude_shell().await,
                 _ => false,
             };
@@ -125,6 +131,7 @@ impl Scope {
             probe,
             workspace_tools,
         } = reading;
+        let workspace_tools = workspace_tools && !(self.provider == Provider::Rpi && self.imported);
         let selected = probe
             .models
             .iter()
@@ -153,7 +160,13 @@ impl Scope {
             stamp.update((field.len() as u64).to_be_bytes());
             stamp.update(field.as_bytes());
         }
+        for name in &self.observed_mcp {
+            stamp.update((name.len() as u64).to_be_bytes());
+            stamp.update(name.as_bytes());
+        }
         stamp.update([
+            self.imported as u8,
+            self.pending_mcp as u8,
             status as u8,
             self.provider as u8,
             self.held as u8,
@@ -243,7 +256,7 @@ impl Scope {
         }
         if matches!(
             self.provider,
-            Provider::Codex | Provider::Claude | Provider::Pi
+            Provider::Codex | Provider::Claude | Provider::Pi | Provider::Rpi
         ) {
             supplied.extend(["input", "input.answer"]);
             implemented.extend(["input", "input.answer"]);
@@ -254,6 +267,17 @@ impl Scope {
         supplied.extend(&observations);
         implemented.extend(&observations);
         enabled.extend(observations);
+        if self.provider == Provider::Rpi && !self.imported {
+            implemented.extend(["mcp.tools", "mcp.call"]);
+            if !self.observed_mcp.is_empty() {
+                supplied.extend(["mcp.tools", "mcp.call"]);
+                enabled.push("mcp.tools");
+            }
+            if self.pending_mcp && self.approval == Some(true) && self.state == "waiting_approval" {
+                supplied.push("mcp.call");
+                enabled.push("mcp.call");
+            }
+        }
         if matches!(self.provider, Provider::Pi | Provider::Rpi) {
             supplied.extend([
                 "session.compact.start",
@@ -261,18 +285,19 @@ impl Scope {
                 "thinking.level.set",
                 "nativeCommands.list",
             ]);
-            let tools = ["tools.read", "tools.edit", "tools.write", "tools.shell"];
+            let mut tools = vec!["tools.read", "tools.edit", "tools.write", "tools.shell"];
+            if self.provider == Provider::Rpi {
+                tools.extend(["tools.find", "tools.search", "tools.listDirectory"]);
+            }
             if cfg!(target_os = "linux") {
-                implemented.extend(tools);
+                implemented.extend(tools.iter().copied());
             }
             if workspace_tools {
-                supplied.extend(tools);
+                supplied.extend(tools.iter().copied());
                 if idle {
                     enabled.extend(tools);
                 }
             }
-        }
-        if self.provider == Provider::Pi {
             let dialogs = [
                 "extension.bind",
                 "extension.ui.request",
@@ -300,6 +325,8 @@ impl Scope {
             if idle {
                 enabled.extend(context);
             }
+        }
+        if self.provider == Provider::Pi {
             supplied.extend(["agent.delegate", "steer", "followUp"]);
             implemented.extend(["agent.delegate", "steer", "followUp"]);
             if idle {
@@ -402,6 +429,9 @@ mod tests {
             question: None,
             correlated: false,
             steer: false,
+            imported: false,
+            observed_mcp: vec![],
+            pending_mcp: false,
         }
     }
     fn reading(status: Status) -> Reading {
@@ -425,6 +455,41 @@ mod tests {
             .features
             .get(key)
             .is_some_and(|v| v.effective == Decision::Available)
+    }
+
+    #[test]
+    fn imported_rpi_history_does_not_offer_workspace_tools() {
+        let mut s = scope(Provider::Rpi);
+        s.imported = true;
+        let r = s.report(reading(Status::Ready));
+        assert!(yes(&r, "input.text"));
+        for name in [
+            "tools.read",
+            "tools.shell",
+            "tools.search",
+            "extension.ui.request",
+            "mcp.tools",
+        ] {
+            assert!(!yes(&r, name));
+        }
+    }
+
+    #[test]
+    fn observed_mcp_tools_do_not_grant_a_call() {
+        let mut s = scope(Provider::Rpi);
+        s.observed_mcp.push("mcp__fixture__receipt".into());
+        let report = s.report(reading(Status::Ready));
+        assert!(yes(&report, "mcp.tools"));
+        assert!(!yes(&report, "mcp.call"));
+        let mut s = report.scope;
+        s.state = "waiting_approval".into();
+        s.approval = Some(true);
+        assert!(!yes(&s.report(reading(Status::Ready)), "mcp.call"));
+        let mut s = scope(Provider::Rpi);
+        s.state = "waiting_approval".into();
+        s.approval = Some(true);
+        s.pending_mcp = true;
+        assert!(yes(&s.report(reading(Status::Ready)), "mcp.call"));
     }
 
     #[test]

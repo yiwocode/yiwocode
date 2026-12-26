@@ -42,6 +42,25 @@ const valid = {
   capabilityCatalog: { mode: "native", features: { "agent.delegate": row } },
 };
 
+test("observed MCP names are scoped data, never command entries", () => {
+  const room = {
+    ...state,
+    native: { ...state.native!, provider: "rpi" as const },
+  };
+  const data = {
+    ...valid,
+    literal: false,
+    observedMcpTools: ["mcp__fixture__receipt"],
+  };
+  const result = parseReport(data, room);
+  expect(result.observed).toEqual(data.observedMcpTools);
+  expect(result.features.has(data.observedMcpTools[0]!)).toBe(false);
+  expect(() => parseReport(data, state)).toThrow();
+  expect(() =>
+    parseReport({ ...data, observedMcpTools: ["mcp__bad\nname"] }, room),
+  ).toThrow();
+});
+
 test("discovery cannot grant from another binding, revision, model or probe", () => {
   expect(
     parseReport(valid, state).features.get("agent.delegate")?.effective,

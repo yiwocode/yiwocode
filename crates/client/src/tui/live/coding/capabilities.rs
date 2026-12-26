@@ -34,6 +34,7 @@ impl Drop for Pending {
     }
 }
 struct Report {
+    observed: Vec<String>,
     ready: bool,
     message: &'static str,
     literal: bool,
@@ -138,7 +139,26 @@ fn decode(data: Value, state: &Snapshot) -> Option<Report> {
         "unsupported" => tr("Check host version and profile.", "请检查主机版本和配置。"),
         _ => tr("Check the connection, then retry.", "请检查连接后重试。"),
     };
+    let mut observed = Vec::new();
+    if let Some(list) = data.get("observedMcpTools") {
+        if !super::rpi(state) || data["status"] != "ready" || list.as_array()?.len() > 64 {
+            return None;
+        }
+        for item in list.as_array()? {
+            let name = item.as_str()?;
+            if !(6..=128).contains(&name.len())
+                || !name.starts_with("mcp__")
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+            {
+                return None;
+            }
+            observed.push(name.to_owned());
+        }
+    }
     Some(Report {
+        observed,
         ready: data["status"] == "ready",
         message,
         literal: data["literal"].as_bool()?,
@@ -151,6 +171,7 @@ impl Menu {
     pub(super) fn enable(&mut self, feature: &'static str) {
         self.report = Some(Report {
             ready: true,
+            observed: vec![],
             message: "Ready",
             literal: true,
             entries: vec![(feature, State::Available)],
@@ -199,7 +220,10 @@ impl Menu {
                 self.filter.pop();
                 self.start = 0;
             }
-            Key::Char(c) if (c.is_ascii_alphanumeric() || c == '.') && self.filter.len() < 96 => {
+            Key::Char(c)
+                if (c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                    && self.filter.len() < 96 =>
+            {
                 self.filter.push(c.to_ascii_lowercase());
                 self.start = 0;
             }
@@ -235,8 +259,10 @@ impl Menu {
         };
         frame.rows.push(report.message.into());
         let shown: Vec<_> = report
-            .entries
+            .observed
             .iter()
+            .map(|name| (name.as_str(), None))
+            .chain(report.entries.iter().map(|(key, kind)| (*key, Some(kind))))
             .filter(|(key, _)| key.to_ascii_lowercase().contains(&self.filter))
             .collect();
         frame.rows.push(format!(
@@ -253,12 +279,33 @@ impl Menu {
             ),
             frame.width.max(1),
         );
+        if super::rpi(state) && report.ready && report.observed.is_empty() {
+            wrap(
+                &mut frame.rows,
+                tr(
+                    "MCP tools appear when RPi reports them during a turn. Each call needs approval.",
+                    "RPi 在会话运行时报告 MCP 工具，每次调用均需审批。",
+                ),
+                frame.width.max(1),
+            );
+        }
         self.start = self.start.min(shown.len().saturating_sub(1));
         for (key, kind) in shown.into_iter().skip(self.start) {
             if frame.rows.len() >= frame.height {
                 break;
             }
-            frame.rows.push(format!("{} · {key}", kind.label()));
+            if let Some(kind) = kind {
+                frame.rows.push(format!("{} · {key}", kind.label()));
+            } else {
+                wrap(
+                    &mut frame.rows,
+                    &format!(
+                        "{} · {key}",
+                        tr("Observed · approval required", "曾报告 · 需要审批")
+                    ),
+                    frame.width.max(1),
+                );
+            }
         }
     }
 }
@@ -317,6 +364,7 @@ impl Room {
                 ),
                 ready: false,
                 literal: false,
+                observed: vec![],
                 entries: Vec::new(),
             }),
             _ => None,

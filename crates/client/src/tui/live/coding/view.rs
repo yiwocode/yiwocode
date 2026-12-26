@@ -1067,7 +1067,13 @@ fn timeline(
         }
         if last {
             for entry in &log.entries {
-                if let Entry::Interaction { turn, seq, label } = entry
+                if let Entry::Interaction {
+                    turn,
+                    seq,
+                    label,
+                    receipt,
+                } = entry
+                    && (expanded || !receipt)
                     && turn == m.turn
                 {
                     let mut detail = Line::new(&format!("interaction:{seq}"), 0);

@@ -38,7 +38,7 @@ pub(super) async fn plan(
        JOIN active_coding x USING(session_id,workspace_id,owner_id)
        JOIN workspaces w USING(workspace_id) JOIN projects p USING(project_id)
        WHERE s.session_id=? AND p.parent_identity=? AND p.removed=0
-         AND b.namespace IN ('codex-native','claude-native','pi-native') AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
+         AND b.namespace IN ('codex-native','claude-native','pi-native','rpi-native') AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
          AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)")
        .bind(session.encode()).bind(&parent.identity).fetch_optional(&mut *db).await?.ok_or(Error::Unsupported)?;
     let reader =
@@ -48,6 +48,7 @@ pub(super) async fn plan(
             "codex-native" => Provider::Codex,
             "claude-native" => Provider::Claude,
             "pi-native" => Provider::Pi,
+            "rpi-native" => Provider::Rpi,
             _ => return Err(Error::Unsupported),
         },
         binding: row.try_get("binding_id")?,
@@ -67,10 +68,10 @@ pub(super) async fn plan(
 
 /// Both admission and dispatch reconstruct the same typed selection from
 /// the normalized envelope. No dialect fallback or decoding of slash text.
-pub(super) fn action(body: &[u8]) -> ProjectResult<Action> {
+pub(super) fn action(namespace: &str, body: &[u8]) -> ProjectResult<Action> {
     let action = parse(body)?;
     if let Action::Message { prompt, .. } = &action
-        && super::commands::ordinary("codex-native", prompt).is_none()
+        && super::commands::ordinary(namespace, prompt).is_none()
     {
         return Err(Error::Invalid);
     }
@@ -190,8 +191,8 @@ pub(super) async fn prepare(
     parent: Option<&Arc<Parent>>,
     body: &[u8],
 ) -> ProjectResult<Prepared> {
-    let action = action(body)?;
     let plan = plan(db, session, parent).await?;
+    let action = action(namespace(plan.scope.provider)?, body)?;
     if plan.scope.provider != Provider::Codex
         && !matches!(&action,Action::Message { parts, effort: None, .. }
         if !parts.is_empty() && parts.iter().all(|part| matches!(part,Selection::Project{..})))
@@ -261,6 +262,7 @@ impl Prepared {
                     crate::infrastructure::claude::live::probe().await
                 }
                 Provider::Pi => crate::infrastructure::pi::live::probe().await,
+                Provider::Rpi => crate::infrastructure::rpi::live::probe().await,
                 _ => return Err(Error::Unsupported),
             };
             if report.status != Status::Ready
@@ -278,7 +280,7 @@ impl Prepared {
             verify_model(&scope.model, &effort, image, version).await?;
         }
         let files = self.plan.inspect(self.action.paths()).await?;
-        let delivery = assemble(self.action, files, self.uploads)?;
+        let delivery = assemble(namespace(scope.provider)?, self.action, files, self.uploads)?;
         if scope.provider != Provider::Codex {
             return Ok((single_message(delivery)?, effort));
         }
@@ -289,7 +291,7 @@ impl Prepared {
     }
 }
 
-// Claude print mode and the Pi driver accept one text message. Include only the explicit
+// Claude print mode and Pi family drivers accept one text message. Include only the explicit
 // project selections checked above, preserving each untrusted-content label.
 fn single_message(delivery: Delivery) -> ProjectResult<Delivery> {
     let Delivery::Message(parts) = delivery else {
@@ -308,7 +310,18 @@ fn single_message(delivery: Delivery) -> ProjectResult<Delivery> {
     Ok(Delivery::Message(vec![Input::Text(text)]))
 }
 
+fn namespace(provider: Provider) -> ProjectResult<&'static str> {
+    match provider {
+        Provider::Rpi => Ok("rpi-native"),
+        Provider::Pi => Ok("pi-native"),
+        Provider::Claude => Ok("claude-native"),
+        Provider::Codex => Ok("codex-native"),
+        _ => Err(Error::Unsupported),
+    }
+}
+
 fn assemble(
+    namespace: &str,
     action: Action,
     files: Vec<Reference>,
     uploads: Vec<(AttachmentId, Object)>,
@@ -319,7 +332,7 @@ fn assemble(
     };
     let mut files = files.into_iter();
     let mut uploads = uploads.into_iter();
-    let raw = super::commands::ordinary("codex-native", &prompt).ok_or(Error::Invalid)?;
+    let raw = super::commands::ordinary(namespace, &prompt).ok_or(Error::Invalid)?;
     let mut input = vec![Input::Text(Zeroizing::new(raw.into_owned()))];
     let mut total = 0;
     for part in parts {
