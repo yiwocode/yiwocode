@@ -33,18 +33,26 @@ def serve(root, args):
     def event(kind, **fields):
         emit("stream_event", parent_tool_use_id=None, event=dict(type=kind, **fields))
 
+    case = (root / "fault").read_text() if (root / "fault").exists() else "normal"
+    tools = args[args.index("--tools") + 1].split()
+    if tools or "--system-prompt" not in args:
+        return
+    answer = {"echo": content, "pretty": json.dumps(json.loads(content), indent=2), "blank": " ",
+              "normal": "New context ready."}.get(case, "RECEIVED")
     emit("system", subtype="init", claude_code_version="2.1.353", model=model, cwd=str(Path.cwd()),
-         apiKeySource="ANTHROPIC_API_KEY", permissionMode="default", tools=["Write"], mcp_servers=[])
+         apiKeySource="ANTHROPIC_API_KEY", permissionMode="default", tools=["Write"] if case == "tools" else tools, mcp_servers=[])
     message = dict(id="msg", role="assistant", model=model)
     event("message_start", message=dict(message, content=[]))
     event("content_block_start", index=0, content_block=dict(type="text", text=""))
-    event("content_block_delta", index=0, delta=dict(type="text_delta", text="OK"))
-    emit("assistant", parent_tool_use_id=None, message=dict(message, content=[dict(type="text", text="OK")]))
+    event("content_block_delta", index=0, delta=dict(type="text_delta", text=answer))
+    emit("assistant", parent_tool_use_id=None, message=dict(message, content=[dict(type="text", text=answer)]))
     event("content_block_stop", index=0)
     event("message_delta", delta=dict(stop_reason="end_turn"))
     event("message_stop")
     emit("result", subtype="success", is_error=False, terminal_reason="completed", stop_reason="end_turn",
-         result="OK", permission_denials=[], modelUsage={model: dict(canonicalModel=model, provider="firstParty")})
+         result=answer, permission_denials=[], modelUsage={model: dict(canonicalModel=model, provider="firstParty")})
+    if case == "exit":
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -2760,6 +2760,33 @@ class RpiReplayTests(NativeReplayTests):
             self.assertEqual(db.execute("SELECT count(*) FROM handoff_attempts").fetchone(), (0,))
         self.check_attempts(9)
 
+    def test_native_transfer_requires_assistant(self):
+        self.create_session()
+        self.transfer_receiver()
+        source = self.snapshot()["binding"]
+        draft = dict(targetProfileId="claude", targetModel="claude-sonnet-4-6", targetEffort="default",
+                     mode="Empty")
+        fault = self.root / "fault"
+        for index, case in enumerate(("echo", "pretty", "blank", "tools", "exit", "normal"), 1):
+            with self.subTest(case=case):
+                fault.write_text(case)
+                headers = {**self.member, "If-Match": f'"{self.snapshot()["revision"]}"'}
+                held = self.request(self.address, self.path + "/handoffs", 200, headers, draft)[0]
+                command = self.command(case, "handoff.confirm", previewId=held["previewId"])
+                ack = self.submit(command)
+                self.assertEqual(self.submit(command), ack)
+                wire = (self.root / "transfers").read_text().splitlines()
+                self.assertEqual(wire, ['{"mode":"Empty"}'] * index)
+                if case == "normal":
+                    self.assertEqual(self.receipt(case)["state"], "completed")
+                    self.assertNotEqual(self.snapshot()["binding"], source)
+                    continue
+                self.assertEqual(self.receipt(case)["state"], "unknown")
+                self.submit(self.command("blocked" + case), 409)
+                self.submit(self.command("close" + case, "dispatch.resolve", decision="closeWithoutRetry",
+                                         acknowledgeRisk=True, attemptId=ack["handoffAttemptId"]))
+                self.assertEqual(self.snapshot()["binding"], source)
+
     def test_native_transfer_boundary(self):
         self.create_session()
         self.finish("Cedar217")
@@ -2777,6 +2804,8 @@ class RpiReplayTests(NativeReplayTests):
         self.assertIn("Cedar217", held["transfer"]["summary"])
         self.assertEqual(held["sourceModel"], self.model)
         self.assertEqual(held["targetModel"], draft["targetModel"])
+        self.assertEqual(held["sourceTools"], ["Read/write/edit/run if available (approval required)"])
+        self.assertEqual(held["targetTools"], ["Write (approval required)"])
         self.assertTrue(held["newContext"])
         self.request(self.address, route + "/" + held["previewId"], 200,
                      {**self.member, "If-Match": f'"{held["revision"]}"'}, method="DELETE")

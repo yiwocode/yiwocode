@@ -291,11 +291,11 @@ async fn schedule(
                 if !valid {
                     return Err(Error::Conflict);
                 }
-                let live = crate::infrastructure::claude::live::Live::open(
-                    workspace, &thread, resume, &model,
-                )
-                .await
-                .map_err(native_error)?;
+                use crate::infrastructure::claude::live::{Live as Claude, Purpose};
+                let live =
+                    Claude::open(workspace, &thread, Purpose::Conversation { resume }, &model)
+                        .await
+                        .map_err(native_error)?;
                 Ok((Live::Claude(Box::new(live)), None))
             }),
             false,

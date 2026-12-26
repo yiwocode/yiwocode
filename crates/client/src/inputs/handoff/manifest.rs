@@ -118,7 +118,7 @@ pub(super) fn validate(p: &Value, s: &Snapshot, d: &Draft) -> Result<(), Error> 
             if allowed {
                 json!(["Write (approval required)"])
             } else {
-                json!([])
+                json!(["Read/write/edit/run if available (approval required)"])
             }
         };
         check(
@@ -134,7 +134,7 @@ pub(super) fn validate(p: &Value, s: &Snapshot, d: &Draft) -> Result<(), Error> 
                     == json!([if claude {
                         "Write requires approval"
                     } else {
-                        "Text only"
+                        "Workspace tools require approval when available"
                     }]),
         )?;
     } else {
