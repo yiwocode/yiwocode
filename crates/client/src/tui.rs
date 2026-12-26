@@ -686,11 +686,17 @@ impl Desk {
                 self.setup_failure(e)?;
             }
             let confirm = self.render(&summary)?;
+            if let Panel::Room(room) = &mut self.panel
+                && room.drain_input
+                && !room.offline
+            {
+                room.drain_input = event::poll(Duration::ZERO)?;
+            }
             // A restored draft can already contain a complete message. After
             // changing focus or finishing a turn, drain any queued send keys
             // before accepting a new send. Continue processing normal edits.
             let editable = matches!(&self.panel, Panel::Room(room)
-                if room.coding() && room.can_submit_draft());
+                if !room.offline && !room.drain_input && room.coding() && room.can_submit_draft());
             send_ready = editable && (send_ready || !event::poll(Duration::ZERO)?);
             prompts.check().await?;
             loop {
@@ -744,6 +750,10 @@ impl Desk {
                 {
                     return Ok(());
                 }
+            }
+            if matches!(&self.panel, Panel::Room(room) if room.offline || room.drain_input) {
+                self.live(Some(event), false, prompts).await?;
+                continue;
             }
             if editable
                 && matches!(&event, Event::Key(k)

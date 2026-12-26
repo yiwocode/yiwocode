@@ -22,6 +22,14 @@ use yiwocode_protocol::events::{
     snapshot::{Attribution, Snapshot},
 };
 
+enum Refresh {
+    Poll,
+    Check,
+    // Required for writes, protected reads and other operations whose
+    // caller must never proceed with a stale projection.
+    Required,
+}
+
 pub(super) struct Room {
     pub(super) commit: super::git::CommitDraft,
     replay: Replay,
@@ -32,6 +40,8 @@ pub(super) struct Room {
     activity: Activity,
     tools: Option<Settings>,
     editing: bool,
+    pub(super) offline: bool,
+    pub(super) drain_input: bool,
     inputs: Option<super::inputs::Inputs>,
     transfer: Option<super::handoff::Panel>,
     actions: Option<Actions>,
@@ -317,6 +327,8 @@ impl Room {
             },
             activity: Self::recent(wire, token, state, Default::default()).await?,
             editing: coding::enabled(state),
+            offline: false,
+            drain_input: false,
             replay,
             invalidated: false,
             readings,
@@ -361,9 +373,16 @@ impl Room {
             });
     }
 
-    async fn refresh(&mut self, wire: &Wire, token: &str, force: bool) -> Result<bool, Error> {
+    async fn refresh(&mut self, wire: &Wire, token: &str, mode: Refresh) -> Result<bool, Error> {
+        let editable = !matches!(mode, Refresh::Required);
+        let (replay, view) = match wire.live_snapshot(token, self.id()).await {
+            Err(error) if editable && self.lose_connection(&error) => {
+                return Ok(true);
+            }
+            result => result?,
+        };
+        let force = !matches!(mode, Refresh::Poll) || self.offline;
         let previous = self.replay.snapshot();
-        let (replay, view) = wire.live_snapshot(token, self.id()).await?;
         let state = replay.snapshot();
         if previous.draft_reset != state.draft_reset {
             // A regrant cannot authorize an editor opened before the loss.
@@ -461,7 +480,17 @@ impl Room {
             || (state.shared && self.activity.decisions)
         {
             let history = std::mem::take(&mut self.activity.history);
-            let rows = Self::recent(wire, token, state, history).await?;
+            let rows = match Self::recent(wire, token, state, history).await {
+                // A partial page is never installed. Rebuild history from
+                // the next authorized snapshot, even at the same revision.
+                Err(error) => {
+                    if editable && !switched && self.lose_connection(&error) {
+                        return Ok(true);
+                    }
+                    return Err(error);
+                }
+                Ok(rows) => rows,
+            };
             changed |= rows != self.activity;
             if let Some(actions) = &mut self.actions {
                 actions.refresh(state, &mut self.position);
@@ -486,6 +515,9 @@ impl Room {
         }
         changed |= self.check_pi_delivery(wire, token, force).await?;
         self.invalidated = false;
+        // A queued key must not acquire a new meaning on reconnection.
+        self.drain_input |= self.offline;
+        self.offline = false;
         changed |= self.readings.replace(view, switched);
         self.schedule();
         Ok(changed)
@@ -512,6 +544,10 @@ impl Room {
         }
         if self.conversation() && self.tools.is_none() && self.transfer.is_none() {
             return self.render_coding(frame);
+        }
+        if self.offline {
+            self.offline_frame(frame);
+            return false;
         }
         if let Some(panel) = &self.transfer {
             return panel.render(frame, self.replay.snapshot(), &self.title);
@@ -791,7 +827,7 @@ impl Room {
         if !self.notice.is_empty() {
             self.recovery_notice = Some(self.notice.clone());
         }
-        self.refresh(wire, token, true).await?;
+        self.refresh(wire, token, Refresh::Required).await?;
         self.recovery_notice = None;
         Ok(())
     }
@@ -961,7 +997,7 @@ impl Room {
             match panel.input(event, confirmed, room, prompts).await? {
                 Action::Back => self.transfer = None,
                 Action::Refresh => {
-                    self.refresh(wire, token, true).await?;
+                    self.refresh(wire, token, Refresh::Required).await?;
                 }
                 Action::Sent(notice) => {
                     self.transfer = None;
@@ -1022,7 +1058,7 @@ impl Room {
                 prompts.check().await?;
                 wire.change_session(token, self.id(), &change, revision, &command_id()?)
                     .await?;
-                self.refresh(wire, token, true).await?;
+                self.refresh(wire, token, Refresh::Required).await?;
                 self.tools = None;
                 self.notice = ui_format!("{} confirmed", "{} 已确认", change.name());
             }
@@ -1088,7 +1124,7 @@ impl Room {
                 Key::Char('r') => {
                     wire.request("auth/target", None, None, 204).await?;
                     wire.request("auth/target", None, Some(token), 204).await?;
-                    self.refresh(wire, token, true).await?;
+                    self.refresh(wire, token, Refresh::Required).await?;
                     self.notice = tr("Reconnected", "已重连").into();
                 }
                 _ => (),
@@ -1116,7 +1152,24 @@ impl Desk {
         let mut session = self.book.session(&wire.server, &wire.user)?;
         let token = session.token().ok_or(Error::Denied)?;
         let result = match event {
-            None => room.refresh(&wire, token, false).await,
+            None => room.refresh(&wire, token, Refresh::Poll).await,
+            Some(Event::Key(k)) if room.offline && k.code == Key::Esc => {
+                self.panel = Panel::Services;
+                return Ok(true);
+            }
+            Some(Event::Key(k))
+                if room.offline
+                    && k.code == Key::Char('r')
+                    && k.modifiers == KeyModifiers::CONTROL =>
+            {
+                room.recheck(&wire, token).await.map(|()| true)
+            }
+            Some(e) if room.offline || room.drain_input => {
+                if !room.read_only() && room.editing {
+                    room.edit_offline(e);
+                }
+                Ok(true)
+            }
             Some(Event::Key(k))
                 if (!room.editing
                     || room.coding()

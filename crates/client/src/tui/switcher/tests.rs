@@ -26,6 +26,7 @@ fn load(picker: &mut Switcher, session: &mut Session<'_>, items: Vec<Summary>) {
     let ws = "1".repeat(32);
     let names = HashMap::from([(ws.clone(), "Atlas".into())]);
     picker.branches.insert(ws, Some("fix/cache".into()));
+    super::reconcile(session, &items);
     picker.replace(
         picker.previous(),
         items,

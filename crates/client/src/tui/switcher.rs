@@ -111,12 +111,6 @@ pub(super) fn reconcile(session: &mut Session<'_>, summaries: &[Summary]) {
 }
 
 impl Switcher {
-    pub(super) fn current_editable(&self) -> bool {
-        self.rows
-            .iter()
-            .any(|row| row.current && row.session.editable())
-    }
-
     pub(super) async fn refresh(
         &mut self,
         wire: &Wire,
@@ -124,6 +118,7 @@ impl Switcher {
         prompts: &mut Prompts,
         session: &mut Session<'_>,
         current: &str,
+        require_editable: bool,
     ) -> Result<(), Error> {
         let previous = self.previous();
         self.rows.clear();
@@ -131,7 +126,21 @@ impl Switcher {
         self.selected = None;
         let (wire, token) = crate::vault::for_read(wire, token).await?;
         let projects = projects::list(&wire, &token, prompts).await?;
+        // A complete catalog is authoritative even when the optional
+        // branch lookup disconnects. Never revive a withdrawn draft.
+        let mut apply_access = |items: &[Summary]| {
+            reconcile(session, items);
+            if !current.is_empty()
+                && !items
+                    .iter()
+                    .any(|item| item.id == current && (!require_editable || item.editable()))
+            {
+                return Err(Error::Missing);
+            }
+            Ok(())
+        };
         let mut summaries = wire.session_summaries(&token, prompts).await?;
+        apply_access(&summaries)?;
         let mut names: HashMap<_, _> = projects
             .iter()
             .map(|p| (p.workspace_id.clone(), clean(&p.name)))
@@ -156,11 +165,9 @@ impl Switcher {
             // A workspace denial may also indicate a revoked device or
             // session. Verify the list again before exposing any result.
             summaries = wire.session_summaries(&token, prompts).await?;
+            apply_access(&summaries)?;
         }
         self.replace(previous, summaries, &names, session, current);
-        if !current.is_empty() && !self.rows.iter().any(|row| row.current) {
-            return Err(Error::Missing);
-        }
         Ok(())
     }
 
@@ -214,7 +221,6 @@ impl Switcher {
         session: &mut Session<'_>,
         current: &str,
     ) {
-        reconcile(session, &summaries);
         let mut titles = HashMap::new();
         let mut prefixes = HashMap::new();
         for item in &mut summaries {

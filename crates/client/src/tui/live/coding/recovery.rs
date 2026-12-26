@@ -153,14 +153,41 @@ impl Room {
         }
     }
 
-    pub(super) async fn check_unknown(&mut self, wire: &Wire, token: &str) -> Result<(), Error> {
-        let pending = self.position.uncertain.as_ref().ok_or(Error::Conflict)?;
+    pub(in crate::tui::live) async fn recheck(
+        &mut self,
+        wire: &Wire,
+        token: &str,
+    ) -> Result<(), Error> {
+        // Confirm the scope before checking an outstanding receipt or
+        // offering any local disposition of the original message.
+        if !self.offline && self.position.uncertain.is_none() {
+            self.notice = tr(
+                "Session refreshed. No requests repeated.",
+                "会话已刷新，未重发请求。",
+            )
+            .into();
+        }
+        self.refresh(wire, token, super::super::Refresh::Check)
+            .await?;
+        if self.offline {
+            return Ok(());
+        }
+        let Some(pending) = self.position.uncertain.as_ref() else {
+            self.review_missing_pi();
+            return Ok(());
+        };
         let lookup = Lookup {
             session_id: self.id().to_owned(),
             request_id: pending.request.clone(),
         };
-        self.reconcile_receipt(wire.receipt(token, &lookup).await)?;
-        self.refresh(wire, token, true).await?;
+        let receipt = wire.receipt(token, &lookup).await;
+        if let Err(error) = &receipt
+            && self.lose_connection(error)
+        {
+            return Ok(());
+        }
+        self.reconcile_receipt(receipt)?;
+        self.check_submission();
         Ok(())
     }
 
