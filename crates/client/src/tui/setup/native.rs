@@ -1115,8 +1115,8 @@ impl Setup {
                         )
                     } else if self.agent == Agent::Acp {
                         tr(
-                            "  If the peer exits or the service restarts, start a new session.",
-                            "  对端退出或服务重启后请新建会话。",
+                            "  After restart, archive and verify original history to reconnect.",
+                            "  重启后可归档并核对原历史来重新连接。",
                         )
                     } else {
                         tr(

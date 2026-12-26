@@ -126,15 +126,24 @@ export function SessionTools({
       {access && (
         <div tabIndex={-1} ref={panel}>
           {notice && (
-            <p role={warning ? "alert" : "status"}>{messages[notice]}</p>
+            <p role={warning ? "alert" : "status"}>
+              {room.archived &&
+              room.profile === "acp" &&
+              (notice === "conflict" || notice === "unavailable")
+                ? t(
+                    "Could not reopen ACP. Check the original history, host settings and permissions. No message sent.",
+                    "无法重新打开 ACP。请核对原历史、主机设置和权限。未发送消息。",
+                  )
+                : messages[notice]}
+            </p>
           )}
           <div className="session-actions">
             {room.archived ? (
-              room.profile === "acp" ? null : (
-                <button onClick={() => update({ action: "reopen" })}>
-                  {t("Reopen", "重新打开")}
-                </button>
-              )
+              <button onClick={() => update({ action: "reopen" })}>
+                {room.profile === "acp"
+                  ? t("Verify and reopen ACP", "核对并重新打开 ACP")
+                  : t("Reopen", "重新打开")}
+              </button>
             ) : (
               <>
                 <button
@@ -158,10 +167,15 @@ export function SessionTools({
           </div>
           {room.profile === "acp" && (
             <p>
-              {t(
-                "Archiving ends this peer permanently. The transcript stays read-only.",
-                "归档会永久停止此对端，记录保留为只读。",
-              )}
+              {room.archived
+                ? t(
+                    "Reopen checks the original peer and complete history without sending messages. If verification fails, check the host and access. The archive stays readable.",
+                    "重新打开会核对原对端和完整历史，不会发送消息。若核对失败，请检查主机和权限。归档仍可阅读。",
+                  )
+                : t(
+                    "Archiving stops the peer. Reopening requires matching history on the host.",
+                    "归档会停止对端。重新打开需要主机历史匹配。",
+                  )}
             </p>
           )}
           {room.profile === "rpi-history" && (

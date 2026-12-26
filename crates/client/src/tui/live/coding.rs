@@ -80,6 +80,10 @@ pub(super) fn transcript(state: &Snapshot) -> bool {
             && state.binding.effort.is_some())
 }
 
+pub(super) fn archived_acp(state: &Snapshot) -> bool {
+    state.state.as_str() == "archived" && acp(state) && transcript(state)
+}
+
 pub(super) fn transferable(state: &Snapshot) -> bool {
     enabled(state)
         && (rpi(state) || claude(state))
@@ -193,6 +197,10 @@ impl Editor {
     }
 
     pub(super) fn refresh(&mut self, before: &Snapshot, after: &Snapshot) {
+        if before.state != after.state && archived_acp(after) {
+            *self = Self::default();
+            return;
+        }
         self.cached = None;
         if let Focus::Work(panel) = &self.focus
             && panel.stale(before, after)
@@ -932,6 +940,52 @@ mod tests {
             drain_input: false,
             next: std::time::Instant::now(),
         }
+    }
+
+    #[test]
+    fn private_acp_reopen_preserves_text_and_routes_letters_to_input() {
+        let build = |state: &str| {
+            room_with(1, "ok", |v| {
+                v["state"] = json!(state);
+                v["binding"] = json!({"bindingId":"b","profileId":"acp","profileRevision":1,
+                "provider":"acp","model":"local/demo","effort":"default","host":"host","root":"root"});
+            })
+        };
+        let mut active = build("active");
+        let mut archived = build("archived");
+        let mut editor = Editor::default();
+        editor.open_menu();
+        editor.refresh(active.snapshot(), archived.snapshot());
+        assert!(editor.at_editor());
+        let mut position = active.position.clone();
+        position.scope = Some(active.scope());
+        position.drafts = Some(Box::new(crate::connections::SessionDrafts {
+            epoch: active.scope().epoch,
+            binding: active.scope().binding,
+            submitted: Some(crate::connections::SubmittedDraft {
+                request: "uncertain".into(),
+                turn: "earlier".into(),
+                text: "check receipt".into(),
+                context: Default::default(),
+            }),
+            saved: [("refused".into(), Default::default())].into(),
+        }));
+        archived.resume("draft v", position);
+        let held = archived.position.drafts.as_ref().unwrap();
+        assert_eq!(held.submitted.as_ref().unwrap().text, "check receipt");
+        assert_eq!(held.saved[0].0, "refused");
+        assert_eq!(archived.draft, "draft v");
+        assert!(archived.read_only());
+        active.editing = false;
+        active.resume(&archived.draft, archived.position);
+        active.restore_editor();
+        assert!(active.editing && active.drain_input);
+        assert!(!active.can_review_files() && !active.can_switch());
+        assert_eq!(active.draft, "draft v");
+        assert_eq!(
+            active.position.drafts.as_ref().unwrap().saved[0].0,
+            "refused"
+        );
     }
 
     #[test]

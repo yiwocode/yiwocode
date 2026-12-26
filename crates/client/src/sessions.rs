@@ -87,6 +87,15 @@ impl Summary {
             && self.model.as_ref().is_some_and(|model| !model.is_empty())
     }
 
+    pub(crate) fn retains_draft(&self) -> bool {
+        self.editable()
+            || (self.state == "archived"
+                && !self.shared
+                && self.profile_id.as_deref() == Some("acp")
+                && self.profile_revision.is_some()
+                && self.model.as_ref().is_some_and(|model| !model.is_empty()))
+    }
+
     fn title_for(self, sid: &str, root: Option<&str>) -> Result<String, Error> {
         self.check()?;
         if self.id != sid
@@ -444,6 +453,8 @@ mod tests {
         assert!(!restored.editable());
         assert_eq!(restored.title_for(&sid, None).unwrap(), "修复缓存");
         assert!(!archived(false).editable());
+        assert!(archived(false).retains_draft());
+        assert!(!archived(true).retains_draft());
         assert_eq!(archived(false).title_for(&sid, None).unwrap(), "修复缓存");
         assert!(matches!(
             archived(true).title_for(&sid, None),

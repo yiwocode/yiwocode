@@ -146,8 +146,8 @@ pub(in crate::infrastructure::login) async fn execute(
             }
             items.push(metadata);
         }
-        // A closed ACP process has no verified load support. Offer its
-        // already authorized local archive as a transcript only.
+        // Discovery never loads a peer. Offer its
+        // authorized local transcript before an explicit verified reopen.
         let rows=sqlx::query("SELECT s.session_id,s.title,s.created_at,s.model FROM sessions s JOIN archived_sessions a USING(session_id)
           JOIN active_bindings b USING(session_id) WHERE s.owner_id=? AND s.workspace_id=? AND b.namespace='acp-native'
           ORDER BY s.created_at DESC,s.session_id LIMIT 16").bind(&actor.user).bind(&target.workspace).fetch_all(&mut *tx).await?;

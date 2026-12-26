@@ -6,6 +6,7 @@ pub(super) mod attachments;
 mod changes;
 pub(super) mod handoff;
 pub(super) mod preflight;
+mod restore;
 mod shares;
 
 use super::{
@@ -111,7 +112,7 @@ impl SessionStore for Store {
             role,
             fixture: self.3,
         };
-        let release = match &op {
+        let mut release = match &op {
             Operation::Transition(input)
                 if input.action == crate::application::login::sessions::Action::Archive =>
             {
@@ -140,7 +141,15 @@ impl SessionStore for Store {
             }
             Operation::Share(input) => access.share(&mut tx, &server, now, input).await?,
             Operation::Members(id) => access.members(&mut tx, id).await?,
-            Operation::Transition(input) => access.transition(&mut tx, &server, now, input).await?,
+            Operation::Transition(input) => {
+                let (out, changed) = access
+                    .transition(&mut tx, &server, now, input, None)
+                    .await?;
+                if !changed {
+                    release = None;
+                }
+                out
+            }
             Operation::Coding(_) => return Err(Error::Unsupported),
             Operation::Create(input) => {
                 Output::Created(access.create(&mut tx, &server, now, input).await?)

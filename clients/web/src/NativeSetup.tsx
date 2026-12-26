@@ -739,8 +739,8 @@ export function NativeSetup({
                 )
               : provider === "acp"
                 ? t(
-                    "Permission requests denied. Model checked at creation. Start a new session after peer exit or restart.",
-                    "自动拒绝权限请求。创建时核对模型。对端退出或服务重启后请新建会话。",
+                    "Permission requests denied. Model checked at creation. After a restart, archive and verify the original history to reconnect.",
+                    "自动拒绝权限请求。创建时核对模型。重启后可归档并核对原历史来重新连接。",
                   )
                 : provider === "pi"
                   ? t(

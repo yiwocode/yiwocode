@@ -880,6 +880,11 @@ export function NativeSession(props: Props) {
               {t("Latest activity ↓", "最新活动 ↓")}
             </button>
           )}
+          {archived && !shared && target.provider === "acp" && (
+            <button onClick={() => details.current?.showModal()}>
+              {t("Manage archived ACP session", "管理已归档的 ACP 会话")}
+            </button>
+          )}
           {warning}
           {!readOnly && unconfirmed && (
             <div role="alert">

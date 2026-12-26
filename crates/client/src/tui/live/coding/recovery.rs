@@ -94,7 +94,7 @@ impl Room {
                 .push_front((submitted.text, submitted.context));
         }
         self.notice = if super::acp(self.snapshot()) {
-            tr("Not sent. Check the ACP peer on the host. Start a new private session.","未发送。请检查主机上的 ACP 对端并新建私有会话。")
+            tr("Not sent. Check host. F4 to archive and verify ACP history.","未发送。请检查主机。按 F4 归档并核对 ACP 历史。")
         } else if super::grok(self.snapshot()) {
             tr("Not sent to Grok. Check host login and history. If either changed, start a new session.","未发送给 Grok。请检查主机登录和历史，若已变化请新建会话。")
         } else if super::agy(self.snapshot()) {
@@ -131,10 +131,14 @@ impl Room {
             return;
         };
         let state = self.replay.snapshot();
-        if !enabled(state)
-            || state.epoch.as_str() != drafts.epoch
-            || state.binding.binding_id.as_str() != drafts.binding
-        {
+        let same = state.epoch.as_str() == drafts.epoch
+            && state.binding.binding_id.as_str() == drafts.binding;
+        // The archive is read-only. Reconcile the receipt only after
+        // returning to the same active, authorized editor.
+        if same && super::archived_acp(state) {
+            return;
+        }
+        if !enabled(state) || !same {
             self.position.drafts = None;
             return;
         }

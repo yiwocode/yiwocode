@@ -624,7 +624,12 @@ export type Choices = Awaited<ReturnType<typeof choices>>;
 export type Snapshot = ReturnType<typeof parseSnapshot>;
 
 export function draftScope(room: Snapshot) {
-  if (room.archived || room.shared || room.profile === "rpi-history")
+  const privateAcp = room.profile === "acp" && room.native?.provider === "acp";
+  if (
+    (room.archived && !privateAcp) ||
+    room.shared ||
+    room.profile === "rpi-history"
+  )
     return null;
   if (!room.native) return "";
   return JSON.stringify([

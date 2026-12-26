@@ -202,7 +202,11 @@ export async function request(
   const deadline = AbortSignal.timeout(
     body && "type" in body && body.type === "handoff.confirm"
       ? 130000
-      : path === "sessions" && body && "effort" in body
+      : (path === "sessions" && body && "effort" in body) ||
+          (path.endsWith("/state") &&
+            body &&
+            "action" in body &&
+            body.action === "reopen")
         ? 45000
         : 8000,
   );

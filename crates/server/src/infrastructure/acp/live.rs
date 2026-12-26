@@ -43,7 +43,7 @@ impl std::fmt::Debug for Error {
     }
 }
 const POLICY: AcpFeatures = AcpFeatures {
-    history: false,
+    history: true,
     embedded: false,
     permission: true,
     cancel: true,
@@ -59,7 +59,7 @@ fn access<'a>(scope: &'a str, session: Option<&'a str>) -> AcpAccess<'a> {
 }
 pub(crate) struct Live {
     host: Host,
-    reservation: Option<std::sync::Arc<()>>,
+    reservation: supervisor::Reservation,
     rpc: Acp,
     scope: String,
     session: Option<String>,
@@ -99,10 +99,11 @@ impl Live {
         let grant = access(&scope, None);
         let mut rpc = Acp::new(NonZeroU64::MIN, spec, spec, POLICY, grant)?;
         let init = rpc.initialize(grant)?;
-        let child = Owned::launch(host.command()?, permit).await?;
+        let reservation = supervisor::Reservation::default();
+        let child = Owned::launch_reserved(host.command()?, permit, reservation.clone()).await?;
         let mut live = Self {
             host,
-            reservation: None,
+            reservation,
             rpc,
             scope,
             session: None,
@@ -121,7 +122,7 @@ impl Live {
         let line = live.line().await?;
         let negotiated = live.rpc.receive(1, access(&live.scope, None), &line)?;
         if !matches!(negotiated, Some(AcpEvent::Negotiated(f))
-            if f.cancel && f.context && !f.history && !f.embedded)
+            if f.cancel && f.context && !f.embedded)
         {
             return Err(Error::Profile);
         }
@@ -136,18 +137,39 @@ impl Live {
         self.guard.exited()
     }
     pub(crate) async fn open(&mut self, reservation: std::sync::Arc<()>) -> Result<()> {
-        self.reservation = Some(reservation);
+        self.reservation
+            .set(reservation)
+            .map_err(|_| Error::Profile)?;
         let request = self.rpc.open(access(&self.scope, None))?;
+        timeout(Duration::from_secs(2), self.input.write_all(&request)).await??;
+        Ok(())
+    }
+    pub(crate) async fn load(
+        &mut self,
+        slot: std::sync::Arc<()>,
+        session: &str,
+        messages: Vec<String>,
+    ) -> Result<()> {
+        self.reservation.set(slot).map_err(|_| Error::Profile)?;
+        let request = self
+            .rpc
+            .restore(access(&self.scope, Some(session)), messages)?;
+        self.session = Some(session.into());
         timeout(Duration::from_secs(2), self.input.write_all(&request)).await??;
         Ok(())
     }
     pub(crate) async fn opened(&mut self) -> Result<String> {
         timeout(Duration::from_secs(15), async {
-            let line = self.line().await?;
-            let Some(AcpEvent::Ready { session, .. }) =
-                self.rpc.receive(1, access(&self.scope, None), &line)?
-            else {
-                return Err(Error::Profile);
+            let (session, line) = loop {
+                let line = self.line().await?;
+                match self
+                    .rpc
+                    .receive(1, access(&self.scope, self.session.as_deref()), &line)?
+                {
+                    Some(AcpEvent::Ready { session, .. }) => break (session, line),
+                    None if self.session.is_some() => continue,
+                    _ => return Err(Error::Profile),
+                }
             };
             let result = &serde_json::from_slice::<serde_json::Value>(&line)
                 .map_err(AcpError::from)?["result"];

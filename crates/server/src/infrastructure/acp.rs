@@ -4,6 +4,7 @@ mod callbacks;
 pub(crate) mod live;
 mod readings;
 mod records;
+mod restore;
 #[cfg(test)]
 mod tests;
 
@@ -142,6 +143,7 @@ pub struct Acp {
     pending: Option<Arc<Decision>>,
     seen: HashSet<String>,
     history: Vec<AcpHistory>,
+    proof: Option<restore::Proof>,
     peer_load: bool,
     context: Option<(u64, u64)>,
     thought: Option<Zeroizing<String>>,
@@ -212,6 +214,7 @@ impl Acp {
             pending: None,
             seen: HashSet::new(),
             history: Vec::new(),
+            proof: None,
             peer_load: false,
             context: None,
             thought: None,
@@ -330,6 +333,7 @@ impl Acp {
         self.phase = Phase::Closed;
         self.pending = None;
         self.history.clear();
+        self.proof = None;
         self.context = None;
     }
 }

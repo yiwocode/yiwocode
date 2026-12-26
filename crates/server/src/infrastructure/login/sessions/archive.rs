@@ -4,13 +4,11 @@ use super::*;
 use crate::application::login::sessions::{Action, Transition};
 
 impl Access<'_> {
-    pub(super) async fn transition(
+    pub(super) async fn check_transition(
         &self,
         db: &mut SqliteConnection,
-        server: &str,
-        now: i64,
-        input: Transition,
-    ) -> ProjectResult<Output> {
+        input: &Transition,
+    ) -> ProjectResult<Option<Session>> {
         let session = self
             .read(db, Some(input.session), None, None, 1)
             .await?
@@ -19,8 +17,8 @@ impl Access<'_> {
         if session.shared_revision.is_some() {
             return Err(Error::Missing);
         }
-        let (profile, _, _) = session.execution.as_ref().ok_or(Error::Forbidden)?;
-        let key = Sha256::digest(input.key);
+        session.execution.as_ref().ok_or(Error::Forbidden)?;
+        let key = Sha256::digest(&input.key);
         let id = input.session.encode();
         let action = input.action;
         let revision = input
@@ -35,10 +33,7 @@ impl Access<'_> {
                 || row.try_get::<i64,_>("revision")? != revision {
                 return Err(Error::Key);
             }
-            return Ok(Output::Changed(action, revision));
-        }
-        if profile == "acp" && action == Action::Reopen {
-            return Err(Error::Unsupported);
+            return Ok(None);
         }
         super::super::holds::require_free(db, &id).await?;
         if session.revision != input.expected || session.archived != (action == Action::Reopen) {
@@ -59,6 +54,28 @@ impl Access<'_> {
         if busy {
             return Err(Error::Busy);
         }
+        Ok(Some(session))
+    }
+
+    pub(super) async fn transition(
+        &self,
+        db: &mut SqliteConnection,
+        server: &str,
+        now: i64,
+        input: Transition,
+        restored: Option<&super::restore::Verified>,
+    ) -> ProjectResult<(Output, bool)> {
+        let action = input.action;
+        let Some(session) = self.check_transition(db, &input).await? else {
+            return Ok((Output::Changed(action, input.expected + 1), false));
+        };
+        let (profile, _, _) = session.execution.as_ref().ok_or(Error::Forbidden)?;
+        if (profile == "acp" && action == Action::Reopen) != restored.is_some() {
+            return Err(Error::Unsupported);
+        }
+        let id = input.session.encode();
+        let revision = input.expected + 1;
+        let key = Sha256::digest(input.key);
         let generation = if action == Action::Resume {
             if profile != "rpi-history" {
                 return Err(Error::Unsupported);
@@ -84,6 +101,6 @@ impl Access<'_> {
         ).bind(&id).bind(revision).bind(action.label()).bind(generation).bind(key.as_slice())
           .bind(server).bind(&self.actor.user).bind(self.actor.binding.device.as_slice()).bind(now)
           .execute(db).await?.rows_affected())?;
-        Ok(Output::Changed(action, revision))
+        Ok((Output::Changed(action, revision), true))
     }
 }

@@ -694,6 +694,47 @@ where
                         sessions::{Operation, Output},
                     };
                     let op = sessions::decode(&request, path, &data)?;
+                    if let Operation::Transition(change) = &op
+                        && change.action == crate::application::login::sessions::Action::Reopen
+                        && let Some(plan) = state
+                            .flow
+                            .plan_restore(&session, change)
+                            .await
+                            .map_err(projects::error)?
+                    {
+                        drop(state);
+                        extended.set(36);
+                        let mut peer = S::connect_peer(&plan).await.map_err(projects::error)?;
+                        {
+                            let mut guard = service.lock().await;
+                            let flow = &mut guard.flow;
+                            flow.store
+                                .load_peer(
+                                    &session,
+                                    change,
+                                    &plan,
+                                    &mut peer,
+                                    flow.limits,
+                                    &*flow.clock,
+                                )
+                                .await
+                                .map_err(projects::error)?;
+                        }
+                        S::verify_peer(&plan, &mut peer)
+                            .await
+                            .map_err(projects::error)?;
+                        let mut guard = service.lock().await;
+                        let flow = &mut guard.flow;
+                        let Operation::Transition(change) = op else {
+                            return Err(Conflict);
+                        };
+                        return flow
+                            .store
+                            .activate_peer(&session, change, plan, peer, &*flow.clock)
+                            .await
+                            .map_err(projects::error)
+                            .and_then(sessions::reply);
+                    }
                     if let Operation::Coding(selection) = op {
                         let plan = state
                             .flow
