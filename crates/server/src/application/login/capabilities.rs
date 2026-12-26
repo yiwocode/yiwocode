@@ -29,7 +29,7 @@ pub(crate) struct Scope {
     pub held: bool,
     pub resident: bool,
     pub approval: Option<bool>,
-    pub question: bool,
+    pub question: Option<String>,
     pub correlated: bool,
     pub steer: bool,
 }
@@ -147,6 +147,7 @@ impl Scope {
         for field in [
             &self.generation,
             &self.state,
+            self.question.as_deref().unwrap_or_default(),
             probe.version.as_deref().unwrap_or_default(),
         ] {
             stamp.update((field.len() as u64).to_be_bytes());
@@ -158,7 +159,6 @@ impl Scope {
             self.held as u8,
             self.approval.is_some() as u8,
             (self.approval == Some(true)) as u8,
-            self.question as u8,
             self.correlated as u8,
             self.steer as u8,
             workspace_tools as u8,
@@ -241,10 +241,13 @@ impl Scope {
                 enabled.extend(tools)
             }
         }
-        if matches!(self.provider, Provider::Codex | Provider::Claude) {
+        if matches!(
+            self.provider,
+            Provider::Codex | Provider::Claude | Provider::Pi
+        ) {
             supplied.extend(["input", "input.answer"]);
             implemented.extend(["input", "input.answer"]);
-            if self.state == "waiting_input" && self.question {
+            if self.state == "waiting_input" && self.question.is_some() {
                 enabled.extend(["input", "input.answer"]);
             }
         }
@@ -270,6 +273,33 @@ impl Scope {
             }
         }
         if self.provider == Provider::Pi {
+            let dialogs = [
+                "extension.bind",
+                "extension.ui.request",
+                "extension.ui.response",
+                "extension.ui.confirm",
+                "extension.ui.select",
+                "extension.ui.input",
+                "extension.ui.editor",
+            ];
+            implemented.extend(dialogs);
+            if workspace_tools {
+                supplied.extend(dialogs);
+                if let ("waiting_input", Some(method)) =
+                    (self.state.as_str(), self.question.as_deref())
+                    && let Some(action) = dialogs
+                        .iter()
+                        .find(|id| id.strip_prefix("extension.ui.") == Some(method))
+                {
+                    enabled.extend(["extension.ui.request", "extension.ui.response", *action]);
+                }
+            }
+            let context = ["input.projectFile", "input.lines"];
+            supplied.extend(context);
+            implemented.extend(context);
+            if idle {
+                enabled.extend(context);
+            }
             supplied.extend(["agent.delegate", "steer", "followUp"]);
             implemented.extend(["agent.delegate", "steer", "followUp"]);
             if idle {
@@ -369,7 +399,7 @@ mod tests {
             held: false,
             resident: true,
             approval: None,
-            question: false,
+            question: None,
             correlated: false,
             steer: false,
         }
@@ -395,6 +425,18 @@ mod tests {
             .features
             .get(key)
             .is_some_and(|v| v.effective == Decision::Available)
+    }
+
+    #[test]
+    fn pi_reply_requires_the_current_method() {
+        let mut waiting = scope(Provider::Pi);
+        waiting.state = "waiting_input".into();
+        waiting.question = Some("confirm".into());
+        let available = waiting.report(reading(Status::Ready));
+        assert!(yes(&available, "extension.ui.confirm"));
+        assert!(yes(&available, "extension.ui.response"));
+        assert!(!yes(&available, "extension.ui.select"));
+        assert!(!yes(&available, "approval.allowOnce"));
     }
 
     #[test]

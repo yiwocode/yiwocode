@@ -263,6 +263,9 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                     if let Some(count) = prompt.question_count {
                         value["questionCount"] = json!(count);
                     }
+                    if let Some(format) = prompt.reply_format {
+                        value["replyFormat"] = json!(format);
+                    }
                     ("inputs", value)
                 };
                 result[field]

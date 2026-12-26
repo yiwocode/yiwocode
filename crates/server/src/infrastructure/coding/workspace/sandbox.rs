@@ -28,6 +28,18 @@ use zeroize::Zeroizing;
     deny_unknown_fields
 )]
 pub(super) enum Action {
+    Load {
+        path: String,
+    },
+    Save {
+        path: String,
+        before: Option<String>,
+        content: String,
+    },
+    Bash {
+        command: String,
+        timeout: Option<u64>,
+    },
     Read {
         path: String,
     },
@@ -109,6 +121,61 @@ pub(crate) async fn available() -> bool {
 impl Action {
     pub(super) fn preview(&self) -> Option<(&'static str, String)> {
         let (kind, path, preview) = match self {
+            Self::Load { path } => ("File read", path, format!("Read {path} for Pi")),
+            Self::Save {
+                path,
+                before,
+                content,
+            } => {
+                let valid = |text: &str| {
+                    text.len() <= 524288
+                        && text.split('\n').all(|line| {
+                            safe_label(&line.strip_suffix('\r').unwrap_or(line).replace('\t', " "))
+                        })
+                };
+                if !valid(content)
+                    || before
+                        .as_ref()
+                        .is_some_and(|old| !valid(old) || old == content)
+                {
+                    return None;
+                }
+                let patch = super::super::changes::diff(path, before.as_deref(), content, false)?;
+                let verb = if before.is_some() {
+                    "Replace"
+                } else {
+                    "Create"
+                };
+                // Do not make a line-ending or indentation change look identical.
+                let preview = if patch.contains(['\r', '\t']) {
+                    format!(
+                        "{verb} {path} ({} bytes, JSON-escaped lines)\n{}",
+                        content.len(),
+                        patch
+                            .split_terminator('\n')
+                            .map(serde_json::to_string)
+                            .collect::<Result<Vec<_>, _>>()
+                            .ok()?
+                            .join("\n")
+                    )
+                } else {
+                    format!("{verb} {path} ({} bytes)\n{patch}", content.len())
+                };
+                ("File change", path, preview)
+            }
+            Self::Bash { command, timeout }
+                if !command.trim().is_empty()
+                    && visible(command)
+                    && (1..=120).contains(&timeout.unwrap_or(120)) =>
+            {
+                return Some((
+                    "Command",
+                    format!(
+                        "Run with workspace write access ({} s)\n$ {command}",
+                        timeout.unwrap_or(120)
+                    ),
+                ));
+            }
             Self::Read { path } => ("File read", path, format!("Read {path}")),
             Self::Write { path, content } => {
                 ("File change", path, format!("Create {path}\n{content}"))
@@ -155,7 +222,7 @@ impl Action {
         let cwd = std::path::PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
         let mut cmd = command();
         cmd.current_dir(&cwd).args([
-            if matches!(self, Self::Read { .. }) {
+            if matches!(self, Self::Read { .. } | Self::Load { .. }) {
                 "--ro-bind"
             } else {
                 "--bind"
@@ -178,7 +245,7 @@ impl Action {
             Err(e) => return Err(e),
         }
         let body = Zeroizing::new(match self {
-            Self::Run { command } => {
+            Self::Run { command } | Self::Bash { command, .. } => {
                 cmd.args([
                     "--",
                     "/usr/bin/python3",
@@ -199,14 +266,21 @@ impl Action {
                     include_str!("files.py"),
                 ]);
                 serde_json::to_vec(&match self {
-                    Self::Read { path } => serde_json::json!({"path":path}),
+                    Self::Save {
+                        path,
+                        before,
+                        content,
+                    } => serde_json::json!({"path":path,"before":before,"content":content}),
+                    Self::Load { path } | Self::Read { path } => serde_json::json!({"path":path}),
                     Self::Edit { path, old, new } => {
                         serde_json::json!({"path":path,"oldText":old,"newText":new})
                     }
                     Self::Write { path, content } => {
                         serde_json::json!({"path":path,"content":content})
                     }
-                    Self::Run { .. } => return Err(io::ErrorKind::InvalidInput.into()),
+                    Self::Run { .. } | Self::Bash { .. } => {
+                        return Err(io::ErrorKind::InvalidInput.into());
+                    }
                 })?
             }
         });
@@ -247,16 +321,61 @@ async fn read(mut stream: impl AsyncRead + Unpin) -> io::Result<String> {
 }
 
 pub(super) async fn finish(child: Owned) -> io::Result<(Option<i32>, String)> {
-    complete(child, Duration::from_secs(120)).await
+    collect_output(child, Duration::from_secs(120), false).await
 }
 
-async fn complete(child: Owned, limit: Duration) -> io::Result<(Option<i32>, String)> {
+pub(super) async fn load(child: Owned) -> io::Result<(Option<i32>, String)> {
     let err = child.diagnostic.ok_or(io::ErrorKind::BrokenPipe)?;
-    let (status, mut stdout, stderr) = timeout(limit, async {
+    timeout(Duration::from_secs(10), async {
+        let mut bytes = Zeroizing::new(Vec::new());
+        let status = async { child.guard.tool_status().await.map_err(io::Error::other) };
+        let mut output = child.output.take(524289);
+        let (code, _, stderr) =
+            tokio::try_join!(status, output.read_to_end(&mut bytes), read(err))?;
+        if code != Some(0) || !stderr.is_empty() || bytes.len() > 524288 {
+            return Ok((None, "Could not read a regular workspace text file.".into()));
+        }
+        Ok((
+            code,
+            std::str::from_utf8(&bytes)
+                .map_err(io::Error::other)?
+                .to_owned(),
+        ))
+    })
+    .await?
+}
+
+pub(super) async fn complete(child: Owned, limit: Duration) -> io::Result<(Option<i32>, String)> {
+    collect_output(child, limit, true).await
+}
+
+// Pi 1.11 spools output above 2,000 lines to a host file even for tiny
+// inputs. Leave room for the stderr separator and both omission notices.
+fn limit_sdk_stream(text: &mut String) {
+    if let (Some((start, _)), Some((end, _))) = (
+        text.match_indices('\n').nth(495),
+        text.rmatch_indices('\n').nth(495),
+    ) && start < end
+    {
+        text.replace_range(start + 1..end, "[output truncated]");
+    }
+}
+
+async fn collect_output(
+    child: Owned,
+    limit: Duration,
+    sdk: bool,
+) -> io::Result<(Option<i32>, String)> {
+    let err = child.diagnostic.ok_or(io::ErrorKind::BrokenPipe)?;
+    let (status, mut stdout, mut stderr) = timeout(limit, async {
         let status = async { child.guard.tool_status().await.map_err(io::Error::other) };
         tokio::try_join!(status, read(child.output), read(err))
     })
     .await??;
+    if sdk && stdout.matches('\n').count() + stderr.matches('\n').count() >= 1997 {
+        limit_sdk_stream(&mut stdout);
+        limit_sdk_stream(&mut stderr);
+    }
     if !stderr.is_empty() {
         stdout.push_str("\n[stderr]\n");
         stdout.push_str(&stderr);

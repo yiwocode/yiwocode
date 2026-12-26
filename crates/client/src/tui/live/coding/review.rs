@@ -162,6 +162,12 @@ impl Review {
                 detail.push(
                     if super::claude(state)
                         && operation.as_str().starts_with("Claude Code · Read\n")
+                        || super::pi(state)
+                            && operation
+                                .as_str()
+                                .lines()
+                                .nth(1)
+                                .is_some_and(|s| s.starts_with("Read "))
                     {
                         tr(
                             "! Shares the requested file content with this model.",

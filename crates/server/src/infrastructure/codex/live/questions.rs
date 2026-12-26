@@ -66,6 +66,7 @@ impl Questions {
                 sent: false,
             },
             Event::Question {
+                format: None,
                 key,
                 detail,
                 count,

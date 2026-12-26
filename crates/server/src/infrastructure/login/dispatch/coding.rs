@@ -235,8 +235,10 @@ pub(in crate::infrastructure::login) async fn poll(
 }
 
 fn admitted(target: &Target, raw: &[u8]) -> ProjectResult<(bool, bool)> {
-    let extended = matches!(target.namespace.as_str(), "codex-native" | "claude-native")
-        && super::super::composer::extended(raw)?;
+    let extended = matches!(
+        target.namespace.as_str(),
+        "codex-native" | "claude-native" | "pi-native"
+    ) && super::super::composer::extended(raw)?;
     let allowed = if extended {
         match super::super::composer::action(raw) {
             Ok(_) => true,
@@ -559,7 +561,7 @@ impl Preparing {
         }
         let (delivery, effort) = if let Some(checked) = checked {
             checked
-        } else if extended && matches!(live, Live::Claude(_)) {
+        } else if extended && matches!(live, Live::Claude(_) | Live::Pi(_)) {
             let input =
                 super::super::composer::prepare(&mut tx, job.session, store.2.as_ref(), &raw)
                     .await?;

@@ -1,5 +1,6 @@
 //! One supervised Pi SDK run per durable delivery. No transcript leaves the
 //! native directory except authorized answer and display deltas and validated usage.
+mod dialogs;
 mod process;
 #[cfg(test)]
 mod tests;
@@ -71,6 +72,13 @@ enum Frame {
     Started {
         entry: String,
     },
+    Withdrawn,
+    Extension {
+        request: serde_json::Value,
+    },
+    Answered {
+        key: u64,
+    },
     ChildRequest,
     ChildStarted {
         id: String,
@@ -129,7 +137,9 @@ async fn initialize(cwd: &Path, prior: Option<&Prior<'_>>) -> Result<(Live, Mode
     let directory = prior.map(|p| p.directory.to_owned());
     let mut pipe = process::Pipe::launch(directory.clone()).await?;
     #[cfg(target_os = "linux")]
-    let tools = if let Some(prior) = prior.filter(|p| !p.subagent) {
+    let tools = if let Some(prior) = prior.filter(|p| !p.subagent)
+        && crate::infrastructure::coding::workspace::sandbox_available().await
+    {
         crate::infrastructure::coding::workspace::Workspace::open(
             prior.directory.parent().ok_or(Error::Protocol)?,
             cwd,
@@ -189,6 +199,7 @@ async fn initialize(cwd: &Path, prior: Option<&Prior<'_>>) -> Result<(Live, Mode
             generation: prior.map_or(0, |p| p.generation),
             turn: None,
             entry: None,
+            dialogs: dialogs::Dialogs::new(prior.map_or(0, |p| p.generation as u64)),
             receipt: Receipt::default(),
             interrupted: false,
             revision: 1,
@@ -233,6 +244,7 @@ pub(crate) async fn create(cwd: &Path, model: &str, effort: &str) -> Result<Stri
 }
 
 pub(crate) struct Live {
+    dialogs: dialogs::Dialogs,
     #[cfg(target_os = "linux")]
     tools: Option<crate::infrastructure::coding::workspace::Workspace>,
     child: Child,
@@ -352,6 +364,14 @@ impl Live {
         Ok(())
     }
 
+    pub(crate) async fn answer(&mut self, key: u64, value: &str) -> Result<()> {
+        if self.interrupted || self.entry.is_none() {
+            return Err(Error::Protocol);
+        }
+        let response = self.dialogs.answer(key, value)?;
+        self.pipe.send(json!({"type":"answer","turn":self.turn,"generation":self.generation,"key":key,"response":response})).await
+    }
+
     pub(crate) async fn next(&mut self) -> Result<Event> {
         loop {
             if self.terminal.is_some() {
@@ -359,8 +379,11 @@ impl Live {
                 return self.terminal.take().ok_or(Error::Protocol);
             }
             #[cfg(target_os = "linux")]
+            // The RPC response and the next tool arrive on separate transports.
+            // Confirm the answer before admitting the next workspace request.
             let frame = if let Some(tools) = &mut self.tools
                 && self.entry.is_some()
+                && !self.dialogs.pending()
             {
                 tokio::select! {biased;
                     event=tools.next()=>return Ok(event?),
@@ -392,6 +415,15 @@ impl Live {
                 self.used = used;
                 self.revision = self.revision.checked_add(1).ok_or(Error::Protocol)?;
             }
+            Frame::Withdrawn if self.dialogs.pending() => {
+                return Ok(Some(Event::UnsupportedQuestion));
+            }
+            Frame::Extension { request } if matches!(self.child, Child::Disabled) => {
+                if !self.interrupted {
+                    return self.dialogs.request(request).map(Some);
+                }
+            }
+            Frame::Answered { key } => return self.dialogs.resolve(key).map(Some),
             Frame::ChildRequest if matches!(self.child, Child::Ready) => {
                 self.child = Child::Requested;
                 return Ok(Some(Event::ChildRequest));
@@ -425,7 +457,9 @@ impl Live {
                 && inputs <= MAX
                 && outputs <= MAX =>
             {
-                if matches!(self.child, Child::Running { .. }) {
+                if matches!(self.child, Child::Running { .. })
+                    || (self.dialogs.pending() && !self.interrupted)
+                {
                     return Err(Error::Protocol);
                 }
                 #[cfg(target_os = "linux")]

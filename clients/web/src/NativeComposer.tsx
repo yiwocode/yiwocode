@@ -95,7 +95,8 @@ export function NativeComposer({
   const agent = agentNames[target.provider];
   const projectFiles =
     target.provider === "codex" ||
-    (target.provider === "claude" && availability.has("input.projectFile"));
+    ((target.provider === "claude" || target.provider === "pi") &&
+      availability.has("input.projectFile"));
   const {
     draft,
     inputs = emptyInputs,
@@ -465,7 +466,7 @@ export function NativeComposer({
       return;
     }
 
-    if (oversized || (child && !delegation(draft))) return;
+    if (oversized || (child && (hasItems || !delegation(draft)))) return;
     if (!hasItems && !inputs.effort) {
       reportDelete("");
       warn("");
@@ -540,7 +541,7 @@ export function NativeComposer({
       )}
       {query !== undefined && (
         <ContextPicker
-          projectOnly={target.provider === "claude"}
+          projectOnly={target.provider !== "codex"}
           user={user}
           sid={sid}
           t={t}
@@ -804,7 +805,15 @@ export function NativeComposer({
             })}
           </div>
         )}
-        {!readOnly && child && (
+        {!readOnly && child && hasItems && (
+          <div role="alert">
+            {t(
+              "Remove project inputs or the subagent command. Nothing sent.",
+              "请移除项目输入或子任务命令。尚未发送。",
+            )}
+          </div>
+        )}
+        {!readOnly && child && !hasItems && (
           <div role="status">
             {t(
               "Allow one Pi subagent to receive this task only. Uses additional model quota.",
@@ -834,7 +843,7 @@ export function NativeComposer({
         {deleted && <div role="status">{deleted}</div>}
         {inputs.invalid && !busy && (
           <div role="alert">
-            {target.provider === "claude"
+            {target.provider === "claude" || target.provider === "pi"
               ? t(
                   "Use @ to include project text. Device files are unavailable.",
                   "用 @ 引用项目文本。当前不可添加设备文件。",
@@ -1181,7 +1190,7 @@ export function NativeComposer({
                 missing ||
                 (hasItems && !audience) ||
                 !draft.trim() ||
-                (child && !delegation(draft)) ||
+                (child && (hasItems || !delegation(draft))) ||
                 state.controls.blocksStart
               }
               onClick={send}

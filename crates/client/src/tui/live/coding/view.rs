@@ -478,8 +478,8 @@ impl Room {
             format!("ACP / {}", model.as_str())
         } else if super::pi(state) {
             ui_format!(
-                "Pi / {} / {} · Text input",
-                "Pi / {} / {} · 文本输入",
+                "Pi / {} / {} · @ project files",
+                "Pi / {} / {} · @ 项目文件",
                 model.as_str(),
                 effort.as_str()
             )
@@ -884,6 +884,11 @@ fn history(
             tr("  /   Search actions", "  /   查找操作"),
             if super::plain_input(state) {
                 tr("  Tab   Open menu", "  Tab   打开菜单")
+            } else if super::project_only(state) {
+                tr(
+                    "  @   Project files    Tab   Open menu",
+                    "  @   引用项目文件    Tab   打开菜单",
+                )
             } else {
                 tr(
                     "  @   Project files    Tab   Attach files or choose reasoning",

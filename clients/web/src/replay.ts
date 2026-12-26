@@ -409,7 +409,8 @@ export function applyPage(
             permissionDenied: true,
           }),
         ...((next.native.provider === "codex" ||
-          next.native.provider === "claude") &&
+          next.native.provider === "claude" ||
+          next.native.provider === "pi") &&
           entry.type === "turn.cancelling" &&
           event.payload.unsupportedQuestion === true && {
             unsupportedQuestion: true,

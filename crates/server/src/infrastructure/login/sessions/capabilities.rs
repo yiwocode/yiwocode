@@ -82,15 +82,17 @@ pub(super) async fn plan(
     let live = row.try_get::<Option<bool>, _>("live")?;
     // Match replay's live request, current responder, lease and deadline.
     // A deny-only tool must never grant the allow-once action.
-    let request: Option<(String, bool)> = if matches!(
+    let request: Option<(String, bool, Option<String>)> = if matches!(
         row.try_get::<&str, _>("state")?,
         "waiting_input" | "waiting_approval"
     ) {
         let now = clock()?;
-        sqlx::query_as("SELECT l.kind,coalesce(ca.allow_once,1)
+        sqlx::query_as("SELECT l.kind,coalesce(ca.allow_once,1),
+              CASE WHEN l.kind='input' THEN coalesce(json_extract(f.format,'$.kind'),'text') END
               FROM live_requests l JOIN current_responders r ON r.session_id=l.session_id AND r.target_id=?
               LEFT JOIN coding_approvals ca ON ca.request_id=l.request_id
               LEFT JOIN coding_inputs ci ON ci.request_id=l.request_id
+              LEFT JOIN input_formats f ON f.request_id=l.request_id
               WHERE l.session_id=? AND (l.kind='input' OR r.approve)
               AND (ca.expires_at IS NULL OR ca.expires_at>?) AND (ci.expires_at IS NULL OR ci.expires_at>?)
               AND NOT EXISTS(SELECT 1 FROM approval_deadlines d JOIN interaction_requests a USING(command_id)
@@ -119,9 +121,9 @@ pub(super) async fn plan(
                 .any(|(id, peer)| *id == session && peer.strong_count() > 0),
         approval: request
             .as_ref()
-            .filter(|(kind, _)| kind == "approval")
-            .map(|(_, allow)| *allow),
-        question: request.is_some_and(|(kind, _)| kind == "input"),
+            .filter(|(kind, _, _)| kind == "approval")
+            .map(|(_, allow, _)| *allow),
+        question: request.and_then(|(_, _, format)| format),
         correlated: live.is_some(),
         steer: live == Some(true),
     };

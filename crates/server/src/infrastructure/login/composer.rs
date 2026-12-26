@@ -4,7 +4,7 @@ use super::sessions::attachments;
 use crate::domain::{
     attachments::Object,
     authorization::{AttachmentId, SessionId},
-    native::{Status, valid_effort},
+    native::{Provider, Status, valid_effort},
 };
 use crate::infrastructure::{
     codex::{live::fits, probe::probe},
@@ -38,13 +38,18 @@ pub(super) async fn plan(
        JOIN active_coding x USING(session_id,workspace_id,owner_id)
        JOIN workspaces w USING(workspace_id) JOIN projects p USING(project_id)
        WHERE s.session_id=? AND p.parent_identity=? AND p.removed=0
-         AND b.namespace IN ('codex-native','claude-native') AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
+         AND b.namespace IN ('codex-native','claude-native','pi-native') AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
          AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)")
        .bind(session.encode()).bind(&parent.identity).fetch_optional(&mut *db).await?.ok_or(Error::Unsupported)?;
     let reader =
         Arc::new(super::locations::resolve(db, parent, row.try_get("workspace_id")?).await?);
     let scope = Scope {
-        claude: row.try_get::<&str, _>("namespace")? == "claude-native",
+        provider: match row.try_get::<&str, _>("namespace")? {
+            "codex-native" => Provider::Codex,
+            "claude-native" => Provider::Claude,
+            "pi-native" => Provider::Pi,
+            _ => return Err(Error::Unsupported),
+        },
         binding: row.try_get("binding_id")?,
         root: reader.root.clone(),
         identity: reader.identity.clone(),
@@ -187,7 +192,7 @@ pub(super) async fn prepare(
 ) -> ProjectResult<Prepared> {
     let action = action(body)?;
     let plan = plan(db, session, parent).await?;
-    if plan.scope.claude
+    if plan.scope.provider != Provider::Codex
         && !matches!(&action,Action::Message { parts, effort: None, .. }
         if !parts.is_empty() && parts.iter().all(|part| matches!(part,Selection::Project{..})))
     {
@@ -250,14 +255,18 @@ impl Prepared {
             } => level.clone(),
             _ => scope.effort.clone(),
         };
-        if scope.claude {
-            let report = crate::infrastructure::claude::live::probe().await;
+        if scope.provider != Provider::Codex {
+            let report = match scope.provider {
+                Provider::Claude if effort == "default" => {
+                    crate::infrastructure::claude::live::probe().await
+                }
+                Provider::Pi => crate::infrastructure::pi::live::probe().await,
+                _ => return Err(Error::Unsupported),
+            };
             if report.status != Status::Ready
-                || effort != "default"
-                || !report
-                    .models
-                    .iter()
-                    .any(|m| m.id == scope.model && m.inputs.contains(&"text"))
+                || !report.models.iter().any(|m| {
+                    m.id == scope.model && m.inputs.contains(&"text") && m.default_effort == effort
+                })
             {
                 return Err(Error::Unsupported);
             }
@@ -270,8 +279,8 @@ impl Prepared {
         }
         let files = self.plan.inspect(self.action.paths()).await?;
         let delivery = assemble(self.action, files, self.uploads)?;
-        if scope.claude {
-            return Ok((claude_text(delivery)?, effort));
+        if scope.provider != Provider::Codex {
+            return Ok((single_message(delivery)?, effort));
         }
         if !fits(&delivery) {
             return Err(Error::Invalid);
@@ -280,9 +289,9 @@ impl Prepared {
     }
 }
 
-// Claude print mode accepts one text message. Include only the explicit
+// Claude print mode and the Pi driver accept one text message. Include only the explicit
 // project selections checked above, preserving each untrusted-content label.
-fn claude_text(delivery: Delivery) -> ProjectResult<Delivery> {
+fn single_message(delivery: Delivery) -> ProjectResult<Delivery> {
     let Delivery::Message(parts) = delivery else {
         return Err(Error::Unsupported);
     };

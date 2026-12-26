@@ -366,6 +366,39 @@ function resolution(data: Data, active: Data | null, binding: string) {
   return frozen.find((a) => a.child) ?? frozen[0] ?? null;
 }
 
+export type ReplyFormat =
+  | { kind: "select"; options: string[] }
+  | { kind: "confirm" | "editor" | "input" };
+
+function replyFormat(raw: unknown): ReplyFormat | undefined {
+  if (raw === undefined) return;
+  const format = record(raw);
+  const kind = format.kind;
+  if (kind === "select") {
+    check(
+      Array.isArray(format.options) &&
+        format.options.length > 0 &&
+        format.options.length <= 64,
+    );
+    const options = format.options.map((v) => text(v));
+    const encoder = new TextEncoder();
+    check(
+      options.every(
+        (s) =>
+          s.trim() &&
+          !s.includes("\n") &&
+          !s.includes("\r") &&
+          encoder.encode(s).length <= 4096,
+      ) &&
+        new Set(options).size === options.length &&
+        options.reduce((n, s) => n + encoder.encode(s).length, 0) <= 8192,
+    );
+    return { kind, options };
+  }
+  check(kind === "editor" || kind === "confirm" || kind === "input");
+  return { kind };
+}
+
 function controls(
   data: Data,
   active: Data | null,
@@ -388,6 +421,8 @@ function controls(
   const input = pending("inputs");
   const questionCount =
     input?.questionCount === undefined ? 1 : sequence(input.questionCount);
+  const format = replyFormat(input?.replyFormat);
+  if (format) check(nativeDecision && questionCount === 1);
   if (input && nativeDecision) {
     check(
       active?.state === "waiting_input" &&
@@ -467,7 +502,12 @@ function controls(
     canAllow,
     detail,
     input: input
-      ? { id: token(input.inputId), prompt: text(input.prompt), questionCount }
+      ? {
+          id: token(input.inputId),
+          prompt: text(input.prompt),
+          questionCount,
+          ...(format && { replyFormat: format }),
+        }
       : null,
   };
 }

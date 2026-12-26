@@ -127,6 +127,53 @@ pub struct Approval {
     pub detail: Option<Text>,
 }
 
+/// Reply contract for one live native dialog. Confirmation never grants
+/// workspace access. Options are exact untrusted labels, not commands.
+#[derive(serde::Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ReplyFormat {
+    /// Select exactly one offered value.
+    Select {
+        /// Distinct, single-line choices.
+        options: Vec<String>,
+    },
+    /// Reply with the literal yes or no.
+    Confirm,
+    /// One line of ordinary text.
+    Input,
+    /// Editable multiline text.
+    Editor,
+}
+
+impl ReplyFormat {
+    /// Check a bounded, displayable contract independently of the provider.
+    pub fn valid(&self) -> bool {
+        let Self::Select { options } = self else {
+            return true;
+        };
+        (1..=64).contains(&options.len())
+            && options.iter().map(String::len).sum::<usize>() <= 8192
+            && options.iter().all(|s| {
+                !s.trim().is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control)
+            })
+            && options.iter().collect::<HashSet<_>>().len() == options.len()
+    }
+
+    /// Validate the answer at submission and again before native delivery.
+    pub fn accepts(&self, value: &str) -> bool {
+        self.valid()
+            && !value.trim().is_empty()
+            && value.len() <= 4096
+            && !value.contains(['\r', '\0'])
+            && match self {
+                Self::Select { options } => options.iter().any(|s| s == value),
+                Self::Confirm => matches!(value, "yes" | "no"),
+                Self::Input => !value.contains('\n'),
+                Self::Editor => true,
+            }
+    }
+}
+
 /// Pending ordinary input.
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +185,9 @@ pub struct Input {
     /// Number of answers required by the native question.
     #[serde(default, deserialize_with = "crate::value::present")]
     pub question_count: Option<u8>,
+    /// Optional format for a single interactive question.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub reply_format: Option<ReplyFormat>,
     /// Prompt for display.
     pub prompt: Text,
 }
@@ -331,6 +381,9 @@ impl Snapshot {
             )?;
         }
         for input in &snapshot.inputs {
+            if let Some(format) = &input.reply_format {
+                check(input.question_count == Some(1) && format.valid())?;
+            }
             if let Some(count) = input.question_count {
                 check(
                     !snapshot.shared

@@ -22,10 +22,11 @@ use zeroize::Zeroizing;
 
 static SLOTS: Semaphore = Semaphore::const_new(8);
 const SOURCE: &str = concat!(
-    "const catalog = ",
-    include_str!("../../coding/workspace/catalog.json"),
-    ";\n",
     include_str!("../../coding/workspace/tools.mjs"),
+    "\n",
+    include_str!("tools.mjs"),
+    "\n",
+    include_str!("extensions.mjs"),
     "\n",
     include_str!("bridge.mjs")
 );

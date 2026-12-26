@@ -1,3 +1,9 @@
+const declarations = catalog.map(({ name, description, parameters }) => ({
+  name: name.slice("mcp__yiwo__".length),
+  description,
+  inputSchema: parameters,
+}));
+
 // Only this fixed set is exposed to the native RPi MCP client.
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";

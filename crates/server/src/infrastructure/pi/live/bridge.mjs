@@ -34,6 +34,10 @@ if (
   fail();
 const {
   createAgentSession,
+  createReadToolDefinition,
+  createEditToolDefinition,
+  createWriteToolDefinition,
+  createBashToolDefinition,
   DefaultResourceLoader,
   SettingsManager,
   SessionManager,
@@ -50,6 +54,7 @@ const modelRuntime = await ModelRuntime.create({
 const model = provider && name && modelRuntime.getModel(provider, name);
 if (
   !model?.input.includes("text") ||
+  model.api === "pi-virtual" ||
   !(await modelRuntime.getAvailable(provider)).some(
     (m) => m.provider === provider && m.id === name,
   )
@@ -59,7 +64,11 @@ if (
   process.stdin.destroy();
   throw Error("Unavailable model");
 }
+// Pin the physical target before loading any host extension. A router
+// would need its own destination preview and confirmation.
+const api = model.api;
 const settingsManager = SettingsManager.inMemory({
+  extensions: settings.getExtensionPaths(),
   defaultProvider: provider,
   defaultModel: name,
   defaultThinkingLevel: settings.getDefaultThinkingLevel(),
@@ -79,20 +88,21 @@ function resources(coding = false) {
     cwd: agentDir,
     agentDir,
     settingsManager,
-    noExtensions: true,
+    noExtensions: !coding,
     noSkills: true,
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
     systemPrompt: coding
-      ? "Use only the supplied workspace tools for coding tasks. Use relative paths. Each operation needs user approval. Never repeat a denied operation. Report actual test results."
+      ? "Use only the supplied workspace tools for coding tasks. Use relative paths. Read existing files before modifying them. Use bash for commands, with a maximum timeout of 120 seconds. Each operation needs user approval. Never repeat a denied operation. Report actual test results."
       : "Respond in plain text. Tools and workspace access are disabled.",
   });
 }
-const toolDefinitions = sdkTools(workspace);
+const toolDefinitions = sdkTools(workspace, cwd);
 const toolNames = toolDefinitions.map(t => t.name);
 const resourceLoader = resources(toolNames.length > 0);
 await resourceLoader.reload();
+if (resourceLoader.getExtensions().errors.length) fail();
 function digest(file) {
   const info = lstatSync(file);
   if (!info.isFile() || info.nlink !== 1 || info.size > 16777216) fail();
@@ -162,6 +172,33 @@ if (
 )
   fail();
 const { agent } = session;
+const effort = session.thinkingLevel;
+function verifyTarget(target, level) {
+  if (
+    target?.provider !== provider ||
+    target.id !== name ||
+    target.api !== api ||
+    level !== effort
+  ) fail();
+}
+// Pi 1.11 can change the selection between tool calls. The SDK also
+// prepares requests before running some extension hooks, so verify both
+// the current selection and the outgoing request on every stream.
+const stream = modelRuntime.streamSimple.bind(modelRuntime);
+modelRuntime.streamSimple = (target, transcript, options) => {
+  verifyTarget(session.model, session.thinkingLevel);
+  verifyTarget(target, options?.reasoning ?? "off");
+  return stream(target, transcript, options);
+};
+modelRuntime.resolveModel = fail;
+const prepare = modelRuntime.prepareRequest.bind(modelRuntime);
+modelRuntime.prepareRequest = async (target, options) => {
+  verifyTarget(target, options?.reasoning ?? "off");
+  const request = await prepare(target, options);
+  verifyTarget(request.model, request.options.reasoning ?? "off");
+  verifyTarget(session.model, session.thinkingLevel);
+  return request;
+};
 // Local receipts must survive native persistence but never reach inference.
 const convert = agent.convertToLlm;
 agent.convertToLlm = (messages) => convert(messages.map(({ yiwo, ...m }) => m));
@@ -172,7 +209,7 @@ const context = () => {
 send("ready", {
   id: sessionManager.getSessionId(),
   model: provider + "/" + name,
-  effort: session.thinkingLevel,
+  effort,
   ...context(),
 });
 if (!id) {
@@ -198,6 +235,21 @@ if (!id) {
     inputs = 0,
     outputs = 0;
   let childReceipt, child, gate, parentEntry;
+  const extension = extensionUI();
+  if (workspace) {
+    // The first provider request follows the persisted user entry. Delaying
+    // session_start until then gives startup dialogs a live turn owner.
+    const transform = agent.transformContext;
+    let bound = false;
+    agent.transformContext = async (messages, signal) => {
+      if (!bound) {
+        bound = true;
+        await session.bindExtensions({ mode: "rpc", uiContext: extension.uiContext, onError: fail });
+      }
+      checkTools(session, toolNames);
+      return transform ? transform(messages, signal) : messages;
+    };
+  }
   if (subagent) {
     const task = start.text.slice("/subagent ".length);
     if (
@@ -450,7 +502,9 @@ if (!id) {
       const request = await read();
       if (done) return;
       if (request.turn !== turn || request.generation !== generation) fail();
-      if (request.type === "grant_child") {
+      if (request.type === "answer") {
+        extension.answer(request);
+      } else if (request.type === "grant_child") {
         if (!gate || stopped) fail();
         gate(true);
         gate = null;
@@ -458,6 +512,7 @@ if (!id) {
         gate?.(false);
         gate = null;
         stopped = true;
+        extension.cancel();
         clear();
         child?.agent.abort();
         agent.abort();
@@ -477,6 +532,10 @@ if (!id) {
   });
   await run;
   await agent.waitForIdle();
+  if (workspace) {
+    extension.cancel();
+    await session.extensionRunner.emit({type:"session_shutdown", reason:"quit"});
+  }
   if (child || (subagent && reason === "stop" && !childReceipt)) fail();
   done = true;
   clear();

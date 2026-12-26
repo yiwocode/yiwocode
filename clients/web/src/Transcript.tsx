@@ -25,6 +25,11 @@ function result(event: Stream, t: Copy, agent: string) {
   }
   switch (event.type) {
     case "turn.cancelling":
+      if (event.unsupportedQuestion && agent === "Pi")
+        return t(
+          "Pi extension question unavailable. No answer sent.",
+          "Pi 扩展问题不可用。未发送回答。",
+        );
       if (event.unsupportedQuestion && agent === "Claude Code")
         return t(
           "Claude Code asked an unsupported question. No answer sent. Ask for a simpler question.",

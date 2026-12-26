@@ -4,16 +4,10 @@ import { createConnection } from "node:net";
 import { openSync, closeSync } from "node:fs";
 import { createInterface as toolLines } from "node:readline";
 
-const declarations = catalog.map(({ name, description, parameters }) => ({
-  name: name.slice("mcp__yiwo__".length),
-  description,
-  inputSchema: parameters,
-}));
-
-async function invokeTool(directory, name, args, signal) {
+async function invokeTool(directory, name, args, signal, limit = 16384) {
   signal?.throwIfAborted();
   const body = JSON.stringify({ name, args }) + "\n";
-  if (Buffer.byteLength(body) > 16384)
+  if (Buffer.byteLength(body) > limit)
     throw Error("Tool input exceeds the preview limit");
   const fd = openSync(directory, "r");
   const socket = createConnection({
@@ -29,19 +23,4 @@ async function invokeTool(directory, name, args, signal) {
     socket.destroy();
     closeSync(fd);
   }
-}
-
-function sdkTools(directory) {
-  if (!directory) return [];
-  return declarations.map(({ name, description, inputSchema }) => ({
-    name: "workspace_" + name,
-    label: name,
-    description,
-    parameters: inputSchema,
-    async execute(_id, args, signal) {
-      const result = await invokeTool(directory, name, args, signal);
-      if (result.isError) throw Error(result.content[0].text);
-      return result;
-    },
-  }));
 }

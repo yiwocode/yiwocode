@@ -228,7 +228,7 @@ impl Panel {
                     wrap(&mut rows, &summary(item), w);
                     rows.push(format!("   {}", item.sample));
                 }
-                if super::super::claude(state) {
+                if super::super::project_only(state) {
                     tr(
                         " ↑↓ select  Space toggle  Enter add to draft  Esc cancel",
                         " ↑↓ 选择  空格勾选  Enter 放入草稿  Esc 取消",

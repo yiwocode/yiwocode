@@ -22,7 +22,7 @@ fn plan(file: File, binding: &str) -> Plan {
     Plan {
         reader: Arc::new(file),
         scope: Scope {
-            claude: false,
+            provider: Provider::Codex,
             binding: binding.into(),
             root: "atlas".into(),
             identity: "workspace".into(),
@@ -160,16 +160,16 @@ async fn line_reference_delivers_only_the_pinned_inclusive_range() {
     assert!(lines.contains(&version) && lines.contains("same.txt") && lines.contains("2-3"));
     assert!(lines.ends_with("中文\r\nthird\n"));
     assert!(!lines.contains("hidden") && !lines.contains("private"));
-    let Delivery::Message(joined) = claude_text(Delivery::Message(items)).unwrap() else {
+    let Delivery::Message(joined) = single_message(Delivery::Message(items)).unwrap() else {
         panic!("expected Claude text")
     };
     assert!(
         matches!(joined.as_slice(), [Input::Text(text)] if text.starts_with("explain\n") && text.ends_with("中文\r\nthird\n") && !text.contains("private"))
     );
-    assert!(claude_text(Delivery::Compact).is_err());
-    assert!(claude_text(Delivery::Message(vec![Input::Png(Zeroizing::new(vec![1]))])).is_err());
+    assert!(single_message(Delivery::Compact).is_err());
+    assert!(single_message(Delivery::Message(vec![Input::Png(Zeroizing::new(vec![1]))])).is_err());
     assert!(
-        claude_text(Delivery::Message(vec![Input::Text(Zeroizing::new(
+        single_message(Delivery::Message(vec![Input::Text(Zeroizing::new(
             "x".repeat(65537)
         ))]))
         .is_err()

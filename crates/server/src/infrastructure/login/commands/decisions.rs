@@ -93,8 +93,8 @@ pub(super) async fn respond(
             AND d.expires_at<=?)")
         .bind(&id).bind(prompt).bind(kind).bind(now).fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;
     if !*approval
-        && let Some((count, deadline)) = sqlx::query_as::<_, (u8, i64)>(
-            "SELECT question_count,expires_at FROM coding_inputs WHERE request_id=?",
+        && let Some((count, deadline, format)) = sqlx::query_as::<_, (u8, i64,Option<String>)>(
+            "SELECT question_count,expires_at,format FROM coding_inputs LEFT JOIN input_formats USING(request_id) WHERE request_id=?",
         )
         .bind(prompt)
         .fetch_optional(&mut *db)
@@ -105,9 +105,13 @@ pub(super) async fn respond(
         }
         let payload: serde_json::Value =
             serde_json::from_slice(input.canonical.as_slice()).map_err(|_| Error::Invalid)?;
+        let format = format.as_deref().map(serde_json::from_str::<yiwocode_protocol::events::snapshot::ReplyFormat>).transpose().map_err(|_|crate::application::login::Failure::InvalidState)?;
         if !payload["payload"]["value"]
             .as_str()
-            .is_some_and(|value| crate::infrastructure::coding::valid_answers(value, count))
+            .is_some_and(|value| match &format {
+                Some(format) => count==1 && format.accepts(value),
+                None => crate::infrastructure::coding::valid_answers(value,count)
+            })
         {
             return Err(Error::Invalid);
         }

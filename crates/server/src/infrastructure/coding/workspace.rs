@@ -2,7 +2,10 @@
 //! built-in MCP client. Neither the model nor a client supplies a program.
 mod sandbox;
 
-use super::{Event, ToolStage};
+use super::{
+    Event, ToolStage,
+    changes::{Image, Report},
+};
 use crate::infrastructure::data;
 use sandbox::Action;
 use std::{
@@ -44,7 +47,11 @@ impl Drop for Directory {
     }
 }
 
-type Outcome = (Event, Option<String>);
+enum Effect {
+    Patch(String),
+    Saved(Image),
+}
+type Outcome = (Event, Option<Effect>);
 type Operation = Pin<Box<dyn Future<Output = io::Result<Outcome>> + Send + Sync>>;
 pub(crate) struct Workspace {
     directory: Directory,
@@ -58,6 +65,7 @@ pub(crate) struct Workspace {
     events: VecDeque<Event>,
     running: Option<Operation>,
     ordinal: u16,
+    changes: Report,
     patches: Option<String>,
 }
 
@@ -90,6 +98,7 @@ impl Workspace {
             events: VecDeque::new(),
             running: None,
             ordinal: 0,
+            changes: Report::default(),
             patches: Some(String::new()),
         }))
     }
@@ -152,7 +161,14 @@ impl Workspace {
         }
         if let Some(operation) = &mut self.running {
             let (event, patch) = operation.await?;
-            if let Some(patch) = patch {
+            if let Some(Effect::Saved(image)) = patch {
+                if let Some(text) = self.changes.record(image) {
+                    self.events.push_back(Event::Diff {
+                        revision: self.ordinal.into(),
+                        text,
+                    });
+                }
+            } else if let Some(Effect::Patch(patch)) = patch {
                 // Only successful file operations produce reports. An incomplete
                 // report clears the snapshot. Command output is never a diff.
                 self.patches = self
@@ -179,8 +195,13 @@ impl Workspace {
             self.reading = Some(BufReader::new(self.listener.accept().await?.0));
         }
         let reader = self.reading.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        let limit = if self.provider == "Pi" {
+            2 * 1024 * 1024
+        } else {
+            16384
+        };
         reader
-            .take((16384 - self.buffer.len()) as u64)
+            .take((limit - self.buffer.len()) as u64)
             .read_until(b'\n', &mut self.buffer)
             .await?;
         let bytes = std::mem::take(&mut self.buffer);
@@ -192,7 +213,12 @@ impl Workspace {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let peer = reader.into_inner();
-        let action: Option<Action> = serde_json::from_slice(line).ok();
+        let action: Option<Action> = serde_json::from_slice(line).ok().filter(|op| match op {
+            Action::Save { .. } | Action::Load { .. } | Action::Bash { .. } => {
+                self.provider == "Pi"
+            }
+            _ => line.len() < 16384,
+        });
         let preview = action
             .as_ref()
             .and_then(Action::preview)
@@ -243,10 +269,17 @@ impl Workspace {
         ) {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        let mutation = matches!(action, Some(Action::Edit { .. } | Action::Write { .. }));
+        let load = matches!(action, Some(Action::Load { .. }));
+        let bash = match &action {
+            Some(Action::Bash { timeout, .. }) => {
+                Some(std::time::Duration::from_secs(timeout.unwrap_or(120)))
+            }
+            _ => None,
+        };
         let child = if allow {
             Some(
                 action
+                    .as_ref()
                     .ok_or(io::ErrorKind::InvalidInput)?
                     .launch(Path::new(&format!(
                         "/proc/self/fd/{}",
@@ -263,23 +296,58 @@ impl Workspace {
                 Some(child) => tokio::select! {
                     biased;
                     closed=peer.readable()=>{closed?;return Err(io::ErrorKind::BrokenPipe.into())},
-                    result=sandbox::finish(child)=>result?,
+                    result=async {
+                        if load {sandbox::load(child).await}
+                        else if let Some(limit) = bash {sandbox::complete(child,limit).await}
+                        else {sandbox::finish(child).await}
+                    }=>result?,
                 },
                 None => (None, "Request denied. Do not retry.".to_owned()),
             };
             let ok = status == Some(0);
-            let patch =
-                (ok && mutation).then(|| std::mem::replace(&mut output, "File updated".into()));
+            let file_io = matches!(action, Some(Action::Load { .. } | Action::Save { .. }));
+            let mut native = None;
+            let patch = match action {
+                Some(Action::Save {
+                    path,
+                    before,
+                    content,
+                }) if ok => {
+                    output = format!("Updated {path}");
+                    Some(Effect::Saved(Image {
+                        path,
+                        before: before.map(Zeroizing::new),
+                        after: Some(Zeroizing::new(content)),
+                    }))
+                }
+                Some(Action::Load { path }) if ok => {
+                    let label = format!("Read {path} ({} bytes)", output.len());
+                    native = Some(std::mem::replace(&mut output, label));
+                    None
+                }
+                Some(Action::Bash { .. }) if status.is_some() => {
+                    native = Some(output.clone());
+                    None
+                }
+                Some(Action::Edit { .. } | Action::Write { .. }) if ok => Some(Effect::Patch(
+                    std::mem::replace(&mut output, "File updated".into()),
+                )),
+                _ => None,
+            };
             let stage = if ok {
-                ToolStage::Completed(status)
+                ToolStage::Completed(if file_io { None } else { status })
             } else {
                 ToolStage::Failed
             };
-            let text = match status {
+            let text = match status.filter(|_| !file_io) {
                 Some(code) => format!("{output}\nExit {code}"),
                 None => output,
             };
-            let reply = serde_json::json!({"isError":!ok,"content":[{"type":"text","text":text}]});
+            let reply = if let Some(data) = native {
+                serde_json::json!({"data":data,"exitCode":status})
+            } else {
+                serde_json::json!({"isError":!ok,"content":[{"type":"text","text":text}]})
+            };
             peer.write_all(format!("{reply}\n").as_bytes()).await?;
             Ok((
                 Event::Tool {
