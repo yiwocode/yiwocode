@@ -46,6 +46,7 @@ test("context stays with its draft through cancellation, stale versions, lost up
   const writes: object[] = [];
   const events: object[] = [];
   let activeTurn: object | null = null;
+  let fail: (() => void) | undefined;
   let cancel: (() => void) | undefined;
   let revision = 1;
   let commandResult: "refuse" | "accept" | "lost" | "mismatched" = "refuse";
@@ -213,6 +214,11 @@ test("context stays with its draft through cancellation, stale versions, lost up
                 turnId: ack.turnId,
                 state: "accepted",
                 attribution,
+              };
+              fail = () => {
+                revision++;
+                activeTurn = null;
+                event("turn.failed", body.id, { notDispatched: true });
               };
               cancel = () => {
                 revision++;
@@ -471,14 +477,24 @@ test("context stays with its draft through cancellation, stale versions, lost up
     await expect(draft).toHaveValue("Next message");
     await expect(compose).toContainText("Uploaded to server");
     expect(writes).toHaveLength(6);
+    await button("Send").click();
+    await expect(draft).toHaveValue("");
+    await expect(compose).toContainText("Context accepted");
+    fail!();
+    await expect(
+      page.getByText(/Check the host version and launch settings/),
+    ).toBeVisible();
+    await expect(draft).toHaveValue("Next message");
+    await expect(compose).toContainText("Uploaded to server");
+    expect(writes).toHaveLength(7);
     commandResult = "mismatched";
     await button("Send").click();
     await expect(button("Check receipt")).toBeVisible();
     await expect(page.getByText(/Selected file changed/)).toHaveCount(0);
     await page.reload();
     await expect(button("Check receipt")).toBeVisible();
-    expect(writes[6]).toEqual(writes[5]);
-    expect(writes).toHaveLength(7);
+    expect(writes[7]).toEqual(writes[5]);
+    expect(writes).toHaveLength(8);
     expect(uploads).toHaveLength(3);
   } finally {
     await web.close();

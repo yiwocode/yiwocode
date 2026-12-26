@@ -83,8 +83,8 @@ function result(event: Stream, t: Copy, agent: string) {
             );
       if (event.refusedRequest && agent === "Codex")
         return t(
-          "Not sent to Codex. Check the model, files and readers before trying again.",
-          "未发送给 Codex。请核对模型、文件和查看者后重试。",
+          "Not sent to Codex. Check the host version and launch settings, then the model, files and readers before retrying.",
+          "未发送给 Codex。请检查主机上的 Codex 版本和启动配置，再核对模型、文件和查看者后重试。",
         );
       if (event.refusedRequest)
         return t(

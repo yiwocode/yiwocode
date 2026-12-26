@@ -360,7 +360,7 @@ async fn schedule(
         (
             Box::pin(async {
                 Ok((
-                    Live::Codex(Box::new(Codex::prepare().await.map_err(native_error)?)),
+                    Live::Codex(Box::new(Codex::prepare(None).await.map_err(native_error)?)),
                     None,
                 ))
             }),

@@ -15,7 +15,11 @@ use crate::{
     },
     infrastructure::{
         acp::live::Live as Acp,
-        codex::{live::Live as Codex, probe::probe},
+        codex::{
+            CodexError,
+            live::Live as Codex,
+            probe::{self, probe},
+        },
         coding::Live,
         roots::Parent,
         rpi::live as rpi,
@@ -254,7 +258,12 @@ impl CodingStore for Store {
             Provider::Claude => Ok(Prepared::Claude),
             Provider::Rpi => Ok(Prepared::Rpi(std::path::PathBuf::new())),
             Provider::Codex => Ok(Prepared::Codex(Box::new(
-                Codex::prepare().await.map_err(native_error)?,
+                Codex::prepare(Some(result.version.as_deref().ok_or(Error::Conflict)?))
+                    .await
+                    .map_err(|e| match e {
+                        probe::Error::Protocol(CodexError::Unsupported) => Error::Conflict,
+                        other => native_error(other),
+                    })?,
             ))),
         }
     }

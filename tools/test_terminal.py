@@ -3044,6 +3044,9 @@ class TerminalTests(unittest.TestCase):
     def test_late_interrupt_failed(self):
         self.coding_session_replay(False, rpi=True, late="failed")
 
+    def test_codex_refused_draft(self):
+        self.coding_session_replay(False, refusal=True)
+
     def test_rpi_refused_draft(self):
         self.coding_session_replay(False, rpi=True, refusal=True)
 
@@ -3713,6 +3716,14 @@ class TerminalTests(unittest.TestCase):
                 self.assertRegex(session["title"], r"^Example · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$")
                 self.assertEqual(posted, [dict(workspaceId=ws, title=session["title"], profileId="codex",
                                                profileRevision=1, model=model, effort=effort)])
+                if refusal:
+                    self.expect("> hello", b"hello")
+                    self.expect("Failed", b"\r")
+                    self.expect("Check host version and launch settings")
+                    self.expect("> hello")
+                    self.assertEqual(len(posted), 2)
+                    self.stop(b"\x03")
+                    return
                 if outage:
                     self.expect("> hello", b"hello")
                     if restricted:
