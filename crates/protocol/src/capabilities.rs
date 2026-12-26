@@ -7,8 +7,10 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-// Only public v1 names can become effective. Never carry opaque extension names,
-// provider output or free-form reason text into a response or diagnostic.
+mod catalog;
+pub use catalog::{Capability, Catalog, FEATURES, Mode, Origin};
+
+// Only the original v1 flags may use the legacy five-source decision.
 const FLAGS: &[&str] = &[
     "stream",
     "resume",
@@ -53,7 +55,7 @@ pub enum Reason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Decision {
-    /// All five sources explicitly support this flag.
+    /// All sources in this decision explicitly support the flag.
     Available,
     /// Evidence is incomplete.
     Unknown {
@@ -99,16 +101,19 @@ impl Offer {
     /// This does not authorize an operation or replace the other sources.
     pub fn support(available: &[&str], unsupported: &[&str]) -> Self {
         let mut known = BTreeMap::new();
-        for &name in FLAGS {
-            if unsupported.contains(&name) {
-                known.insert(
-                    name,
-                    Decision::Unavailable {
-                        reason: Reason::Unsupported,
-                    },
-                );
-            } else if available.contains(&name) {
-                known.insert(name, Decision::Available);
+        for (items, state) in [
+            (available, Decision::Available),
+            (
+                unsupported,
+                Decision::Unavailable {
+                    reason: Reason::Unsupported,
+                },
+            ),
+        ] {
+            for name in items {
+                if let Ok(i) = FEATURES.binary_search(name) {
+                    known.insert(FEATURES[i], state);
+                }
             }
         }
         Self(known)
@@ -127,9 +132,9 @@ impl Offer {
             .as_object()
             .ok_or(DecodeError::InvalidPayload)?;
         let mut known = BTreeMap::new();
-        for &name in FLAGS {
-            if let Some(raw) = flags.get(name) {
-                known.insert(name, flag(raw)?);
+        for (name, raw) in flags {
+            if let Ok(i) = FEATURES.binary_search(&name.as_str()) {
+                known.insert(FEATURES[i], flag(raw)?);
             }
         }
         Ok(Self(known))
@@ -170,28 +175,23 @@ impl Suppressed {
 }
 
 impl Sources {
-    /// Intersect known flags. Policy denials take precedence. Explicit
+    /// Intersect legacy flags. Other identifiers require explicit origin evidence
+    /// through [Self::capability]. Policy denials take precedence. Explicit
     /// unavailability outweighs unknown support. Missing flags stay off.
     pub fn decision(&self, name: &str) -> Decision {
         if !FLAGS.contains(&name) {
             return UNKNOWN;
         }
-        let mut result = Decision::Available;
-        for offer in [
-            &self.policy,
-            &self.server,
-            &self.adapter,
-            &self.model,
-            &self.client,
-        ] {
-            let current = offer.0.get(name).copied().unwrap_or(UNKNOWN);
-            match current {
-                Decision::Unavailable { .. } => return current,
-                Decision::Unknown { .. } if result == Decision::Available => result = current,
-                _ => (),
-            }
-        }
-        result
+        catalog::intersect(
+            name,
+            [
+                &self.policy,
+                &self.server,
+                &self.adapter,
+                &self.model,
+                &self.client,
+            ],
+        )
     }
 
     fn require(&self, name: &str) -> Result<(), Suppressed> {
