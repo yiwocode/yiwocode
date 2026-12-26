@@ -68,6 +68,7 @@ test("switch directly between authorized sessions without replaying actions", as
     title: "Session " + i,
   }));
   let revoked = false,
+    directoryReads = 0,
     writes = 0;
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
@@ -80,9 +81,13 @@ test("switch directly between authorized sessions without replaying actions", as
       throw new Error("Expected a preview server");
     await page.route("**/api/v1/**", (route) => {
       const request = route.request();
-      if (request.method() !== "GET") writes++;
       const path = new URL(request.url()).pathname.slice("/api/v1/".length);
       const reply = (json: object) => route.fulfill({ json });
+      if (path === "projects/directories" && request.method() === "PUT") {
+        directoryReads++;
+        return reply({ host: "worker", path: "", git: false, directories: [] });
+      }
+      if (request.method() !== "GET") writes++;
       const isShared = path.split("/")[1] === shared.id;
       const scope = {
         serverId: identity.serverId,
@@ -303,6 +308,39 @@ test("switch directly between authorized sessions without replaying actions", as
       await target.evaluate((el) => el.scrollHeight - el.clientHeight),
     ).toBeLessThanOrEqual(1);
     expect(await page.evaluate(() => window.history.length)).toBe(history);
+    // Returning from registration remounts the desktop list while it is hidden.
+    await menu.click();
+    await page.getByRole("button", { name: /Add project/ }).click();
+    await button("Cancel").click();
+    await expect(draft).toHaveValue("Draft /compact");
+    await menu.click();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeFocused();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(list).toBeVisible();
+    const selected = list.locator("a[aria-current]");
+    await expect(selected).toBeInViewport();
+    await list.evaluate((el) => (el.scrollTop = 560));
+    await expect(selected).not.toBeInViewport();
+    const beforeToggle = await page.evaluate(() => window.history.length);
+    await button("Collapse sidebar").press("Space");
+    await expect(button("Expand sidebar")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(list).toHaveJSProperty("scrollTop", 560);
+    await expect(selected).not.toBeInViewport();
+    await expect(draft).toHaveValue("Draft /compact");
+    expect(await page.evaluate(() => window.history.length)).toBe(beforeToggle);
+    await button("Collapse sidebar").click();
+    await button("Switch sessions").click();
+    await search.fill("Session 39");
+    await search.press("Enter");
+    await expect(page).toHaveURL(new RegExp(extra[39]!.id + "$"));
+    await button("Expand sidebar").click();
+    await expect(selected).toContainText("Session 39");
+    await expect(selected).toBeInViewport();
+    await page.goBack();
+    await expect(draft).toHaveValue("Draft /compact");
+    await page.setViewportSize({ width: 390, height: 844 });
     await draft.focus();
     await page.locator(".crumb a").click();
     await expect(page.locator(".conversation")).toHaveCount(0);
@@ -347,6 +385,7 @@ test("switch directly between authorized sessions without replaying actions", as
     await expect(picker.getByRole("link")).toHaveCount(0);
     await search.fill("Shared notes");
     await expect(picker.getByRole("link")).toHaveCount(0);
+    expect(directoryReads).toBe(1);
     expect(writes).toBe(0);
   } finally {
     await server.close();

@@ -162,12 +162,25 @@ function Sidebar({
   const list = useRef<HTMLDivElement>(null);
   const sid = current?.session.id;
   const previous = useRef<string>(undefined);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const host = list.current;
-    if (!sid || previous.current === sid || !host?.clientHeight || collapsed)
-      return;
-    previous.current = sid;
-    host.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+    if (!sid || previous.current === sid || !host || collapsed) return;
+    const reveal = () => {
+      previous.current = sid;
+      host
+        .querySelector("[aria-current]")
+        ?.scrollIntoView({ block: "nearest" });
+    };
+    if (host.clientHeight) return reveal();
+    // The desktop list can mount behind the narrow layout. Reveal once
+    // when it first becomes visible, before the reader scrolls elsewhere.
+    const observer = new ResizeObserver(() => {
+      if (!host.clientHeight) return;
+      observer.disconnect();
+      reveal();
+    });
+    observer.observe(host);
+    return () => observer.disconnect();
   }, [sid, collapsed]);
   function open(action: () => void) {
     dismiss?.();
