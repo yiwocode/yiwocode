@@ -1,0 +1,569 @@
+{
+  "pi": {
+    "feature": "session.name.set",
+    "command": {
+      "version": 1,
+      "kind": "command",
+      "id": "req_1",
+      "sessionId": "ses_1",
+      "expectedRevision": 3,
+      "type": "native.action",
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "input": {
+          "kind": "prompt",
+          "text": "编程"
+        }
+      }
+    },
+    "started": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 1,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 4,
+        "signal": {
+          "kind": "started"
+        }
+      }
+    },
+    "ended": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 2,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 5,
+        "signal": {
+          "kind": "ended",
+          "outcome": {
+            "kind": "effect",
+            "receiptId": "r"
+          }
+        }
+      }
+    }
+  },
+  "rpi": {
+    "feature": "model.set",
+    "command": {
+      "version": 1,
+      "kind": "command",
+      "id": "req_1",
+      "sessionId": "ses_1",
+      "expectedRevision": 3,
+      "type": "native.action",
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "input": {
+          "kind": "configure",
+          "optionId": "target"
+        }
+      }
+    },
+    "started": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 1,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 4,
+        "signal": {
+          "kind": "started"
+        }
+      }
+    },
+    "ended": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 2,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 5,
+        "signal": {
+          "kind": "ended",
+          "outcome": {
+            "kind": "applied",
+            "optionId": "target"
+          }
+        }
+      }
+    }
+  },
+  "codex": {
+    "feature": "session.compact.start",
+    "command": {
+      "version": 1,
+      "kind": "command",
+      "id": "req_1",
+      "sessionId": "ses_1",
+      "expectedRevision": 3,
+      "type": "native.action",
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "input": {
+          "kind": "activate"
+        }
+      }
+    },
+    "started": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 1,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 4,
+        "signal": {
+          "kind": "started"
+        }
+      }
+    },
+    "ended": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 2,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 5,
+        "signal": {
+          "kind": "ended",
+          "outcome": {
+            "kind": "effect",
+            "receiptId": "r"
+          }
+        }
+      }
+    }
+  },
+  "claude": {
+    "feature": "agent.delegate",
+    "command": {
+      "version": 1,
+      "kind": "command",
+      "id": "req_1",
+      "sessionId": "ses_1",
+      "expectedRevision": 3,
+      "type": "native.action",
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "input": {
+          "kind": "delegate",
+          "task": "Check the work"
+        }
+      }
+    },
+    "started": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 1,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 4,
+        "signal": {
+          "kind": "started"
+        }
+      }
+    },
+    "ended": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 2,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 5,
+        "signal": {
+          "kind": "ended",
+          "outcome": {
+            "kind": "effect",
+            "receiptId": "r"
+          }
+        }
+      }
+    }
+  },
+  "agy": {
+    "feature": "nativeCommands.invoke",
+    "command": {
+      "version": 1,
+      "kind": "command",
+      "id": "req_1",
+      "sessionId": "ses_1",
+      "expectedRevision": 3,
+      "type": "native.action",
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "input": {
+          "kind": "command",
+          "arguments": "  \"one two\"\n三"
+        }
+      }
+    },
+    "started": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 1,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 4,
+        "signal": {
+          "kind": "started"
+        }
+      }
+    },
+    "ended": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 2,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 5,
+        "signal": {
+          "kind": "ended",
+          "outcome": {
+            "kind": "data",
+            "resultId": "result"
+          }
+        }
+      }
+    }
+  },
+  "grok": {
+    "feature": "tools.test",
+    "command": {
+      "version": 1,
+      "kind": "command",
+      "id": "req_1",
+      "sessionId": "ses_1",
+      "expectedRevision": 3,
+      "type": "native.action",
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "input": {
+          "kind": "tool",
+          "proposalId": "p"
+        }
+      }
+    },
+    "started": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 1,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 4,
+        "signal": {
+          "kind": "started"
+        }
+      }
+    },
+    "ended": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 2,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 5,
+        "signal": {
+          "kind": "ended",
+          "outcome": {
+            "kind": "exit",
+            "code": 1,
+            "receiptId": "r"
+          }
+        }
+      }
+    }
+  },
+  "acp": {
+    "feature": "model.list",
+    "command": {
+      "version": 1,
+      "kind": "command",
+      "id": "req_1",
+      "sessionId": "ses_1",
+      "expectedRevision": 3,
+      "type": "native.action",
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "input": {
+          "kind": "inspect"
+        }
+      }
+    },
+    "started": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 1,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 4,
+        "signal": {
+          "kind": "started"
+        }
+      }
+    },
+    "ended": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 2,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 5,
+        "signal": {
+          "kind": "ended",
+          "outcome": {
+            "kind": "data",
+            "resultId": "result"
+          }
+        }
+      }
+    }
+  },
+  "skill": {
+    "feature": "skills.invoke",
+    "command": {
+      "version": 1,
+      "kind": "command",
+      "id": "req_1",
+      "sessionId": "ses_1",
+      "expectedRevision": 3,
+      "type": "native.action",
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "input": {
+          "kind": "skill",
+          "arguments": ""
+        }
+      }
+    },
+    "started": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 1,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 4,
+        "signal": {
+          "kind": "started"
+        }
+      }
+    },
+    "ended": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 2,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 5,
+        "signal": {
+          "kind": "ended",
+          "outcome": {
+            "kind": "data",
+            "resultId": "result"
+          }
+        }
+      }
+    }
+  },
+  "resource": {
+    "feature": "session.fork",
+    "command": {
+      "version": 1,
+      "kind": "command",
+      "id": "req_1",
+      "sessionId": "ses_1",
+      "expectedRevision": 3,
+      "type": "native.action",
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "input": {
+          "kind": "resource",
+          "resourceId": "target",
+          "proposalId": "p"
+        }
+      }
+    },
+    "started": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 1,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 4,
+        "signal": {
+          "kind": "started"
+        }
+      }
+    },
+    "ended": {
+      "version": 1,
+      "kind": "event",
+      "sessionId": "ses_1",
+      "requestId": "req_1",
+      "timestamp": "2026-12-26T00:00:00Z",
+      "type": "native.event",
+      "seq": 2,
+      "payload": {
+        "bindingId": "b",
+        "generation": "g",
+        "operationId": "op",
+        "invocationId": "req_1",
+        "revision": 5,
+        "signal": {
+          "kind": "ended",
+          "outcome": {
+            "kind": "effect",
+            "receiptId": "r"
+          }
+        }
+      }
+    }
+  }
+}

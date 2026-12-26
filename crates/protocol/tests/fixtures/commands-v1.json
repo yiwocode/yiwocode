@@ -179,5 +179,22 @@
       "decision": "closeWithoutRetry",
       "acknowledgeRisk": true
     }
+  },
+  {
+    "version": 1,
+    "kind": "command",
+    "id": "req_1",
+    "sessionId": "ses_1",
+    "expectedRevision": 3,
+    "type": "native.action",
+    "payload": {
+      "bindingId": "b",
+      "generation": "g",
+      "operationId": "op",
+      "invocationId": "req_1",
+      "input": {
+        "kind": "activate"
+      }
+    }
   }
 ]

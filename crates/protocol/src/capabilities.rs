@@ -209,6 +209,7 @@ impl Sources {
     pub fn check_command<A>(&self, command: &Command<A>) -> Result<(), Suppressed> {
         use Operation::*;
         let parts = match command.operation() {
+            Native(_) => return Err(Suppressed(Reason::Unsupported)),
             Start { content, overrides } => {
                 if let Some(fields) = overrides {
                     for key in fields.keys() {

@@ -155,6 +155,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unnegotiated_action_never_becomes_a_prompt() {
+        let session = "00000000000000000000000000000003";
+        let body = serde_json::json!({
+            "sessionId":session, "version":1, "kind":"command", "type":"native.action",
+            "id":"req", "expectedRevision":1, "payload":{
+                "bindingId":"binding", "generation":"generation", "operationId":"entry", "invocationId":"req",
+                "input":{"kind":"command","arguments":"  raw input"}
+            }
+        });
+        for route in [
+            Route::WebSocket {
+                negotiated_version: 1,
+            },
+            Route::Http {
+                version: 1,
+                session_id: session,
+                idempotency_key: Some("req"),
+            },
+        ] {
+            let submission = decode(route, &serde_json::to_vec(&body).unwrap()).unwrap();
+            assert!(matches!(submission.intent, Intent::Unsupported));
+        }
+    }
+
+    #[test]
     fn subagent_requires_a_single_explicit_turn_and_no_other_override() {
         let decode_start = |overrides: Value| {
             let body = serde_json::json!({"sessionId":"00000000000000000000000000000003","version":1,"kind":"command","type":"turn.start","id":"one","payload":{"content":[{"type":"text","text":"/subagent Check 19 + 28"}],"overrides":overrides},"expectedRevision":1});
