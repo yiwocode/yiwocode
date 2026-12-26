@@ -239,7 +239,7 @@ impl Query {
             return Ok(Page::Diff(Diff {
                 revision: *seq,
                 path: path.clone(),
-                scope: format!("Codex #{:.6}", turn),
+                scope: format!("#{:.6}", turn),
                 binary: false,
                 patch: Some(std::mem::take(&mut file.patch)),
                 report: files,

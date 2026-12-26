@@ -116,7 +116,7 @@ pub(super) fn validate(p: &Value, s: &Snapshot, d: &Draft) -> Result<(), Error> 
         let claude = d.target_profile_id == "claude";
         let tools = |allowed| {
             if allowed {
-                json!(["Write (approval required)"])
+                json!(["Read/Edit/Write/Bash if available (approval required), AskUserQuestion"])
             } else {
                 json!(["Read/write/edit/run if available (approval required)"])
             }
@@ -132,7 +132,7 @@ pub(super) fn validate(p: &Value, s: &Snapshot, d: &Draft) -> Result<(), Error> 
                 && p["targetTools"] == tools(claude)
                 && p["capabilityChanges"]
                     == json!([if claude {
-                        "Write requires approval"
+                        "Check each workspace tool request and answer questions separately"
                     } else {
                         "Workspace tools require approval when available"
                     }]),

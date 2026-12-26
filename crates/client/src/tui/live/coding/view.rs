@@ -378,6 +378,11 @@ impl Room {
                         "! Check Pi history on the host. Do not resend.",
                         "! 请在主机上核对 Pi 历史，不要重发。",
                     )
+                } else if super::claude(state) {
+                    tr(
+                        "! Check Claude Code history and Tab /diff. Do not resend.",
+                        "! 核对主机上的 Claude Code 历史和 Tab /diff 变更，不要重发。",
+                    )
                 } else if super::grok(state) {
                     tr(
                         "! Check Grok history on the host. Do not resend.",
@@ -394,8 +399,8 @@ impl Room {
             wrap(
                 &mut footer,
                 tr(
-                    "  Start a new private session for new work.",
-                    "  新任务请新建私有会话。",
+                    "  Tab → Ctrl+N   Start a new private session for new work.",
+                    "  Tab → Ctrl+N   新任务请新建私有会话。",
                 ),
                 width,
             );
@@ -840,8 +845,8 @@ fn history(
     if !offline && state.through_seq == 0 && state.recent_items.is_empty() {
         let help = if super::claude(state) {
             tr(
-                "  Ask a question or request one new file. Review before writing.",
-                "  输入问题或请求新建一个文件。写入前需要审批。",
+                "  Ask for a change. Review each operation here. Check /status for shell.",
+                "  描述想要的修改，逐项核对操作。用 /status 查看命令执行能力。",
             )
         } else if super::acp(state) {
             tr(

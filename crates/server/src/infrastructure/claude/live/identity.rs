@@ -1,7 +1,13 @@
 //! Check what the running peer reports, independently of the earlier host probe.
 use super::{Error, Path, Purpose, Result, Value, json};
 
-pub(super) fn verify(frame: &Value, workspace: &Path, model: &str, purpose: Purpose) -> Result<()> {
+pub(super) fn verify(
+    frame: &Value,
+    workspace: &Path,
+    model: &str,
+    purpose: Purpose,
+    shell: bool,
+) -> Result<()> {
     // The local Messages endpoint uses title case only on response messages.
     let response = |id: &Value| {
         id == model
@@ -17,7 +23,11 @@ pub(super) fn verify(frame: &Value, workspace: &Path, model: &str, purpose: Purp
                     == if transfer {
                         json!([])
                     } else {
-                        json!(["Write"])
+                        json!(
+                            super::process::tools(purpose, shell)
+                                .split(',')
+                                .collect::<Vec<_>>()
+                        )
                     }
                 && frame["mcp_servers"] == json!([])
                 && frame["cwd"].as_str().map(Path::new) == Some(workspace)
@@ -54,18 +64,18 @@ fn reject_contradictory_native_identity() {
     let normal = Purpose::Conversation { resume: false };
     let workspace = Path::new("/repo");
     let reply = json!({"type":"assistant","message":{"model":"DeepSeek-V4.1-Flash-1214"}});
-    assert!(verify(&reply, workspace, DEEPSEEK_MODEL, normal).is_ok());
-    assert!(verify(&reply, workspace, CLAUDE_MODEL, normal).is_err());
-    let mut init = json!({"type":"system","subtype":"init","cwd":"/repo","tools":["Write"],"permissionMode":"default",
+    assert!(verify(&reply, workspace, DEEPSEEK_MODEL, normal, true).is_ok());
+    assert!(verify(&reply, workspace, CLAUDE_MODEL, normal, true).is_err());
+    let mut init = json!({"type":"system","subtype":"init","cwd":"/repo","tools":["AskUserQuestion","Bash","Edit","Read","Write"],"permissionMode":"default",
         "model":CLAUDE_MODEL,"apiKeySource":"ANTHROPIC_API_KEY","mcp_servers":[]});
-    assert!(verify(&init, workspace, CLAUDE_MODEL, normal).is_ok());
-    assert!(verify(&init, workspace, CLAUDE_MODEL, Purpose::Transfer).is_err());
+    assert!(verify(&init, workspace, CLAUDE_MODEL, normal, true).is_ok());
+    assert!(verify(&init, workspace, CLAUDE_MODEL, Purpose::Transfer, false).is_err());
     init["tools"] = json!([]);
-    assert!(verify(&init, workspace, CLAUDE_MODEL, Purpose::Transfer).is_ok());
-    assert!(verify(&init, workspace, CLAUDE_MODEL, normal).is_err());
+    assert!(verify(&init, workspace, CLAUDE_MODEL, Purpose::Transfer, false).is_ok());
+    assert!(verify(&init, workspace, CLAUDE_MODEL, normal, true).is_err());
     let tool = json!({"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use"}}});
-    assert!(verify(&tool, workspace, CLAUDE_MODEL, Purpose::Transfer).is_err());
-    init["tools"] = json!(["Write"]);
+    assert!(verify(&tool, workspace, CLAUDE_MODEL, Purpose::Transfer, false).is_err());
+    init["tools"] = json!(["AskUserQuestion", "Bash", "Edit", "Read", "Write"]);
     init["apiKeySource"] = json!("other");
     for frame in [
         init,
@@ -74,6 +84,6 @@ fn reject_contradictory_native_identity() {
         json!({"type":"result","modelUsage":{(CLAUDE_MODEL):{"canonicalModel":"other","provider":"firstParty"}}}),
         json!({"type":"result","modelUsage":{(CLAUDE_MODEL):{"canonicalModel":CLAUDE_MODEL,"provider":"other"}}}),
     ] {
-        assert!(verify(&frame, workspace, CLAUDE_MODEL, normal).is_err());
+        assert!(verify(&frame, workspace, CLAUDE_MODEL, normal, true).is_err());
     }
 }

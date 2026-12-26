@@ -48,7 +48,7 @@ fn claude(state: &Snapshot) -> bool {
 }
 
 fn frozen(state: &Snapshot) -> bool {
-    (acp(state) || grok(state) || agy(state) || pi(state))
+    (acp(state) || grok(state) || agy(state) || pi(state) || claude(state))
         && state
             .active_turn
             .as_ref()
@@ -63,7 +63,7 @@ fn has_tool_output(state: &Snapshot) -> bool {
 }
 
 fn plain_input(state: &Snapshot) -> bool {
-    pi(state) || rpi(state) || claude(state) || grok(state) || agy(state) || acp(state)
+    pi(state) || rpi(state) || grok(state) || agy(state) || acp(state)
 }
 
 fn rpi(state: &Snapshot) -> bool {
@@ -269,7 +269,8 @@ impl Room {
                 && self.coding.capabilities.has("agent.delegate")
                 && turn.is_none()
                 && self.position.delivery.is_none(),
-            plain_native: pi(state) || claude(state) || grok(state) || agy(state) || acp(state),
+            project_only: claude(state),
+            plain_native: pi(state) || grok(state) || agy(state) || acp(state),
             queue: !state.queue.is_empty(),
             active: turn.is_some() && !frozen(state),
             platform: turn.is_some_and(|t| t.platform_queue),
@@ -1230,6 +1231,33 @@ mod tests {
             assert!(matches!(session.edit_coding(key, true), Command::Back));
             assert_eq!(session.draft, "/subagent Count these items");
         }
+    }
+
+    #[test]
+    fn claude_unknown_keeps_drafts_without_delivery_actions() {
+        let mut session = room_with(1, "partial", |state| {
+            state["binding"]["profileId"] = json!("claude");
+            state["binding"]["provider"] = json!("claude");
+            state["binding"]["model"] = json!("claude-sonnet-4-6");
+            state["binding"]["effort"] = json!("default");
+            state["activeTurn"] = json!({"turnId":"turn","state":"unknown"});
+        });
+        session.insert_coding("saved");
+        session.position.delivery = Some(("turn".into(), Delivery::Changed));
+        assert!(!session.menu_flags().active);
+        assert!(!session.menu_flags().subagent);
+        assert!(!session.menu_flags().changed);
+        assert!(!session.can_submit_draft());
+        let frame = render(&mut session, 77, 20);
+        assert!(
+            frame
+                .rows
+                .iter()
+                .any(|row| row.contains("Claude Code history") || row.contains("Claude Code 历史"))
+        );
+        assert!(!frame.keys.contains("delivery"));
+        assert!(frame.rows.iter().any(|row| row.contains("Tab → Ctrl+N")));
+        assert_eq!(session.draft, "saved");
     }
 
     #[test]

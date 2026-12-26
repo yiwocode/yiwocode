@@ -69,6 +69,7 @@ pub(in crate::infrastructure::login) struct Running {
     process: Live,
     native: Option<String>,
     decision: Option<(u64, bool)>,
+    checking: Option<Pin<Box<dyn Future<Output = bool> + Send + Sync>>>,
     touched: Instant,
     stopping: Option<Instant>,
     text: bool,
@@ -234,7 +235,8 @@ pub(in crate::infrastructure::login) async fn poll(
 }
 
 fn admitted(target: &Target, raw: &[u8]) -> ProjectResult<(bool, bool)> {
-    let extended = target.namespace == "codex-native" && super::super::composer::extended(raw)?;
+    let extended = matches!(target.namespace.as_str(), "codex-native" | "claude-native")
+        && super::super::composer::extended(raw)?;
     let allowed = if extended {
         match super::super::composer::action(raw) {
             Ok(_) => true,
@@ -336,6 +338,17 @@ async fn schedule(
         (agy::prepare(store, &target).await?, false)
     } else if target.namespace == "claude-native" {
         let workspace = target.directory.clone();
+        let workspace_id: String =
+            sqlx::query_scalar("SELECT workspace_id FROM sessions WHERE session_id=?")
+                .bind(session.encode())
+                .fetch_one(&mut store.0)
+                .await?;
+        let reader = locations::resolve(
+            &mut store.0,
+            store.2.as_ref().ok_or(Error::Missing)?,
+            &workspace_id,
+        )
+        .await?;
         let thread = target.thread.clone();
         let resume=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM active_bindings b WHERE b.session_id=? AND (b.since_revision>1 OR EXISTS(SELECT 1 FROM commands c JOIN dispatch_attempts a USING(command_id) WHERE c.binding_id=b.binding_id AND c.operation IN ('turn.start','queue.add','queue.update'))))")
             .bind(session.encode()).fetch_one(&mut store.0).await?;
@@ -347,10 +360,15 @@ async fn schedule(
                     return Err(Error::Conflict);
                 }
                 use crate::infrastructure::claude::live::{Live as Claude, Purpose};
-                let live =
-                    Claude::open(workspace, &thread, Purpose::Conversation { resume }, &model)
-                        .await
-                        .map_err(native_error)?;
+                let live = Claude::open(
+                    workspace,
+                    &thread,
+                    Purpose::Conversation { resume },
+                    &model,
+                    Some(reader),
+                )
+                .await
+                .map_err(native_error)?;
                 Ok((Live::Claude(Box::new(live)), None))
             }),
             false,
@@ -541,6 +559,16 @@ impl Preparing {
         }
         let (delivery, effort) = if let Some(checked) = checked {
             checked
+        } else if extended && matches!(live, Live::Claude(_)) {
+            let input =
+                super::super::composer::prepare(&mut tx, job.session, store.2.as_ref(), &raw)
+                    .await?;
+            tx.rollback().await?;
+            self.pending = Pending::Receiver(Box::pin(async move {
+                Ok((live, Some(input.materialize(None).await?)))
+            }));
+            store.4.pending = Some(self);
+            return Ok(false);
         } else if let Live::Codex(peer) = &live {
             let version = peer.version();
             // Reassemble after receiver startup. A refusal before the claim
@@ -652,6 +680,7 @@ impl Preparing {
             process: live,
             native: None,
             decision: None,
+            checking: None,
             touched: Instant::now(),
             stopping: None,
             text: false,
@@ -729,6 +758,17 @@ impl Running {
         {
             return self.unknown(store, clock).await;
         }
+        // Poll the bounded workspace check outside SQL. Never retain a
+        // transaction or block other sessions while waiting for the disk.
+        let checked = if let Some(check) = &mut self.checking {
+            let Some(valid) = check.as_mut().now_or_never() else {
+                return Ok((false, false));
+            };
+            self.checking = None;
+            Some(valid)
+        } else {
+            None
+        };
         let scope = store.exposure();
         let mut tx = store.0.begin().await?;
         let now = clock()?;
@@ -810,7 +850,28 @@ impl Running {
             && matches!(state.as_str(), "waiting_approval" | "waiting_input")
             && let Some((key, false)) = self.decision
         {
-            match interactions::prepare(&mut tx, &self.job.command, now, scope).await? {
+            let verified = if matches!(self.process, Live::Claude(_)) {
+                checked
+            } else {
+                Some(true)
+            };
+            match interactions::prepare(&mut tx, &self.job.command, now, scope, verified).await? {
+                interactions::Action::Check => {
+                    tx.rollback().await?;
+                    let Live::Claude(peer) = &self.process else {
+                        return Err(Failure::InvalidState.into());
+                    };
+                    self.checking = Some(Box::pin(peer.check_approval(key)));
+                    return Ok((true, false));
+                }
+                interactions::Action::Obsolete => {
+                    self.record(&mut tx,now,Event::Tool {
+                        ordinal: key.try_into().map_err(|_| Failure::InvalidState)?,
+                        stage: crate::infrastructure::coding::ToolStage::Failed,
+                        text: "The preview is no longer valid. No permission sent. Check the file and request a new preview.".into(),
+                    }).await?;
+                    stop = true;
+                }
                 interactions::Action::Cancel => stop = true,
                 interactions::Action::Send(reply) => {
                     commit(tx).await?;

@@ -582,7 +582,7 @@ export function TurnReports({
                 </button>
               )}
               <div className="pane-title">
-                {t("Reported by Codex", "Codex 报告")} · {selected.files.length}
+                {t("Agent report", "智能体报告")} · {selected.files.length}
                 {others.length > 0 ? (
                   <small>
                     {t("Other worktree paths", "工作树另有")} · {others.length}

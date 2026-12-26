@@ -33,6 +33,7 @@ pub(super) struct Flags {
     pub swap: bool,
     pub tools: bool,
     pub plain_native: bool,
+    pub project_only: bool,
     pub compact: bool,
     pub subagent: bool,
     pub question: bool,
@@ -218,13 +219,15 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
             "@",
             tr("Reference project files", "引用项目文件"),
         );
-        push(Editor('f'), "", tr("Attach device file", "添加设备文件"));
         push(Editor('m'), "", tr("Manage attachments", "管理附件"));
-        push(
-            Editor('h'),
-            "",
-            tr("Model · Reasoning this turn", "模型 · 本轮推理强度"),
-        );
+        if !flags.project_only {
+            push(Editor('f'), "", tr("Attach device file", "添加设备文件"));
+            push(
+                Editor('h'),
+                "",
+                tr("Model · Reasoning this turn", "模型 · 本轮推理强度"),
+            );
+        }
     }
     push(Editor('n'), "", tr("Insert newline", "插入换行"));
     if swap {

@@ -5,6 +5,8 @@ use crate::application::login::playback::Reply;
 use sqlx::{Row, SqliteConnection};
 
 pub(super) enum Action {
+    Check,
+    Obsolete,
     Wait,
     Resume,
     Cancel,
@@ -102,6 +104,7 @@ pub(super) async fn prepare(
     command: &str,
     now: i64,
     exposure: Exposure,
+    verified: Option<bool>,
 ) -> ProjectResult<Action> {
     // Recheck immediately before any adapter attempt, including a prior
     // accepted reply still waiting for its turn. Never synthesize consent.
@@ -167,6 +170,15 @@ pub(super) async fn prepare(
         },
         _ => return Err(Failure::InvalidState.into()),
     };
+    // Leave the response accepted until both authorization and the
+    // receiver-specific precondition have been checked on a fresh poll.
+    if matches!(reply, Reply::Approval(true)) {
+        match verified {
+            None => return Ok(Action::Check),
+            Some(false) => return Ok(Action::Obsolete),
+            Some(true) => (),
+        }
+    }
     if matches!(reply, Reply::Approval(false)) && !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM interaction_requests r JOIN coding_approvals ca USING(request_id) WHERE r.response_id=?)")
         .bind(&response).fetch_one(&mut *db).await? {
@@ -186,4 +198,48 @@ pub(super) async fn prepare(
     .await?
     .rows_affected())?;
     Ok(Action::Send(reply))
+}
+
+#[cfg(test)]
+impl super::Store {
+    pub(crate) async fn assert_expiry_during_inspection(
+        &mut self,
+        request: &str,
+        deadline: i64,
+    ) -> sqlx::Result<()> {
+        use sqlx::Connection;
+
+        let command: String = sqlx::query_scalar(
+            "SELECT command_id FROM interaction_requests WHERE request_id=? AND state='accepted'",
+        )
+        .bind(request)
+        .fetch_one(&mut self.0)
+        .await?;
+        let mut tx = self.0.begin().await?;
+        assert!(matches!(
+            prepare(&mut tx, &command, deadline - 1, Exposure::Local, None)
+                .await
+                .unwrap(),
+            Action::Check
+        ));
+        tx.rollback().await?;
+
+        // A matching file returned on the next tick cannot revive an expired grant.
+        let mut tx = self.0.begin().await?;
+        assert!(matches!(
+            prepare(&mut tx, &command, deadline, Exposure::Local, Some(true))
+                .await
+                .unwrap(),
+            Action::Cancel
+        ));
+        let state: (String, Option<i64>) = sqlx::query_as(
+            "SELECT state,attempted_at FROM interaction_requests WHERE request_id=?",
+        )
+        .bind(request)
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(state, ("cancelled".into(), None));
+        // Leave the original deadline intact for the coordinator regression.
+        tx.rollback().await
+    }
 }

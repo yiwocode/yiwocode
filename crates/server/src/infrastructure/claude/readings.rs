@@ -7,8 +7,8 @@ use crate::domain::display::{
 use yiwocode_protocol::capabilities::Offer;
 
 impl Claude {
-    /// Intersect with current host and client policy. Approval is limited
-    /// to one Write. Interrupted block replay is not general history access.
+    /// Intersect with current host and client policy. A pending question
+    /// is not authority to approve a tool.
     pub fn capabilities(&self) -> Offer {
         if matches!(self.phase, Phase::Init | Phase::Lost | Phase::Failed) {
             return Offer::support(&[], &[]);
@@ -18,7 +18,17 @@ impl Claude {
             available.push("stream");
         }
         if self.phase == Phase::Pending {
-            available.push("approval");
+            available.push(
+                if self
+                    .tool
+                    .as_ref()
+                    .is_some_and(|t| t.name == "AskUserQuestion")
+                {
+                    "input"
+                } else {
+                    "approval"
+                },
+            );
         }
         if self.usage.is_some() {
             available.extend(["usage", "display"]);

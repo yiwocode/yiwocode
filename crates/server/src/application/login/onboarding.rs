@@ -54,6 +54,9 @@ pub(crate) struct Directory {
 }
 
 pub(crate) trait Host: Send + Sync {
+    fn claude_shell(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(std::future::ready(false))
+    }
     fn workspace_tools(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
     fn inspect(&self, path: &str, identity: Option<&str>) -> io::Result<Directory>;
     fn probe(&self, provider: Provider) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>>;

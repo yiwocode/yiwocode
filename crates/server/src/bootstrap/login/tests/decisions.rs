@@ -176,6 +176,11 @@ async fn expiry_keeps_pending_work_and_never_allows_late_decisions() -> sqlx::Re
         );
         if mode == "accepted" {
             service.flow.submit(&user, &reply).await.unwrap();
+            service
+                .flow
+                .store
+                .assert_expiry_during_inspection(&id, 1120)
+                .await?;
         }
         service.at(1120);
         if mode == "wait" {

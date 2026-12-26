@@ -29,28 +29,44 @@ enum Decision {
 }
 
 pub(super) struct Tool {
-    id: String,
+    pub(super) id: String,
+    pub(super) name: String,
     input: Option<[u8; 32]>,
+    expected: Option<[u8; 32]>,
     ticket: Option<Arc<String>>,
     decision: Decision,
 }
 
 impl Tool {
     pub(super) fn new(block: &Value) -> Result<Self> {
-        if block["name"] != "Write" || !block["input"].as_object().is_some_and(|v| v.is_empty()) {
+        let name = identifier(&block["name"])?;
+        if !matches!(name, "Read" | "Write" | "Edit" | "Bash" | "AskUserQuestion")
+            || !block["input"].as_object().is_some_and(|v| v.is_empty())
+        {
             return Err(ClaudeError::Unsupported);
         }
         Ok(Self {
+            name: name.into(),
             id: identifier(&block["id"])?.into(),
             input: None,
+            expected: None,
             ticket: None,
             decision: Decision::Pending,
         })
     }
     pub(super) fn confirm(&mut self, block: &Value, input: &str) -> Result<()> {
-        let parsed = yiwocode_protocol::checked_json(input.as_bytes())?;
+        let mut parsed = yiwocode_protocol::checked_json(input.as_bytes())?;
+        // 2.1.353 fills this default between a streamed Edit and the
+        // confirmed block. Never normalize an explicit value or broaden it.
+        if self.name == "Edit"
+            && parsed.is_object()
+            && parsed.get("replace_all").is_none()
+            && block["input"]["replace_all"] == false
+        {
+            parsed["replace_all"] = json!(false);
+        }
         if !parsed.is_object()
-            || block["name"] != "Write"
+            || block["name"] != self.name
             || block["id"] != self.id
             || block["input"] != parsed
         {
@@ -59,13 +75,53 @@ impl Tool {
         self.input = Some(fingerprint(&parsed));
         Ok(())
     }
+    fn verifies(&self, result: &Value) -> bool {
+        let expected = match self.name.as_str() {
+            "Read" if result["type"] == "text" && result["file"]["content"].is_string() => {
+                result["file"]["filePath"].clone()
+            }
+            "Edit" if result["userModified"] == false && result["structuredPatch"].is_array() => {
+                json!([
+                    result["filePath"],
+                    result["oldString"],
+                    result["newString"],
+                    result["replaceAll"]
+                ])
+            }
+            "Write"
+                if matches!(result["type"].as_str(), Some("create" | "update"))
+                    && result["userModified"] == false =>
+            {
+                json!([result["filePath"], result["content"]])
+            }
+            "AskUserQuestion" => json!([result["questions"], result["answers"]]),
+            "Bash" => {
+                return result["stdout"].is_string()
+                    && result["stderr"].is_string()
+                    && result["interrupted"] == false
+                    && result["isImage"] == false
+                    && result.get("backgroundTaskId").is_none()
+                    && result.as_object().is_some_and(|obj| {
+                        obj.keys().all(|k| {
+                            matches!(
+                                k.as_str(),
+                                "stdout"
+                                    | "stderr"
+                                    | "interrupted"
+                                    | "isImage"
+                                    | "noOutputExpected"
+                            )
+                        })
+                    });
+            }
+            _ => return false,
+        };
+        self.expected == Some(fingerprint(&expected))
+    }
     pub(super) fn matches(&self, v: &Value, input: &Value) -> bool {
         v["tool_use_id"] == self.id
-            && v["tool_name"] == "Write"
+            && v["tool_name"] == self.name
             && self.input == Some(fingerprint(input))
-    }
-    pub(super) fn settled_without_denial(&self) -> bool {
-        matches!(self.decision, Decision::Written | Decision::Refused)
     }
     pub(super) fn unconfirmed(&self) -> bool {
         self.decision == Decision::AllowSent
@@ -76,8 +132,40 @@ impl Tool {
 }
 
 impl Claude {
+    // Project one decision at a time even for a message with parallel tools.
+    // Select by invocation ID rather than relying on native request order.
+    fn select(&mut self, id: &Value) -> Result<()> {
+        if self.phase != Phase::Permission {
+            return Err(ClaudeError::State);
+        }
+        if self.tool.as_ref().is_some_and(|t| id == &t.id) {
+            return Ok(());
+        }
+        let index = self
+            .waiting
+            .iter()
+            .position(|t| id == &t.id)
+            .ok_or(ClaudeError::Protocol)?;
+        let selected = self.waiting.remove(index);
+        if let Some(previous) = self.tool.replace(selected) {
+            self.waiting.push(previous);
+        }
+        Ok(())
+    }
+    fn advance(&mut self) {
+        self.phase = if self.waiting.is_empty() {
+            Phase::Ready
+        } else {
+            if let Some(tool) = self.tool.take() {
+                self.settled.push(tool);
+            }
+            Phase::Permission
+        };
+    }
+
     pub(super) fn request(&mut self, v: &Value) -> Result<Option<ClaudeEvent>> {
         let req = &v["request"];
+        self.select(&req["tool_use_id"])?;
         let tool = self.tool.as_mut().ok_or(ClaudeError::Protocol)?;
         if self.phase != Phase::Permission
             || req["subtype"] != "can_use_tool"
@@ -86,6 +174,9 @@ impl Claude {
             return Err(ClaudeError::Unsupported);
         }
         let id = Arc::new(identifier(&v["request_id"])?.to_owned());
+        if !self.requests.insert(id.as_str().to_owned()) {
+            return Err(ClaudeError::Protocol);
+        }
         tool.ticket = Some(id.clone());
         self.phase = Phase::Pending;
         Ok(Some(ClaudeEvent::Permission(ClaudePermission(id))))
@@ -120,9 +211,48 @@ impl Claude {
             return Err(ClaudeError::State);
         }
         let response = if let Some(input) = input {
-            if tool.input != Some(fingerprint(input)) {
+            let mut original;
+            let source = if tool.name == "AskUserQuestion" {
+                original = input.clone();
+                let Some(answers) = original.as_object_mut().and_then(|a| a.remove("answers"))
+                else {
+                    return Err(ClaudeError::State);
+                };
+                let Some(qs) = original["questions"].as_array() else {
+                    return Err(ClaudeError::State);
+                };
+                if !answers.as_object().is_some_and(|a| {
+                    a.len() == qs.len()
+                        && qs.iter().all(|q| {
+                            q["question"]
+                                .as_str()
+                                .and_then(|k| a.get(k))
+                                .is_some_and(Value::is_string)
+                        })
+                }) {
+                    return Err(ClaudeError::State);
+                }
+                &original
+            } else {
+                input
+            };
+            if tool.input != Some(fingerprint(source)) {
                 return Err(ClaudeError::State);
             }
+            tool.expected = match tool.name.as_str() {
+                "Read" => Some(fingerprint(&input["file_path"])),
+                "Edit" => Some(fingerprint(&json!([
+                    input["file_path"],
+                    input["old_string"],
+                    input["new_string"],
+                    input["replace_all"].as_bool().unwrap_or(false)
+                ]))),
+                "Write" => Some(fingerprint(&json!([input["file_path"], input["content"]]))),
+                "AskUserQuestion" => {
+                    Some(fingerprint(&json!([input["questions"], input["answers"]])))
+                }
+                _ => None,
+            };
             tool.decision = Decision::AllowSent;
             json!({"behavior":"allow","updatedInput":input,"toolUseID":tool.id})
         } else {
@@ -138,6 +268,9 @@ impl Claude {
 
     pub(super) fn outcome(&mut self, frame: &Value) -> Result<Option<ClaudeEvent>> {
         let msg = &frame["message"];
+        if self.phase == Phase::Permission {
+            self.select(&msg["content"][0]["tool_use_id"])?;
+        }
         let tool = self.tool.as_mut().ok_or(ClaudeError::Protocol)?;
         let [block] = msg["content"]
             .as_array()
@@ -160,29 +293,41 @@ impl Claude {
                 return Err(ClaudeError::Protocol);
             }
             tool.decision = Decision::Refused;
-            self.phase = Phase::Ready;
+            self.advance();
             return Ok(Some(ClaudeEvent::Stream(StreamEvent::ToolFailed)));
         }
         let id = tool.ticket.take().ok_or(ClaudeError::Protocol)?;
         if tool.unconfirmed() {
             let result = &frame["tool_use_result"];
-            let input = json!({"file_path":result["filePath"],"content":result["content"]});
-            if block.get("is_error").is_some_and(|v| v != false)
-                || result["type"] != "create"
-                || result["userModified"] != false
-                || Some(fingerprint(&input)) != tool.input
-            {
+            if block["is_error"] == true {
+                if !block["content"].is_string() || tool.name == "AskUserQuestion" {
+                    return Err(ClaudeError::Protocol);
+                }
+                tool.decision = Decision::Refused;
+                self.advance();
+                return Ok(Some(ClaudeEvent::Failed(ClaudePermission(id))));
+            }
+            if block.get("is_error").is_some_and(|v| v != false) || !tool.verifies(result) {
                 return Err(ClaudeError::Protocol);
             }
-            self.phase = Phase::Ready;
             tool.decision = Decision::Written;
+            self.advance();
             return Ok(Some(ClaudeEvent::Written(ClaudePermission(id))));
         }
         if block["is_error"] != true || block["content"] != DENIAL {
             return Err(ClaudeError::Protocol);
         }
         tool.decision = Decision::Denied;
-        self.phase = Phase::Ready;
+        self.advance();
         Ok(Some(ClaudeEvent::Denied(ClaudePermission(id))))
     }
+}
+
+#[test]
+fn shell_success_needs_an_unambiguous_result() {
+    let tool = Tool::new(&json!({"id":"cmd","name":"Bash","input":{}})).unwrap();
+    let mut result = json!({"stdout":"ok","stderr":"","interrupted":false,"isImage":false});
+    assert!(tool.verifies(&result));
+    result["exitCode"] = json!(2);
+    assert!(!tool.verifies(&result));
 }

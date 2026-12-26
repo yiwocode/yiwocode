@@ -155,6 +155,9 @@ impl Claude {
                 self.replay = false;
                 return Ok(None);
             }
+            if let Some(tool) = self.tool.take() {
+                self.settled.push(tool);
+            }
             self.message = Message {
                 id: id.into(),
                 ..Message::default()
@@ -166,7 +169,7 @@ impl Claude {
         }
         let msg = &mut self.message;
         match kind {
-            "content_block_start" if msg.block.is_none() && !msg.tool => {
+            "content_block_start" if msg.block.is_none() => {
                 msg.check(v)?;
                 if msg.index >= 128 {
                     return Err(ClaudeError::Limit);
@@ -182,8 +185,23 @@ impl Claude {
                         Block::Thinking
                     }
                     Some("text") if block["text"] == "" => Block::Text,
-                    Some("tool_use") if self.tool.is_none() && msg.offset == msg.text.len() => {
-                        self.tool = Some(Tool::new(block)?);
+                    Some("tool_use") if msg.offset == msg.text.len() => {
+                        if let Some(tool) = self.tool.take() {
+                            self.waiting.push(tool);
+                        }
+                        let tool = Tool::new(block)?;
+                        if self.waiting.len() + self.settled.len() >= 64 {
+                            return Err(ClaudeError::Limit);
+                        }
+                        if self
+                            .waiting
+                            .iter()
+                            .chain(&self.settled)
+                            .any(|t| t.id == tool.id)
+                        {
+                            return Err(ClaudeError::Protocol);
+                        }
+                        self.tool = Some(tool);
                         msg.tool = true;
                         Block::Input(Zeroizing::default())
                     }

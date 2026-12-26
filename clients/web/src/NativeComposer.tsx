@@ -87,11 +87,15 @@ export function NativeComposer({
   const readOnly = shared || archived;
   const frozen =
     (target.provider === "acp" ||
+      target.provider === "claude" ||
       target.provider === "grok" ||
       target.provider === "agy" ||
       target.provider === "pi") &&
     active?.state === "unknown";
   const agent = agentNames[target.provider];
+  const projectFiles =
+    target.provider === "codex" ||
+    (target.provider === "claude" && availability.has("input.projectFile"));
   const {
     draft,
     inputs = emptyInputs,
@@ -536,6 +540,7 @@ export function NativeComposer({
       )}
       {query !== undefined && (
         <ContextPicker
+          projectOnly={target.provider === "claude"}
           user={user}
           sid={sid}
           t={t}
@@ -685,8 +690,8 @@ export function NativeComposer({
         {submitted?.inputs?.items.length && submitted.turnId ? (
           <div role="status">
             {t(
-              "Context accepted by server. Waiting for Codex.",
-              "服务已受理上下文。正在等待 Codex。",
+              `Context accepted by server. Waiting for ${agent}.`,
+              `服务已受理上下文。正在等待 ${agent}。`,
             )}
           </div>
         ) : null}
@@ -829,15 +834,20 @@ export function NativeComposer({
         {deleted && <div role="status">{deleted}</div>}
         {inputs.invalid && !busy && (
           <div role="alert">
-            {target.provider !== "codex"
+            {target.provider === "claude"
               ? t(
-                  `${agent} accepts text messages only.`,
-                  `${agent} 仅支持文本消息。`,
+                  "Use @ to include project text. Device files are unavailable.",
+                  "用 @ 引用项目文本。当前不可添加设备文件。",
                 )
-              : t(
-                  "Files not added. Choose UTF-8 text or PNG.",
-                  "文件未添加。请选择 UTF-8 文本或 PNG。",
-                )}
+              : target.provider !== "codex"
+                ? t(
+                    `${agent} accepts text messages only.`,
+                    `${agent} 仅支持文本消息。`,
+                  )
+                : t(
+                    "Files not added. Choose UTF-8 text or PNG.",
+                    "文件未添加。请选择 UTF-8 文本或 PNG。",
+                  )}
             <button
               disabled={busy}
               onClick={() => {
@@ -1019,7 +1029,7 @@ export function NativeComposer({
               event.data?.includes("@")
             ) {
               const token = /(?:^|\s)@([^\s@]*)$/u.exec(text.slice(0, caret));
-              if (token && target.provider === "codex") {
+              if (token && projectFiles) {
                 const start = caret - token[1]!.length - 1;
                 input.value = text.slice(0, start) + text.slice(caret);
                 input.setSelectionRange(start, start);
@@ -1048,7 +1058,7 @@ export function NativeComposer({
                 /
               </button>
             )}
-            {!readOnly && target.provider === "codex" && (
+            {!readOnly && projectFiles && (
               <>
                 <input
                   hidden
@@ -1069,26 +1079,28 @@ export function NativeComposer({
                 >
                   @
                 </button>
-                <button
-                  className="device-pick"
-                  aria-label={t("Add from this device", "从此设备添加")}
-                  disabled={busy}
-                  onClick={() => picker.current?.click()}
-                >
-                  <svg
-                    aria-hidden="true"
-                    width="18"
-                    height="18"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    fill="none"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
+                {target.provider === "codex" && (
+                  <button
+                    className="device-pick"
+                    aria-label={t("Add from this device", "从此设备添加")}
+                    disabled={busy}
+                    onClick={() => picker.current?.click()}
                   >
-                    <path d="M20 11 11 20a6 6 0 1 1-8-9L12 2a4.5 4.5 0 0 1 6.4 6.4l-9 9a2.5 2.5 0 0 1-3.5-3.5l8-8" />
-                  </svg>
-                  <span>{t("Add from this device", "从此设备添加")}</span>
-                </button>
+                    <svg
+                      aria-hidden="true"
+                      width="18"
+                      height="18"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      fill="none"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    >
+                      <path d="M20 11 11 20a6 6 0 1 1-8-9L12 2a4.5 4.5 0 0 1 6.4 6.4l-9 9a2.5 2.5 0 0 1-3.5-3.5l8-8" />
+                    </svg>
+                    <span>{t("Add from this device", "从此设备添加")}</span>
+                  </button>
+                )}
               </>
             )}
             <div id="operation-search" />
@@ -1121,7 +1133,9 @@ export function NativeComposer({
             ) : (
               <>
                 {agent} · {target.model} · {target.effort}
-                {target.provider === "pi" || target.provider === "rpi"
+                {target.provider === "pi" ||
+                target.provider === "rpi" ||
+                target.provider === "claude"
                   ? t(" · Text input", " · 文本输入")
                   : target.provider !== "codex" &&
                     t(" · Text only", " · 仅文本")}

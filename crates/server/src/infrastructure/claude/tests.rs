@@ -410,7 +410,7 @@ fn early_tool_control_waits_for_the_verified_message_end() {
         open(&mut c, 0, block.clone());
         event(&mut c,json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}})).unwrap();
         finalize(&mut c, "tool", 0, block);
-        let mut held = None;
+        let mut held = std::collections::VecDeque::new();
         let mut frame = if case == "early_refusal" {
             json!({"type":"user","session_id":SESSION,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","is_error":true}]},
                 "tool_result_meta":[{"id":"call","file_refusal":{"reason":"not_read"}}]})
@@ -460,4 +460,74 @@ fn early_tool_control_waits_for_the_verified_message_end() {
             _ => assert!(received.is_err()),
         }
     }
+}
+
+#[test]
+fn multiple_native_requests_must_bind_their_own_tool_and_decision() {
+    let mut c = started();
+    begin(&mut c, "pair").unwrap();
+    for i in 0..2 {
+        let mut b = json!({"type":"tool_use","id":format!("r{i}"),"name":"Read","input":{}});
+        open(&mut c, i, b.clone());
+        b["input"] = json!({"file_path":format!("/repo/{i}")});
+        event(&mut c,json!({"type":"content_block_delta","index":i,"delta":{"type":"input_json_delta","partial_json":b["input"].to_string()}})).unwrap();
+        finalize(&mut c, "pair", i, b);
+    }
+    stop(&mut c, "tool_use");
+    let mut old = None;
+    for i in 0..2 {
+        let input = json!({"file_path":format!("/repo/{i}")});
+        let Some(ClaudeEvent::Permission(ticket))=send(&mut c,json!({"type":"control_request","request_id":format!("req{i}"),"request":{"subtype":"can_use_tool","tool_name":"Read","tool_use_id":format!("r{i}"),"input":input}})).unwrap() else { panic!("expected read permission") };
+        if let Some(prior) = old {
+            assert!(c.deny(&prior).is_err());
+        }
+        assert!(c.allow(&ticket, &input).is_ok());
+        let result = json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":format!("r{i}"),"content":"test"}]},"tool_use_result":{"type":"text","file":{"filePath":input["file_path"],"content":"test"}}});
+        assert!(send(&mut c, result).unwrap().is_some());
+        old = Some(ticket);
+    }
+    begin(&mut c, "answer").unwrap();
+}
+
+#[test]
+fn only_the_observed_safe_edit_default_may_be_inserted() {
+    let empty = json!({"id":"edit","name":"Edit","input":{}});
+    for (streamed, confirmed, ok) in [
+        (json!({}), false, true),
+        (json!({}), true, false),
+        (json!({"replace_all":null}), false, false),
+        (json!({"replace_all":true}), false, false),
+    ] {
+        let mut tool = Tool::new(&empty).unwrap();
+        let mut block = empty.clone();
+        block["input"]["replace_all"] = json!(confirmed);
+        assert_eq!(tool.confirm(&block, &streamed.to_string()).is_ok(), ok);
+    }
+}
+
+#[test]
+fn reject_a_misbound_batch_before_offering_the_first_decision() {
+    let mut c = started();
+    begin(&mut c, "tool").unwrap();
+    let block = json!({"type":"tool_use","name":"Write","id":"call","input":{}});
+    open(&mut c, 0, block.clone());
+    event(&mut c,json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}})).unwrap();
+    finalize(&mut c, "tool", 0, block);
+    let mut held = std::collections::VecDeque::new();
+    for id in ["call", "unknown"] {
+        let mut frame = json!({"type":"control_request","request_id":id,"request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":id,"input":{}}});
+        assert!(
+            live::ordered(&mut c, &mut held, &mut frame)
+                .unwrap()
+                .is_none()
+        );
+    }
+    event(
+        &mut c,
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+    )
+    .unwrap();
+    let mut end =
+        json!({"type":"stream_event","session_id":SESSION,"event":{"type":"message_stop"}});
+    assert!(live::ordered(&mut c, &mut held, &mut end).is_err());
 }

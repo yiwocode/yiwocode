@@ -32,18 +32,19 @@ pub(super) async fn plan(
     parent: Option<&Arc<Parent>>,
 ) -> ProjectResult<Plan> {
     let parent = parent.ok_or(Error::Forbidden)?;
-    let row=sqlx::query("SELECT b.binding_id,b.model,s.workspace_id,p.revision AS project_revision,
+    let row=sqlx::query("SELECT b.namespace,b.binding_id,b.model,s.workspace_id,p.revision AS project_revision,
        s.revision,x.effort, coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl
        FROM sessions s JOIN active_bindings b USING(session_id)
-       JOIN coding_opens x USING(session_id,workspace_id,owner_id)
+       JOIN active_coding x USING(session_id,workspace_id,owner_id)
        JOIN workspaces w USING(workspace_id) JOIN projects p USING(project_id)
        WHERE s.session_id=? AND p.parent_identity=? AND p.removed=0
-         AND b.namespace='codex-native' AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
+         AND b.namespace IN ('codex-native','claude-native') AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
          AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)")
        .bind(session.encode()).bind(&parent.identity).fetch_optional(&mut *db).await?.ok_or(Error::Unsupported)?;
     let reader =
         Arc::new(super::locations::resolve(db, parent, row.try_get("workspace_id")?).await?);
     let scope = Scope {
+        claude: row.try_get::<&str, _>("namespace")? == "claude-native",
         binding: row.try_get("binding_id")?,
         root: reader.root.clone(),
         identity: reader.identity.clone(),
@@ -186,6 +187,12 @@ pub(super) async fn prepare(
 ) -> ProjectResult<Prepared> {
     let action = action(body)?;
     let plan = plan(db, session, parent).await?;
+    if plan.scope.claude
+        && !matches!(&action,Action::Message { parts, effort: None, .. }
+        if !parts.is_empty() && parts.iter().all(|part| matches!(part,Selection::Project{..})))
+    {
+        return Err(Error::Unsupported);
+    }
     let mut uploads = Vec::new();
     let mut total = 0;
     if let Action::Message { parts, .. } = &action {
@@ -243,7 +250,18 @@ impl Prepared {
             } => level.clone(),
             _ => scope.effort.clone(),
         };
-        {
+        if scope.claude {
+            let report = crate::infrastructure::claude::live::probe().await;
+            if report.status != Status::Ready
+                || effort != "default"
+                || !report
+                    .models
+                    .iter()
+                    .any(|m| m.id == scope.model && m.inputs.contains(&"text"))
+            {
+                return Err(Error::Unsupported);
+            }
+        } else {
             let image = self
                 .uploads
                 .iter()
@@ -252,11 +270,33 @@ impl Prepared {
         }
         let files = self.plan.inspect(self.action.paths()).await?;
         let delivery = assemble(self.action, files, self.uploads)?;
+        if scope.claude {
+            return Ok((claude_text(delivery)?, effort));
+        }
         if !fits(&delivery) {
             return Err(Error::Invalid);
         }
         Ok((delivery, effort))
     }
+}
+
+// Claude print mode accepts one text message. Include only the explicit
+// project selections checked above, preserving each untrusted-content label.
+fn claude_text(delivery: Delivery) -> ProjectResult<Delivery> {
+    let Delivery::Message(parts) = delivery else {
+        return Err(Error::Unsupported);
+    };
+    let mut text = Zeroizing::new(String::new());
+    for part in parts {
+        let Input::Text(part) = part else {
+            return Err(Error::Unsupported);
+        };
+        text.push_str(&part);
+    }
+    if !valid_prompt(&text) || text.contains('\0') {
+        return Err(Error::Invalid);
+    }
+    Ok(Delivery::Message(vec![Input::Text(text)]))
 }
 
 fn assemble(

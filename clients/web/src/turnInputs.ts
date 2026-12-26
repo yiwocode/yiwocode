@@ -205,8 +205,12 @@ export async function capabilities(
   room: Snapshot,
   signal: AbortSignal,
 ) {
-  if (!project || room.native?.provider !== "codex") throw new Failure(422);
-  const probe = await discover(user, project, signal, "codex");
+  if (
+    !project ||
+    (room.native?.provider !== "codex" && room.native?.provider !== "claude")
+  )
+    throw new Failure(422);
+  const probe = await discover(user, project, signal, room.native.provider);
   const model = probe.models.find((m) => m.id === room.native?.model);
   if (
     probe.status !== "ready" ||
@@ -228,7 +232,14 @@ export async function prepareTurn(
   signal: AbortSignal,
   update: (items: Pick[]) => void,
 ): Promise<Action> {
-  check(!inputs.invalid && draft.trim() && room.native?.provider === "codex");
+  check(
+    !inputs.invalid &&
+      draft.trim() &&
+      (room.native?.provider === "codex" ||
+        (room.native?.provider === "claude" &&
+          !inputs.effort &&
+          inputs.items.every((p) => "path" in p))),
+  );
   const items = inputs.items.slice();
   limits(items);
   const model = await capabilities(user, project, room, signal);

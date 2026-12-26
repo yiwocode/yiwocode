@@ -175,12 +175,8 @@ impl Live {
     pub(crate) async fn answer(&mut self, key: u64, value: &str) -> Result<(), Error> {
         match self {
             Self::Codex(live) => live.answer(key, value).await?,
-            Self::Acp(_)
-            | Self::Pi(_)
-            | Self::Grok(_)
-            | Self::Agy(_)
-            | Self::Rpi(_)
-            | Self::Claude(_) => {
+            Self::Claude(live) => live.answer(key, value).await?,
+            Self::Acp(_) | Self::Pi(_) | Self::Grok(_) | Self::Agy(_) | Self::Rpi(_) => {
                 return Err(Error::Unsupported);
             }
         }

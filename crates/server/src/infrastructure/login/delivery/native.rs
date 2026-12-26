@@ -95,7 +95,7 @@ impl Launch {
         }
         let (live, id) = if self.claude {
             let id = claude::binding().map_err(native_error)?;
-            let live = claude::Live::open(self.path, &id, claude::Purpose::Transfer, &model)
+            let live = claude::Live::open(self.path, &id, claude::Purpose::Transfer, &model, None)
                 .await
                 .map_err(native_error)?;
             (Live::Claude(Box::new(live)), id)

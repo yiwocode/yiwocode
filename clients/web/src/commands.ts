@@ -148,6 +148,18 @@ export async function sendCommand(
       check(
         (state.native.provider === "pi" &&
           (action.type === "turn.steer" || action.type === "turn.follow_up")) ||
+          (state.native.provider === "claude" &&
+            (action.type === "input.respond" ||
+              (action.type === "turn.start" &&
+                !action.payload.overrides &&
+                action.payload.content[0]?.type === "text" &&
+                action.payload.content
+                  .slice(1)
+                  .every(
+                    (part) =>
+                      part.type === "line_reference" ||
+                      part.type === "file_reference",
+                  )))) ||
           (["claude", "pi", "rpi"].includes(state.native.provider) &&
             action.type === "approval.respond") ||
           action.type.startsWith("queue.") ||
