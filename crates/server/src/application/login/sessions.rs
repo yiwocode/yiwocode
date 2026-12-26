@@ -128,8 +128,40 @@ pub(crate) enum Output {
     Listed(Vec<Session>, Option<SessionId>),
 }
 
+/// Native reopen is split around the service lock. Only the authorized
+/// load request is written under the lock. Never wait for peer replies there.
+pub(crate) trait RestoreStore: super::LoginStore {
+    type Checkpoint;
+    type Peer;
+    async fn checkpoint(
+        &mut self,
+        actor: &PasswordSession,
+        change: &Transition,
+        clock: &Clock,
+    ) -> ProjectResult<Option<Self::Checkpoint>>;
+    async fn connect_peer(plan: &Self::Checkpoint) -> ProjectResult<Self::Peer>;
+    async fn load_peer(
+        &mut self,
+        actor: &PasswordSession,
+        change: &Transition,
+        plan: &Self::Checkpoint,
+        peer: &mut Self::Peer,
+        limits: crate::MockLimits,
+        clock: &Clock,
+    ) -> ProjectResult<()>;
+    async fn verify_peer(plan: &Self::Checkpoint, peer: &mut Self::Peer) -> ProjectResult<()>;
+    async fn activate_peer(
+        &mut self,
+        actor: &PasswordSession,
+        change: Transition,
+        plan: Self::Checkpoint,
+        peer: Self::Peer,
+        clock: &Clock,
+    ) -> ProjectResult<Output>;
+}
+
 pub(crate) trait SessionStore:
-    super::coding::CodingStore + ProjectStore + super::holds::HoldStore
+    RestoreStore + super::coding::CodingStore + ProjectStore + super::holds::HoldStore
 {
     type Reader: super::native::ReadOnlyAdapter;
     async fn native_reader(
@@ -162,6 +194,15 @@ pub(crate) trait SessionStore:
 }
 
 impl<S: SessionStore> LoginFlow<S> {
+    pub(crate) async fn plan_restore(
+        &mut self,
+        actor: &PasswordSession,
+        change: &Transition,
+    ) -> ProjectResult<Option<S::Checkpoint>> {
+        self.require_access(actor, actor.binding)?;
+        self.store.checkpoint(actor, change, &*self.clock).await
+    }
+
     pub(crate) async fn sessions(
         &mut self,
         actor: &PasswordSession,

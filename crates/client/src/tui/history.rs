@@ -3,6 +3,14 @@ use super::{Frame, Key};
 use crate::presentation::text as tr;
 use crate::sessions::history::{Change, Members, member};
 
+pub(super) fn change_label(change: &Change) -> &'static str {
+    match change {
+        Change::Archive => tr("archive", "归档"),
+        Change::Reopen => tr("reopen", "重新打开"),
+        _ => change.name(),
+    }
+}
+
 pub(super) struct Import {
     pub project: String,
     pub workspace: String,
@@ -105,7 +113,9 @@ impl Settings {
         frame.rows.push(ui_format!("Session  {sid}", "会话  {sid}"));
         match &self.step {
             Step::List => {
-                let state = if self.archived {
+                let state = if self.acp && self.archived {
+                    tr("o verify and reopen ACP", "o 核对并重新打开 ACP")
+                } else if self.archived {
                     tr("o reopen", "o 重新打开")
                 } else if self.acp {
                     tr("a archive and end ACP session", "a 归档并结束 ACP 会话")
@@ -203,12 +213,20 @@ impl Settings {
                         )
                         .into(),
                     );
+                } else if self.acp && matches!(change, Change::Reopen) {
+                    frame.rows.push(
+                        tr(
+                            "Check original peer and complete history. No messages sent.",
+                            "核对原对端和完整历史，不发送消息。",
+                        )
+                        .into(),
+                    );
                 } else if matches!(change, Change::Archive) {
                     frame.rows.push(
                         if self.acp {
                             tr(
-                                "Stops ACP permanently. The transcript stays read-only.",
-                                "永久停止 ACP。仅保留只读记录。",
+                                "Stops ACP. Reopening requires matching history on the host.",
+                                "停止 ACP。重新打开需要主机历史匹配。",
                             )
                         } else {
                             tr("Existing viewers keep access.", "现有查看者保留访问权限。")
@@ -221,11 +239,7 @@ impl Settings {
                     ui_format!(
                         " y confirm {}   Esc cancel ",
                         " y 确认 {}   Esc 取消 ",
-                        if self.acp && matches!(change, Change::Archive) {
-                            tr("archive", "归档")
-                        } else {
-                            change.name()
-                        }
+                        change_label(change)
                     ),
                 );
             }
@@ -415,8 +429,8 @@ impl Browser {
                 "请等待外部写入者释放会话。",
             ),
             "unsupported" => tr(
-                "Archived transcript. This peer cannot resume.",
-                "归档记录。此对端不能续接。",
+                "Open archive, then F4 to verify the original ACP session.",
+                "打开归档后，按 F4 核对原 ACP 会话。",
             ),
             _ => tr("Check the history on the host.", "请在主机核对历史。"),
         };

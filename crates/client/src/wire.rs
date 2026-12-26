@@ -294,7 +294,9 @@ impl Wire {
                 .is_some_and(|body| body.contains(r#""type":"handoff.confirm""#))
         {
             Duration::from_secs(130)
-        } else if path == "sessions" && post.is_some() {
+        } else if (path == "sessions" && post.is_some())
+            || (path.ends_with("/state") && post.as_deref() == Some(r#"{"action":"reopen"}"#))
+        {
             Duration::from_secs(45)
         } else {
             Duration::from_secs(7)

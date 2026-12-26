@@ -33,13 +33,13 @@ use std::{path::PathBuf, time::Instant};
 pub(crate) struct Target {
     server: String,
     project: Option<ProjectId>,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     identity: String,
-    model: String,
+    pub(super) model: String,
     effort: String,
     acl: i64,
     provider: Provider,
-    revision: i64,
+    pub(super) revision: i64,
 }
 
 pub(crate) enum Prepared {
@@ -68,6 +68,7 @@ pub(super) struct Resident {
 
 #[derive(Default)]
 pub(super) struct Pool {
+    pub(super) acp_sessions: Vec<(SessionId, std::sync::Weak<()>)>,
     pub(super) transfers: Vec<(SessionId, std::sync::Weak<()>)>,
     pub(super) acp: Vec<std::sync::Weak<()>>,
     pub idle: Vec<Resident>,
@@ -97,7 +98,7 @@ pub(super) fn namespace(profile: &str) -> Option<&'static str> {
     }
 }
 
-async fn target(
+pub(super) async fn target(
     db: &mut SqliteConnection,
     parent: &std::sync::Arc<Parent>,
     actor: &PasswordSession,
@@ -324,10 +325,11 @@ impl CodingStore for Store {
                 .open(&expected.path, &expected.model, None)
                 .await
                 .map_err(native_error)?,
-            Prepared::Acp(live) => live
-                .open(slot.ok_or(Failure::InvalidState)?)
-                .await
-                .map_err(native_error)?,
+            Prepared::Acp(live) => {
+                let slot = slot.ok_or(Failure::InvalidState)?;
+                self.4.track_acp(id, &slot)?;
+                live.open(slot).await.map_err(native_error)?;
+            }
             Prepared::Pi | Prepared::Grok | Prepared::Agy | Prepared::Claude => (),
             Prepared::Rpi(dir) => *dir = self.2.as_ref().ok_or(Error::Missing)?.rpi_sessions(id),
         }

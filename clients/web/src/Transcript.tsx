@@ -44,8 +44,8 @@ function result(event: Stream, t: Copy, agent: string) {
       if (agent === "ACP")
         return event.refusedRequest
           ? t(
-              "Not sent. The ACP peer is unavailable. Check the host and start a new private session.",
-              "未发送。ACP 对端不可用，请检查主机并新建私有会话。",
+              "Not sent. Check the ACP host. To reconnect, archive the session and verify its history in Manage session.",
+              "未发送。请检查 ACP 主机。要重新连接，请在管理会话中归档并核对历史。",
             )
           : t(
               "ACP stopped without completing. Check the reply and host.",

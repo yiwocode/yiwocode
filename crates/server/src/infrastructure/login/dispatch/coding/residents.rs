@@ -1,4 +1,4 @@
-//! ACP has no safe reload. A slot follows its process through opening,
+//! A slot follows its ACP process through opening or verified restore,
 //! dispatch and idle time until explicit archive, exit or failure.
 use super::{Error, Live, Preparing, ProjectResult, SessionId, Store};
 use crate::{MockLimits, domain::settings::Settings, infrastructure::login::coding::Pool};
@@ -59,6 +59,20 @@ impl Pool {
         Ok(slot)
     }
 
+    pub(in crate::infrastructure::login) fn track_acp(
+        &mut self,
+        session: SessionId,
+        slot: &Arc<()>,
+    ) -> ProjectResult<()> {
+        self.acp_sessions
+            .retain(|(_, held)| held.strong_count() != 0);
+        if self.acp_sessions.iter().any(|(id, _)| *id == session) {
+            return Err(Error::Busy);
+        }
+        self.acp_sessions.push((session, Arc::downgrade(slot)));
+        Ok(())
+    }
+
     pub(in crate::infrastructure::login) fn release_acp(&mut self, session: SessionId) {
         self.idle
             .retain(|r| r.session != session || !matches!(r.live, Live::Acp(_)));
@@ -117,6 +131,11 @@ fn acp_open_reserves_capacity_until_the_process_is_released() {
         panic!("first slot")
     };
     assert!(matches!(pool.reserve_acp(1), Err(Error::Busy)));
+    let session = SessionId::decode("aabbccddeeff00112233445566778899").unwrap();
+    let second = Arc::new(());
+    assert!(pool.track_acp(session, &first).is_ok());
+    assert!(matches!(pool.track_acp(session, &second), Err(Error::Busy)));
     drop(first);
+    assert!(pool.track_acp(session, &second).is_ok());
     assert!(pool.reserve_acp(1).is_ok());
 }

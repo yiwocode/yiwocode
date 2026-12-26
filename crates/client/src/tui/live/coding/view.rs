@@ -619,7 +619,7 @@ impl Room {
                 " PgUp/PgDn 翻页   End 最新   Ctrl+P 切换会话   Esc 首页 ",
             )
             .into();
-            if rpi(state) {
+            if rpi(state) || super::acp(state) {
                 frame.keys = tr(
                     " F4 reopen   PgUp/PgDn read   Esc home ",
                     " F4 重新打开   PgUp/PgDn 翻页   Esc 首页 ",
@@ -641,7 +641,11 @@ impl Room {
                 if rpi(state) {
                     tr("Archived · Read only", "已归档 · 只读")
                 } else {
-                    tr("ACP ended · Read only", "ACP 已结束 · 只读")
+                    if self.notice.is_empty() {
+                        tr("ACP archive · Read only", "ACP 归档 · 只读")
+                    } else {
+                        &self.notice
+                    }
                 },
                 width,
             ));

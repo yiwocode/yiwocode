@@ -192,7 +192,7 @@ impl Room {
             }
             return;
         }
-        if self.read_only() {
+        if self.restrict_drafts() {
             position.restrict();
             self.position = position;
             return;
@@ -246,7 +246,7 @@ impl Room {
         let state = self.snapshot();
         let through = state.through_seq;
         self.position.scope = Some(self.scope());
-        if self.read_only() {
+        if self.restrict_drafts() {
             self.position.restrict();
             self.draft.clear();
             session.restrict_session(self.id());
@@ -440,15 +440,13 @@ impl Room {
         if !transferred
             && (self.coding() || coding::enabled(state))
             && (switched || self.coding() != coding::enabled(state))
-            && !(self.tools.is_some()
+            && !((self.tools.is_some() || previous.binding.profile_id.as_str() == "acp")
                 && !switched
                 && !state.shared
                 && !previous.shared
-                && ((previous.binding.profile_id.as_str() == "acp"
-                    && state.state.as_str() == "archived")
-                    || (previous.binding.profile_id.as_str() == "rpi"
-                        && previous.state != state.state
-                        && coding::transcript(state))))
+                && matches!(previous.binding.profile_id.as_str(), "rpi" | "acp")
+                && previous.state != state.state
+                && coding::transcript(state))
         {
             return Err(Error::Conflict);
         }
@@ -495,6 +493,7 @@ impl Room {
             if let Some(actions) = &mut self.actions {
                 actions.refresh(state, &mut self.position);
             }
+            let was_archived = previous.state.as_str() == "archived";
             self.coding.refresh(previous, state);
             self.activity = rows;
             self.replay = replay;
@@ -509,6 +508,12 @@ impl Room {
                 self.editing = false;
                 self.preview = None;
                 self.settings = Overrides::default();
+                if !was_archived && self.snapshot().state.as_str() == "archived" {
+                    self.drain_input = true;
+                    self.notice.clear();
+                }
+            } else if was_archived {
+                self.restore_editor();
             }
             self.check_submission();
             self.check_work();
@@ -521,6 +526,18 @@ impl Room {
         changed |= self.readings.replace(view, switched);
         self.schedule();
         Ok(changed)
+    }
+
+    fn restore_editor(&mut self) {
+        if self.coding() {
+            self.editing = true;
+            self.drain_input = true;
+            self.notice.clear();
+        }
+    }
+
+    fn restrict_drafts(&self) -> bool {
+        self.read_only() && !coding::archived_acp(self.snapshot())
     }
 
     fn read_only(&self) -> bool {
@@ -972,7 +989,7 @@ impl Room {
             && self.transfer.is_none()
             && self.tools.is_none()
             && (self.snapshot().binding.profile_id.as_str() == "rpi"
-                || (self.coding() && self.snapshot().binding.profile_id.as_str() == "acp"))
+                || self.snapshot().binding.profile_id.as_str() == "acp")
             && self.snapshot().active_turn.is_none()
             && !self.coding.menu()
             && !self.coding.reviewing()
@@ -1056,11 +1073,34 @@ impl Room {
             } else if let Some(change) = tools.input(key.code, confirmed) {
                 let revision = tools.revision(&change);
                 prompts.check().await?;
-                wire.change_session(token, self.id(), &change, revision, &command_id()?)
-                    .await?;
+                let result = wire
+                    .change_session(token, self.id(), &change, revision, &command_id()?)
+                    .await;
+                if matches!(result, Err(Error::Conflict | Error::Status(422)))
+                    && self.snapshot().binding.profile_id.as_str() == "acp"
+                    && matches!(change, crate::sessions::history::Change::Reopen)
+                {
+                    self.refresh(wire, token, Refresh::Required).await?;
+                    self.tools = None;
+                    self.notice = if self.coding() {
+                        tr("ACP session already open.", "ACP 会话已打开。")
+                    } else {
+                        tr(
+                            "Cannot reopen ACP. Check host history, access and slots.",
+                            "无法重新打开 ACP。请核对主机历史、权限和名额。",
+                        )
+                    }
+                    .into();
+                    return Ok(());
+                }
+                result?;
                 self.refresh(wire, token, Refresh::Required).await?;
                 self.tools = None;
-                self.notice = ui_format!("{} confirmed", "{} 已确认", change.name());
+                self.notice = ui_format!(
+                    "{} confirmed",
+                    "已确认{}",
+                    super::history::change_label(&change)
+                );
             }
             return Ok(());
         }

@@ -93,9 +93,13 @@ pub(crate) struct Guard {
     worker: JoinHandle<Result<Reaped, Error>>,
 }
 
+// The platform identity is allocated after the ACP handshake.
+pub(crate) type Reservation = std::sync::Arc<std::sync::OnceLock<std::sync::Arc<()>>>;
+
 // Keep custody in the same worker as the process, even if its caller is
 // cancelled between spawn and receiving the pipes.
 struct Custody {
+    reservation: Option<Reservation>,
     writer: Option<std::fs::File>,
     permit: Permit,
 }
@@ -104,6 +108,7 @@ impl Custody {
     fn quarantine(self) {
         // Unknown cleanup must not allow another writer before shutdown.
         self.permit.forget();
+        std::mem::forget(self.reservation);
         if let Some(writer) = self.writer {
             std::mem::forget(writer);
         }
@@ -119,6 +124,23 @@ impl Owned {
         command: Command,
         permit: Permit,
         writer: Option<std::fs::File>,
+    ) -> Result<Self, Error> {
+        Self::launch_held(command, permit, writer, None).await
+    }
+
+    pub(crate) async fn launch_reserved(
+        command: Command,
+        permit: Permit,
+        reservation: Reservation,
+    ) -> Result<Self, Error> {
+        Self::launch_held(command, permit, None, Some(reservation)).await
+    }
+
+    async fn launch_held(
+        command: Command,
+        permit: Permit,
+        writer: Option<std::fs::File>,
+        reservation: Option<Reservation>,
     ) -> Result<Self, Error> {
         let (live, cancel) = mpsc::channel();
         let (send, receive) = oneshot::channel();
@@ -152,7 +174,15 @@ impl Owned {
                 child.id(),
             );
             let _ = send.send(pipes);
-            supervise(child, cancel, Custody { permit, writer })
+            supervise(
+                child,
+                cancel,
+                Custody {
+                    permit,
+                    writer,
+                    reservation,
+                },
+            )
         });
         let Ok((out, input, diagnostic, _id)) = receive.await else {
             drop(worker.await??);
@@ -286,14 +316,25 @@ async fn cancelled_child_retains_the_native_writer_until_reaped() {
         .env_clear()
         .args(["-c", "exec /bin/sleep 30"])
         .stdout(Stdio::piped());
-    let child = Owned::launch_with_writer(command, SLOT.try_acquire().unwrap(), Some(writer))
-        .await
-        .unwrap();
+    let reservation = Reservation::default();
+    let child = Owned::launch_held(
+        command,
+        SLOT.try_acquire().unwrap(),
+        Some(writer),
+        Some(reservation.clone()),
+    )
+    .await
+    .unwrap();
+    let slot = std::sync::Arc::new(());
+    let weak = std::sync::Arc::downgrade(&slot);
+    reservation.set(slot).unwrap();
+    drop(reservation);
     let id = Pid::from_raw(child.group as i32).unwrap();
     // Hold the supervisor control channel open after dropping the request.
     let live = child.guard._live.clone();
     drop(child);
     assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
+    assert!(weak.upgrade().is_some());
     drop(live);
     let _permit = tokio::time::timeout(Duration::from_secs(5), SLOT.acquire())
         .await
@@ -307,4 +348,5 @@ async fn cancelled_child_retains_the_native_writer_until_reaped() {
         Err(Errno::CHILD)
     ));
     other.try_lock().unwrap();
+    assert!(weak.upgrade().is_none());
 }

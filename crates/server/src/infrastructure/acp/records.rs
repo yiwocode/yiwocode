@@ -96,10 +96,14 @@ impl Acp {
             }
             let method = id(method)?;
             if let Some(key) = v.get("id") {
+                if self.proof.is_some() {
+                    return Err(AcpError::Denied);
+                }
                 return self.callback(rights, key, method, &v["params"]).map(Some);
             }
             return match method {
                 "session/update" => self.update(&v["params"], rights.context),
+                _ if self.proof.is_some() => Err(AcpError::Protocol),
                 _ => Ok(None),
             };
         }
@@ -142,6 +146,12 @@ impl Acp {
                 if result.get("sessionId").is_some_and(|s| *s != session) {
                     return Err(AcpError::Protocol);
                 }
+                if let Some(proof) = self.proof.take() {
+                    if !proof.complete() {
+                        return Err(AcpError::Protocol);
+                    }
+                    self.remaining = MAX_TEXT;
+                }
                 self.phase = Phase::Ready;
                 Ok(Some(AcpEvent::Ready {
                     session,
@@ -175,6 +185,7 @@ impl Acp {
         let user = match id(&u["sessionUpdate"])? {
             "agent_message_chunk" => false,
             "user_message_chunk" if self.phase == Phase::Loading => true,
+            "agent_thought_chunk" if self.proof.is_some() => return Err(AcpError::Unsupported),
             "agent_thought_chunk" => {
                 let content = &u["content"];
                 if self.phase == Phase::Prompt
@@ -214,6 +225,13 @@ impl Acp {
             .remaining
             .checked_sub(text.len())
             .ok_or(AcpError::Limit)?;
+        if let Some(proof) = &mut self.proof {
+            if !visible(&u["content"])? {
+                return Err(AcpError::Denied);
+            }
+            proof.accept(user, u.get("messageId"), text)?;
+            return Ok(None);
+        }
         if !visible(&u["content"])? {
             return Ok(None);
         }

@@ -226,7 +226,9 @@ impl Desk {
                 prompts.check().await?;
                 if self.due() && self.live(None, false, prompts).await? {
                     // Close the picker before a menu action can become text.
-                    if !matches!(&self.panel, Panel::Room(room) if !room.offline) {
+                    let actions = matches!(overlay, Overlay::Actions(_));
+                    if !matches!(&self.panel, Panel::Room(room) if !room.offline && (!actions || room.coding()))
+                    {
                         return Ok(false);
                     }
                     break;

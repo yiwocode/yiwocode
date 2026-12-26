@@ -401,3 +401,27 @@ test("Codex keeps plain text until dispatch is known, including after reload", (
   });
   expect(recover(pending).composition?.draft).toBe("plain");
 });
+
+test("a private ACP archive keeps unsent text only for the same authorized binding", () => {
+  const acp = {
+    ...room,
+    profile: "acp",
+    native: {
+      ...room.native!,
+      provider: "acp" as const,
+      model: "local/demo",
+      effort: "default",
+    },
+  };
+  for (const changes of [{ shared: true }, { bindingId: "changed" }]) {
+    write(new Drafts(identity), acp);
+    const archived = new Drafts(identity).open({ ...acp, archived: true });
+    archived.activate();
+    expect(new Drafts(identity).open(acp).data.composition.draft).toBe(
+      "work in progress",
+    );
+    expect(
+      new Drafts(identity).open({ ...acp, ...changes }).data.composition.draft,
+    ).toBe("");
+  }
+});

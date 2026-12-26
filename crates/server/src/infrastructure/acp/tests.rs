@@ -494,3 +494,87 @@ fn thinking_respects_chunk_audience_and_never_enters_messages() {
     assert!(send(&mut a, ACTIVE, value).unwrap().is_none());
     assert_eq!(a.thought.unwrap().as_str(), "visible");
 }
+
+#[test]
+fn restore_requires_complete_original_history_even_without_message_ids() {
+    let begin = || {
+        let mut rpc = new(ALL);
+        Peer { rich: true }.handshake(&mut rpc);
+        let request = decode(
+            &rpc.restore(ACTIVE, vec!["first".into(), "reply".into()])
+                .unwrap(),
+        );
+        assert_eq!(request["method"], "session/load");
+        assert_eq!(
+            request["params"],
+            json!({"sessionId":"s","cwd":rpc.cwd,"mcpServers":[]})
+        );
+        rpc
+    };
+    let message = |role, text| json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":role,"content":{"type":"text","text":text}}}});
+    let first = message("user_message_chunk", "first");
+    let reply = message("agent_message_chunk", "reply");
+    let done = json!({"id":2,"result":{}});
+    for bad in [
+        done.clone(),
+        first.clone(),
+        message("agent_message_chunk", "other"),
+        annotated("reply", json!(["assistant"])),
+        permission(),
+    ] {
+        let mut rpc = begin();
+        send(&mut rpc, ACTIVE, first.clone()).unwrap();
+        assert!(send(&mut rpc, ACTIVE, bad).is_err());
+        assert!(rpc.prompt(ACTIVE, "new", None).is_err());
+    }
+    for bad in [
+        reply.clone(),
+        json!({"id":2,"result":{"sessionId":"different"}}),
+    ] {
+        let mut rpc = begin();
+        send(&mut rpc, ACTIVE, first.clone()).unwrap();
+        send(&mut rpc, ACTIVE, reply.clone()).unwrap();
+        assert!(send(&mut rpc, ACTIVE, bad).is_err());
+    }
+    let mut rpc = begin();
+    send(&mut rpc, ACTIVE, first).unwrap();
+    send(&mut rpc, ACTIVE, reply).unwrap();
+    assert!(
+        matches!(send(&mut rpc,ACTIVE,done).unwrap(),Some(AcpEvent::Ready{session,history}) if session=="s" && history.is_empty())
+    );
+    assert_eq!(
+        decode(&rpc.prompt(ACTIVE, "new", None).unwrap())["params"]["sessionId"],
+        "s"
+    );
+}
+
+#[test]
+fn restore_joins_only_contiguous_fragments_with_a_unique_id() {
+    let begin = || {
+        let mut rpc = new(ALL);
+        Peer { rich: true }.handshake(&mut rpc);
+        rpc.restore(ACTIVE, vec!["first".into(), "reply".into()])
+            .unwrap();
+        let mut prompt = update("first");
+        prompt["params"]["update"]["sessionUpdate"] = json!("user_message_chunk");
+        prompt["params"]["update"]["messageId"] = json!("user");
+        send(&mut rpc, ACTIVE, prompt).unwrap();
+        rpc
+    };
+    let mut rpc = begin();
+    send(&mut rpc, ACTIVE, update("re")).unwrap();
+    send(&mut rpc, ACTIVE, update("ply")).unwrap();
+    assert!(matches!(
+        send(&mut rpc, ACTIVE, json!({"id":2,"result":{}})).unwrap(),
+        Some(AcpEvent::Ready { .. })
+    ));
+    for id in ["user", "other"] {
+        let mut rpc = begin();
+        if id == "other" {
+            send(&mut rpc, ACTIVE, update("re")).unwrap();
+        }
+        let mut item = update(if id == "user" { "reply" } else { "ply" });
+        item["params"]["update"]["messageId"] = json!(id);
+        assert!(send(&mut rpc, ACTIVE, item).is_err());
+    }
+}

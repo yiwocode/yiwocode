@@ -2146,6 +2146,9 @@ class NativeReplayTests(unittest.TestCase):
         binary.write_text('#!/bin/sh\nexec ' + argv + ' "$@"\n')
         binary.chmod(0o700)
         self.service_settings = {"PATH": str(self.root), self.home_variable: str(self.root / "home")}
+        if self.provider == "acp":
+            self.service_settings.update(YIWOCODE_ACP_PROGRAM=str(binary), YIWOCODE_ACP_PEER="fixture@1",
+                                         YIWOCODE_ACP_MODEL=self.model)
         if self.provider == "rpi":
             self.service_settings["YIWOCODE_RPI_HISTORY_ACCOUNT"] = "test-owner"
         self.address, self.db = self.instance("--project-root", self.parent)
@@ -2218,6 +2221,90 @@ class NativeReplayTests(unittest.TestCase):
 
     def receipt(self, key):
         return self.request(self.address, self.path + "/commands/" + key, 200, self.member)[0]
+
+
+class AcpRestoreTests(NativeReplayTests):
+    provider = "acp"
+    home_variable = "HOME"
+    model = "local/model"
+
+    def setUp(self):
+        super().setUp()
+        path = "projects/" + self.project["id"] + "/native?provider=acp"
+        profile = self.request(self.address, path, 200, self.member)[0]
+        self.selection.update(profileRevision=profile["profileRevision"], effort="default")
+        self.create_session()
+        self.submit(self.command("first"))
+        state = self.wait_for(None)
+        self.binding = state["binding"]["bindingId"]
+        self.base = state["revision"]
+        self.change("archive", self.base, "park")
+        self.archived = self.snapshot()
+
+    def change(self, action, revision, key, status=200):
+        headers = {**self.member, "If-Match": f'"{revision}"', "Idempotency-Key": key}
+        return self.request(self.address, self.path + "/state", status, headers,
+                            dict(action=action), method="PUT")[0]
+
+    def reopen(self, key, status=200):
+        return self.change("reopen", self.archived["revision"], key, status)
+
+    def test_exact_replay_is_required_before_reopening(self):
+        for fault in ("disabled", "changed", "partial", "duplicate"):
+            marker = self.root / fault
+            marker.touch()
+            self.reopen(fault, 422)
+            marker.unlink()
+            self.assertEqual(self.snapshot(), self.archived)
+        self.assertEqual(self.received().count("session/load"), 3)
+        self.assertEqual(self.reopen("return"), self.reopen("return"))
+        self.change("archive", self.base, "park")
+        self.assertEqual(self.received().count("session/load"), 4)
+        self.assertEqual(self.snapshot()["binding"]["bindingId"], self.binding)
+        self.submit(self.command("second"))
+        self.wait_for(None)
+        self.assertEqual(self.received().count("session/new"), 1)
+        self.assertEqual(self.received().count("session/prompt"), 2)
+        self.assertEqual(self.received().count("first"), 1)
+        self.assertEqual(self.received().count("second"), 1)
+
+    def test_excess_history_is_unsupported_before_load(self):
+        self.reopen("normal")
+        self.submit(self.command("large"))
+        state = self.wait_for(None)
+        self.change("archive", state["revision"], "park2")
+        self.archived = self.snapshot()
+        self.reopen("too-large", 422)
+        self.assertEqual(self.archived, self.snapshot())
+        self.assertEqual(self.received().count("session/load"), 1)
+
+    def test_lease_and_revocation_fence_reload(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with closing(sqlite3.connect(self.db)) as db:
+            with db:
+                db.execute("UPDATE native_leases SET binding_id=?,holder=randomblob(16) WHERE namespace='acp-native'",
+                           (self.binding,))
+            self.reopen("held", 409)
+            self.assertNotIn("session/load", self.received())
+            with db:
+                db.execute("UPDATE native_leases SET binding_id=NULL,holder=NULL WHERE namespace='acp-native'")
+        marker = self.root / "pause"
+        marker.touch()
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.reopen, "race", (403, 404, 409))
+            try:
+                self.wait_received("session/load")
+                self.reopen("second", 409)
+                self.membership(self.project, "member", None, 2, "remove")
+                self.assertFalse(pending.done())
+            finally:
+                marker.unlink()
+            pending.result()
+        self.assertEqual(self.received().count("session/load"), 1)
+        self.assertEqual(self.received().count("session/prompt"), 1)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM archived_sessions").fetchone()[0], 1)
 
 
 class CodexVersionTests(NativeReplayTests):

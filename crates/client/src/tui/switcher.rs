@@ -105,7 +105,7 @@ pub(super) async fn refresh_access(
 
 pub(super) fn reconcile(session: &mut Session<'_>, summaries: &[Summary]) {
     session.retain_sessions(&summaries.iter().map(|s| s.id.as_str()).collect());
-    for row in summaries.iter().filter(|s| !s.editable()) {
+    for row in summaries.iter().filter(|s| !s.retains_draft()) {
         session.restrict_session(&row.id);
     }
 }

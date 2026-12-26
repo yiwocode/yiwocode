@@ -203,8 +203,8 @@ export function NativeHistories({
             {preview.root} ·{" "}
             {preview.session
               ? t(
-                  "Archived transcript. This peer cannot resume.",
-                  "归档记录。此对端不能续接。",
+                  "Open the archive, then verify the original peer in Manage session.",
+                  "打开归档后，可在管理会话中核对原对端。",
                 )
               : choice.state === "external"
                 ? t(
