@@ -42,20 +42,24 @@ type Props = {
 };
 type Panel =
   | { kind: "list" | "sessions" }
+  | { kind: "rename"; tree: Extract<Tree, { action: "rename" }> }
   | { kind: "create"; choices: Awaited<ReturnType<typeof branches>> }
   | { kind: "branch"; plan: Preview }
   | { kind: "confirm"; tree: Tree }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; uncertain?: boolean };
 
 type Observation = Awaited<ReturnType<typeof treeStatus>>;
 
 // Keep Git subprocesses bounded. An unavailable repository cannot hide
 // unrelated workspaces or prevent returning to an ordinary directory.
 function useStatus(target: Target, spaces: Workspace[], revision: number) {
-  const [results, set] = useState(new Map<string, Observation | null>());
+  const [results, set] = useState({
+    revision,
+    data: new Map<string, Observation | null>(),
+  });
   const ids = spaces.map((s) => s.id).join(",");
   useEffect(() => {
-    set(new Map());
+    set({ revision, data: new Map() });
     const controller = new AbortController();
     const queue = ids.split(",").values();
     async function load() {
@@ -65,14 +69,19 @@ function useStatus(target: Target, spaces: Workspace[], revision: number) {
           controller.signal,
         ).catch(() => null);
         if (controller.signal.aborted) return;
-        set((previous) => new Map(previous).set(workspace, value));
+        set((previous) => ({
+          revision,
+          data: new Map(previous.data).set(workspace, value),
+        }));
       }
     }
     void load();
     void load();
     return () => controller.abort();
   }, [ids, target, revision]);
-  return results;
+  return results.revision === revision
+    ? results.data
+    : new Map<string, Observation | null>();
 }
 
 export function Worktrees({
@@ -114,7 +123,10 @@ export function Worktrees({
     panel.choices.find((row) => row.branch === existing && !row.busy);
   const writable = !!primary?.gitWrite;
   const review = panel.kind === "confirm" && panel.tree;
-  const removal = review && review.action === "remove";
+  const existingTree =
+    panel.kind === "rename"
+      ? panel.tree
+      : review && review.action !== "create" && review;
   const git = observations.get(project.workspaceId);
   const current = observations.get(selection);
   const dirty = (data: Observation) =>
@@ -126,22 +138,23 @@ export function Worktrees({
     current &&
     current.branch !== selected.branch
   );
+  const unavailable = mismatch || !!(selected?.branch && !current);
   const blocked = !!(
     selected?.busy ||
     linked.length ||
     (current && (dirty(current) || current.head !== selected?.expectedOid))
   );
   const unsafe =
-    removal &&
+    existingTree &&
     (!selected ||
       blocked ||
       mismatch ||
       !current ||
-      review.workspaceId !== selection ||
-      review.branch !== selected.branch ||
-      review.expectedOid !== selected.expectedOid);
+      existingTree.workspaceId !== selection ||
+      existingTree.branch !== selected.branch ||
+      existingTree.expectedOid !== selected.expectedOid);
   const changed =
-    !writable && ["branch", "create", "confirm"].includes(panel.kind);
+    !writable && ["branch", "create", "rename", "confirm"].includes(panel.kind);
   const conflict = t(
     "Check the branch tip, local changes and sessions using this worktree. Refresh before trying again.",
     "请检查分支提交、工作树改动和占用会话。刷新后再试。",
@@ -177,10 +190,12 @@ export function Worktrees({
   function back() {
     if (pending) return;
     if (panel.kind === "list") cancel();
+    else if (panel.kind === "error" && panel.uncertain) reload();
     else list();
   }
   function reload() {
     list();
+    if (panel.kind === "error" && panel.uncertain) notify(panel.message);
     renew((n) => n + 1);
     refresh();
   }
@@ -226,7 +241,7 @@ export function Worktrees({
     }
   }
   function start() {
-    if (selected?.execute && !mismatch)
+    if (selected?.execute && !unavailable)
       location.hash = "#project/" + project.id + "/new/" + selected.id;
   }
   function create() {
@@ -294,13 +309,34 @@ export function Worktrees({
   function confirm(tree: Tree) {
     if (unsafe) return;
     void run(true, async (signal) => {
-      const id = await manage(target, tree, signal);
+      const key = crypto.randomUUID();
+      let id: string;
+      try {
+        id = await manage(target, tree, signal, key);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (tree.action !== "rename") throw error;
+        // A conflict can follow partial publication. Keep a local reference,
+        // drop the confirmation and reload status on every exit from recovery.
+        return {
+          kind: "error",
+          uncertain: true,
+          message:
+            t(
+              "Rename unconfirmed. Changes may be partial. Check files, branches and worktree registration before another change. Request ID ",
+              "分支改名结果未确认，操作可能只完成了一部分。再次操作前请核对文件、分支和工作树登记。请求 ID ",
+            ) + key,
+        };
+      }
       signal.throwIfAborted();
-      select(tree.action === "create" ? id : "");
+      select(tree.action === "remove" ? "" : id);
+      renew((n) => n + 1);
       notify(
         tree.action === "create"
           ? t("Worktree created", "工作树已创建")
-          : t("Worktree removed", "工作树已移除"),
+          : tree.action === "rename"
+            ? t("Branch renamed", "分支已改名")
+            : t("Worktree removed", "工作树已移除"),
       );
       refresh();
       return { kind: "list" };
@@ -308,6 +344,7 @@ export function Worktrees({
   }
   const title = {
     list: t("Choose worktree", "选择工作树"),
+    rename: t("Rename branch", "重命名分支"),
     create: t("New worktree", "新建工作树"),
     sessions: t("Open a session", "打开会话"),
     branch: t("Review new branch", "核对新分支"),
@@ -526,6 +563,26 @@ export function Worktrees({
             </p>
           </>
         )}
+        {panel.kind === "rename" && (
+          <>
+            <p>
+              <code>yiwo-{panel.tree.workspaceId}</code> ·{" "}
+              <bdi>{panel.tree.branch}</bdi>
+            </p>
+            <label>
+              {t("New branch name", "新分支名")}
+              <input
+                autoComplete="off"
+                maxLength={128}
+                value={name}
+                onChange={(e) => {
+                  notify("");
+                  edit(e.target.value);
+                }}
+              />
+            </label>
+          </>
+        )}
         {panel.kind === "branch" && <GitReview preview={panel.plan} t={t} />}
         {review && <TreeReview tree={review} t={t} />}
         {unsafe && <p role="alert">{conflict}</p>}
@@ -537,23 +594,44 @@ export function Worktrees({
           {panel.kind === "list" && (
             <>
               {writable && selected?.branch && selected.expectedOid && (
-                <button
-                  disabled={blocked || !current || mismatch}
-                  onClick={() => {
-                    if (selected.branch && selected.expectedOid)
+                <>
+                  <button
+                    disabled={blocked || !current || mismatch}
+                    onClick={() => {
+                      if (!selected.branch || !selected.expectedOid) return;
+                      edit("");
                       show({
-                        kind: "confirm",
+                        kind: "rename",
                         tree: {
-                          action: "remove",
+                          action: "rename",
                           workspaceId: selected.id,
                           branch: selected.branch,
                           expectedOid: selected.expectedOid,
+                          newBranch: "",
                         },
                       });
-                  }}
-                >
-                  {t("Remove worktree", "移除工作树")}
-                </button>
+                    }}
+                  >
+                    {t("Rename branch", "重命名分支")}
+                  </button>
+                  <button
+                    disabled={blocked || !current || mismatch}
+                    onClick={() => {
+                      if (selected.branch && selected.expectedOid)
+                        show({
+                          kind: "confirm",
+                          tree: {
+                            action: "remove",
+                            workspaceId: selected.id,
+                            branch: selected.branch,
+                            expectedOid: selected.expectedOid,
+                          },
+                        });
+                    }}
+                  >
+                    {t("Remove worktree", "移除工作树")}
+                  </button>
+                </>
               )}
               {writable && git !== null && (
                 <button disabled={!git} onClick={create}>
@@ -565,7 +643,7 @@ export function Worktrees({
                 className="primary"
                 disabled={
                   !selected ||
-                  (!linked.length && (!selected.execute || mismatch))
+                  (!linked.length && (!selected.execute || unavailable))
                 }
                 onClick={() =>
                   linked.length ? show({ kind: "sessions" }) : start()
@@ -576,7 +654,10 @@ export function Worktrees({
             </>
           )}
           {panel.kind === "sessions" && (
-            <button disabled={!selected?.execute || mismatch} onClick={start}>
+            <button
+              disabled={!selected?.execute || unavailable}
+              onClick={start}
+            >
               {t("New session", "新建会话")}
             </button>
           )}
@@ -589,6 +670,46 @@ export function Worktrees({
               {branch
                 ? t("Review creation", "核对创建")
                 : t("Preview branch", "预览分支")}
+            </button>
+          )}
+          {panel.kind === "rename" && (
+            <button
+              className="primary"
+              disabled={
+                unsafe ||
+                !name.trim() ||
+                name.trim().toLowerCase() === panel.tree.branch.toLowerCase()
+              }
+              onClick={() =>
+                void run(false, async (signal) => {
+                  const proposed = name.trim().toLowerCase() + "/";
+                  const rows = await branches(target, signal);
+                  signal.throwIfAborted();
+                  if (
+                    rows.some(({ branch }) => {
+                      const existing = branch.toLowerCase() + "/";
+                      return (
+                        existing.startsWith(proposed) ||
+                        proposed.startsWith(existing)
+                      );
+                    })
+                  ) {
+                    notify(
+                      t(
+                        "Branch already exists or conflicts. Enter another name.",
+                        "分支已存在或名称冲突，请换一个名称。",
+                      ),
+                    );
+                    return panel;
+                  }
+                  return {
+                    kind: "confirm",
+                    tree: treePlan({ ...panel.tree, newBranch: name.trim() }),
+                  };
+                })
+              }
+            >
+              {t("Review rename", "核对改名")}
             </button>
           )}
           {panel.kind === "branch" && (
@@ -605,9 +726,11 @@ export function Worktrees({
               disabled={unsafe}
               onClick={() => confirm(review)}
             >
-              {removal
-                ? t("Confirm removal", "确认移除")
-                : t("Confirm creation", "确认创建")}
+              {review.action === "rename"
+                ? t("Confirm rename", "确认改名")
+                : review.action === "remove"
+                  ? t("Confirm removal", "确认移除")
+                  : t("Confirm creation", "确认创建")}
             </button>
           )}
         </div>

@@ -232,3 +232,52 @@ fn managed_refuses_substitution_until_the_registration_is_restored() {
     }
     assert!(ws.page(Query::Git(None), &|| false).is_ok());
 }
+
+#[test]
+fn rename_expired_before_publication_preserves_refs() {
+    let (_fixture, ws) = linked("rename-expiry");
+    let project = live_tree(&ws, "project").unwrap();
+    let root = ws.parent.location.join("project");
+    let oid = git(&root, &["rev-parse", "HEAD"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "core.logAllRefUpdates=false",
+            "update-ref",
+            "refs/heads/fresh",
+            &oid,
+        ],
+    );
+    let name = "yiwo-00000000000000000000000000000003";
+    let created = prepare(
+        project,
+        name.into(),
+        "fresh".into(),
+        oid.clone(),
+        None,
+        &|| false,
+    )
+    .unwrap();
+    created.publish(&|| false).unwrap();
+    let mut ready = prepare(
+        created.source,
+        name.into(),
+        "fresh".into(),
+        oid.clone(),
+        Some(created.proof),
+        &|| false,
+    )
+    .unwrap()
+    .with_destination(Some("target".into()), &|| false)
+    .unwrap();
+    ready.start -= std::time::Duration::from_secs(3);
+    let result = ready.apply(&[3; 16], &|| false);
+    assert_eq!(git(&root, &["branch", "--list", "target"]), "");
+    assert_eq!(git(&root, &["rev-parse", "fresh"]), oid);
+    assert_eq!(
+        fs::read_to_string(root.join(".git/worktrees").join(name).join("HEAD")).unwrap(),
+        "ref: refs/heads/fresh\n"
+    );
+    assert!(!result.unwrap());
+}

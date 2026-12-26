@@ -52,7 +52,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<O
             .strip_prefix("projects/")
             .and_then(|s| s.strip_suffix("/worktrees"))
     {
-        use crate::application::login::projects::Worktree;
+        use crate::application::login::projects::{TreeAction, Worktree};
         use crate::domain::authorization::WorkspaceId;
         #[derive(Deserialize)]
         #[serde(
@@ -67,6 +67,13 @@ pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<O
                 expected_oid: String,
                 confirm: bool,
             },
+            Rename {
+                branch: String,
+                expected_oid: String,
+                confirm: bool,
+                workspace_id: String,
+                new_branch: String,
+            },
             Remove {
                 branch: String,
                 expected_oid: String,
@@ -74,13 +81,27 @@ pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<O
                 workspace_id: String,
             },
         }
-        let (branch, oid, remove) =
+        let (branch, oid, action) =
             match http::decode(http::VERSION, body).map_err(|_| InvalidArgument)? {
                 Body::Create {
                     branch,
                     expected_oid,
                     confirm: true,
-                } => (branch, expected_oid, None),
+                } => (branch, expected_oid, TreeAction::Create),
+                Body::Rename {
+                    branch,
+                    expected_oid,
+                    workspace_id,
+                    new_branch,
+                    confirm: true,
+                } => (
+                    branch,
+                    expected_oid,
+                    TreeAction::Rename(
+                        WorkspaceId::decode(&workspace_id).ok_or(InvalidArgument)?,
+                        new_branch,
+                    ),
+                ),
                 Body::Remove {
                     branch,
                     expected_oid,
@@ -89,7 +110,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<O
                 } => (
                     branch,
                     expected_oid,
-                    Some(WorkspaceId::decode(&workspace_id).ok_or(InvalidArgument)?),
+                    TreeAction::Remove(WorkspaceId::decode(&workspace_id).ok_or(InvalidArgument)?),
                 ),
                 _ => return Err(InvalidArgument),
             };
@@ -97,7 +118,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, body: &[u8]) -> Result<O
             project: ProjectId::decode(project).ok_or(NotFound)?,
             branch,
             oid,
-            remove,
+            action,
             key: key(request)?,
         }));
     }

@@ -10,7 +10,9 @@ export type Plan = { revision: number } & (
   | { action: "commit"; paths: string[]; message: string }
 );
 export type Tree = { branch: string; expectedOid: string } & (
-  { action: "create" } | { action: "remove"; workspaceId: string }
+  | { action: "create" }
+  | { action: "remove"; workspaceId: string }
+  | { action: "rename"; workspaceId: string; newBranch: string }
 );
 type Data = Record<string, unknown>;
 type Changes = ReturnType<typeof entries>;
@@ -278,15 +280,22 @@ export async function lookup(
 export function treePlan(tree: Tree) {
   branch(tree.branch);
   oid(tree.expectedOid);
-  if (tree.action === "remove") id(tree.workspaceId);
+  if (tree.action !== "create") id(tree.workspaceId);
+  if (tree.action === "rename")
+    check(branch(tree.newBranch).toLowerCase() !== tree.branch.toLowerCase());
   return tree;
 }
-export async function manage(t: Target, tree: Tree, signal: AbortSignal) {
+export async function manage(
+  t: Target,
+  tree: Tree,
+  signal: AbortSignal,
+  requestKey = crypto.randomUUID(),
+) {
   const reply = await request(
     trees(t),
     t.user,
     { ...treePlan(tree), confirm: true },
-    crypto.randomUUID(),
+    requestKey,
     undefined,
     signal,
   );

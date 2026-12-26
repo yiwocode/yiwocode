@@ -204,6 +204,21 @@ impl Git<'_> {
                 {
                     "Create a managed sibling yiwo-* from the exact local branch tip.".to_owned()
                 }
+                Plan::WorktreeRename {
+                    branch,
+                    new_branch,
+                    expected_oid,
+                    workspace_id,
+                } if trees.items.iter().any(|t| {
+                    &t.workspace_id == workspace_id
+                        && &t.branch == branch
+                        && &t.expected_oid == expected_oid
+                }) =>
+                {
+                    format!(
+                        "Rename {branch} to {new_branch} in yiwo-{workspace_id} at {expected_oid}. Only clean, unused trees with a new local branch are eligible. The directory and commit stay unchanged."
+                    )
+                }
                 Plan::WorktreeRemove {
                     branch,
                     expected_oid,

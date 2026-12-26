@@ -54,7 +54,7 @@ fn managed(bytes: &[u8], default: &str, key: &str, plan: &Plan) -> Result<(Value
     let workspace = reply.workspace_id;
     if !id(&workspace)
         || workspace == default
-        || matches!(plan,Plan::WorktreeRemove{workspace_id,..} if workspace_id!=&workspace)
+        || matches!(plan,Plan::WorktreeRemove{workspace_id,..} | Plan::WorktreeRename{workspace_id,..} if workspace_id!=&workspace)
     {
         return Err(Error::Protocol);
     }
@@ -122,6 +122,15 @@ impl Git<'_> {
             } => (
                 self.trees_route(),
                 json!({"action":"create","branch":branch,"expectedOid":expected_oid,"confirm":true}),
+            ),
+            Plan::WorktreeRename {
+                branch,
+                new_branch,
+                expected_oid,
+                workspace_id,
+            } => (
+                self.trees_route(),
+                json!({"action":"rename","branch":branch,"newBranch":new_branch,"expectedOid":expected_oid,"workspaceId":workspace_id,"confirm":true}),
             ),
             Plan::WorktreeRemove {
                 branch,

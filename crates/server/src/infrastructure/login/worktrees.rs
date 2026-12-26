@@ -5,7 +5,7 @@ use super::{Store, authorization::current_authority, membership, step_up::one};
 use crate::{
     application::login::{
         Clock, Failure, PasswordSession,
-        projects::{Error, Output, ProjectResult, Worktree},
+        projects::{Error, Output, ProjectResult, TreeAction, Worktree},
     },
     domain::authorization::{ProjectId, WorkspaceId},
     infrastructure::roots::inputs::{
@@ -85,7 +85,7 @@ async fn check(
     if pending {
         return Err(Error::Busy);
     }
-    let Some(id) = plan.remove else {
+    let Some(id) = plan.action.workspace() else {
         let count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM managed_worktrees WHERE project_id=?")
                 .bind(plan.project.encode())
@@ -146,10 +146,10 @@ pub(super) async fn execute(
 ) -> ProjectResult<Output> {
     let parent = store.2.clone().ok_or(Error::Forbidden)?;
     let exposure = store.exposure();
-    let action = if plan.remove.is_some() {
-        "remove"
-    } else {
-        "create"
+    let action = match plan.action {
+        TreeAction::Create => "create",
+        TreeAction::Rename(..) => "rename",
+        TreeAction::Remove(_) => "remove",
     };
     let key = Sha256::digest(plan.key.as_bytes());
     let mut tx = store.0.begin().await?;
@@ -168,7 +168,8 @@ pub(super) async fn execute(
             || row.try_get::<&str, _>("branch")? != plan.branch
             || row.try_get::<&str, _>("oid")? != plan.oid
             || row.try_get::<&str, _>("action")? != action
-            || plan.remove.is_some_and(|w| w != id)
+            || row.try_get::<Option<&str>, _>("new_branch")? != plan.action.destination()
+            || plan.action.workspace().is_some_and(|w| w != id)
             || row.try_get::<&[u8], _>("device_id")? != actor.binding.device
         {
             return Err(Error::Key);
@@ -179,7 +180,7 @@ pub(super) async fn execute(
         };
     }
     let expected = check(&mut tx, actor, &plan).await?;
-    let id = match plan.remove {
+    let id = match plan.action.workspace() {
         Some(id) => id,
         None => WorkspaceId::decode(
             &sqlx::query_scalar::<_, String>("SELECT lower(hex(randomblob(16)))")
@@ -200,6 +201,7 @@ pub(super) async fn execute(
         identity: original.identity.clone(),
     };
     let (branch, oid) = (plan.branch.clone(), plan.oid.clone());
+    let destination = plan.action.destination().map(str::to_owned);
     let (cancel, _guard) = oneshot::channel::<()>();
     let (prepared, permit, cancel) = tokio::task::spawn_blocking(move || {
         let ready = managed::prepare(
@@ -210,6 +212,8 @@ pub(super) async fn execute(
             expected,
             &|| cancel.is_closed(),
         );
+        let ready = ready
+            .and_then(|prepared| prepared.with_destination(destination, &|| cancel.is_closed()));
         (ready, permit, cancel)
     })
     .await
@@ -221,12 +225,12 @@ pub(super) async fn execute(
         return Err(Error::Conflict);
     }
     let proof = &prepared.proof;
-    if check(&mut tx, actor, &plan).await?.as_ref() != plan.remove.map(|_| proof) {
+    if check(&mut tx, actor, &plan).await?.as_ref() != plan.action.workspace().map(|_| proof) {
         return Err(Error::Conflict);
     }
     let attempt: Vec<u8> = sqlx::query_scalar(
         "INSERT INTO worktree_attempts VALUES(
-        randomblob(16),?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING attempt_id",
+        NULL,randomblob(16),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING attempt_id",
     )
     .bind(now)
     .bind(&original.server)
@@ -241,24 +245,26 @@ pub(super) async fn execute(
     .bind(&proof.repository)
     .bind(&proof.tree)
     .bind(&proof.admin)
-    .bind(proof.digest.as_slice())
+    .bind(prepared.final_digest().as_slice())
+    .bind(plan.action.destination())
     .fetch_one(&mut *tx)
     .await?;
     tx.commit()
         .await
         .map_err(|e| Failure::Commit(Box::new(e)))?;
 
+    let operation = attempt.clone();
     // The permit remains with the worker across a cancelled HTTP request.
-    // Any failure after intent commit leaves the immutable attempt unresolved.
-    tokio::task::spawn_blocking(move || {
+    // A known pre-write refusal can be recorded. Uncertain effects stay fenced.
+    let applied = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        prepared.publish(&|| cancel.is_closed())
+        prepared.apply(&operation, &|| cancel.is_closed())
     })
     .await
     .map_err(|e| Failure::Storage(Box::new(e)))?
     .map_err(Error::Worktree)?;
     let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
-    if plan.remove.is_none() {
+    if plan.action.workspace().is_none() {
         one(sqlx::query(
             "INSERT INTO workspaces(workspace_id,project_id,is_default) VALUES(?,?,0)",
         )
@@ -268,16 +274,18 @@ pub(super) async fn execute(
         .await?
         .rows_affected())?;
     }
-    one(
-        sqlx::query("INSERT INTO worktree_results VALUES(?,?,'success')")
-            .bind(attempt)
-            .bind(clock()?)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected(),
-    )?;
+    one(sqlx::query("INSERT INTO worktree_results VALUES(?,?,?)")
+        .bind(attempt)
+        .bind(clock()?)
+        .bind(if applied { "success" } else { "rejected" })
+        .execute(&mut *tx)
+        .await?
+        .rows_affected())?;
     tx.commit()
         .await
         .map_err(|e| Failure::Commit(Box::new(e)))?;
+    if !applied {
+        return Err(Error::Conflict);
+    }
     Ok(Output::Worktree(id))
 }

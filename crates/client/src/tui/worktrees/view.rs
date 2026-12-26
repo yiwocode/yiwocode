@@ -86,6 +86,24 @@ impl Picker {
                 )
                 .into();
             }
+            View::Rename(name) => {
+                let current = self.current().branch.as_deref().ok_or(Error::Protocol)?;
+                wrap(
+                    &mut frame.rows,
+                    &ui_format!("Rename branch {current}", "重命名分支 {current}"),
+                    frame.width,
+                );
+                wrap(
+                    &mut frame.rows,
+                    &ui_format!("New branch name > {name}_", "新分支名 > {name}_"),
+                    frame.width,
+                );
+                frame.keys = tr(
+                    " Enter review rename   Esc cancel",
+                    " Enter 核对改名  Esc 取消",
+                )
+                .into();
+            }
             View::Name(name) => {
                 frame.rows.push(
                     tr(
@@ -229,7 +247,7 @@ impl Picker {
             ""
         };
         let remove = if !ws.default && ws.git_write {
-            tr("  r remove", "  r 移除")
+            tr("  b rename  r remove", "  b 改名  r 移除")
         } else {
             ""
         };

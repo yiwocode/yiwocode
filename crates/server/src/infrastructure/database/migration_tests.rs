@@ -1291,3 +1291,81 @@ async fn grok_upgrade_preserves_pi_and_grants_no_new_lease() -> sqlx::Result<()>
     assert!(before == fs::read(data.join("yiwocode.v52.recovery")).unwrap());
     db.close().await
 }
+
+#[tokio::test]
+async fn rename_upgrade_preserves_worktree_receipts_and_unfinished_removals() -> sqlx::Result<()> {
+    let fixture = Fixture::new("managed-rename");
+    fixture.run(&super::PLAN[..53]).await.unwrap();
+    let data = fixture.0.join("data");
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = options(&fixture.file()).connect().await?;
+        db.execute("INSERT INTO users VALUES ('owner','owner','Admin','$argon2id$fixture',1);
+          INSERT INTO projects(project_id,owner_id,name,parent_identity,root,root_identity,create_key)
+            VALUES(printf('%032d',1),'owner','test','parent','demo','root','request');
+          INSERT INTO workspaces VALUES(printf('%032d',2),printf('%032d',1),1);
+          INSERT INTO workspaces VALUES(printf('%032d',3),printf('%032d',1),0);
+          INSERT INTO worktree_attempts VALUES(zeroblob(16),1,'server','owner',zeroblob(16),zeroblob(32),
+            printf('%032d',1),printf('%032d',3),'create','original',printf('%040d',1),'repo','tree','admin',zeroblob(32));
+          INSERT INTO worktree_results VALUES(zeroblob(16),2,'success');
+          INSERT INTO worktree_attempts VALUES(randomblob(16),3,'server','owner',zeroblob(16),randomblob(32),
+            printf('%032d',1),printf('%032d',3),'remove','original',printf('%040d',1),'repo','tree','admin',zeroblob(32));").await?;
+        close(db).await.unwrap();
+    }
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT
+        (SELECT count(*) FROM worktree_attempts WHERE new_branch IS NULL),
+        (SELECT count(*) FROM worktree_results WHERE attempt_id=zeroblob(16) AND outcome='success'),
+        (SELECT count(*) FROM managed_worktrees WHERE user_id='owner' AND branch='original' AND manifest=zeroblob(32))")
+        .fetch_one(&mut db).await?;
+    assert_eq!(counts, (2, 1, 1));
+    assert!(db.execute("DELETE FROM worktree_results").await.is_err());
+    assert!(
+        db.execute("UPDATE worktree_attempts SET branch='other'")
+            .await
+            .is_err()
+    );
+    assert!(
+        db.execute("INSERT OR REPLACE INTO worktree_attempts SELECT * FROM worktree_attempts")
+            .await
+            .is_err()
+    );
+    assert!(before == fs::read(data.join("yiwocode.v53.recovery")).unwrap());
+    db.close().await
+}
+
+#[tokio::test]
+async fn rename_rejects_legacy_schema_drift() -> sqlx::Result<()> {
+    let fixture = Fixture::new("rename-drift");
+    fixture.run(&super::PLAN[..53]).await.unwrap();
+    {
+        let _lock = data::lock(&fixture.0.join("data")).unwrap();
+        let mut db = options(&fixture.file()).connect().await?;
+        db.execute("DROP TRIGGER worktree_attempts_no_update")
+            .await?;
+        close(db).await.unwrap();
+    }
+    assert!(fixture.run(super::PLAN).await.is_err());
+    let mut db = fixture.inspect().await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+            .fetch_one(&mut db)
+            .await?,
+        53
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM sqlite_schema WHERE name='worktree_attempts_no_update'"
+        )
+        .fetch_one(&mut db)
+        .await?,
+        0
+    );
+    close(db).await.unwrap();
+    Ok(())
+}

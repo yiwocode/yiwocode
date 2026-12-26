@@ -224,13 +224,17 @@ export function TreeReview({ tree, t }: { tree: Tree; t: Copy }) {
       <h4>
         {tree.action === "create"
           ? t("Create a sibling worktree", "创建同级工作树")
-          : t("Remove managed worktree", "移除受管工作树")}
+          : tree.action === "rename"
+            ? t("Rename branch", "重命名分支")
+            : t("Remove managed worktree", "移除受管工作树")}
       </h4>
       <code>
-        {tree.branch} · {tree.expectedOid}
+        {tree.branch}
+        {tree.action === "rename" && " → " + tree.newBranch} ·{" "}
+        {tree.expectedOid}
       </code>
       <p>
-        {tree.action === "remove"
+        {tree.action !== "create"
           ? "yiwo-" + tree.workspaceId
           : t(
               "A new yiwo- directory beside the project, named by the server.",
@@ -238,10 +242,15 @@ export function TreeReview({ tree, t }: { tree: Tree; t: Copy }) {
             )}
       </p>
       <p>
-        {t(
-          "Only unchanged, unused worktrees can be removed. Removal retains a private recovery copy on disk. If interrupted, preserve both directories and verify registration before retrying.",
-          "只可移除未变化且未占用的工作树。移除后磁盘保留私有恢复副本。遇中断请保全目录，核对登记后再操作。",
-        )}
+        {tree.action === "rename"
+          ? t(
+              "Only a clean, unused worktree with a new local branch can be renamed. The directory and commit stay the same. If interrupted, check both branch names and the registration before retrying.",
+              "只可为干净且未占用的工作树改名新建的本地分支。目录和提交保持不变。遇中断请先核对两个分支名和登记。",
+            )
+          : t(
+              "Only unchanged, unused worktrees can be removed. Removal retains a private recovery copy on disk. If interrupted, preserve both directories and verify registration before retrying.",
+              "只可移除未变化且未占用的工作树。移除后磁盘保留私有恢复副本。遇中断请保全目录，核对登记后再操作。",
+            )}
       </p>
     </>
   );

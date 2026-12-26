@@ -154,7 +154,7 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn linked(
     owned: Option<&str>,
     budget: Budget<'_>,
 ) -> io::Result<()> {
-    registrations(ws, branch, owned, budget, false)
+    registrations(ws, branch, owned, budget, None)
 }
 
 pub(in crate::infrastructure::roots::inputs::pages::git) fn committing(
@@ -177,7 +177,28 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn committing(
     if branch != link.branch || head(&primary, ".git/HEAD", branch, budget)? {
         return Err(invalid());
     }
-    registrations(&primary, branch, Some(&ws.root), budget, locked)
+    registrations(
+        &primary,
+        branch,
+        Some(&ws.root),
+        budget,
+        locked.then_some(&ws.root),
+    )
+}
+
+pub(super) fn renaming(
+    ws: &Workspace,
+    active: &str,
+    free: &str,
+    name: &str,
+    budget: Budget<'_>,
+) -> io::Result<()> {
+    idle(ws, ".git", true)?;
+    if head(ws, ".git/HEAD", active, budget)? || head(ws, ".git/HEAD", free, budget)? {
+        return Err(invalid());
+    }
+    registrations(ws, active, Some(name), budget, Some(name))?;
+    registrations(ws, free, None, budget, Some(name))
 }
 
 fn registrations(
@@ -185,7 +206,7 @@ fn registrations(
     branch: &str,
     owned: Option<&str>,
     budget: Budget<'_>,
-    locked: bool,
+    locked: Option<&str>,
 ) -> io::Result<()> {
     let list = match manifest::entries(ws, ".git/worktrees", 256, budget) {
         Ok(list) => list,
@@ -201,7 +222,7 @@ fn registrations(
         idle(
             ws,
             &format!(".git/worktrees/{name}"),
-            locked && owned == Some(name.as_str()),
+            locked == Some(name.as_str()),
         )?;
         if !dir
             || head(ws, &format!(".git/worktrees/{name}/HEAD"), branch, budget)?

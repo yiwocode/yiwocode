@@ -82,6 +82,26 @@ impl Pages {
                 lines.insert(3,"移动和登记可能只完成一部分。结果未知时请停止，保留原目录、留存目录、仓库和数据库，核查登记和审计。切勿强制、清理或重放。".into());
             }
         }
+        if let super::Plan::WorktreeRename {
+            workspace_id,
+            branch,
+            new_branch,
+            expected_oid,
+        } = &review.consent.draft.plan
+        {
+            // Escape field values, keeping the trusted localized sentence readable.
+            lines.insert(
+                0,
+                ui_format!(
+                    "Rename branch {} to {} in yiwo-{} at {}. No session moves.",
+                    "分支 {} 改名为 {}，目录 yiwo-{}，提交 {}。会话不迁移。",
+                    ascii(branch),
+                    ascii(new_branch),
+                    ascii(workspace_id),
+                    ascii(expected_oid)
+                ),
+            );
+        }
         Ok(Self {
             consent: review.consent,
             target: None,
@@ -306,6 +326,28 @@ impl Browser {
         let mut confirm = false;
         match &mut self.mode {
             Mode::Quit => return Ok(false),
+            Mode::RenameConflict(request) => {
+                frame.title = tr("Git recovery", "Git 恢复").into();
+                for line in [
+                    tr(
+                        "Rename conflict. The change may be partial.",
+                        "分支改名冲突，操作可能只完成了一部分。",
+                    ),
+                    tr(
+                        "Check files, refs and registration before another change.",
+                        "再次操作前请核对文件、分支引用和登记。",
+                    ),
+                    tr("Request ID", "请求 ID"),
+                    request.as_str(),
+                ] {
+                    crate::tui::screen::wrap(&mut frame.rows, line, frame.width);
+                }
+                frame.keys = tr(
+                    " f inspect worktree   Esc reconnect",
+                    " f 核对工作树   Esc 重连",
+                )
+                .into();
+            }
             Mode::Stopped { outcome, request } => {
                 frame.title = tr("Git recovery", "Git 恢复").into();
                 for text in [

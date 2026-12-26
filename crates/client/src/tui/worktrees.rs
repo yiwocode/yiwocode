@@ -27,6 +27,26 @@ struct Branch {
     busy: bool,
 }
 
+async fn local_branches(wire: &Wire, token: &str, root: &str) -> Result<Vec<Branch>, Error> {
+    #[derive(Deserialize)]
+    struct Branches {
+        items: Vec<Branch>,
+    }
+    let path = format!("workspaces/{}/git/branches", root);
+    let raw = wire.request(&path, None, Some(token), 200).await?;
+    let Branches { items } = yiwocode_protocol::http::decode(1, &raw)?;
+    if items.len() > 256
+        || items.iter().enumerate().any(|(i, b)| {
+            !git::branch(&b.branch)
+                || !git::hash(&b.expected_oid, 40)
+                || items[..i].iter().any(|old| old.branch == b.branch)
+        })
+    {
+        return Err(Error::Protocol);
+    }
+    Ok(items)
+}
+
 struct Observation {
     branch: Option<String>,
     head: Option<String>,
@@ -53,6 +73,7 @@ enum View {
     Sessions(usize),
     Branches(Vec<Branch>, usize),
     Name(String),
+    Rename(String),
 }
 
 struct Picker {
@@ -126,12 +147,7 @@ impl Picker {
         token: &str,
         select: Option<&str>,
     ) -> Result<(), Error> {
-        #[derive(Deserialize)]
-        struct Branches {
-            items: Vec<Branch>,
-        }
-        let path = format!("workspaces/{}/git/branches", self.project.workspace_id);
-        let raw = match wire.request(&path, None, Some(token), 200).await {
+        let mut items = match local_branches(wire, token, &self.project.workspace_id).await {
             Err(Error::RateLimited) => {
                 self.view = View::Trees;
                 self.notice = if select.is_some() {
@@ -150,16 +166,6 @@ impl Picker {
             }
             other => other?,
         };
-        let Branches { mut items } = yiwocode_protocol::http::decode(1, &raw)?;
-        if items.len() > 256
-            || items.iter().enumerate().any(|(i, b)| {
-                !git::branch(&b.branch)
-                    || !git::hash(&b.expected_oid, 40)
-                    || items[..i].iter().any(|old| old.branch == b.branch)
-            })
-        {
-            return Err(Error::Protocol);
-        }
         items.retain(|b| !b.busy);
         let index = match select {
             Some(branch) => {
@@ -183,7 +189,7 @@ impl Picker {
     }
 
     async fn input(&mut self, wire: &Wire, token: &str, event: &Event) -> Result<Choice, Error> {
-        if let View::Name(name) = &mut self.view
+        if let View::Name(name) | View::Rename(name) = &mut self.view
             && setup::edit(name, event, 128)
         {
             self.notice.clear();
@@ -223,7 +229,10 @@ impl Picker {
                     }
                     return Ok(Choice::Stay);
                 }
-                if key == Key::Char('r') && !self.current().default && self.current().git_write {
+                if matches!(key, Key::Char('r' | 'b'))
+                    && !self.current().default
+                    && self.current().git_write
+                {
                     let id = self.current().id.clone();
                     self.trees[index] = wire.workspace(token, &self.project, &id).await?;
                     self.observed[index] = status(wire, token, &id).await?;
@@ -248,11 +257,11 @@ impl Picker {
                     Key::Char('n') if self.trees[0].git_write && self.observed[0].is_some() => {
                         self.branches(wire, token, None).await?;
                     }
-                    Key::Char('r') if !ws.default && ws.git_write => {
+                    Key::Char('r' | 'b') if !ws.default && ws.git_write => {
                         if ws.busy != Some(false) || count > 0 {
                             self.notice = tr(
                                 "In use. Keep this tree while a session is linked.",
-                                "已占用。有关联会话，不能移除。",
+                                "已占用。有关联会话，不能改名或移除。",
                             )
                             .into();
                         } else if observed.is_none_or(|s| {
@@ -263,6 +272,8 @@ impl Picker {
                                 "有改动或不可用。请核对文件和分支后刷新。",
                             )
                             .into();
+                        } else if key == Key::Char('b') {
+                            self.view = View::Rename(String::new());
                         } else {
                             return Ok(Choice::Review(Plan::WorktreeRemove {
                                 workspace_id: ws.id.clone(),
@@ -296,6 +307,53 @@ impl Picker {
                             expected_oid: b.expected_oid.clone(),
                         }));
                     }
+                }
+            }
+            View::Rename(name) if key == Key::Enter => {
+                let ws = &self.trees[self.selected];
+                let branch = ws.branch.as_deref().ok_or(Error::Protocol)?;
+                if !git::branch(name) || name.eq_ignore_ascii_case(branch) {
+                    self.notice = tr(
+                        "Enter a different local branch name.",
+                        "请输入不同的本地分支名。",
+                    )
+                    .into();
+                } else if ws.busy != Some(false) || count > 0 || !ws.git_write {
+                    self.notice = tr(
+                        "In use or access changed. Refresh the list.",
+                        "已占用或权限已变化，请刷新列表。",
+                    )
+                    .into();
+                } else {
+                    let rows = match local_branches(wire, token, &self.project.workspace_id).await {
+                        Err(Error::RateLimited) => {
+                            self.notice = tr(
+                                "Git busy. Press Enter to check again.",
+                                "Git 繁忙。按 Enter 再次核对。",
+                            )
+                            .into();
+                            return Ok(Choice::Stay);
+                        }
+                        other => other?,
+                    };
+                    let proposed = format!("{name}/").to_ascii_lowercase();
+                    if rows.iter().any(|row| {
+                        let existing = format!("{}/", row.branch).to_ascii_lowercase();
+                        existing.starts_with(&proposed) || proposed.starts_with(&existing)
+                    }) {
+                        self.notice = tr(
+                            "Branch already exists or conflicts. Enter another name.",
+                            "分支已存在或名称冲突，请换一个名称。",
+                        )
+                        .into();
+                        return Ok(Choice::Stay);
+                    }
+                    return Ok(Choice::Review(Plan::WorktreeRename {
+                        workspace_id: ws.id.clone(),
+                        branch: branch.to_owned(),
+                        new_branch: name.clone(),
+                        expected_oid: ws.expected_oid.clone().ok_or(Error::Protocol)?,
+                    }));
                 }
             }
             View::Name(name) if key == Key::Enter => {
@@ -473,11 +531,21 @@ impl Desk {
                     } else {
                         None
                     };
+                    let rename = matches!(plan, Plan::WorktreeRename { .. });
                     let remove = matches!(plan, Plan::WorktreeRemove { .. });
                     match self.git_controls(target, prompts, Some(plan)).await? {
                         Outcome::Quit => return Ok(true),
                         Outcome::Back if matches!(self.panel, Panel::Services) => return Ok(false),
                         Outcome::Back => (),
+                        Outcome::Inspect => {
+                            let selected = picker.current().id.clone();
+                            picker.refresh(&wire, &token, &selected).await?;
+                            picker.notice = tr(
+                                "Check files, refs and registration before another change.",
+                                "再次操作前请核对文件、分支引用和登记。",
+                            )
+                            .into();
+                        }
                         Outcome::Refused => {
                             picker.notice = tr(
                                 "Git refused. Refresh and check the branch and access.",
@@ -501,7 +569,12 @@ impl Desk {
                                 picker
                                     .refresh(&wire, &token, if remove { &workspace } else { &id })
                                     .await?;
-                                picker.notice = if remove {
+                                picker.notice = if rename {
+                                    tr(
+                                        "Branch renamed. Enter to use it.",
+                                        "分支已改名。按 Enter 选用。",
+                                    )
+                                } else if remove {
                                     tr(
                                         "Worktree removed. Files retained.",
                                         "已移除工作树，文件仍保留。",

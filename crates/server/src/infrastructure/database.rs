@@ -307,6 +307,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
 }
 
 const NATIVE_NOTIFICATION_SCHEMA: &str = include_str!("database/050_native_notifications.sql");
+const MANAGED_BRANCH_SCHEMA: &str = include_str!("database/054_managed_branch.sql");
 const GROK_SCHEMA: &str = include_str!("database/053_grok.sql");
 const PI_SCHEMA: &str = include_str!("database/052_pi.sql");
 const HISTORY_READ_SCHEMA: &str = include_str!("database/051_history_reads.sql");
@@ -362,12 +363,13 @@ const LOGIN_SCHEMA: &str = include_str!("database/002_login.sql");
 // The migration history authenticates neither live DDL nor extra triggers.
 // Check all identity objects before either direct handler can accept input.
 async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usize> {
-    verify_identity_objects(db, RENEWAL_SCHEMA).await
+    verify_identity_objects(db, RENEWAL_SCHEMA, MANAGED_BRANCH_SCHEMA).await
 }
 
 async fn verify_identity_objects(
     db: &mut SqliteConnection,
     devices: &str,
+    worktrees: &str,
 ) -> DatabaseResult<usize> {
     let mut expected: Vec<&str> = [
         super::admin::SCHEMA,
@@ -461,7 +463,7 @@ async fn verify_identity_objects(
             ATTACHMENTS_SCHEMA,
             HANDOFF_SCHEMA,
             DELIVERY_SCHEMA,
-            WORKTREE_SCHEMA,
+            worktrees,
             GIT_SCHEMA,
             SETTINGS_SCHEMA,
             DEADLINES_SCHEMA,
@@ -499,6 +501,7 @@ async fn verify_identity_objects(
         .flat_map(|schema| {
             schema.trim().split("\n\n").filter(move |ddl| {
                 ddl.starts_with("CREATE ")
+                    && !ddl.starts_with("CREATE TEMP ")
                     && !(devices == RENEWAL_SCHEMA
                         && ((schema == NOTIFICATIONS_SCHEMA
                             && ddl.starts_with("CREATE VIEW notification_access "))
@@ -816,6 +819,10 @@ const PLAN: &[migrations::Migration] = &[
         version: 53,
         sql: GROK_SCHEMA,
     },
+    migrations::Migration {
+        version: 54,
+        sql: MANAGED_BRANCH_SCHEMA,
+    },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;
@@ -871,7 +878,9 @@ async fn open_with(
         for (index, step) in steps.iter().enumerate().skip(applied) {
             // A table rebuild must not erase evidence of legacy DDL drift.
             if step.sql == RENEWAL_SCHEMA {
-                verify_identity_objects(&mut db, DEVICE_SCHEMA).await?;
+                verify_identity_objects(&mut db, DEVICE_SCHEMA, WORKTREE_SCHEMA).await?;
+            } else if step.sql == MANAGED_BRANCH_SCHEMA {
+                verify_identity_objects(&mut db, RENEWAL_SCHEMA, WORKTREE_SCHEMA).await?;
             }
             migrations::apply(&mut db, &steps, index)
                 .await

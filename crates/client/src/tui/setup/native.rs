@@ -992,12 +992,12 @@ impl Setup {
                 .into(),
             );
             wrap(&mut frame.rows, &format!("  {switch}"), width);
-            frame.keys = if self.choosing {
+            frame.keys = if self.choosing || self.view == View::Stale {
                 tr(" r recheck   Esc back ", " r 重新检测   Esc 返回 ")
             } else if self.workspace.default {
                 tr(
-                    " r recheck   f fixtures   h histories   Esc projects ",
-                    " r 重新检测   f 测试环境   h 历史   Esc 项目 ",
+                    " t workspace   r recheck   f fixtures   h histories   Esc projects ",
+                    " t 工作树   r 重新检测   f 测试环境   h 历史   Esc 项目 ",
                 )
             } else {
                 tr(

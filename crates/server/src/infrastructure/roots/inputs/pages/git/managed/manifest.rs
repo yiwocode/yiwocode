@@ -54,6 +54,7 @@ pub(super) fn entries(
 
 struct Inventory<'a> {
     excluded: &'a [String],
+    new_head: Option<&'a [u8]>,
     hash: Sha256,
     bytes: u64,
     remaining: usize,
@@ -88,6 +89,19 @@ impl Inventory<'_> {
                         if self.identities {
                             self.hash.update(node.identity.as_bytes());
                             self.hash.update([0]);
+                        }
+                        // Predict only the HEAD installed by FileData::plain.
+                        // Publication checks the original and resulting inventory.
+                        if child == "HEAD"
+                            && let Some(bytes) = self.new_head
+                        {
+                            let len = bytes.len() as u64;
+                            self.bytes = self.bytes.checked_sub(len).ok_or_else(invalid)?;
+                            #[cfg(unix)]
+                            self.hash.update(0o100600u32.to_le_bytes());
+                            self.hash.update(len.to_be_bytes());
+                            self.hash.update(bytes);
+                            return Ok(());
                         }
                         self.bytes = self.bytes.checked_sub(len).ok_or_else(invalid)?;
                         #[cfg(unix)]
@@ -126,7 +140,18 @@ pub(super) fn measure(
     admin: &Workspace,
     budget: Budget<'_>,
 ) -> io::Result<[u8; 32]> {
+    registration(tree, admin, budget, &[], None)
+}
+
+pub(super) fn registration(
+    tree: &Workspace,
+    admin: &Workspace,
+    budget: Budget<'_>,
+    locks: &[String],
+    new_head: Option<&[u8]>,
+) -> io::Result<[u8; 32]> {
     let mut inv = Inventory {
+        new_head: None,
         hash: Sha256::new(),
         bytes: 64 * 1024 * 1024,
         remaining: 16384,
@@ -135,6 +160,9 @@ pub(super) fn measure(
     };
     inv.scan(tree, "", budget)?;
     inv.hash.update([2]);
+    inv.excluded = locks;
+    inv.remaining += locks.len();
+    inv.new_head = new_head;
     inv.scan(admin, "", budget)?;
     Ok(inv.hash.finalize().into())
 }
@@ -158,6 +186,7 @@ pub(in crate::infrastructure::roots::inputs::pages::git) fn locked(
         excluded,
         bytes: 64 * 1024 * 1024,
         identities: true,
+        new_head: None,
     };
     if let Some(link) = &ws.managed {
         ws.verify_registration(budget)?;
