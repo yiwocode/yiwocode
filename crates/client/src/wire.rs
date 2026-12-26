@@ -1,5 +1,5 @@
-//! Bounded, single-attempt HTTP/1 on the registered transport.
-//! No proxy, redirect, connection pool or automatic retry.
+//! Bounded HTTP/1 on the registered transport. No proxy, redirect or pool.
+//! Only a refused managed GET can be read again after same-device renewal.
 
 use crate::{Error, Target};
 use hyper::{
@@ -211,7 +211,24 @@ impl Wire {
         if self.managed
             && let Some(token) = token
         {
-            let access = crate::vault::active(self, token).await?;
+            let mut access = crate::vault::active(self, token).await?;
+            if builder.method_ref() == Some(&hyper::Method::GET) && post.is_none() {
+                // Access can expire between validation and the read. Preserve
+                // projection headers, but never carry credentials to a new device.
+                let mut get = Request::builder().method("GET");
+                *get.headers_mut().ok_or(Error::Protocol)? =
+                    builder.headers_ref().ok_or(Error::Protocol)?.clone();
+                match self.attempt(get, path, None, Some(&access), status).await {
+                    Err(Error::Status(401)) => {
+                        let renewed = crate::vault::active(self, &access).await?;
+                        if renewed == access {
+                            return Err(Error::Denied);
+                        }
+                        access = renewed;
+                    }
+                    result => return result,
+                }
+            }
             return self
                 .send_once(builder, path, post, Some(&access), status)
                 .await;
@@ -232,6 +249,20 @@ impl Wire {
     }
 
     async fn send_once(
+        &self,
+        builder: hyper::http::request::Builder,
+        path: &str,
+        post: Option<String>,
+        token: Option<&str>,
+        status: u16,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        match self.attempt(builder, path, post, token, status).await {
+            Err(Error::Status(401)) => Err(Error::Denied),
+            result => result,
+        }
+    }
+
+    async fn attempt(
         &self,
         builder: hyper::http::request::Builder,
         path: &str,
@@ -316,7 +347,7 @@ impl Wire {
             *reading_error = actual != status;
             if *reading_error && actual != 410 {
                 return Err(match actual {
-                    401 | 403 => Error::Denied,
+                    403 => Error::Denied,
                     409 => Error::Conflict,
                     429 => Error::RateLimited,
                     _ => Error::Status(actual),

@@ -326,7 +326,7 @@ impl Vault {
         {
             return Err(Error::Denied);
         }
-        self.validate(wire, pair, false, expected.is_some()).await
+        self.validate(wire, pair, false).await
     }
 
     async fn validate(
@@ -334,12 +334,10 @@ impl Vault {
         wire: &Wire,
         pair: Pair,
         logout: bool,
-        fast: bool,
     ) -> Result<Option<Zeroizing<String>>, Error> {
         wire.verify_target().await?;
-        if fast && pair.expires > OffsetDateTime::now_utc().unix_timestamp() + 5 {
-            return Ok(Some(pair.access));
-        }
+        // Server time can advance past the cached deadline. Resolve access on
+        // the same device before sending a request that must never be replayed.
         match wire.direct("auth/target", None, &pair.access, 204).await {
             Ok(_) => return Ok(Some(pair.access)),
             Err(Error::Denied) => (),
@@ -402,16 +400,7 @@ pub(super) async fn for_read(wire: &Wire, token: &str) -> Result<(Wire, Zeroizin
     if !wire.managed {
         return Ok((reader, Zeroizing::new(token.to_owned())));
     }
-    let store = Vault::open(wire).await?;
-    let pair = store.read()?.ok_or(Error::Denied)?;
-    if device(&pair.access)? != device(token)? {
-        return Err(Error::Denied);
-    }
-    let access = store
-        .validate(wire, pair, false, false)
-        .await?
-        .ok_or(Error::Denied)?;
-    Ok((reader, access))
+    Ok((reader, active(wire, token).await?))
 }
 
 pub(super) async fn sign_out(wire: &Wire, expected: Option<&str>) -> Result<(), Error> {
@@ -427,7 +416,7 @@ pub(super) async fn sign_out(wire: &Wire, expected: Option<&str>) -> Result<(), 
     vault.clear()?;
     let remote = async {
         if let Some(pair) = pair?
-            && let Some(access) = vault.validate(wire, pair, true, false).await?
+            && let Some(access) = vault.validate(wire, pair, true).await?
         {
             wire.direct("auth/logout", Some(String::new()), &access, 204)
                 .await?;

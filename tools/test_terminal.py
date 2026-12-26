@@ -2571,6 +2571,135 @@ class TerminalTests(unittest.TestCase):
         self.expect("s switch", b"\x1b")
         self.stop()
 
+    def test_editor_survives_early_access_expiry(self):
+        self.env.pop("YIWO_EPHEMERAL")
+        self.project()
+        self.start()
+        self.choose()
+        self.profiles()
+        self.create()
+        self.expect("Ctrl-S send", b"e")
+        self.expect("unsent", b"unsent")
+        with closing(sqlite3.connect(self.db)) as db:
+            for count, suffix in enumerate((b"-one", b"-two"), 1):
+                # Age access at the service before the client's local deadline.
+                with db:
+                    db.execute("UPDATE device_tokens SET issued_at=1,access_until=901 "
+                               "WHERE consumed_at IS NULL")
+                deadline = time.monotonic() + 6
+                while time.monotonic() < deadline:
+                    refreshed, = db.execute("SELECT count(*) FROM device_audit "
+                                            "WHERE action='device.refresh' AND outcome='success'").fetchone()
+                    if refreshed >= count:
+                        break
+                    time.sleep(.05)
+                self.assertEqual(refreshed, count)
+                self.expect("unsent-one" if count == 1 else "unsent-one-two", suffix)
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (0,))
+            with db:
+                db.execute("UPDATE device_families SET revoked_at=unixepoch() WHERE revoked_at IS NULL")
+        self.expect("Enter choose")
+        self.expect("y confirm", b"\r")
+        self.expect("Password: ", b"y")
+        self.expect("s switch", b"fixture-password\r")
+        self.stop()
+
+    def test_expiry_during_editor_read(self):
+        from http.client import HTTPConnection
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        self.env.pop("YIWO_EPHEMERAL")
+        self.project()
+        upstream, database = self.address, self.db
+        pending = threading.Event()
+        responses = []
+
+        class ExpireAccess(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                size = int(self.headers.get("Content-Length", 0))
+                headers = {k: v for k, v in self.headers.items() if k.lower() != "host"}
+                snapshot = self.path.endswith("/snapshot")
+                if snapshot and pending.is_set():
+                    # The preceding target check succeeded. Age only access
+                    # before forwarding this read to the actual service.
+                    with closing(sqlite3.connect(database)) as db, db:
+                        db.execute("UPDATE device_tokens SET issued_at=1,access_until=901 "
+                                   "WHERE consumed_at IS NULL AND login_id IN "
+                                   "(SELECT login_id FROM device_families WHERE client='cli')")
+                    pending.clear()
+                with closing(HTTPConnection(*upstream, timeout=5)) as client:
+                    client.request(self.command, self.path, self.rfile.read(size) if size else None, headers)
+                    response = client.getresponse()
+                    data = response.read()
+                    if snapshot:
+                        responses.append(response.status)
+                    self.send_response(response.status)
+                    self.end_headers()
+                    self.wfile.write(data)
+
+            do_POST = do_GET
+
+        with HTTPServer(("127.0.0.1", 0), ExpireAccess) as fixture:
+            loop = threading.Thread(target=fixture.serve_forever, kwargs=dict(poll_interval=0.02))
+            loop.start()
+            try:
+                self.env["YIWO_CLIENT_DIR"] = str(self.root / "managed")
+                self.register("test", fixture.server_address, self.db)
+                self.start()
+                self.choose()
+                self.profiles()
+                self.create()
+                self.expect("Ctrl-S send", b"e")
+                self.expect("two", b"two")
+                pending.set()
+                deadline = time.monotonic() + 6
+                while time.monotonic() < deadline and 401 not in responses:
+                    time.sleep(.05)
+                self.assertIn(401, responses)
+                self.expect("two-", b"-")
+                self.assertEqual(responses[responses.index(401):][:2], [401, 200])
+                with closing(sqlite3.connect(self.db)) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (0,))
+                self.stop(b"\x03")
+            finally:
+                fixture.shutdown()
+                loop.join(timeout=3)
+
+    def test_editor_rejects_replaced_device(self):
+        import signal
+
+        self.env.pop("YIWO_EPHEMERAL")
+        self.project()
+        self.start()
+        self.choose()
+        self.profiles()
+        self.create()
+        self.expect("Ctrl-S send", b"e")
+        self.expect("retired", b"retired")
+        other = TerminalTests()
+        self.addCleanup(other.doCleanups)
+        other.env = self.env
+        os.kill(self.client.pid, signal.SIGSTOP)
+        try:
+            subprocess.run([CLI, "logout"], env=self.env, capture_output=True, check=True, timeout=10)
+            other.start("y confirm")
+            other.expect("Password: ", b"y")
+            other.expect("s switch", b"fixture-password\r")
+            other.expect("replacement", b"dreplacement\r")
+        finally:
+            os.kill(self.client.pid, signal.SIGCONT)
+        self.expect("Enter choose")
+        self.stop()
+        other.expect("Enter choose", b"s")
+        home = other.choose(cached=True)
+        self.assertIn(b"replacement", home)
+        self.assertNotIn(b"retired", home)
+        other.stop()
+
     def test_live_and_reconnect(self):
         import re
 
