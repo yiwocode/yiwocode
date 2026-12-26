@@ -32,7 +32,10 @@ export type Action =
     }
   | {
       type: "turn.start";
-      payload: { content: TurnPart[]; overrides?: TurnOptions };
+      payload: {
+        content: TurnPart[];
+        overrides?: TurnOptions | { subagent: true };
+      };
     }
   | { type: "turn.interrupt"; payload: { turnId: string } }
   | {
@@ -142,7 +145,10 @@ export async function sendCommand(
           action.type.startsWith("queue.") ||
           action.type === "turn.interrupt" ||
           (action.type === "turn.start" &&
-            !action.payload.overrides &&
+            (!action.payload.overrides ||
+              (state.native.provider === "pi" &&
+                "subagent" in action.payload.overrides &&
+                action.payload.overrides.subagent === true)) &&
             action.payload.content.length === 1 &&
             action.payload.content[0]?.type === "text"),
       );

@@ -39,6 +39,7 @@ type Root = std::sync::Arc<crate::infrastructure::roots::Parent>;
 
 #[derive(PartialEq, Eq)]
 struct Target {
+    subagent: bool,
     storage: SessionId,
     thread: String,
     namespace: String,
@@ -94,6 +95,9 @@ async fn target(
     };
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
         b.model,b.native_id,b.namespace,x.effort,x.directory,p.root,p.root_identity,c.turn_id,
+        CASE WHEN b.namespace='pi-native' AND c.operation='turn.start' THEN
+          json_type(CAST(c.canonical AS TEXT),'$.payload.overrides.subagent') IS 'true'
+        ELSE 0 END AS subagent,
         EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported
         FROM commands c JOIN dispatch_grants g USING(command_id)
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
@@ -153,6 +157,7 @@ async fn target(
         return Ok(None);
     };
     Ok(Some(Target {
+        subagent: row.try_get("subagent")?,
         storage: SessionId::decode(row.try_get("directory")?).ok_or(Failure::InvalidState)?,
         thread: row.try_get("native_id")?,
         namespace: row.try_get("namespace")?,
@@ -658,6 +663,27 @@ impl Running {
         } else {
             None
         };
+        // The SDK must wait for permission to start the child inference.
+        // Recheck the original login, binding, turn and lease above before
+        // releasing the one-shot gate on this generation's private pipe.
+        if matches!(buffered, Some(Ok(Event::ChildRequest))) {
+            if state != "running"
+                || self.stopping.is_some()
+                || !self.target.subagent
+                || self.native.is_none()
+            {
+                tx.rollback().await?;
+                return self.unknown(store, clock).await;
+            }
+            commit(tx).await?;
+            if let Live::Pi(peer) = &mut self.process
+                && peer.grant_child().await.is_ok()
+            {
+                self.touched = Instant::now();
+                return Ok((true, false));
+            }
+            return self.unknown(store, clock).await;
+        }
         if !stop
             && state == "running"
             && !matches!(

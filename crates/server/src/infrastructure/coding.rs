@@ -5,6 +5,8 @@ pub(crate) use totals::NativeTotals;
 /// Only validated fields for authorized viewers. Do not log these values.
 pub(crate) enum Event {
     Started(String),
+    ChildRequest,
+    Child(ChildStage),
     Consumed(
         crate::application::login::follow_up::Key,
         crate::application::login::follow_up::LiveAction,
@@ -36,6 +38,14 @@ pub(crate) enum Event {
     Completed(Option<NativeTotals>),
     Failed,
     Interrupted,
+}
+
+/// Only the turn-local display identity leaves the receiver.
+pub(crate) enum ChildStage {
+    Spawned,
+    Completed,
+    Interrupted,
+    Failed,
 }
 
 /// One verified item notification. A file change has no process exit code.

@@ -307,7 +307,9 @@ pub(super) fn extended(body: &[u8]) -> ProjectResult<bool> {
     Ok(payload["content"]
         .as_array()
         .is_some_and(|parts| parts.iter().any(|p| p["type"] != "text"))
-        || payload.get("overrides").is_some() && value["type"] == "turn.start")
+        || payload.get("overrides").is_some()
+            && payload["overrides"]["subagent"] != true
+            && value["type"] == "turn.start")
 }
 
 /// The timeline can identify the operation without copying attachment bytes,

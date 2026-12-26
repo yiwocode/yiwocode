@@ -16,7 +16,7 @@ use crate::{
         native::{Model, Probe, Status, rpi_target},
     },
     infrastructure::{
-        coding::{Event, NativeTotals},
+        coding::{ChildStage, Event, NativeTotals},
         data, supervisor,
     },
 };
@@ -71,6 +71,16 @@ enum Frame {
     Started {
         entry: String,
     },
+    ChildRequest,
+    ChildStarted {
+        id: String,
+        call: String,
+    },
+    ChildEnded {
+        id: String,
+        call: String,
+        state: String,
+    },
     ThinkingStart,
     ThinkingEnd,
     ThinkingDelta {
@@ -108,6 +118,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 pub(crate) struct Prior<'a> {
+    pub subagent: bool,
     pub directory: &'a Path,
     pub id: &'a str,
     pub history: Option<&'a str>,
@@ -117,7 +128,7 @@ pub(crate) struct Prior<'a> {
 async fn initialize(cwd: &Path, prior: Option<&Prior<'_>>) -> Result<(Live, Model)> {
     let directory = prior.map(|p| p.directory.to_owned());
     let mut pipe = process::Pipe::launch(directory.clone()).await?;
-    pipe.send(json!({"cwd":cwd,"directory":directory,"id":prior.map(|p|p.id),"history":prior.and_then(|p|p.history)})).await?;
+    pipe.send(json!({"subagent":prior.is_some_and(|p|p.subagent),"cwd":cwd,"directory":directory,"id":prior.map(|p|p.id),"history":prior.and_then(|p|p.history)})).await?;
     let frame = pipe.read().await?;
     if matches!(frame, Frame::Missing) {
         return Err(Error::Model);
@@ -153,6 +164,11 @@ async fn initialize(cwd: &Path, prior: Option<&Prior<'_>>) -> Result<(Live, Mode
     Ok((
         Live {
             pipe,
+            child: if prior.is_some_and(|p| p.subagent) {
+                Child::Ready
+            } else {
+                Child::Disabled
+            },
             id,
             generation: prior.map_or(0, |p| p.generation),
             turn: None,
@@ -201,6 +217,7 @@ pub(crate) async fn create(cwd: &Path, model: &str, effort: &str) -> Result<Stri
 }
 
 pub(crate) struct Live {
+    child: Child,
     pipe: process::Pipe,
     id: String,
     pub generation: i64,
@@ -273,6 +290,16 @@ impl Live {
             .send(json!({"type":"abort","turn":self.turn,"generation":self.generation}))
             .await
     }
+    pub(crate) async fn grant_child(&mut self) -> Result<()> {
+        if self.interrupted || !matches!(self.child, Child::Requested) {
+            return Err(Error::Protocol);
+        }
+        self.child = Child::Allowed;
+        self.pipe
+            .send(json!({"type":"grant_child","turn":self.turn,"generation":self.generation}))
+            .await
+    }
+
     pub(crate) fn accepts_input(&self) -> bool {
         self.entry.is_some()
             && self.receipt.pending.is_none()
@@ -323,6 +350,16 @@ impl Live {
                 self.used = used;
                 self.revision = self.revision.checked_add(1).ok_or(Error::Protocol)?;
             }
+            Frame::ChildRequest if matches!(self.child, Child::Ready) => {
+                self.child = Child::Requested;
+                return Ok(Some(Event::ChildRequest));
+            }
+            child @ (Frame::ChildStarted { .. } | Frame::ChildEnded { .. }) => {
+                return self
+                    .child
+                    .accept(&self.id, child)
+                    .map(|stage| Some(Event::Child(stage)));
+            }
             Frame::ThinkingStart => return Ok(Some(Event::Thinking(Signal::Start))),
             Frame::ThinkingEnd => return Ok(Some(Event::Thinking(Signal::End))),
             Frame::ThinkingDelta { text } => return Ok(Some(Event::Thinking(Signal::Delta(text)))),
@@ -346,6 +383,9 @@ impl Live {
                 && inputs <= MAX
                 && outputs <= MAX =>
             {
+                if matches!(self.child, Child::Running { .. }) {
+                    return Err(Error::Protocol);
+                }
                 self.receipt.verify_end(removed)?;
                 self.history = Some(hash);
                 self.terminal = Some(match reason.as_str() {
@@ -361,6 +401,45 @@ impl Live {
             _ => return Err(Error::Protocol),
         }
         Ok(None)
+    }
+}
+
+enum Child {
+    Disabled,
+    Ready,
+    Requested,
+    Allowed,
+    Running { id: String, call: String },
+    Ended,
+}
+
+impl Child {
+    fn accept(&mut self, parent: &str, frame: Frame) -> Result<ChildStage> {
+        match frame {
+            Frame::ChildStarted { id, call }
+                if matches!(self, Self::Allowed)
+                    && valid_id(&id)
+                    && !parent.eq_ignore_ascii_case(&id)
+                    && !call.trim().is_empty()
+                    && call.len() <= 256
+                    && !call.chars().any(char::is_control) =>
+            {
+                *self = Self::Running { id, call };
+                Ok(ChildStage::Spawned)
+            }
+            Frame::ChildEnded { id, call, state } if matches!(self, Self::Running {id:running,call:tool} if *running == id && *tool == call) =>
+            {
+                let stage = match state.as_str() {
+                    "completed" => ChildStage::Completed,
+                    "interrupted" => ChildStage::Interrupted,
+                    "failed" => ChildStage::Failed,
+                    _ => return Err(Error::Protocol),
+                };
+                *self = Self::Ended;
+                Ok(stage)
+            }
+            _ => Err(Error::Protocol),
+        }
     }
 }
 

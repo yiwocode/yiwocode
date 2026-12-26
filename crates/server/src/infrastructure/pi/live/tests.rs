@@ -96,3 +96,36 @@ fn interruption_requires_a_verified_removal_or_freezes_the_whole_run() {
     assert!(receipt.verify_end(Some(removed())).is_err());
     receipt.verify_end(None).unwrap();
 }
+
+#[test]
+fn one_subagent_requires_opt_in_and_matching_native_identifiers() {
+    let id = "01234567-0123-4567-8901-0123456789ab";
+    let parent = "01234567-0123-4567-8901-0123456789ac";
+    let start = || Frame::ChildStarted {
+        id: id.into(),
+        call: "k".into(),
+    };
+    let end = |call: &str| Frame::ChildEnded {
+        id: id.into(),
+        call: call.into(),
+        state: "completed".into(),
+    };
+    assert!(Child::Disabled.accept(parent, start()).is_err());
+    assert!(Child::Ready.accept(parent, start()).is_err());
+    assert!(Child::Requested.accept(parent, start()).is_err());
+    let mut child = Child::Allowed;
+    assert!(child.accept(id, start()).is_err());
+    assert!(child.accept(parent, end("k")).is_err());
+    assert!(matches!(
+        child.accept(parent, start()),
+        Ok(ChildStage::Spawned)
+    ));
+    assert!(child.accept(parent, start()).is_err());
+    assert!(child.accept(parent, end("wrong")).is_err());
+    assert!(matches!(
+        child.accept(parent, end("k")),
+        Ok(ChildStage::Completed)
+    ));
+    assert!(child.accept(parent, end("k")).is_err());
+    assert!(child.accept(parent, start()).is_err());
+}

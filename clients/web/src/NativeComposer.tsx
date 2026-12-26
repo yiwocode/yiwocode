@@ -137,7 +137,20 @@ export function NativeComposer({
   const lastComposition = useRef(-Infinity);
   const picker = useRef<HTMLInputElement>(null);
   const hasItems = items.length > 0;
-  const oversized = !readOnly && !!draft && !fitsTurn(state, draft, inputs);
+  const child =
+    target.provider === "pi" &&
+    draft.startsWith("/subagent ") &&
+    !active &&
+    !delivery;
+  const payload = child
+    ? { ...content(draft), overrides: { subagent: true as const } }
+    : content(draft);
+  const oversized =
+    !readOnly &&
+    !!draft &&
+    (child
+      ? !fitsCommand(state, { type: "turn.start", payload })
+      : !fitsTurn(state, draft, inputs));
   const [query, choose] = useState<string>();
   const [efforts, options] = useState<string[]>();
   const [deletion, confirmDelete] = useState<Device>();
@@ -315,7 +328,7 @@ export function NativeComposer({
     if (!hasItems && !inputs.effort) {
       reportDelete("");
       warn("");
-      submit({ type: "turn.start", payload: content(draft) });
+      submit({ type: "turn.start", payload });
       composer.current?.focus();
       return;
     }
@@ -636,6 +649,14 @@ export function NativeComposer({
             })}
           </div>
         )}
+        {!readOnly && child && (
+          <div role="status">
+            {t(
+              "Allow one Pi subagent to receive this task only. Uses additional model quota.",
+              "允许一个 Pi 子 Agent 仅接收本次任务，会额外使用模型额度。",
+            )}
+          </div>
+        )}
         {notice === compactHint
           ? !submitted?.compact &&
             draft.trim() === "/compact" && (
@@ -890,6 +911,7 @@ export function NativeComposer({
                 missing ||
                 (hasItems && !audience) ||
                 !draft.trim() ||
+                (child && !draft.slice("/subagent ".length).trim()) ||
                 state.controls.blocksStart
               }
               onClick={send}

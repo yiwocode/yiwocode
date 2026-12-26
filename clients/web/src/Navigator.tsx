@@ -35,6 +35,7 @@ type Props = {
   state: Timeline;
   add: () => void;
   compact: (() => void) | undefined;
+  subagent?: (() => void) | undefined;
   collapsed: boolean;
   menu: boolean;
   closeMenu: () => void;
@@ -300,7 +301,8 @@ function Palette({
   state,
   add,
   compact,
-}: Pick<Props, "t" | "state" | "add" | "compact"> & {
+  subagent,
+}: Pick<Props, "t" | "state" | "add" | "compact" | "subagent"> & {
   branches: ReturnType<typeof useBranches>;
   drafts: Drafts;
   page: Page;
@@ -339,6 +341,18 @@ function Palette({
             href: base + "/files",
           },
         ]),
+    ...(subagent
+      ? [
+          {
+            id: "subagent",
+            label: t(
+              "/subagent · Delegate this draft to Pi",
+              "/subagent · 委派这份草稿给 Pi",
+            ),
+            action: subagent,
+          },
+        ]
+      : []),
     ...(!state.archived && state.native?.provider === "codex"
       ? [
           {
@@ -672,6 +686,7 @@ export function Navigator({
   state,
   add,
   compact,
+  subagent,
   collapsed,
   menu,
   closeMenu,
@@ -786,6 +801,7 @@ export function Navigator({
           drafts={drafts}
           state={state}
           compact={compact}
+          subagent={subagent}
           add={add}
         />
       )}

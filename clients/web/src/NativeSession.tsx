@@ -676,6 +676,24 @@ export function NativeSession(props: Props) {
           readThrough={props.saved.data.reading?.through ?? state.through}
           drafts={props.drafts}
           branch={setBranch}
+          subagent={
+            props.ready &&
+            !props.blocked &&
+            !state.controls.blocksStart &&
+            !state.archived &&
+            !state.shared &&
+            !active &&
+            target.provider === "pi" &&
+            !props.saved.data.composition.delivery
+              ? () => {
+                  if (!props.draft.startsWith("/subagent "))
+                    props.edit("/subagent " + props.draft);
+                  queueMicrotask(() =>
+                    composer.current?.focus({ preventScroll: true }),
+                  );
+                }
+              : undefined
+          }
           compact={
             props.ready &&
             !props.blocked &&

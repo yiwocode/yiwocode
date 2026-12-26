@@ -33,6 +33,7 @@ pub(super) struct Flags {
     pub swap: bool,
     pub tools: bool,
     pub plain_native: bool,
+    pub subagent: bool,
     pub question: bool,
     pub queue: bool,
     pub active: bool,
@@ -81,6 +82,7 @@ impl Action {
             Self::Editor('m') => "manage",
             Self::Editor('@') => "reference",
             Self::Editor('h') => "reasoning",
+            Self::Editor('g') => "subagent",
             Self::Editor('c') => "compact",
             Self::Editor('n') => "newline",
             Self::Editor('a') => "approval",
@@ -193,6 +195,16 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
         tr("Review changes · Git diff", "审阅变更 · Git 差异"),
     );
     push(Files, "v", tr("Review files", "审阅文件"));
+    if flags.subagent {
+        push(
+            Editor('g'),
+            "",
+            tr(
+                "Pi /subagent · Delegate this draft",
+                "Pi /subagent · 委派这份草稿",
+            ),
+        );
+    }
     if !flags.plain_native {
         push(
             Editor('@'),

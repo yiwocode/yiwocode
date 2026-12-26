@@ -3,7 +3,7 @@ use super::{
     Event, ProjectResult, Running, Sqlite, Transaction, interactions, one, playback::Context,
 };
 use crate::application::stream::StreamEvent;
-use crate::infrastructure::coding::ToolStage;
+use crate::infrastructure::coding::{ChildStage, ToolStage};
 use serde_json::json;
 
 impl Running {
@@ -71,6 +71,24 @@ impl Running {
                 cx.extra = true;
                 cx.message(tx, "user", Some(&text)).await?;
                 return Ok(Some(false));
+            }
+            Event::ChildRequest if self.stopping.is_some() => return Ok(Some(false)),
+            Event::ChildRequest => return Ok(None),
+            Event::Child(stage) => {
+                if !self.target.subagent || self.native.is_none() {
+                    return Ok(None);
+                }
+                // A single authorized Pi child maps to a turn-local identity.
+                // The receiver's session and parent entry IDs stay on the host.
+                match stage {
+                    ChildStage::Spawned => StreamEvent::ChildSpawned,
+                    ChildStage::Completed => StreamEvent::ChildCompleted,
+                    ChildStage::Interrupted => StreamEvent::ChildInterrupted,
+                    ChildStage::Failed => {
+                        cx.append(tx, "agent.completed", None, json!({"agentId":format!("{}-agent",self.target.turn),"state":"failed"}),false).await?;
+                        return Ok(Some(false));
+                    }
+                }
             }
             Event::Thinking(signal) => {
                 if self.stopping.is_none() {
