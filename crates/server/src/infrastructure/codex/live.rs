@@ -8,7 +8,7 @@ mod tools;
 
 pub(crate) use super::probe::Error;
 use super::{
-    Codex, CodexError, CodexEvent, MAX_FRAME, Phase, StreamEvent, VERSION, identifier, line,
+    Codex, CodexError, CodexEvent, MAX_FRAME, Phase, Release, StreamEvent, identifier, line,
     probe::process,
 };
 use crate::domain::native::{safe_label, valid_effort, valid_model};
@@ -95,10 +95,13 @@ fn failure_stage(frame: &Value) -> &'static str {
 impl Live {
     /// Check the host executable and existing native login without sending
     /// a user task. Dropping this owner closes its pipes and cancels the worker.
-    pub(crate) async fn prepare() -> Result<Self> {
+    pub(crate) async fn prepare(discovered: Option<&str>) -> Result<Self> {
         timeout(SETUP, async {
-            let (read, write, guard) = process::launch_turn().await?;
-            let mut live = Self::connected(Box::new(read), Box::new(write), Some(guard))?;
+            let (read, write, guard, release) = process::launch_turn().await?;
+            if discovered.is_some_and(|version| version != release.0) {
+                return Err(CodexError::Unsupported.into());
+            }
+            let mut live = Self::connected(release, Box::new(read), Box::new(write), Some(guard));
             let init = live.initialize()?;
             live.send(&init).await?;
             let result = live.response(1).await?;
@@ -128,17 +131,18 @@ impl Live {
     }
 
     fn connected(
+        release: Release,
         read: Box<dyn AsyncRead + Send + Sync + Unpin>,
         write: Box<dyn AsyncWrite + Send + Sync + Unpin>,
         owner: Option<process::Guard>,
-    ) -> Result<Self> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             read: BufReader::new(read),
             write,
             owner,
             partial: Zeroizing::default(),
             read_limit: MAX_FRAME,
-            adapter: Codex::new(NonZeroU64::MIN, VERSION)?,
+            adapter: Codex::with_release(NonZeroU64::MIN, release),
             cwd: String::new(),
             model: String::new(),
             tools: tools::Tools::default(),
@@ -150,7 +154,7 @@ impl Live {
             diff: None,
             frames: 0,
             bytes_left: 16 * 1024 * 1024,
-        })
+        }
     }
 
     // Enter a closed state before yielding. Cancellation or a short write must

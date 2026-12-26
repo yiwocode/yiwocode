@@ -26,7 +26,7 @@ async fn replay(account: Value, models: Value) -> Probe {
             .unwrap();
     }
     peer.shutdown().await.unwrap();
-    let result = inspect(read, write).await.unwrap();
+    let result = inspect(Release("0.179.0"), read, write).await.unwrap();
     let mut sent = BufReader::new(peer).lines();
     for method in ["initialize", "initialized", "account/read", "model/list"] {
         let frame: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
@@ -102,7 +102,7 @@ async fn malformed_or_oversized_records_fail_closed_without_native_diagnostics()
         b"{\"method\":\"notice\"}\n".repeat(MAX_FRAMES + 1),
         oversized,
     ] {
-        let error = inspect(input.as_slice(), tokio::io::sink())
+        let error = inspect(Release("0.179.0"), input.as_slice(), tokio::io::sink())
             .await
             .unwrap_err();
         assert!(!format!("{error:?} {error}").contains("private marker"));
@@ -113,7 +113,7 @@ async fn malformed_or_oversized_records_fail_closed_without_native_diagnostics()
 async fn wrong_handshake_version_stops_before_reading_account() {
     let input = b"{\"id\":1,\"result\":{\"userAgent\":\"yiwocode/0.181.0\"}}\n";
     let mut sent = Vec::new();
-    let result = inspect(input.as_slice(), &mut sent).await;
+    let result = inspect(Release("0.179.0"), input.as_slice(), &mut sent).await;
     assert!(matches!(
         result,
         Err(Error::Protocol(CodexError::Unsupported))

@@ -226,13 +226,7 @@ function BoundRoom({
         const sent = saved.data.composition.submitted;
         if (
           sent?.turnId &&
-          (next.native?.provider === "rpi" ||
-            next.native?.provider === "acp" ||
-            next.native?.provider === "pi" ||
-            next.native?.provider === "grok" ||
-            next.native?.provider === "agy" ||
-            next.native?.provider === "claude" ||
-            sent.inputs) &&
+          next.native &&
           hasEvidence(next) &&
           next.high === next.through &&
           next.revision >= sent.revision &&

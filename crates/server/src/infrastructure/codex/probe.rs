@@ -4,7 +4,7 @@ pub(super) mod process;
 #[cfg(test)]
 mod tests;
 
-use super::{Codex, CodexError, MAX_FRAME, VERSION, line};
+use super::{Codex, CodexError, MAX_FRAME, Release, line};
 use crate::domain::native::{Model, Probe, Status, valid_effort, valid_model};
 use serde_json::{Value, json};
 use std::{io, num::NonZeroU64, time::Duration};
@@ -62,10 +62,11 @@ pub(crate) async fn probe() -> Probe {
 }
 
 async fn inspect(
+    release: Release,
     read: impl AsyncRead + Unpin,
     mut write: impl AsyncWrite + Unpin,
 ) -> Result<Probe, Error> {
-    let mut adapter = Codex::new(NonZeroU64::MIN, VERSION)?;
+    let mut adapter = Codex::with_release(NonZeroU64::MIN, release);
     write.write_all(&adapter.initialize()?).await?;
     let mut stream = BufReader::new(read);
     let mut connected = false;
@@ -114,7 +115,7 @@ async fn inspect(
             Some(2) if !signed_in => {
                 let status = login_status(result)?;
                 if status != Status::Ready {
-                    return Ok(blocked(status, Some(VERSION.into())));
+                    return Ok(blocked(status, Some(release.0.into())));
                 }
                 signed_in = true;
             }
@@ -126,7 +127,7 @@ async fn inspect(
         if signed_in && let Some(models) = catalog.take() {
             return Ok(Probe {
                 profile_revision: None,
-                version: Some(VERSION.into()),
+                version: Some(release.0.into()),
                 status: Status::Ready,
                 models: models?,
             });

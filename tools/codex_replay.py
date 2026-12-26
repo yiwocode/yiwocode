@@ -31,8 +31,9 @@ def ask(target, item, cwd):
 
 
 def serve():
+    version = (root / "version").read_text() if (root / "version").exists() else "0.179.0"
     if sys.argv[2:] == ["--version"]:
-        print("codex-cli 0.179.0")
+        print("codex-cli " + version)
         return
     assert sys.argv[2:4] == ["app-server", "--stdio"]
     expected = root / "expected-workspace"
@@ -44,13 +45,17 @@ def serve():
         method = frame.get("method")
         params = frame.get("params")
         if method == "initialize":
-            emit(id=frame["id"], result=dict(userAgent="yiwocode/0.179.0"))
+            if (root / "wrong-peer").exists() or ("--disable" in sys.argv and (root / "wrong-live").exists()):
+                version = "0.180.0" if version == "0.179.0" else "0.179.0"
+            emit(id=frame["id"], result=dict(userAgent="yiwocode/" + version))
         elif method == "initialized":
             continue
         elif method == "account/read":
             login = "apiKey" if (root / "unsupported").exists() else "chatgpt"
             emit(id=frame["id"], result=dict(account=dict(type=login), requiresOpenaiAuth=True))
         elif method == "model/list":
+            if (root / "change-after-probe").exists():
+                (root / "version").write_text("0.179.0")
             model = dict(id="sample", model="sample", isDefault=True, hidden=False, inputModalities=["text"],
                          defaultReasoningEffort="low", supportedReasoningEfforts=[dict(reasoningEffort="low")])
             emit(id=frame["id"], result=dict(data=[model]))

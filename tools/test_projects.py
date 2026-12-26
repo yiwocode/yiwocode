@@ -2220,6 +2220,61 @@ class NativeReplayTests(unittest.TestCase):
         return self.request(self.address, self.path + "/commands/" + key, 200, self.member)[0]
 
 
+class CodexVersionTests(NativeReplayTests):
+    provider = "codex"
+    home_variable = "CODEX_HOME"
+    model = "sample"
+
+    def test_cannot_mix_supported_peers(self):
+        native = "projects/" + self.project["id"] + "/native"
+        version = self.root / "version"
+
+        def check(label, status):
+            version.write_text(label)
+            probe = self.request(self.address, native, 200, self.member)[0]
+            self.assertEqual(probe["version"], label)
+            self.assertEqual(probe["status"], status)
+            if status != "ready":
+                self.assertEqual(probe["models"], [])
+
+        check("0.181.0", "unsupported")
+        wrong = self.root / "wrong-peer"
+        wrong.touch()
+        for label in ("0.179.0", "0.180.0"):
+            check(label, "unsupported")
+        wrong.unlink()
+
+        live = self.root / "wrong-live"
+        live.touch()
+        for label in ("0.179.0", "0.180.0"):
+            check(label, "ready")
+            headers = {**self.member, "Idempotency-Key": "wrong-" + label}
+            self.request(self.address, "sessions", 409, headers, self.selection)
+            self.assertFalse((self.root / "received").exists())
+        live.unlink()
+        change = self.root / "change-after-probe"
+        change.touch()
+        self.request(self.address, "sessions", 409, {**self.member, "Idempotency-Key": "changed"}, self.selection)
+        self.assertFalse((self.root / "received").exists())
+        change.unlink()
+        check("0.180.0", "ready")
+        self.create_session()
+        self.assertEqual(self.received(), ["thread/start"])
+
+        self.address = self.restart()
+        live.touch()
+        self.submit(self.command("hold"))
+        self.wait_for(None)
+        self.assertEqual(self.receipt("hold")["state"], "failed")
+        self.assertEqual(self.received(), ["thread/start"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (0,))
+        live.unlink()
+        self.submit(self.command("explicit"))
+        self.wait_for("waiting_approval")
+        self.assertEqual(self.received(), ["thread/start", "thread/resume", "start explicit"])
+
+
 class ManagedCodexReplayTests(NativeReplayTests):
     provider = "codex"
     home_variable = "CODEX_HOME"

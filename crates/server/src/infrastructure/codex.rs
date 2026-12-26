@@ -1,4 +1,4 @@
-//! Native Codex 0.179.0 app-server stdio. One explicit thread and turn per
+//! Native Codex app-server stdio. One explicit thread and turn per
 //! instance. Public replay remains decline-only. The internal live process
 //! path requires a separately authorized decision for each one-time reply.
 mod items;
@@ -20,7 +20,20 @@ use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, CodexError>;
 const MAX_FRAME: usize = 256 * 1024;
 const MAX_TEXT: usize = 65536;
-const VERSION: &str = "0.179.0";
+
+#[derive(Clone, Copy)]
+struct Release(&'static str);
+
+impl Release {
+    fn verified(version: &str) -> Result<Self> {
+        const SUPPORTED: [&str; 2] = ["0.179.0", "0.180.0"];
+        SUPPORTED
+            .into_iter()
+            .find(|v| *v == version)
+            .map(Self)
+            .ok_or(CodexError::Unsupported)
+    }
+}
 
 use super::coding::valid_prompt;
 
@@ -95,6 +108,7 @@ enum Phase {
 /// Stateful record adapter. The caller owns authentication, process and
 /// binding verification, deadlines, framing, and authorized dispatch.
 pub struct Codex {
+    release: Release,
     generation: NonZeroU64,
     phase: Phase,
     thread: String,
@@ -126,10 +140,12 @@ fn identifier(s: &str) -> bool {
 impl Codex {
     /// Require the version independently verified by the host at startup.
     pub fn new(generation: NonZeroU64, version: &str) -> Result<Self> {
-        if version != VERSION {
-            return Err(CodexError::Unsupported);
-        }
-        Ok(Self {
+        Ok(Self::with_release(generation, Release::verified(version)?))
+    }
+
+    fn with_release(generation: NonZeroU64, release: Release) -> Self {
+        Self {
+            release,
             generation,
             phase: Phase::Fresh,
             thread: String::new(),
@@ -144,7 +160,7 @@ impl Codex {
             history: HashMap::new(),
             usage: Vec::new(),
             remaining: MAX_TEXT,
-        })
+        }
     }
 
     /// Start a stable protocol handshake, without experimental capabilities.
@@ -287,7 +303,8 @@ impl Codex {
                 if result["userAgent"]
                     .as_str()
                     .and_then(|s| s.split_ascii_whitespace().next())
-                    != Some("yiwocode/0.179.0")
+                    .and_then(|agent| agent.strip_prefix("yiwocode/"))
+                    != Some(self.release.0)
                 {
                     return Err(CodexError::Unsupported);
                 }

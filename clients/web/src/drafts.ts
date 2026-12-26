@@ -334,13 +334,8 @@ export class Drafts {
         };
       const submitted =
         !sent.delivery &&
-        (room.native?.provider === "rpi" ||
-          room.native?.provider === "acp" ||
-          room.native?.provider === "pi" ||
-          room.native?.provider === "grok" ||
-          room.native?.provider === "agy" ||
-          room.native?.provider === "claude" ||
-          sent.inputs) &&
+        room.native &&
+        !(sent.compact && room.native.provider === "codex") &&
         ack.turnId
           ? { ...sent, turnId: ack.turnId, revision: ack.revision }
           : null;

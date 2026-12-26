@@ -35,7 +35,7 @@ impl Peer {
 fn connected() -> (Live, Peer) {
     let (client, server) = duplex(65536);
     let (read, write) = split(client);
-    let mut live = Live::connected(Box::new(read), Box::new(write), None).unwrap();
+    let mut live = Live::connected(Release("0.179.0"), Box::new(read), Box::new(write), None);
     live.adapter.phase = Phase::Idle;
     (
         live,
@@ -501,15 +501,15 @@ async fn lost_or_conflicting_start_acknowledgements_do_not_send_a_second_turn() 
 
 #[test]
 fn only_live_initialization_negotiates_granular_approval_support() {
-    let mut replay = Codex::new(NonZeroU64::MIN, VERSION).unwrap();
+    let mut replay = Codex::new(NonZeroU64::MIN, "0.179.0").unwrap();
     let stable: Value = serde_json::from_slice(&replay.initialize().unwrap()).unwrap();
     assert!(stable["params"].get("capabilities").is_none());
     let mut live = Live::connected(
+        Release("0.179.0"),
         Box::new(tokio::io::empty()),
         Box::new(tokio::io::sink()),
         None,
-    )
-    .unwrap();
+    );
     let mut frame: Value = serde_json::from_slice(&live.initialize().unwrap()).unwrap();
     assert_eq!(
         frame["params"]

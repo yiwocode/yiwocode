@@ -119,8 +119,8 @@ impl Room {
             )
         } else {
             tr(
-                "Codex did not receive this turn. Check stored files in Tab /manage.",
-                "Codex 未收到本轮。Tab /manage 核对已存附件。",
+                "Unsent. Check host version and launch settings. Tab /manage for files.",
+                "未发送。检查主机上的 Codex 版本和启动配置。Tab /manage 核对附件。",
             )
         }
         .into();

@@ -55,7 +55,7 @@ test("authorized native drafts, selections and reading position survive reload w
       kind: "ack",
       status: "accepted",
       requestId,
-      turnId: "late",
+      turnId: "late-" + writes,
       revision,
     };
   }
@@ -64,6 +64,27 @@ test("authorized native drafts, selections and reading position survive reload w
     actor: { actorId: "1".repeat(32), clientKind: "web" },
     execution: binding,
   };
+  function resolveTurn(refused: boolean) {
+    for (const type of refused
+      ? ["turn.accepted", "turn.failed"]
+      : ["turn.accepted", "turn.started", "turn.completed"]) {
+      events.push({
+        kind: "event",
+        version: 1,
+        sessionId: sessions[0]!.id,
+        timestamp: "2026-12-18T12:00:01Z",
+        seq: ++sessions[0]!.lastSeq,
+        turnId: accepted().turnId,
+        requestId,
+        type,
+        attribution,
+        payload: {
+          revision: events.length + 2,
+          ...(type === "turn.failed" && { notDispatched: true }),
+        },
+      });
+    }
+  }
   try {
     const address = previewServer.httpServer.address();
     if (!address || typeof address === "string")
@@ -334,6 +355,8 @@ test("authorized native drafts, selections and reading position survive reload w
     await page.goBack();
     await expect(draft).toHaveValue("");
     await draft.fill("Another message");
+    await expect(send).toBeDisabled();
+    resolveTurn(false);
     await expect(send).toBeEnabled();
     await expect(waiting).toHaveCount(0);
     await send.click();
@@ -347,11 +370,17 @@ test("authorized native drafts, selections and reading position survive reload w
     await expect(draft).toHaveValue("Newer text");
     await expect(waiting).toBeVisible();
     await expect(send).toBeDisabled();
+    resolveTurn(true);
     receipt = { operation: "turn.start", ack: accepted() };
     await page.reload();
     await expect(draft).toHaveValue("Newer text");
     await expect(send).toBeEnabled();
     await expect(waiting).toHaveCount(0);
+    await page.getByText("Unsent message").click();
+    await expect(
+      page.getByText("Another message", { exact: true }),
+    ).toBeVisible();
+    await expect(draft).toHaveValue("Newer text");
     expect(writes).toBe(6);
   } finally {
     await previewServer.close();

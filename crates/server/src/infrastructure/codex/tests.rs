@@ -377,3 +377,32 @@ fn terminal_views_cannot_invent_or_hide_effects() {
     assert!(receive(&mut rpc, terminal("summary", json!([msg]))).is_err());
     assert!(rpc.decline(&ticket).is_err());
 }
+
+#[test]
+fn codex_handshake_must_match_the_verified_supported_release() {
+    for installed in ["0.179.0", "0.180.0"] {
+        for advertised in ["0.179.0", "0.180.0", "0.180.01", "0.180.0-dev", "0.181.0"] {
+            let mut adapter = Codex::new(NonZeroU64::new(7).unwrap(), installed).unwrap();
+            adapter.initialize().unwrap();
+            let result = receive(
+                &mut adapter,
+                json!({"id":1,"result":{
+                    "userAgent":format!("yiwocode/{advertised} (Linux)")
+                }}),
+            );
+            if installed == advertised {
+                result.unwrap();
+                adapter.initialized().unwrap();
+            } else {
+                assert!(matches!(result, Err(CodexError::Unsupported)));
+                assert!(adapter.initialized().is_err());
+            }
+        }
+    }
+    for unsupported in ["0.178.0", "0.179.1", "0.180.1", "0.181.0", "0.180.0-dev"] {
+        assert!(matches!(
+            Codex::new(NonZeroU64::MIN, unsupported),
+            Err(CodexError::Unsupported)
+        ));
+    }
+}

@@ -381,3 +381,23 @@ test("Pi admission retains the original until an exact live receipt settles it",
     });
   }
 });
+
+test("Codex keeps plain text until dispatch is known, including after reload", () => {
+  const drafts = new Drafts(identity);
+  const saved = write(drafts);
+  const submitted = {
+    command: "send",
+    value: "plain",
+    revision: 1,
+    turnId: null,
+  };
+  saved.save({ composition: { draft: "", unsent: [], submitted } });
+  drafts.settle(room, "send", { revision: 2, turnId: "first" });
+  const pending = new Drafts(identity).open(room).data.composition;
+  expect(pending.submitted).toEqual({
+    ...submitted,
+    revision: 2,
+    turnId: "first",
+  });
+  expect(recover(pending).composition?.draft).toBe("plain");
+});
