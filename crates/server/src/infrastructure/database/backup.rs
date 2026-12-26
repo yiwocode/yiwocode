@@ -52,7 +52,7 @@ pub(super) async fn validate_schema(db: &mut SqliteConnection, archive: bool) ->
     } else {
         verify_metadata(db, PLAN).await?
     };
-    if PLAN.len() != 53 || applied != PLAN.len() {
+    if PLAN.len() != 54 || applied != PLAN.len() {
         return Err(Error::UnsupportedVersion);
     }
     let known = check_identity_schema(db).await?;

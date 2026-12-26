@@ -1639,6 +1639,106 @@ class ProjectTests(unittest.TestCase):
         self.membership(project, "member", "view", 2, "read")
         self.assertFalse(current()[0]["busy"])
 
+    def test_managed_branch_rename(self):
+        repo = self.parent / "source"
+        repo.mkdir()
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+        def git(*args, cwd=repo):
+            return subprocess.run(["git", *args], cwd=cwd, env=env, timeout=8,
+                                  check=True, capture_output=True).stdout.strip()
+
+        git("init", "-q", "--template=", "--initial-branch=main")
+        (repo / "file").write_bytes(b"committed\n")
+        (repo / ".gitignore").write_bytes(b"ignored\n")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "base")
+        oid = git("rev-parse", "HEAD").decode()
+        git("-c", "core.logAllRefUpdates=false", "update-ref", "refs/heads/topic", oid)
+        project = self.register("source", "rename-project")
+        route = f"projects/{project['id']}/worktrees"
+
+        def send(body, key, status=200, user=None):
+            headers = {**(user or self.admin), "Idempotency-Key": key}
+            return self.request(self.address, route, status, headers, body)[0]
+
+        create = dict(action="create", branch="topic", expectedOid=oid, confirm=True)
+        result = send(create, "create")
+        wid = result["workspaceId"]
+        tree = self.parent / ("yiwo-" + wid)
+        admin = repo / ".git/worktrees" / tree.name
+        index = (admin / "index").read_bytes()
+        before = tree.stat().st_ino
+        change = dict(create, action="rename", workspaceId=wid, newBranch="fix/renamed")
+        send(dict(change, confirm=False), "cancel", 400)
+        send(dict(change, newBranch="../escape"), "invalid", 400)
+        send(dict(change, workspaceId=project["workspaceId"]), "unmanaged", 404)
+        send(dict(change, newBranch="main"), "exists", 409)
+        send(dict(change, expectedOid="a" * 40), "stale", 409)
+        self.membership(project, "member", "view", 1, "view")
+        send(change, "view", 403, self.member)
+        self.membership(project, "member", "gitWrite", 2, "writer")
+        send(change, "non-owner", 404, self.member)
+        send(dict(change, newBranch="TOPIC"), "case", 400)
+        send(dict(change, newBranch="MAIN/sub"), "prefix", 409)
+        git("config", "branch.topic.remote", "origin")
+        send(change, "tracking", 409)
+        git("config", "--unset", "branch.topic.remote")
+        lock = repo / ".git/refs/heads/topic.lock"
+        lock.write_bytes(b"foreign lock")
+        send(change, "locked", 409)
+        self.assertEqual(lock.read_bytes(), b"foreign lock")
+        lock.unlink()
+        (tree / "ignored").write_bytes(b"do not touch")
+        send(change, "dirty", 409)
+        self.assertEqual((tree / "ignored").read_bytes(), b"do not touch")
+        (tree / "ignored").unlink()
+        self.assertEqual(git("branch", "--show-current", cwd=tree), b"topic")
+        self.assertEqual(send(change, "rename"), result)
+        self.assertEqual(send(change, "rename"), result)
+        send(dict(change, newBranch="other"), "rename", 409)
+        send(change, "stale-name", 409)
+        self.assertEqual(tree.stat().st_ino, before)
+        self.assertEqual((admin / "index").read_bytes(), index)
+        self.assertEqual(git("branch", "--show-current", cwd=tree), b"fix/renamed")
+        self.assertEqual(git("rev-parse", "HEAD", cwd=tree).decode(), oid)
+        self.assertEqual(git("branch", "--show-current"), b"main")
+        self.assertFalse(git("branch", "--list", "topic"))
+        self.assertEqual(self.request(self.address, route, 200, self.admin)[0],
+                         {"items": [dict(result, branch="fix/renamed", expectedOid=oid)]})
+        self.assertEqual(send(dict(change, branch="fix/renamed", newBranch="topic"), "again"), result)
+        self.assertEqual(send(dict(create, action="remove", workspaceId=wid), "remove"), result)
+        self.assertFalse(tree.exists())
+        self.assertEqual(git("rev-parse", "refs/heads/topic").decode(), oid)
+
+        # An owner can rename a member's tree without taking its registration.
+        second = send(create, "member-tree", user=self.member)
+        second_change = dict(change, **second)
+        self.assertEqual(send(second_change, "as-owner"), second)
+        member_trees = self.request(self.address, route, 200, self.member)[0]
+        self.assertEqual(member_trees["items"], [dict(second, branch="fix/renamed", expectedOid=oid)])
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TRIGGER reject_outcome BEFORE INSERT ON worktree_results "
+                       "BEGIN SELECT RAISE(ABORT, 'denied'); END")
+            db.commit()
+            last = dict(second_change, branch="fix/renamed", newBranch="final")
+            send(last, "lost", 503, self.member)
+            db.execute("DROP TRIGGER reject_outcome")
+            db.commit()
+        unknown = self.parent / ("yiwo-" + second["workspaceId"])
+        self.assertEqual(git("branch", "--show-current", cwd=unknown), b"final")
+        send(last, "lost", 409, self.member)
+        send(last, "different", 409)
+        self.address = self.restart()
+        self.admin = self.login(self.address, "admin")
+        self.request(self.address, "workspaces/" + second["workspaceId"] + "/tree", 404, self.admin)
+        send(last, "restart", 409)
+        self.assertEqual(git("branch", "--show-current", cwd=unknown), b"final")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM worktree_attempts a LEFT JOIN worktree_results r "
+                                        "USING(attempt_id) WHERE a.action='rename' AND r.attempt_id IS NULL").fetchone()[0], 1)
+
     def test_managed_worktrees(self):
         repo = self.parent / "source"
         repo.mkdir()

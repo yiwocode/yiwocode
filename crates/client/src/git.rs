@@ -54,6 +54,12 @@ pub(crate) enum Plan {
         branch: String,
         expected_oid: String,
     },
+    WorktreeRename {
+        branch: String,
+        new_branch: String,
+        expected_oid: String,
+        workspace_id: String,
+    },
     WorktreeRemove {
         branch: String,
         expected_oid: String,
@@ -132,6 +138,18 @@ impl Plan {
                 branch: name,
                 expected_oid,
             } => branch(name) && hash(expected_oid, 40),
+            Self::WorktreeRename {
+                branch: name,
+                new_branch,
+                expected_oid,
+                workspace_id,
+            } => {
+                branch(name)
+                    && branch(new_branch)
+                    && !name.eq_ignore_ascii_case(new_branch)
+                    && hash(expected_oid, 40)
+                    && id(workspace_id)
+            }
             Self::WorktreeRemove {
                 branch: name,
                 expected_oid,

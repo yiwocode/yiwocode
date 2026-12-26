@@ -19,6 +19,7 @@ enum Mode {
     Browse,
     Edit(char, String),
     Review(Box<Pages>),
+    RenameConflict(String),
     Stopped {
         outcome: &'static str,
         request: String,
@@ -188,6 +189,7 @@ impl Browser {
             return Err(Error::Protocol);
         };
         let request = pages.consent.draft.request_id.clone();
+        let rename = matches!(pages.consent.draft.plan, Plan::WorktreeRename { .. });
         let (wire, access) = crate::vault::for_read(git.wire, git.token).await?;
         let writer = Git {
             wire: &wire,
@@ -200,6 +202,10 @@ impl Browser {
                     outcome: "Git result unknown. Access lost. The write may have taken effect.",
                     request,
                 };
+                return Ok(());
+            }
+            Err(Error::WorktreeConflict(_)) if rename => {
+                self.mode = Mode::RenameConflict(request);
                 return Ok(());
             }
             Err(Error::WorktreeConflict(_)) => {
@@ -318,6 +324,7 @@ pub(super) enum Outcome {
     Back,
     Completed(String),
     Refused,
+    Inspect,
 }
 
 impl Desk {
@@ -363,7 +370,7 @@ impl Desk {
                     None => Outcome::Refused,
                 });
             }
-            let stopped = matches!(view.mode, Mode::Stopped { .. });
+            let stopped = matches!(view.mode, Mode::Stopped { .. } | Mode::RenameConflict(_));
             let ready = view.render()? && !event::poll(Duration::ZERO)?;
             loop {
                 prompts.check().await?;
@@ -382,6 +389,14 @@ impl Desk {
                 return Ok(Outcome::Quit);
             }
             if stopped {
+                if single
+                    && matches!(view.mode, Mode::RenameConflict(_))
+                    && matches!(&event, Event::Key(k) if k.code == Key::Char('f') && k.kind == KeyEventKind::Press && k.modifiers.is_empty())
+                {
+                    // The original consent was consumed. Reauthorize before showing any state.
+                    git.access().await?;
+                    return Ok(Outcome::Inspect);
+                }
                 if matches!(&event,Event::Key(k) if k.code==Key::Esc) {
                     self.panel = super::Panel::Services;
                     self.notice.clear();

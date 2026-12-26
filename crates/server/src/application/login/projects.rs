@@ -22,11 +22,33 @@ pub(crate) struct Import {
     pub key: String,
 }
 
+pub(crate) enum TreeAction {
+    Create,
+    Remove(WorkspaceId),
+    Rename(WorkspaceId, String),
+}
+
+impl TreeAction {
+    pub fn workspace(&self) -> Option<WorkspaceId> {
+        match self {
+            Self::Create => None,
+            Self::Remove(id) | Self::Rename(id, _) => Some(*id),
+        }
+    }
+
+    pub fn destination(&self) -> Option<&str> {
+        match self {
+            Self::Rename(_, branch) => Some(branch),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct Worktree {
     pub project: ProjectId,
     pub branch: String,
     pub oid: String,
-    pub remove: Option<WorkspaceId>,
+    pub action: TreeAction,
     pub key: String,
 }
 
@@ -266,7 +288,11 @@ impl<S: ProjectStore> LoginFlow<S> {
             return Err(Error::Invalid);
         }
         if let Operation::Worktree(plan) = &op
-            && !crate::domain::workspace::valid_branch(&plan.branch, &plan.oid)
+            && (!crate::domain::workspace::valid_branch(&plan.branch, &plan.oid)
+                || plan.action.destination().is_some_and(|name| {
+                    !crate::domain::workspace::branch_name(name)
+                        || name.eq_ignore_ascii_case(&plan.branch)
+                }))
         {
             return Err(Error::Invalid);
         }

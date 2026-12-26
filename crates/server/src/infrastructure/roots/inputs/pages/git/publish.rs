@@ -74,7 +74,7 @@ pub(super) fn fingerprint(file: &fs::File) -> io::Result<Fingerprint> {
 }
 
 pub(super) struct Edit {
-    path: String,
+    pub path: String,
     pub before: Option<Fingerprint>,
     pub after: Option<FileData>,
 }
@@ -139,6 +139,16 @@ pub(super) struct Transaction {
 
 impl Transaction {
     pub fn new(ws: &Workspace, obs: &Observation, edits: Vec<Edit>) -> io::Result<Self> {
+        let mut tx = Self::guarded(ws, obs.inventory, edits)?;
+        if let Some(active) = &obs.branch {
+            if !crate::domain::workspace::branch_name(active) {
+                return Err(invalid());
+            }
+            tx.lock(&format!(".git/refs/heads/{active}"))?;
+        }
+        Ok(tx)
+    }
+    pub fn guarded(ws: &Workspace, inventory: [u8; 32], edits: Vec<Edit>) -> io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -152,22 +162,15 @@ impl Transaction {
         }
         let mut tx = Self {
             ws: ws.clone(),
-            inventory: obs.inventory,
+            inventory,
             edits,
             locks: Vec::new(),
         };
         for name in [".git/HEAD", ".git/index", ".git/packed-refs"] {
             tx.lock(name)?;
         }
-        if let Some(active) = &obs.branch {
-            if !crate::domain::workspace::branch_name(active) {
-                return Err(invalid());
-            }
-            tx.lock(&format!(".git/refs/heads/{active}"))?;
-        }
         Ok(tx)
     }
-
     pub fn lock(&mut self, name: &str) -> io::Result<()> {
         let mut base = name;
         // For a missing namespace guard its first absent component.
@@ -204,11 +207,24 @@ impl Transaction {
         allowed: &dyn Fn() -> bool,
         check: &Check<'_>,
     ) -> io::Result<bool> {
+        self.publish_since(Instant::now(), attempt, allowed, check)
+    }
+
+    pub fn publish_since(
+        self,
+        start: Instant,
+        attempt: &[u8],
+        allowed: &dyn Fn() -> bool,
+        check: &Check<'_>,
+    ) -> io::Result<bool> {
         let ws = &self.ws;
         let budget = Budget {
-            start: Instant::now(),
+            start,
             cancelled: &|| false,
         };
+        if budget.check().is_err() {
+            return Ok(false);
+        }
         let area = ws.parent.scratch.join(format!(
             "git-write-{}",
             data_encoding::HEXLOWER.encode(attempt)
@@ -269,9 +285,10 @@ impl Transaction {
             Ok(())
         })();
         let result = if ready.is_ok() && allowed() && check(ws, budget, false).is_ok() {
-            self.apply(&area, &private, budget, check)
-                .and_then(|()| check(ws, budget, true))
-                .map(|()| true)
+            match self.apply(&area, &private, budget, check) {
+                Ok(true) => check(ws, budget, true).map(|()| true),
+                other => other,
+            }
         } else {
             Ok(false)
         };
@@ -314,7 +331,7 @@ impl Transaction {
         private: &Workspace,
         budget: Budget<'_>,
         check: &Check<'_>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         for (i, edit) in self.edits.iter().enumerate() {
             let item = i.to_string();
             let path = &edit.path;
@@ -326,14 +343,15 @@ impl Transaction {
             };
             if i != 0
                 && (matches!(path.as_str(), ".git/HEAD" | ".git/index")
-                    || path.starts_with(".git/refs/heads/"))
+                    || path.starts_with(".git/refs/heads/")
+                    || path.starts_with(".git/worktrees/"))
             {
-                // Recheck installed objects before advancing the reference
-                // or index. A foreign edit leaves an uncertain result.
-                for object in self.edits[..i]
-                    .iter()
-                    .filter(|edit| edit.path.starts_with(".git/objects/"))
-                {
+                // Recheck installed objects and refs before the next change.
+                // A foreign edit leaves an uncertain result.
+                for object in self.edits[..i].iter().filter(|edit| {
+                    edit.path.starts_with(".git/objects/")
+                        || edit.path.starts_with(".git/refs/heads/")
+                }) {
                     verify(
                         &self.ws,
                         &object.path,
@@ -343,8 +361,14 @@ impl Transaction {
                 }
                 check(&self.ws, budget, false)?;
             }
-            edit.check(&self.ws, budget)?;
+            if let Err(error) = edit.check(&self.ws, budget) {
+                return if i == 0 { Ok(false) } else { Err(error) };
+            }
             let (location, name) = target(&self.ws, path)?;
+            // Only refuse definitively before the first filesystem effect.
+            if i == 0 && budget.check().is_err() {
+                return Ok(false);
+            }
             files::ensure(&location, files::split(name).0)?;
             files::transfer(&location, name, area, &item, op)?;
             if edit.before.is_some() {
@@ -359,7 +383,7 @@ impl Transaction {
                 budget,
             )?;
         }
-        Ok(())
+        Ok(true)
     }
 }
 

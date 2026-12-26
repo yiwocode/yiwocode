@@ -5,6 +5,7 @@ pub(crate) use link::Link;
 pub(super) mod manifest;
 mod publish;
 pub(super) mod refs;
+mod rename;
 
 use super::{Budget, Snapshot, Workspace, invalid, io, process, valid_path};
 use crate::infrastructure::roots::Parent;
@@ -37,6 +38,7 @@ pub(crate) struct Prepared {
     oid: String,
     start: Instant,
     stage: Option<Snapshot>,
+    rename: Option<rename::Rename>,
     pub proof: Proof,
 }
 
@@ -211,6 +213,7 @@ pub(crate) fn prepare(
         oid,
         start,
         stage,
+        rename: None,
         proof,
     })
 }

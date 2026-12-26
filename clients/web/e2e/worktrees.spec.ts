@@ -64,6 +64,8 @@ test("choose a managed worktree, keep the original draft and never substitute a 
     dirty = false,
     advanced = false,
     refuse = false;
+  let renameKey = "",
+    lost = false;
   const writes: unknown[] = [];
   const discoveries: string[] = [];
   const button = (name: string) =>
@@ -105,8 +107,12 @@ test("choose a managed worktree, keep the original draft and never substitute a 
         return reply({ writableOverlap: false });
       if (path.endsWith("/worktrees")) {
         if (!body) return list([]);
+        if (body.action === "rename")
+          renameKey = request.headers()["idempotency-key"] ?? "";
+        if (lost) return route.abort();
         if (refuse) return route.fulfill({ status: 409 });
-        registered = body.action === "create";
+        if (body.action === "rename") tree.branch = body.newBranch;
+        else registered = body.action === "create";
         return reply({ workspaceId: tree.id });
       }
       if (path === "workspaces/" + base.id + "/git/preview")
@@ -228,7 +234,7 @@ test("choose a managed worktree, keep the original draft and never substitute a 
     await expect(page.locator(".tree-picker")).toContainText(oid);
     expect(writes).toHaveLength(2);
     await button("Confirm creation").click();
-    const row = page.getByRole("button", { name: /fix\/cache/ });
+    const row = page.getByRole("button", { name: /fix\/(cache|renamed)/ });
     await expect(row).toHaveAttribute("aria-pressed", "true");
     expect(writes.slice(2)).toEqual([
       {
@@ -238,8 +244,68 @@ test("choose a managed worktree, keep the original draft and never substitute a 
         confirm: true,
       },
     ]);
-    await button("Remove worktree").click();
+    await button("Rename branch").click();
+    await page.getByLabel("New branch name").fill("main");
+    await button("Review rename").click();
+    await expect(page.getByText(/Branch already exists/)).toBeVisible();
+    await expect(button("Confirm rename")).toHaveCount(0);
+    await expect(page.getByLabel("New branch name")).toHaveValue("main");
+    await page.getByLabel("New branch name").fill("fix/renamed");
+    await button("Review rename").click();
+    await expect(page.locator(".tree-picker")).toContainText("fix/cache");
+    await expect(page.locator(".tree-picker")).toContainText("fix/renamed");
+    await expect(page.locator(".tree-picker")).toContainText("yiwo-" + tree.id);
+    await button("Cancel").click();
+    expect(writes).toHaveLength(3);
+    await button("Rename branch").click();
+    await page.getByLabel("New branch name").fill("fix/renamed");
+    await button("Review rename").click();
+    await button("Confirm rename").click();
+    await expect(
+      page.getByRole("button", { name: /fix\/renamed/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(writes.slice(3)).toEqual([
+      {
+        action: "rename",
+        workspaceId: tree.id,
+        branch: "fix/cache",
+        newBranch: "fix/renamed",
+        expectedOid: oid,
+        confirm: true,
+      },
+    ]);
+    await button("Rename branch").click();
+    await page.getByLabel("New branch name").fill("fix/unconfirmed");
+    await button("Review rename").click();
     refuse = true;
+    await button("Confirm rename").click();
+    await expect(page.getByRole("alert")).toContainText("may be partial");
+    expect(renameKey).toMatch(/^[0-9a-f-]{36}$/);
+    await expect(page.getByRole("alert")).toContainText(renameKey);
+    dirty = true;
+    await button("Cancel").click();
+    await expect(row).toContainText("Modified");
+    await expect(button("Rename branch")).toBeDisabled();
+    await expect(page.locator(".tree-picker")).toContainText(renameKey);
+    expect(writes).toHaveLength(5);
+    dirty = false;
+    await button("Refresh").click();
+    await expect(row).toContainText("Clean");
+    const refusedKey = renameKey;
+    lost = true;
+    await button("Rename branch").click();
+    await page.getByLabel("New branch name").fill("fix/unknown");
+    await button("Review rename").click();
+    await button("Confirm rename").click();
+    await expect(page.getByRole("alert")).toContainText("may be partial");
+    expect(renameKey).not.toBe(refusedKey);
+    await expect(page.getByRole("alert")).toContainText(renameKey);
+    lost = false;
+    await button("Refresh").click();
+    await expect(page.locator(".tree-picker")).toContainText(renameKey);
+    await expect(row).toContainText("Clean");
+    expect(writes).toHaveLength(6);
+    await button("Remove worktree").click();
     await button("Confirm removal").click();
     await expect(page.getByRole("alert")).toContainText("local changes");
     expect(writes.at(-1)).toEqual({
@@ -252,12 +318,14 @@ test("choose a managed worktree, keep the original draft and never substitute a 
     dirty = true;
     await button("Refresh").click();
     await expect(row).toContainText("Modified");
+    await expect(button("Rename branch")).toBeDisabled();
     await expect(button("Remove worktree")).toBeDisabled();
     // An external commit advances the same branch. Only removal requires the original tip.
     dirty = false;
     advanced = true;
     await button("Refresh").click();
     await expect(row).toContainText("Clean");
+    await expect(button("Rename branch")).toBeDisabled();
     await expect(button("Remove worktree")).toBeDisabled();
     await expect(button("Use this worktree")).toBeEnabled();
     await button("Use this worktree").click();
@@ -271,7 +339,7 @@ test("choose a managed worktree, keep the original draft and never substitute a 
     await page.getByRole("button", { name: /Codex/ }).click();
     await button("Create private session").click();
     await expect(page.locator(".thread-actions")).toContainText(managed.root);
-    expect(writes.slice(4)).toEqual([
+    expect(writes.slice(7)).toEqual([
       expect.objectContaining({ action: "select", workspaceId: tree.id }),
       expect.objectContaining({ workspaceId: tree.id, profileId: "codex" }),
     ]);
@@ -294,6 +362,7 @@ test("choose a managed worktree, keep the original draft and never substitute a 
     await picker();
     await row.click();
     await expect(row).toContainText("In use");
+    await expect(button("Rename branch")).toBeDisabled();
     await expect(button("Remove worktree")).toBeDisabled();
     await button("Use this worktree").click();
     await page.getByRole("link", { name: /Repair/ }).click();
@@ -324,7 +393,7 @@ test("choose a managed worktree, keep the original draft and never substitute a 
     await expect(page.getByRole("alert")).toContainText("removed");
     await expect(button("Create private session")).toHaveCount(0);
     expect(discoveries).toHaveLength(count);
-    expect(writes).toHaveLength(6);
+    expect(writes).toHaveLength(9);
   } finally {
     await vite.close();
   }

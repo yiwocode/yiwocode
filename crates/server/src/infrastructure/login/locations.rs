@@ -47,7 +47,7 @@ pub(super) async fn select(
 }
 
 /// Resolve only the exact workspace authorized by the caller in this transaction.
-/// A pending removal fences reads and new sessions even before publication.
+/// A pending removal or rename fences reads and new sessions even before publication.
 pub(super) async fn resolve(
     db: &mut SqliteConnection,
     parent: &Arc<Parent>,
@@ -60,7 +60,7 @@ pub(super) async fn resolve(
         WHERE w.workspace_id=? AND p.parent_identity=? AND p.removed=0
         AND (w.is_default=1 OR (t.workspace_id IS NOT NULL AND NOT EXISTS(
             SELECT 1 FROM worktree_attempts a LEFT JOIN worktree_results r USING(attempt_id)
-            WHERE a.workspace_id=w.workspace_id AND a.action='remove' AND r.attempt_id IS NULL)))"
+            WHERE a.workspace_id=w.workspace_id AND a.action IN ('remove','rename') AND r.attempt_id IS NULL)))"
     ).bind(id).bind(&parent.identity).fetch_optional(&mut *db).await?.ok_or(Error::Missing)?;
     let mut workspace = Workspace {
         parent: parent.clone(),
