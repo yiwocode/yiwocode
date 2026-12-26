@@ -1,0 +1,72 @@
+{
+  "native": {
+    "mode": "native",
+    "features": {
+      "session.clone": {
+        "reported": {
+          "state": "available"
+        },
+        "integration": {
+          "state": "unavailable",
+          "reason": "unsupported"
+        },
+        "effective": {
+          "state": "unavailable",
+          "reason": "unsupported"
+        }
+      },
+      "thinking.status": {
+        "reported": {
+          "state": "available"
+        },
+        "integration": {
+          "state": "available"
+        },
+        "effective": {
+          "state": "available"
+        }
+      },
+      "thinking.text": {
+        "reported": {
+          "state": "available"
+        },
+        "integration": {
+          "state": "available"
+        },
+        "effective": {
+          "state": "unavailable",
+          "reason": "notAuthorized"
+        }
+      },
+      "tools.edit": {
+        "reported": {
+          "state": "unavailable",
+          "reason": "unsupported"
+        },
+        "integration": {
+          "state": "available"
+        },
+        "effective": {
+          "state": "unavailable",
+          "reason": "unsupported"
+        }
+      }
+    }
+  },
+  "acp": {
+    "mode": "acp",
+    "features": {
+      "thinking.status": {
+        "reported": {
+          "state": "available"
+        },
+        "integration": {
+          "state": "available"
+        },
+        "effective": {
+          "state": "available"
+        }
+      }
+    }
+  }
+}

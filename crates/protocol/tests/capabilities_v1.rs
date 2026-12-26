@@ -281,3 +281,127 @@ fn content_and_overrides_require_separate_evidence() {
         Reason::Unsupported
     );
 }
+
+#[test]
+fn protocol_union_keeps_distinct_native_features_and_requires_acp_negotiation() {
+    use yiwocode_protocol::capabilities::{FEATURES, Origin};
+    assert!(FEATURES.windows(2).all(|pair| pair[0] < pair[1]));
+    let names = [
+        "session.clone",
+        "agent.background",
+        "thinking.status",
+        "thinking.text",
+        "session.realtime.start",
+    ];
+    let offer = || Offer::support(&names, &[]);
+    let inputs = Sources {
+        server: offer(),
+        adapter: offer(),
+        client: offer(),
+        policy: offer(),
+        model: offer(),
+    };
+    let native = offer();
+    let peer = Offer::support(&["thinking.status"], &[]);
+    for name in names {
+        assert_eq!(
+            inputs.capability(Origin::Native(&native), name).effective,
+            Decision::Available
+        );
+        assert_eq!(
+            inputs.capability(Origin::Acp(&peer), name).effective == Decision::Available,
+            name == "thinking.status"
+        );
+    }
+}
+
+#[test]
+fn every_registered_field_obeys_each_source_and_cannot_authorize_an_unknown_name() {
+    use yiwocode_protocol::capabilities::{FEATURES, Origin};
+    let full = || Offer::support(FEATURES, &[]);
+    let native = full();
+    let inputs = Sources {
+        server: full(),
+        adapter: full(),
+        client: full(),
+        policy: full(),
+        model: full(),
+    };
+    let all = inputs.catalog(Origin::Native(&native));
+    assert_eq!(all.features.len(), FEATURES.len());
+    for name in FEATURES {
+        assert_eq!(all.features[name].effective, Decision::Available);
+    }
+    assert_ne!(
+        inputs
+            .capability(Origin::Native(&native), "private-marker")
+            .effective,
+        Decision::Available
+    );
+    let acp = Offer::support(&["thinking.status", "private-marker"], &["thinking.text"]);
+    assert!(matches!(
+        inputs.decision("session.clone"),
+        Decision::Unknown { .. }
+    ));
+    assert!(matches!(
+        inputs
+            .capability(Origin::Acp(&acp), "session.clone")
+            .effective,
+        Decision::Unknown { .. }
+    ));
+    let partial = inputs.catalog(Origin::Acp(&acp));
+    let example: Value =
+        serde_json::from_str(include_str!("fixtures/capability-catalog-v1.json")).unwrap();
+    assert_eq!(serde_json::to_value(partial).unwrap(), example["acp"]);
+    for missing in 0..6 {
+        let restrict = |index| {
+            if missing == index {
+                Offer::support(&[], &[])
+            } else {
+                full()
+            }
+        };
+        let scoped = Sources {
+            policy: restrict(0),
+            server: restrict(1),
+            adapter: restrict(2),
+            model: restrict(3),
+            client: restrict(4),
+        };
+        let origin = restrict(5);
+        let row = scoped.capability(Origin::Native(&origin), "thinking.text");
+        assert_eq!(row.reported == Decision::Available, missing != 5);
+        assert_eq!(
+            row.integration == Decision::Available,
+            !matches!(missing, 1 | 2)
+        );
+        assert!(matches!(row.effective, Decision::Unknown { .. }));
+    }
+}
+
+#[test]
+fn unsupported_and_unintegrated_and_revoked_are_distinct() {
+    use yiwocode_protocol::capabilities::Origin;
+    let keys = [
+        "session.clone",
+        "thinking.status",
+        "thinking.text",
+        "tools.edit",
+    ];
+    let full = || Offer::support(&keys, &[]);
+    let adapter = Offer::support(&keys, &["session.clone"]);
+    let policy=Offer::decode(1,br#"{"capabilities":{"thinking.text":{"state":"unavailable","reason":"notAuthorized"},"thinking.status":{"state":"available"}}}"#).unwrap();
+    let native = Offer::support(&keys, &["tools.edit"]);
+    let inputs = Sources {
+        server: full(),
+        adapter,
+        policy,
+        model: full(),
+        client: full(),
+    };
+    let mut catalog = inputs.catalog(Origin::Native(&native));
+    catalog.features.retain(|name, _| keys.contains(name));
+    let example: Value =
+        serde_json::from_str(include_str!("fixtures/capability-catalog-v1.json")).unwrap();
+    assert_eq!(serde_json::to_value(catalog).unwrap(), example["native"]);
+}
