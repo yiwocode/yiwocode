@@ -18,6 +18,7 @@ function selectable(path: string) {
   return !path.split("/").some((segment) => segment.toLowerCase() === ".git");
 }
 type Props = {
+  projectOnly?: boolean;
   t: Copy;
   user: Identity;
   sid: string;
@@ -117,6 +118,7 @@ function DevicePreview({
 }
 
 export function ContextPicker({
+  projectOnly,
   t,
   user,
   sid,
@@ -265,11 +267,16 @@ export function ContextPicker({
         <h2>{title}</h2>
         <p>
           {root} ·{" "}
-          {t(
-            "Project files go to Codex this turn. Device files stay here until you upload and send to ",
-            "本轮将项目引用交给 Codex。点击上传并发送后才上传设备文件到 ",
-          )}
-          {location.host}
+          {projectOnly
+            ? t(
+                "Selected project text goes to Claude Code when you send.",
+                "发送时会将选中的项目文本交给 Claude Code。",
+              )
+            : t(
+                "Project files go to Codex this turn. Device files stay here until you upload and send to ",
+                "本轮将项目引用交给 Codex。点击上传并发送后才上传设备文件到 ",
+              )}
+          {!projectOnly && location.host}
         </p>
         <label>
           {t("Find files", "查找文件")}
@@ -399,20 +406,27 @@ export function ContextPicker({
         {error && <div role="alert">{error}</div>}
         <div className="foot">
           <button onClick={() => close()}>{t("Cancel", "取消")}</button>
-          <input
-            type="file"
-            hidden
-            multiple
-            ref={device}
-            onChange={(e) => {
-              const files = Array.from(e.target.files ?? []);
-              e.target.value = "";
-              if (files.length) add(files);
-            }}
-          />
-          <button disabled={pending} onClick={() => device.current?.click()}>
-            {t("From device", "从此设备选择")}
-          </button>
+          {!projectOnly && (
+            <>
+              <input
+                type="file"
+                hidden
+                multiple
+                ref={device}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = "";
+                  if (files.length) add(files);
+                }}
+              />
+              <button
+                disabled={pending}
+                onClick={() => device.current?.click()}
+              >
+                {t("From device", "从此设备选择")}
+              </button>
+            </>
+          )}
           <button
             className="primary"
             disabled={pending || !!error}

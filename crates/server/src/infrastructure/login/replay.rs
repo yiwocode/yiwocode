@@ -302,7 +302,8 @@ fn body(
         "turn.cancelling" => {
             if control.is_some()
                 && row.try_get::<bool, _>("unsupported_question")?
-                && execution(session, row)?.is_some_and(|e| e.provider == "codex")
+                && execution(session, row)?
+                    .is_some_and(|e| matches!(e.provider, "codex" | "claude"))
             {
                 activity = Some(Activity::UnsupportedQuestion);
             }

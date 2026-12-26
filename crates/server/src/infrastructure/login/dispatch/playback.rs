@@ -128,7 +128,8 @@ impl PlaybackStore for Store {
             stream.cancel();
         } else if waiting {
             use super::interactions::{self, Action};
-            match interactions::prepare(&mut tx, &claim.command, now, exposure).await? {
+            match interactions::prepare(&mut tx, &claim.command, now, exposure, Some(true)).await? {
+                Action::Check | Action::Obsolete => return Err(Failure::InvalidState.into()),
                 Action::Wait => {
                     commit(tx).await?;
                     return Ok(false);

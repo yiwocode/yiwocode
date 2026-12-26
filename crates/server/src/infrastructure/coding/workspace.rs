@@ -28,6 +28,10 @@ pub(crate) fn node() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+pub(crate) async fn sandbox_available() -> bool {
+    sandbox::available().await
+}
+
 pub(crate) async fn available() -> bool {
     node().is_some() && sandbox::available().await
 }

@@ -1032,8 +1032,8 @@ impl Setup {
             frame.rows.push(
                 if self.agent == Agent::Claude {
                     tr(
-                        "  Text · One new file with approval per turn",
-                        "  文本 · 每轮经审批可新建一个文件",
+                        "  Review file operations · Answer questions · /status for shell",
+                        "  审批文件操作 · 回答问题 · 用 /status 查看命令执行能力",
                     )
                 } else if self.agent == Agent::Grok {
                     tr(
@@ -1328,8 +1328,9 @@ pub(in crate::tui) async fn capabilities(
     }
     let project = projects::for_session(room.wire, room.token, prompts, &session).await?;
     let ws = room.wire.workspace(room.token, &project, workspace).await?;
-    let setup = Setup::open(room.wire, room.token, project, ws, Agent::Codex).await?;
     let b = &room.state.binding;
+    let agent = Agent::for_profile(b.profile_id.as_str()).ok_or(Error::Status(422))?;
+    let setup = Setup::open(room.wire, room.token, project, ws, agent).await?;
     if b.host.as_ref().map(|s| s.as_str()) != Some(setup.data.host.as_str())
         || b.root.as_ref().map(|s| s.as_str()) != Some(setup.data.root.as_str())
         || setup.data.status != Status::Ready

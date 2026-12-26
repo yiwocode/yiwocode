@@ -53,9 +53,9 @@ impl Position {
             Page::Tree(_) => ui_format!("Workspace files  /{}", "工作区文件  /{}", self.folder()),
             Page::Search(_) => ui_format!("Search results  /{}", "搜索结果  /{}", self.folder()),
             Page::Reports(_, partial) => if *partial {
-                tr("Codex turn reports · partial", "Codex 轮次报告 · 部分")
+                tr("Agent turn reports · partial", "智能体轮次报告 · 部分")
             } else {
-                tr("Codex turn reports", "Codex 轮次报告")
+                tr("Agent turn reports", "智能体轮次报告")
             }
             .into(),
             Page::Changes(_) => tr("Change evidence", "变更证据").into(),

@@ -160,10 +160,19 @@ impl Review {
                     detail.push(format!("  {}", escape(line)));
                 }
                 detail.push(
-                    tr(
-                        "! This operation can run tools or change files.",
-                        "! 此操作可能运行工具或改动文件。",
-                    )
+                    if super::claude(state)
+                        && operation.as_str().starts_with("Claude Code · Read\n")
+                    {
+                        tr(
+                            "! Shares the requested file content with this model.",
+                            "! 将向当前模型发送所请求的文件内容。",
+                        )
+                    } else {
+                        tr(
+                            "! This operation can run tools or change files.",
+                            "! 此操作可能运行工具或改动文件。",
+                        )
+                    }
                     .into(),
                 );
                 tr("Native approval", "处理原生审批")

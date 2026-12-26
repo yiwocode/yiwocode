@@ -100,9 +100,12 @@ impl Plan {
         static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
         let _permit = PROBES.try_acquire().map_err(|_| super::Failure::Busy)?;
         let probe = self.host.probe(self.scope.provider).await;
-        let workspace_tools = matches!(self.scope.provider, Provider::Pi | Provider::Rpi)
-            && probe.status == Status::Ready
-            && self.host.workspace_tools().await;
+        let workspace_tools = probe.status == Status::Ready
+            && match self.scope.provider {
+                Provider::Pi | Provider::Rpi => self.host.workspace_tools().await,
+                Provider::Claude => self.host.claude_shell().await,
+                _ => false,
+            };
         Ok(Reading {
             probe,
             workspace_tools,
@@ -218,7 +221,27 @@ impl Scope {
                 }
             }
         }
-        if self.provider == Provider::Codex {
+        if self.provider == Provider::Claude {
+            let mut tools = vec![
+                "tools.read",
+                "tools.write",
+                "tools.edit",
+                "input.projectFile",
+                "input.lines",
+            ];
+            if !workspace_tools {
+                implemented.push("tools.shell");
+            }
+            if workspace_tools {
+                tools.push("tools.shell")
+            }
+            supplied.extend(&tools);
+            implemented.extend(&tools);
+            if idle {
+                enabled.extend(tools)
+            }
+        }
+        if matches!(self.provider, Provider::Codex | Provider::Claude) {
             supplied.extend(["input", "input.answer"]);
             implemented.extend(["input", "input.answer"]);
             if self.state == "waiting_input" && self.question {

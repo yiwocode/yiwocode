@@ -951,3 +951,80 @@ test("Pi dispatches only the distinct live action offered on the current turn", 
     vi.unstubAllGlobals();
   }
 });
+
+test("Claude accepts an explicit project quote but never a device file or model override", async () => {
+  const user = {
+    state: "authenticated" as const,
+    serverId: "a".repeat(32),
+    username: "reader",
+    deviceId: "b".repeat(32),
+    csrfToken: "c".repeat(64),
+  };
+  const requestId = "00000000-0000-4000-8000-000000000001";
+  const state = parseSnapshot(
+    {
+      ...scope,
+      binding: {
+        provider: "claude",
+        profileId: "claude",
+        profileRevision: 1,
+        bindingId: "b",
+        host: "worker",
+        root: "atlas",
+        model: "claude-sonnet-4-6",
+        effort: "default",
+      },
+      revision: 6,
+      throughSeq: 3,
+      activeTurn: null,
+      openItems: [],
+      recentItems: [],
+    },
+    "a",
+    "s",
+  );
+  const sent: unknown[] = [];
+  vi.stubGlobal("fetch", async (url: string, opts: RequestInit) => {
+    if (url.endsWith("auth/browser")) return Response.json(user);
+    sent.push(JSON.parse(String(opts.body)).payload);
+    return Response.json({
+      kind: "ack",
+      version: 1,
+      status: "accepted",
+      requestId,
+      turnId: "t",
+      revision: 7,
+    });
+  });
+  const parts = content("explain").content;
+  const payload = {
+    content: [
+      ...parts,
+      {
+        type: "line_reference" as const,
+        path: "src/answer.py",
+        version: "d".repeat(64),
+        startLine: 2,
+        endLine: 2,
+      },
+    ],
+  };
+  try {
+    await expect(
+      sendCommand(user, state, requestId, {
+        type: "turn.start",
+        payload: { content: [...parts, { type: "file", attachmentId: "f" }] },
+      }),
+    ).rejects.toThrow();
+    await expect(
+      sendCommand(user, state, requestId, {
+        type: "turn.start",
+        payload: { ...payload, overrides: { subagent: true } },
+      }),
+    ).rejects.toThrow();
+    await sendCommand(user, state, requestId, { type: "turn.start", payload });
+    expect(sent).toEqual([payload]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

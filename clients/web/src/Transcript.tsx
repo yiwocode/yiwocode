@@ -25,6 +25,11 @@ function result(event: Stream, t: Copy, agent: string) {
   }
   switch (event.type) {
     case "turn.cancelling":
+      if (event.unsupportedQuestion && agent === "Claude Code")
+        return t(
+          "Claude Code asked an unsupported question. No answer sent. Ask for a simpler question.",
+          "Claude Code 的问题格式不受支持。未发送回答，请要求简化问题。",
+        );
       if (event.unsupportedQuestion)
         return t(
           "Codex asked a question without a reply ID. No answer sent.",
@@ -503,7 +508,7 @@ export const Messages = memo(function Messages({
               saved.receipt?.turnId === m.turnId && (
                 <details>
                   <summary>
-                    {t("Received by Codex", "Codex 已接收")} ·{" "}
+                    {t(`Received by ${agent}`, `${agent} 已接收`)} ·{" "}
                     {saved.receipt.files.length}
                   </summary>
                   {saved.receipt.files.map((file, index) => (

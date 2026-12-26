@@ -274,7 +274,7 @@ impl Picker {
         match key {
             Key::Up => self.index = self.index.saturating_sub(1),
             Key::Down => self.index = (self.index + 1).min(self.paths.len().saturating_sub(1)),
-            Key::Tab => {
+            Key::Tab if !super::super::claude(access.state) => {
                 self.device = !self.device;
                 self.changed = false;
                 self.query.clear();

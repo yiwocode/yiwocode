@@ -152,7 +152,7 @@ pub(crate) fn project(p: Preview) -> Result<(Value, [u8; 32])> {
         let claude = destination.profile == "claude";
         let tools = |enabled| {
             if enabled {
-                json!(["Write (approval required)"])
+                json!(["Read/Edit/Write/Bash if available (approval required), AskUserQuestion"])
             } else {
                 json!(["Read/write/edit/run if available (approval required)"])
             }
@@ -164,7 +164,7 @@ pub(crate) fn project(p: Preview) -> Result<(Value, [u8; 32])> {
         view["sourceTools"] = tools(!claude);
         view["targetTools"] = tools(claude);
         view["capabilityChanges"] = json!([if claude {
-            "Write requires approval"
+            "Check each workspace tool request and answer questions separately"
         } else {
             "Workspace tools require approval when available"
         }]);

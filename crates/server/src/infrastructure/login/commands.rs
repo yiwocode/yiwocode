@@ -321,7 +321,10 @@ impl CommandStore for Store {
             if matches!(input.intent, Intent::Composed(_) | Intent::NativeEffort)
                 || (coding && overrides.is_some())
             {
-                if super::coding::namespace(&profile) != Some("codex-native") {
+                if !matches!(
+                    super::coding::namespace(&profile),
+                    Some("codex-native" | "claude-native")
+                ) {
                     return Err(Error::Unsupported);
                 }
                 let Intent::Composed(Some(verified)) = &input.intent else {

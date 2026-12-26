@@ -2930,7 +2930,45 @@ class RpiReplayTests(NativeReplayTests):
         original = self.request(self.address, "sessions", 201, {**self.member, "Idempotency-Key": "create"},
                                 self.selection)[0]
         self.assertEqual(original["profileId"], "claude")
+        # The current binding supplies context. The original opening is still RPi.
+        (self.parent / "repo" / "selected.txt").write_text("first\nsecond\n")
+        review = self.path + "/inputs/review?path=selected.txt"
+        current = self.request(self.address, review, 200, self.member)[0]["items"][0]
+        self.assertEqual(current["text"], "first\nsecond\n")
+        quoted = self.request(self.address, self.path + "/inputs/context", 200,
+                              self.member, dict(paths=["selected.txt"]))[0]["items"][0]
+        self.assertEqual(current["version"], quoted["version"])
         self.assertEqual(len((self.root / "transfers").read_text().splitlines()), 1)
+
+    def test_claude_context_and_question_after_transfer(self):
+        self.create_session()
+        self.finish("source")
+        self.transfer_receiver()
+        draft = dict(targetProfileId="claude", targetModel="claude-sonnet-4-6", targetEffort="default",
+                     mode="Empty", firstMessage="Receive context")
+        headers = {**self.member, "If-Match": f'"{self.snapshot()["revision"]}"'}
+        held = self.request(self.address, self.path + "/handoffs", 200, headers, draft)[0]
+        self.submit(self.command("handoff", "handoff.confirm", previewId=held["previewId"]))
+        (self.parent / "repo" / "selected.txt").write_text("first\nsecond\n")
+        review = self.path + "/inputs/review?path=selected.txt"
+        current = self.request(self.address, review, 200, self.member)[0]["items"][0]
+        quote = dict(type="line_reference", path="selected.txt", startLine=2, endLine=2,
+                     version=current["version"])
+        self.submit(self.command("quote", content=[dict(type="text", text="explain"), quote]))
+        self.wait_for(None)
+        self.assertEqual(self.receipt("quote")["state"], "completed")
+        self.finish("unsupported", "cancelled")
+        self.assertFalse((self.root / "unexpected-answer").exists())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM interaction_requests").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM events WHERE payload LIKE '%PRIVATE-FIXTURE%'").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM events WHERE kind='turn.cancelling' "
+                                        "AND json_extract(payload,'$.unsupportedQuestion')=1").fetchone(), (1,))
+        self.finish("resume")
+        delivered = (self.root / "transfers").read_text()
+        self.assertIn("lines 2-2 version", delivered)
+        self.assertIn("second", delivered)
+        self.assertNotIn("first\n", delivered)
 
     def test_native_inbox_scope(self):
         self.create_session()
@@ -3029,7 +3067,7 @@ class RpiReplayTests(NativeReplayTests):
         self.assertEqual(held["sourceModel"], self.model)
         self.assertEqual(held["targetModel"], draft["targetModel"])
         self.assertEqual(held["sourceTools"], ["Read/write/edit/run if available (approval required)"])
-        self.assertEqual(held["targetTools"], ["Write (approval required)"])
+        self.assertEqual(held["targetTools"], ["Read/Edit/Write/Bash if available (approval required), AskUserQuestion"])
         self.assertTrue(held["newContext"])
         self.request(self.address, route + "/" + held["previewId"], 200,
                      {**self.member, "If-Match": f'"{held["revision"]}"'}, method="DELETE")

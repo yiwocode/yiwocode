@@ -131,20 +131,21 @@ function Decision({
         <pre>{printable(detail)}</pre>
         <div>
           {target.host} / {target.root} ·{" "}
-          {canAllow && target.provider === "claude"
-            ? t(
-                "This will create the file shown above.",
-                "将创建上方所示文件。",
-              )
-            : canAllow
+          {canAllow
+            ? target.provider === "claude" &&
+              detail.startsWith("Claude Code · Read\n")
               ? t(
+                  "Shares the requested file content with this model.",
+                  "会向当前模型发送请求的文件内容。",
+                )
+              : t(
                   "This operation may run code or change files.",
                   "该操作可能执行代码或修改文件。",
                 )
-              : t(
-                  "This operation cannot be authorized here.",
-                  "无法在此授权该操作。",
-                )}
+            : t(
+                "This operation cannot be authorized here.",
+                "无法在此授权该操作。",
+              )}
         </div>
       </div>
       <footer>
@@ -202,7 +203,12 @@ function Question({
   return (
     <section tabIndex={-1} className="codex-decision question">
       <strong>
-        {t("Codex is waiting for an answer", "Codex 正在等待回答")}
+        {state.native?.provider === "claude"
+          ? t(
+              "Claude Code is waiting for an answer",
+              "Claude Code 正在等待回答",
+            )
+          : t("Codex is waiting for an answer", "Codex 正在等待回答")}
       </strong>
       <pre>{printable(input.prompt)}</pre>
       {open ? (
@@ -364,6 +370,11 @@ function phase(state: string, t: Copy, agent: string) {
     case "running":
       return t("Running…", "运行中…");
     case "unknown":
+      if (agent === "Claude Code")
+        return t(
+          "Outcome unknown. Check Claude Code history on the host and review file changes. Do not resend.",
+          "结果未知。请核对主机上的 Claude Code 历史与文件变更，不要重发。",
+        );
       if (agent === "ACP")
         return t(
           "Outcome unknown. Check the peer on the host. Do not resend. Start a new private session for new work.",
@@ -835,6 +846,7 @@ export function NativeSession(props: Props) {
               connected &&
               !readOnly &&
               (target.provider === "codex" ||
+                target.provider === "claude" ||
                 target.provider === "pi" ||
                 target.provider === "rpi") && (
                 <ReplyChanges
@@ -845,7 +857,36 @@ export function NativeSession(props: Props) {
                 />
               )}
             {active && (
-              <span role="status">{phase(active.state, t, agent)}</span>
+              <span role="status">
+                {phase(active.state, t, agent)}
+                {active.state === "unknown" &&
+                  target.provider === "claude" &&
+                  connected &&
+                  project &&
+                  session &&
+                  !readOnly && (
+                    <>
+                      {" "}
+                      <a href={tabs.review}>
+                        {t("Review file changes", "核对文件变更")}
+                      </a>{" "}
+                      <a
+                        href={
+                          "#project/" +
+                          project.id +
+                          (session.projectId
+                            ? "/new/" + session.workspaceId
+                            : "")
+                        }
+                      >
+                        {t(
+                          "New private session for new work",
+                          "新任务请新建私有会话",
+                        )}
+                      </a>
+                    </>
+                  )}
+              </span>
             )}
             {!readOnly && (
               <Decision
@@ -858,7 +899,7 @@ export function NativeSession(props: Props) {
               />
             )}
             {!readOnly &&
-              target.provider === "codex" &&
+              (target.provider === "codex" || target.provider === "claude") &&
               active?.state === "waiting_input" &&
               state.controls.input && (
                 <Question
@@ -969,6 +1010,12 @@ export function NativeSession(props: Props) {
           {empty && (
             <p>
               <EnterHelp t={t} />
+              {target.provider === "claude" &&
+                availability.has("input.projectFile") &&
+                t(
+                  " · Type @ to include project text.",
+                  " · 输入 @ 引用项目文本。",
+                )}
               {target.provider === "codex" &&
                 t(
                   " · Drop files, paste PNGs or type @ for project files.",
@@ -1015,7 +1062,9 @@ export function NativeSession(props: Props) {
             }
             quote={
               !readOnly &&
-              target.provider === "codex" &&
+              (target.provider === "codex" ||
+                (target.provider === "claude" &&
+                  availability.has("input.lines"))) &&
               props.ready &&
               !props.blocked &&
               !busy

@@ -1,11 +1,15 @@
 //! One supervised print process per delivery. A continuation has a fresh
 //! turn, and only the bound UUID can select its native history.
+mod files;
 mod identity;
+mod results;
+use crate::infrastructure::roots::inputs::Workspace;
+use std::collections::VecDeque;
 mod order;
 pub(super) use order::ordered;
 mod process;
 mod review;
-pub(crate) use process::{binding, probe};
+pub(crate) use process::{binding, probe, shell_available};
 
 use super::{
     Claude, ClaudeError, ClaudeEvent, ClaudePermission, MAX_FRAME, StreamEvent, Value, json,
@@ -72,6 +76,8 @@ pub(crate) enum Purpose {
     Transfer,
 }
 
+type Proof = tokio::task::JoinHandle<Result<(files::Report, Option<String>)>>;
+
 pub(crate) struct Live {
     purpose: Purpose,
     transfer_digest: Option<[u8; 32]>,
@@ -83,11 +89,16 @@ pub(crate) struct Live {
     model: &'static str,
     turn: String,
     partial: Zeroizing<Vec<u8>>,
-    early: Option<Value>,
+    early: VecDeque<Value>,
+    shell: bool,
+    reader: Option<Workspace>,
+    ordinal: u16,
+    changes: files::Report,
+    proof: Option<Proof>,
     remaining: usize,
     ticket: Option<review::Ticket>,
     inspection: Option<review::Inspection>,
-    pending: Option<Event>,
+    pending: VecDeque<Event>,
     stopped: Option<Stop>,
 }
 
@@ -97,13 +108,14 @@ impl Live {
         binding: &str,
         purpose: Purpose,
         expected: &str,
+        reader: Option<Workspace>,
     ) -> Result<Self> {
         let model = process::model()?
             .filter(|id| *id == expected)
             .ok_or(Error::Identity)?;
         let id = process::session(binding)?;
         let rpc = Claude::new(NonZeroU64::MIN, id, true)?;
-        let child = timeout(
+        let (child, shell) = timeout(
             Duration::from_secs(12),
             process::launch(&workspace, id, purpose, model),
         )
@@ -119,10 +131,15 @@ impl Live {
             model,
             turn: String::new(),
             partial: Zeroizing::default(),
-            early: None,
+            early: VecDeque::new(),
+            shell,
+            reader,
+            ordinal: 0,
+            changes: files::Report::default(),
+            proof: None,
             remaining: 16 * 1024 * 1024,
             ticket: None,
-            pending: None,
+            pending: VecDeque::new(),
             stopped: None,
             inspection: None,
         })
@@ -155,20 +172,51 @@ impl Live {
         self.send(&wire).await
     }
 
-    pub(crate) async fn decide(&mut self, key: u64, allow: bool) -> Result<()> {
-        if key != 1 || self.owner.exited() {
-            return Err(ClaudeError::State.into());
-        }
-        let (ticket, input) = self.ticket.as_ref().ok_or(ClaudeError::State)?;
-        let wire = if allow {
-            let input = input.as_ref().ok_or(ClaudeError::State)?;
-            if !timeout(Duration::from_secs(1), review::absent(input)).await?? {
-                return Err(Error::Identity);
+    /// Validate before committing a native attempt. Check again at the
+    /// actual write boundary, where failure must remain conservative.
+    pub(crate) fn check_approval(
+        &self,
+        key: u64,
+    ) -> impl Future<Output = bool> + Send + Sync + use<> {
+        let check = self
+            .ticket
+            .as_ref()
+            .filter(|t| t.key == key && !self.owner.exited())
+            .zip(self.reader.clone())
+            .map(|(ticket, reader)| ticket.check(reader));
+        async move {
+            match check {
+                Some(check) => check.await.is_ok(),
+                None => false,
             }
-            self.rpc.allow(ticket, input)?
+        }
+    }
+
+    pub(crate) async fn decide(&mut self, key: u64, allow: bool) -> Result<()> {
+        let ticket = self
+            .ticket
+            .as_ref()
+            .filter(|t| t.key == key && t.name != "AskUserQuestion" && !self.owner.exited())
+            .ok_or(ClaudeError::State)?;
+        let wire = if allow {
+            ticket
+                .check(self.reader.clone().ok_or(Error::Identity)?)
+                .await?;
+            self.rpc
+                .allow(&ticket.id, ticket.input.as_ref().ok_or(Error::Identity)?)?
         } else {
-            self.rpc.deny(ticket)?
+            self.rpc.deny(&ticket.id)?
         };
+        self.send(&wire).await
+    }
+
+    pub(crate) async fn answer(&mut self, key: u64, value: &str) -> Result<()> {
+        let ticket = self
+            .ticket
+            .as_ref()
+            .filter(|t| t.key == key && !self.owner.exited())
+            .ok_or(ClaudeError::State)?;
+        let wire = self.rpc.allow(&ticket.id, &ticket.answer(value)?)?;
         self.send(&wire).await
     }
 
@@ -179,7 +227,9 @@ impl Live {
         if !self.rpc.completed() {
             self.owner.stop();
             self.stopped = Some(
-                if self.rpc.tool.as_ref().is_some_and(super::Tool::unconfirmed) {
+                if self.proof.is_some()
+                    || self.rpc.tool.as_ref().is_some_and(super::Tool::unconfirmed)
+                {
                     Stop::UnconfirmedWrite
                 } else {
                     Stop::Interrupted
@@ -187,9 +237,10 @@ impl Live {
             );
             self.rpc.disconnected();
             self.inspection = None;
-            self.early = None;
+            self.early.clear();
+            self.proof = None;
             self.ticket = None;
-            self.pending = None;
+            self.pending.clear();
         }
         Ok(())
     }
@@ -198,11 +249,22 @@ impl Live {
     // records, pending events and the child wait across those cancellations.
     pub(crate) async fn next(&mut self) -> Result<Event> {
         for _ in 0..32 {
-            if let Some(event) = self.pending.take() {
+            if let Some(proof) = &mut self.proof {
+                let (report, patch) = proof.await??;
+                self.proof = None;
+                self.changes = report;
+                if let Some(text) = patch {
+                    self.pending.push_back(Event::Diff {
+                        revision: self.ordinal.into(),
+                        text,
+                    });
+                }
+            }
+            if let Some(event) = self.pending.pop_front() {
                 return Ok(event);
             }
             if let Some(inspection) = &mut self.inspection {
-                let (ticket, event) = inspection.await;
+                let (ticket, event) = inspection.await?;
                 self.inspection = None;
                 self.ticket = Some(ticket);
                 return Ok(event);
@@ -230,19 +292,31 @@ impl Live {
                     self.rpc.take_usage().map(NativeTotals::claude),
                 ));
             }
-            let limit = MAX_FRAME - self.partial.len();
-            (&mut self.output)
-                .take(limit as u64)
-                .read_until(b'\n', &mut self.partial)
-                .await?;
-            let bytes = std::mem::take(&mut self.partial);
-            self.remaining = self
-                .remaining
-                .checked_sub(bytes.len())
-                .ok_or(ClaudeError::Limit)?;
-            let body = bytes.strip_suffix(b"\n").ok_or(ClaudeError::Protocol)?;
-            let mut frame = yiwocode_protocol::checked_json(body).map_err(ClaudeError::from)?;
-            identity::verify(&frame, &self.workspace, self.model, self.purpose)?;
+            let mut frame = if self.rpc.phase == super::Phase::Permission
+                && let Some(deferred) = self.early.pop_front()
+            {
+                deferred
+            } else {
+                let limit = MAX_FRAME - self.partial.len();
+                (&mut self.output)
+                    .take(limit as u64)
+                    .read_until(b'\n', &mut self.partial)
+                    .await?;
+                let bytes = std::mem::take(&mut self.partial);
+                self.remaining = self
+                    .remaining
+                    .checked_sub(bytes.len())
+                    .ok_or(ClaudeError::Limit)?;
+                let body = bytes.strip_suffix(b"\n").ok_or(ClaudeError::Protocol)?;
+                yiwocode_protocol::checked_json(body).map_err(ClaudeError::from)?
+            };
+            identity::verify(
+                &frame,
+                &self.workspace,
+                self.model,
+                self.purpose,
+                self.shell,
+            )?;
             if self.purpose == Purpose::Transfer && frame["type"] == "result" {
                 let answer = frame["result"]
                     .as_str()
@@ -285,55 +359,7 @@ impl Live {
                     | StreamEvent::MessageCompleted
                     | StreamEvent::TurnCompleted,
                 ) => (),
-                ClaudeEvent::Stream(StreamEvent::ToolFailed) => {
-                    self.pending = Some(Event::Tool {
-                        ordinal: 1,
-                        stage: ToolStage::Failed,
-                        text: "Claude Code refused to overwrite an unread file.".into(),
-                    });
-                    return Ok(Event::Tool {
-                        ordinal: 1,
-                        stage: ToolStage::Started("File change"),
-                        text: "Write requested\n".into(),
-                    });
-                }
-                ClaudeEvent::Stream(_) => return Err(ClaudeError::Protocol.into()),
-                ClaudeEvent::Permission(ticket) => {
-                    self.inspection = Some(review::inspect(
-                        ticket,
-                        &self.workspace,
-                        frame["request"]["input"].take(),
-                    ));
-                    return Ok(Event::Tool {
-                        ordinal: 1,
-                        stage: ToolStage::Started("File change"),
-                        text: "Write requested\n".into(),
-                    });
-                }
-                ClaudeEvent::Denied(_) | ClaudeEvent::Written(_) => {
-                    let written = matches!(event, ClaudeEvent::Written(_));
-                    let (ClaudeEvent::Denied(ticket) | ClaudeEvent::Written(ticket)) = event else {
-                        return Err(Error::Identity);
-                    };
-                    if !self.ticket.take().is_some_and(|(t, _)| t == ticket) {
-                        return Err(Error::Identity);
-                    }
-                    self.pending = Some(Event::Tool {
-                        ordinal: 1,
-                        stage: if written {
-                            ToolStage::Completed(None)
-                        } else {
-                            ToolStage::Failed
-                        },
-                        text: if written {
-                            "File created"
-                        } else {
-                            "Write denied"
-                        }
-                        .into(),
-                    });
-                    return Ok(Event::Resolved(1));
-                }
+                other => return self.tool_event(other, &mut frame),
             }
         }
         std::future::pending().await

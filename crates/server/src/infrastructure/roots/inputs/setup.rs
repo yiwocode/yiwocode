@@ -29,6 +29,9 @@ pub(crate) fn hostname() -> io::Result<String> {
 }
 
 impl Host for SetupHost {
+    fn claude_shell(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(crate::infrastructure::claude::live::shell_available())
+    }
     fn workspace_tools(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         #[cfg(target_os = "linux")]
         return Box::pin(crate::infrastructure::coding::workspace::available());

@@ -99,10 +99,10 @@ impl Room {
             .into();
             return Ok(());
         }
-        if super::claude(access.state) {
+        if super::claude(access.state) && !matches!(key, '@' | 'm') {
             self.notice = tr(
-                "Claude Code accepts plain text only. Choose Codex for files and commands.",
-                "Claude Code 仅接收纯文本。要发送文件或使用命令，请选择 Codex。",
+                "Use @ to include project text with Claude Code.",
+                "使用 @ 向 Claude Code 发送项目文本。",
             )
             .into();
             return Ok(());

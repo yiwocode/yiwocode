@@ -759,8 +759,8 @@ export function NativeSetup({
                         )
                       : provider === "claude"
                         ? t(
-                            "Text input. One new file per turn with approval. Start a new session after a server restart.",
-                            "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
+                            "Review file operations and answer questions here. Check /status for shell availability. Start a new session after a server restart.",
+                            "可审批文件操作、回答问题。用 /status 查看命令执行能力。服务重启后请新建会话。",
                           )
                         : rpi
                           ? t(

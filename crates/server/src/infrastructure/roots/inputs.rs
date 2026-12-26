@@ -284,6 +284,33 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// Bind a native approval to a checked file or to absence under a
+    /// particular parent. A failed lookup never authorizes replacement.
+    pub(crate) fn approval_source(
+        &self,
+        path: &str,
+    ) -> io::Result<(String, Option<Zeroizing<String>>)> {
+        self.verify_managed()?;
+        if !valid_path(path) || !self.visible(path) {
+            return Err(invalid());
+        }
+        let (directory, _) = path.rsplit_once('/').unwrap_or(("", ""));
+        let parent = self.open_node(directory, true)?;
+        let result = match self.open(path) {
+            Ok(file) => {
+                let file = file.read_input()?;
+                let text = std::str::from_utf8(file.object.content()).map_err(|_| invalid())?;
+                (file.identity, Some(Zeroizing::new(text.to_owned())))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (parent.identity, None),
+            Err(e) => return Err(e),
+        };
+        self.verify_managed()?;
+        Ok(result)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -49,6 +49,7 @@ pub enum ClaudeEvent {
     Permission(ClaudePermission),
     Denied(ClaudePermission),
     Written(ClaudePermission),
+    Failed(ClaudePermission),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,7 +66,7 @@ enum Phase {
     Complete,
 }
 
-/// One submission with at most one Write and one explicit attempt
+/// One submission with correlated tools and one explicit attempt
 /// to reconcile an interrupted text message in a new process generation.
 pub struct Claude {
     generation: NonZeroU64,
@@ -75,6 +76,9 @@ pub struct Claude {
     replay: bool,
     message: Message,
     tool: Option<Tool>,
+    waiting: Vec<Tool>,
+    settled: Vec<Tool>,
+    requests: std::collections::HashSet<String>,
     usage: Option<crate::domain::display::usage::Usage>,
     remaining: usize,
 }
@@ -112,6 +116,9 @@ impl Claude {
             replay: false,
             message: Message::default(),
             tool: None,
+            waiting: Vec::new(),
+            settled: Vec::new(),
+            requests: Default::default(),
             usage: None,
             remaining: MAX_TEXT,
         })
@@ -177,6 +184,8 @@ impl Claude {
         self.phase = Phase::Failed;
         self.message = Message::default();
         self.tool = None;
+        self.waiting.clear();
+        self.settled.clear();
     }
 
     /// Only a confirmed final result can return true.
@@ -251,12 +260,17 @@ impl Claude {
         let denials = frame["permission_denials"]
             .as_array()
             .ok_or(ClaudeError::Protocol)?;
-        let correct = match (&self.tool, denials.as_slice()) {
-            (None, []) => true,
-            (Some(t), []) => t.settled_without_denial(),
-            (Some(t), [denial]) => t.denied() && t.matches(denial, &denial["tool_input"]),
-            _ => false,
-        };
+        let mut seen = std::collections::HashSet::new();
+        let correct = self.tool.is_none()
+            && self.waiting.is_empty()
+            && self.settled.iter().filter(|t| t.denied()).count() == denials.len()
+            && denials.iter().all(|d| {
+                seen.insert(d["tool_use_id"].as_str())
+                    && self
+                        .settled
+                        .iter()
+                        .any(|t| t.denied() && t.matches(d, &d["tool_input"]))
+            });
         if !correct
             || frame["subtype"] != "success"
             || frame["is_error"] != false
