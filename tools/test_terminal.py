@@ -3217,6 +3217,7 @@ class TerminalTests(unittest.TestCase):
         if occupancy:
             workspace["busy"] = True
         disconnected = threading.Event()
+        final_refusal = threading.Event()
         branch_reads = []
         restricted = outage in ("revoked", "restricted")
         release = threading.Event()
@@ -3436,6 +3437,7 @@ class TerminalTests(unittest.TestCase):
                         dict(id=model, inputs=["text"], efforts=[effort], defaultEffort=effort)]
                     return self.reply(200, dict(workspaceId=ws, host="host", root="demo", git=True,
                         canManage=False, status="ready" if models else "missingModel",
+                        workspaceTools=not refusal,
                         models=models, profiles=[]))
                 if rpi and self.path.endswith("/native"):
                     probes.append("codex")
@@ -3467,7 +3469,9 @@ class TerminalTests(unittest.TestCase):
                         return self.reply(200, dict(items=items))
                     return self.reply(200, dict(items=[] if occupancy else [session]))
                 if self.path.endswith("/snapshot"):
-                    if refusal and snap["activeTurn"] and (len(posted) != 3 or release.is_set()):
+                    if refusal and snap["activeTurn"] and (
+                        len(posted) == 2 or (len(posted) == 3 and release.is_set()) or final_refusal.is_set()
+                    ):
                         snap.update(activeTurn=None, revision=snap["revision"] + 1)
                         # The last failure has no proof. Older events must not restore it.
                         event("turn.failed", **({"notDispatched": True} if len(posted) < 4 else {}))
@@ -3586,7 +3590,7 @@ class TerminalTests(unittest.TestCase):
                     self.assertIn(b"Codex not found", self.expect("r recheck", b"p"))
                     setup = self.expect("Enter create private session", b"p")
                     self.assertIn(model.encode(), setup)
-                    self.assertIn(b"Text only", setup)
+                    self.assertIn(b"Chat only" if refusal else b"Review workspace tool requests", setup)
                     self.assertIn(b"off", setup)
                     self.assertFalse(posted or selections)
                     room = fresh_enter("Enter send")
@@ -3633,7 +3637,11 @@ class TerminalTests(unittest.TestCase):
                         self.expect("> hello again", b"\td")
                         self.assertEqual(len(posted), 3)
                         self.expect("Enter send")
-                        self.expect("Failed", b"\r")
+                        # The old Failed frame may redraw while changing drafts.
+                        # Wait for the last request before releasing its own failure.
+                        self.expect("Accepted", b"\r")
+                        final_refusal.set()
+                        self.expect("Failed")
                         failed = self.expect("Enter send")
                         self.assertNotIn(b"RPi did not receive", failed)
                         self.assertNotIn(b"> hello", failed)

@@ -1,5 +1,100 @@
-//! A single assistant turn with tools and automatic retries disabled.
+//! One RPC dispatch. Only a supervised workspace may continue after tool use.
 use super::{MAX_TEXT, Outcome, Phase, Result, Rpi, RpiError, StreamEvent, Value};
+
+#[derive(Default)]
+pub(super) struct Cycle {
+    calls: std::collections::BTreeMap<String, (String, u8)>,
+    message: Option<Value>,
+    results: Vec<Value>,
+    rounds: u16,
+    pub(super) history: Vec<String>,
+}
+
+impl Cycle {
+    fn start(&mut self, msg: &Value, text: &str) -> Result<()> {
+        if self.rounds >= 64 {
+            return Err(RpiError::Limit);
+        }
+        self.rounds += 1;
+        let mut visible = String::new();
+        for part in msg["content"].as_array().ok_or(RpiError::Protocol)? {
+            match part["type"].as_str() {
+                Some("text") => visible.push_str(part["text"].as_str().ok_or(RpiError::Protocol)?),
+                Some("thinking" | "redacted_thinking") => {}
+                Some("toolCall") => {
+                    let id = part["id"]
+                        .as_str()
+                        .filter(|id| super::identifier(id))
+                        .ok_or(RpiError::Protocol)?;
+                    let name = part["name"].as_str().ok_or(RpiError::Protocol)?;
+                    if !matches!(
+                        name,
+                        "mcp__yiwo__read"
+                            | "mcp__yiwo__edit"
+                            | "mcp__yiwo__write"
+                            | "mcp__yiwo__run"
+                    ) || self.calls.len() >= 16
+                        || self.calls.insert(id.into(), (name.into(), 0)).is_some()
+                    {
+                        return Err(RpiError::Protocol);
+                    }
+                }
+                _ => return Err(RpiError::Protocol),
+            }
+        }
+        if visible != text || self.calls.is_empty() {
+            return Err(RpiError::Protocol);
+        }
+        self.message = Some(msg.clone());
+        Ok(())
+    }
+
+    fn record(&mut self, message: &Value) -> Result<()> {
+        let digest = super::live::message_digest(message).ok_or(RpiError::Protocol)?;
+        self.history.push(digest);
+        Ok(())
+    }
+
+    fn observe(&mut self, frame: &Value) -> Result<bool> {
+        let kind = frame["type"].as_str().ok_or(RpiError::Protocol)?;
+        if kind == "turn_end" {
+            if self.message.take().as_ref() != Some(&frame["message"])
+                || self.calls.values().any(|(_, stage)| *stage != 4)
+                || frame["toolResults"].as_array() != Some(&self.results)
+            {
+                return Err(RpiError::Protocol);
+            }
+            self.record(&frame["message"])?;
+            for result in std::mem::take(&mut self.results) {
+                self.record(&result)?;
+            }
+            self.calls.clear();
+            return Ok(true);
+        }
+        let body = if matches!(kind, "message_start" | "message_end") {
+            &frame["message"]
+        } else {
+            frame
+        };
+        let id = body["toolCallId"].as_str().ok_or(RpiError::Protocol)?;
+        let (name, stage) = self.calls.get_mut(id).ok_or(RpiError::Protocol)?;
+        if body["toolName"] != name.as_str() {
+            return Err(RpiError::Protocol);
+        }
+        match (*stage, kind) {
+            (0, "tool_execution_start") => *stage = 1,
+            (1, "tool_execution_update") => {}
+            (1, "tool_execution_end") if body["isError"].is_boolean() => *stage = 2,
+            (2, "message_start") if body["role"] == "toolResult" => *stage = 3,
+            (3, "message_end") if body["role"] == "toolResult" => {
+                *stage = 4;
+                self.results.push(body.clone());
+            }
+            _ => return Err(RpiError::Protocol),
+        }
+        Ok(false)
+    }
+}
 
 impl Rpi {
     pub(super) fn terminal(&mut self) -> Result<StreamEvent> {
@@ -48,6 +143,12 @@ impl Rpi {
                 self.phase = Phase::Message;
                 event = Some(TurnStarted);
             }
+            (Phase::Continue, Some("turn_start")) => self.phase = Phase::Message,
+            (Phase::Tools, _) => {
+                if self.cycle.observe(v)? {
+                    self.phase = Phase::Continue;
+                }
+            }
             (Phase::Message, Some("message_start" | "message_end"))
                 if matches!(msg["role"].as_str(), Some("system" | "user")) => {}
             (Phase::Message, Some("message_start")) if self.assistant(msg) => {
@@ -73,7 +174,7 @@ impl Rpi {
                 match update["type"].as_str() {
                     Some("text_delta") => {
                         let delta = update["delta"].as_str().ok_or(RpiError::Protocol)?;
-                        if self.text.len() + delta.len() > MAX_TEXT {
+                        if self.output.len() + self.text.len() + delta.len() > MAX_TEXT {
                             return Err(RpiError::Limit);
                         }
                         if !delta.is_empty() {
@@ -81,6 +182,7 @@ impl Rpi {
                             event = Some(Text(delta.into()));
                         }
                     }
+                    Some("toolcall_start" | "toolcall_delta" | "toolcall_end") if self.coding => {}
                     Some(
                         "text_start" | "text_end" | "thinking_start" | "thinking_delta"
                         | "thinking_end",
@@ -88,8 +190,20 @@ impl Rpi {
                     _ => return Err(RpiError::Protocol),
                 }
             }
+            (Phase::Streaming, Some("message_end"))
+                if self.coding && self.assistant(msg) && msg["stopReason"] == "toolUse" =>
+            {
+                self.cycle.start(msg, &self.text)?;
+                self.readings.add_round(&msg["usage"]);
+                self.output.push_str(&self.text);
+                self.text.clear();
+                self.phase = Phase::Tools;
+            }
             (Phase::Streaming, Some("message_end")) => {
                 let outcome = self.reconcile(msg)?;
+                if self.coding {
+                    self.cycle.record(msg)?;
+                }
                 self.readings.begin(&msg["usage"]);
                 self.outcome = Some(outcome);
                 if outcome == Outcome::Stop {

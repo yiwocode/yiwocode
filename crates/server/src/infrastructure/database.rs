@@ -307,6 +307,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
 }
 
 const NATIVE_NOTIFICATION_SCHEMA: &str = include_str!("database/050_native_notifications.sql");
+const PI_TOOLS_SCHEMA: &str = include_str!("database/055_pi_tools.sql");
 const MANAGED_BRANCH_SCHEMA: &str = include_str!("database/054_managed_branch.sql");
 const GROK_SCHEMA: &str = include_str!("database/053_grok.sql");
 const PI_SCHEMA: &str = include_str!("database/052_pi.sql");
@@ -363,13 +364,14 @@ const LOGIN_SCHEMA: &str = include_str!("database/002_login.sql");
 // The migration history authenticates neither live DDL nor extra triggers.
 // Check all identity objects before either direct handler can accept input.
 async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usize> {
-    verify_identity_objects(db, RENEWAL_SCHEMA, MANAGED_BRANCH_SCHEMA).await
+    verify_identity_objects(db, RENEWAL_SCHEMA, MANAGED_BRANCH_SCHEMA, true).await
 }
 
 async fn verify_identity_objects(
     db: &mut SqliteConnection,
     devices: &str,
     worktrees: &str,
+    pi_tools: bool,
 ) -> DatabaseResult<usize> {
     let mut expected: Vec<&str> = [
         super::admin::SCHEMA,
@@ -395,6 +397,7 @@ async fn verify_identity_objects(
     // interior semicolons. SQLite stores the text without its final terminator.
     expected.extend(
         [
+            if pi_tools { PI_TOOLS_SCHEMA } else { "" },
             AUDIT_SCHEMA,
             RECOVERY_SCHEMA,
             ACCOUNT_SCHEMA,
@@ -502,6 +505,11 @@ async fn verify_identity_objects(
             schema.trim().split("\n\n").filter(move |ddl| {
                 ddl.starts_with("CREATE ")
                     && !ddl.starts_with("CREATE TEMP ")
+                    && !(pi_tools
+                        && schema != PI_TOOLS_SCHEMA
+                        && (ddl.starts_with("CREATE VIEW live_requests ")
+                            || ddl.starts_with("CREATE VIEW current_responders ")
+                            || ddl.starts_with("CREATE VIEW notification_access ")))
                     && !(devices == RENEWAL_SCHEMA
                         && ((schema == NOTIFICATIONS_SCHEMA
                             && ddl.starts_with("CREATE VIEW notification_access "))
@@ -823,6 +831,10 @@ const PLAN: &[migrations::Migration] = &[
         version: 54,
         sql: MANAGED_BRANCH_SCHEMA,
     },
+    migrations::Migration {
+        version: 55,
+        sql: PI_TOOLS_SCHEMA,
+    },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;
@@ -878,9 +890,12 @@ async fn open_with(
         for (index, step) in steps.iter().enumerate().skip(applied) {
             // A table rebuild must not erase evidence of legacy DDL drift.
             if step.sql == RENEWAL_SCHEMA {
-                verify_identity_objects(&mut db, DEVICE_SCHEMA, WORKTREE_SCHEMA).await?;
+                verify_identity_objects(&mut db, DEVICE_SCHEMA, WORKTREE_SCHEMA, false).await?;
             } else if step.sql == MANAGED_BRANCH_SCHEMA {
-                verify_identity_objects(&mut db, RENEWAL_SCHEMA, WORKTREE_SCHEMA).await?;
+                verify_identity_objects(&mut db, RENEWAL_SCHEMA, WORKTREE_SCHEMA, false).await?;
+            } else if step.sql == PI_TOOLS_SCHEMA {
+                verify_identity_objects(&mut db, RENEWAL_SCHEMA, MANAGED_BRANCH_SCHEMA, false)
+                    .await?;
             }
             migrations::apply(&mut db, &steps, index)
                 .await

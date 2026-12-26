@@ -77,8 +77,8 @@ impl Room {
         }
         if super::pi(access.state) {
             self.notice = tr(
-                "Pi accepts plain text only. Tools and extensions are disabled.",
-                "Pi 仅支持纯文本。工具与扩展已停用。",
+                "Pi accepts text input. Describe the file or command in your message.",
+                "Pi 接收文本输入。请在消息中说明文件或命令。",
             )
             .into();
             return Ok(());
@@ -109,8 +109,8 @@ impl Room {
         }
         if rpi(access.state) {
             self.notice = tr(
-                "RPi accepts plain text only. Choose Codex for files and commands.",
-                "RPi 仅接收纯文本。要发送文件或使用命令，请选择 Codex。",
+                "RPi accepts text input. Describe the file or command in your message.",
+                "RPi 接收文本输入。请在消息中说明文件或命令。",
             )
             .into();
             return Ok(());

@@ -724,7 +724,7 @@ export function NativeSetup({
             }
           >
             <strong>
-              {rpi || provider === "acp"
+              {provider === "acp"
                 ? t("Text only", "仅文本")
                 : t("Model inputs", "模型输入") +
                   " · " +
@@ -732,40 +732,45 @@ export function NativeSetup({
                     .map((i) => inputNames[i])
                     .join(t(", ", "、"))}
             </strong>{" "}
-            {provider === "acp"
+            {rpi && !native?.workspaceTools
               ? t(
-                  "Permission requests denied. Model checked at creation. Start a new session after peer exit or restart.",
-                  "自动拒绝权限请求。创建时核对模型。对端退出或服务重启后请新建会话。",
+                  "Chat only on this host. Check Linux user namespaces, bubblewrap, Python 3, Bash and Node, then recheck the host.",
+                  "此主机目前仅可对话。请检查 Linux 用户命名空间、bubblewrap、Python 3、Bash 和 Node 后重新检测。",
                 )
-              : provider === "pi"
+              : provider === "acp"
                 ? t(
-                    "Pi SDK · Steer and Follow-up are available during a turn. Tools and extensions are disabled.",
-                    "Pi SDK · 运行期间可引导或追加后续输入。工具与扩展已停用。",
+                    "Permission requests denied. Model checked at creation. Start a new session after peer exit or restart.",
+                    "自动拒绝权限请求。创建时核对模型。对端退出或服务重启后请新建会话。",
                   )
-                : provider === "grok"
+                : provider === "pi"
                   ? t(
-                      "No tool approval. If the login or history changes, start a new session.",
-                      "不授予工具权限。登录或历史发生变化后请新建会话。",
+                      "Pi SDK · Steer and Follow-up are available during a turn. Workspace tools require approval.",
+                      "Pi SDK · 运行期间可引导或追加后续输入。工作区工具需经审批。",
                     )
-                  : provider === "agy"
+                  : provider === "grok"
                     ? t(
-                        "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
-                        "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
+                        "No tool approval. If the login or history changes, start a new session.",
+                        "不授予工具权限。登录或历史发生变化后请新建会话。",
                       )
-                    : provider === "claude"
+                    : provider === "agy"
                       ? t(
-                          "Text input. One new file per turn with approval. Start a new session after a server restart.",
-                          "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
+                          "Text only. File access, commands and web actions are blocked. Start a new session after a service restart.",
+                          "仅文本。禁止访问文件、运行命令或访问网页。服务重启后请新建会话。",
                         )
-                      : rpi
+                      : provider === "claude"
                         ? t(
-                            `${name} tools are disabled. Creating a session sends no message.`,
-                            `已禁用 ${name} 工具。创建会话不会发送消息。`,
+                            "Text input. One new file per turn with approval. Start a new session after a server restart.",
+                            "支持文本输入。每轮经审批可新建一个文件。服务重启后请新建会话。",
                           )
-                        : t(
-                            "Setup sends no message and grants no file or tool access.",
-                            "设置不会发送消息，也不会授予文件或工具访问权限。",
-                          )}
+                        : rpi
+                          ? t(
+                              `${name} workspace tools require approval. Creating a session sends no message.`,
+                              `${name} 工作区工具需经审批。创建会话不会发送消息。`,
+                            )
+                          : t(
+                              "Setup sends no message and grants no file or tool access.",
+                              "设置不会发送消息，也不会授予文件或工具访问权限。",
+                            )}
           </p>
         )}
         {ready && createAllowed && !manage && !editing && (

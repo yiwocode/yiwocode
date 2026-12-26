@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 pub(super) const PREAMBLE: &str =
     "Respond to the user in plain text. Tools and workspace access are disabled.";
+pub(super) const CODING: &str = "Use the provided workspace tools when asked to code. Use relative paths and request only necessary operations. Each call requires approval. Do not retry a refusal. Report actual test results.";
 const VERSION: &str = "0.1.11";
 const NO_MODELS: &[u8] =
     b"No models available. Use /login to log into a provider via OAuth or API key. See:";
@@ -102,16 +103,13 @@ async fn verified(slots: &'static Semaphore) -> Result<(Command, Permit)> {
         "--offline",
         "--mode",
         "rpc",
+        // 0.1.11 ignores project-local configuration under this flag.
         "--no-approve",
-        "--no-tools",
         "--no-extensions",
-        "--no-mcp",
         "--no-skills",
         "--no-prompt-templates",
         "--no-themes",
         "--no-context-files",
-        "--system-prompt",
-        PREAMBLE,
     ]);
     Ok((cmd, permit))
 }
@@ -152,7 +150,14 @@ pub(super) fn inspect(frame: &Value) -> Result<Model> {
 async fn discover() -> Result<Model> {
     static SLOTS: Semaphore = Semaphore::const_new(2);
     let (mut cmd, permit) = verified(&SLOTS).await?;
-    cmd.arg("--no-session").stderr(Stdio::piped());
+    cmd.args([
+        "--no-tools",
+        "--no-mcp",
+        "--system-prompt",
+        PREAMBLE,
+        "--no-session",
+    ])
+    .stderr(Stdio::piped());
     let child = Owned::launch(cmd, permit).await?;
     let mut input = child.input.ok_or(RpiError::State)?;
     let write = input
@@ -202,6 +207,9 @@ pub(super) async fn launch(
     effort: &str,
     prior: Option<(&str, bool)>,
     writer: Option<std::fs::File>,
+    #[cfg(target_os = "linux")] tools: &mut Option<
+        crate::infrastructure::coding::workspace::Workspace,
+    >,
 ) -> Result<(Owned, Option<PathBuf>)> {
     static RUNNING: Semaphore = Semaphore::const_new(8);
     let (mut cmd, permit) = verified(&RUNNING).await?;
@@ -220,6 +228,29 @@ pub(super) async fn launch(
     })
     .await?;
     let path = path?;
+    #[cfg(target_os = "linux")]
+    if prior.is_some()
+        && writer.is_none()
+        && let Some(node) = crate::infrastructure::coding::workspace::node()
+    {
+        *tools = crate::infrastructure::coding::workspace::Workspace::open(
+            dir.parent().ok_or(RpiError::State)?,
+            workspace,
+            "RPi",
+        )?;
+        if let Some(gate) = tools {
+            gate.configure_rpi(&mut cmd, &node)?;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let enabled = tools.is_some();
+    #[cfg(not(target_os = "linux"))]
+    let enabled = false;
+    if enabled {
+        cmd.args(["--system-prompt", CODING]);
+    } else {
+        cmd.args(["--no-tools", "--no-mcp", "--system-prompt", PREAMBLE]);
+    }
     cmd.current_dir(workspace)
         .args(["--model", model, "--thinking", effort, "--session-dir"])
         .arg(dir);

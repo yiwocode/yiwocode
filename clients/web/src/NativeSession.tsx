@@ -311,8 +311,8 @@ function Interrupt({ state, target, ready, submit, t, composer }: Controls) {
                     )
                   : target.provider === "rpi" || target.provider === "pi"
                     ? t(
-                        `This asks ${agentNames[target.provider]} to stop. The reply may be incomplete.`,
-                        `将要求 ${agentNames[target.provider]} 停止，回答可能不完整。`,
+                        `This asks ${agentNames[target.provider]} to stop. Changes already made will remain.`,
+                        `将要求 ${agentNames[target.provider]} 停止，已产生的修改会保留。`,
                       )
                     : t(
                         "This asks Codex to stop. Changes already made will remain.",
@@ -830,7 +830,9 @@ export function NativeSession(props: Props) {
               !shared &&
               connected &&
               !readOnly &&
-              target.provider === "codex" && (
+              (target.provider === "codex" ||
+                target.provider === "pi" ||
+                target.provider === "rpi") && (
                 <ReplyChanges
                   t={t}
                   activity={state.activity}
@@ -841,18 +843,16 @@ export function NativeSession(props: Props) {
             {active && (
               <span role="status">{phase(active.state, t, agent)}</span>
             )}
-            {!readOnly &&
-              target.provider !== "rpi" &&
-              target.provider !== "pi" && (
-                <Decision
-                  key={JSON.stringify([
-                    "approval",
-                    active?.turnId,
-                    state.controls.approval,
-                  ])}
-                  {...props}
-                />
-              )}
+            {!readOnly && (
+              <Decision
+                key={JSON.stringify([
+                  "approval",
+                  active?.turnId,
+                  state.controls.approval,
+                ])}
+                {...props}
+              />
+            )}
             {!readOnly &&
               target.provider === "codex" &&
               active?.state === "waiting_input" &&

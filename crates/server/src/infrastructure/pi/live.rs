@@ -128,7 +128,21 @@ pub(crate) struct Prior<'a> {
 async fn initialize(cwd: &Path, prior: Option<&Prior<'_>>) -> Result<(Live, Model)> {
     let directory = prior.map(|p| p.directory.to_owned());
     let mut pipe = process::Pipe::launch(directory.clone()).await?;
-    pipe.send(json!({"subagent":prior.is_some_and(|p|p.subagent),"cwd":cwd,"directory":directory,"id":prior.map(|p|p.id),"history":prior.and_then(|p|p.history)})).await?;
+    #[cfg(target_os = "linux")]
+    let tools = if let Some(prior) = prior.filter(|p| !p.subagent) {
+        crate::infrastructure::coding::workspace::Workspace::open(
+            prior.directory.parent().ok_or(Error::Protocol)?,
+            cwd,
+            "Pi",
+        )?
+    } else {
+        None
+    };
+    #[cfg(target_os = "linux")]
+    let workspace = tools.as_ref().map(|tools| tools.directory());
+    #[cfg(not(target_os = "linux"))]
+    let workspace: Option<&Path> = None;
+    pipe.send(json!({"workspace":workspace,"subagent":prior.is_some_and(|p|p.subagent),"cwd":cwd,"directory":directory,"id":prior.map(|p|p.id),"history":prior.and_then(|p|p.history)})).await?;
     let frame = pipe.read().await?;
     if matches!(frame, Frame::Missing) {
         return Err(Error::Model);
@@ -163,6 +177,8 @@ async fn initialize(cwd: &Path, prior: Option<&Prior<'_>>) -> Result<(Live, Mode
     };
     Ok((
         Live {
+            #[cfg(target_os = "linux")]
+            tools,
             pipe,
             child: if prior.is_some_and(|p| p.subagent) {
                 Child::Ready
@@ -217,6 +233,8 @@ pub(crate) async fn create(cwd: &Path, model: &str, effort: &str) -> Result<Stri
 }
 
 pub(crate) struct Live {
+    #[cfg(target_os = "linux")]
+    tools: Option<crate::infrastructure::coding::workspace::Workspace>,
     child: Child,
     pipe: process::Pipe,
     id: String,
@@ -286,6 +304,8 @@ impl Live {
 
     pub(crate) async fn interrupt(&mut self, _native: &str) -> Result<()> {
         self.interrupted = true;
+        #[cfg(target_os = "linux")]
+        drop(self.tools.take());
         self.pipe
             .send(json!({"type":"abort","turn":self.turn,"generation":self.generation}))
             .await
@@ -322,12 +342,34 @@ impl Live {
         self.receipt.pending = Some((input.key, mode));
         self.pipe.send(frame).await
     }
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn decide(&mut self, key: u64, allow: bool) -> Result<()> {
+        self.tools
+            .as_mut()
+            .ok_or(Error::Protocol)?
+            .decide(key, allow)
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn next(&mut self) -> Result<Event> {
         loop {
             if self.terminal.is_some() {
                 self.pipe.finish().await?;
                 return self.terminal.take().ok_or(Error::Protocol);
             }
+            #[cfg(target_os = "linux")]
+            let frame = if let Some(tools) = &mut self.tools
+                && self.entry.is_some()
+            {
+                tokio::select! {biased;
+                    event=tools.next()=>return Ok(event?),
+                    frame=self.pipe.read()=>frame?,
+                }
+            } else {
+                self.pipe.read().await?
+            };
+            #[cfg(not(target_os = "linux"))]
             let frame = self.pipe.read().await?;
             if let Some(event) = self.observe(frame)? {
                 return Ok(event);
@@ -384,6 +426,10 @@ impl Live {
                 && outputs <= MAX =>
             {
                 if matches!(self.child, Child::Running { .. }) {
+                    return Err(Error::Protocol);
+                }
+                #[cfg(target_os = "linux")]
+                if self.tools.as_ref().is_some_and(|tools| !tools.idle()) {
                     return Err(Error::Protocol);
                 }
                 self.receipt.verify_end(removed)?;

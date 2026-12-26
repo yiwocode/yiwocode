@@ -508,6 +508,7 @@ test("RPi recovery creates only the displayed text target and resumes it", async
             host: binding.host,
             root: binding.root,
             version: rpi ? "0.1.11" : null,
+            workspaceTools: rpi && writes.length > 0,
             git: false,
             canManage: false,
             status: !rpi ? "missing" : ready ? "ready" : "missingModel",
@@ -559,7 +560,9 @@ test("RPi recovery creates only the displayed text target and resumes it", async
     await button("Recheck").press("Enter");
     await expect(rpi).toBeFocused();
     await expect(page.getByText(/Effective model/)).toContainText(staleModel);
-    await expect(page.getByText(/Text only/)).toBeVisible();
+    await expect(
+      page.getByText(/Chat only on this host.*bubblewrap/),
+    ).toBeVisible();
     await expect(page.getByRole("combobox")).toHaveCount(0);
     await expect(button("Use profile")).toHaveCount(0);
     expect(writes).toHaveLength(0);
@@ -571,6 +574,9 @@ test("RPi recovery creates only the displayed text target and resumes it", async
       binding.model,
     );
     expect(writes).toHaveLength(1);
+    await expect(
+      page.getByText(/workspace tools require approval/),
+    ).toBeVisible();
     await button("Create private session").click();
     const composer = page.locator(".composer");
     await expect(composer).toContainText("RPi · sample/example-model · off");

@@ -54,6 +54,7 @@ pub(crate) struct Directory {
 }
 
 pub(crate) trait Host: Send + Sync {
+    fn workspace_tools(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
     fn inspect(&self, path: &str, identity: Option<&str>) -> io::Result<Directory>;
     fn probe(&self, provider: Provider) -> Pin<Box<dyn Future<Output = Probe> + Send + '_>>;
 }
@@ -65,6 +66,7 @@ pub(crate) struct Plan {
 }
 
 pub(crate) struct Observation {
+    pub workspace_tools: Option<bool>,
     pub request: Request,
     pub grant: Grant,
     pub directory: Directory,
@@ -72,6 +74,7 @@ pub(crate) struct Observation {
 }
 
 pub(crate) struct Catalog {
+    pub workspace_tools: Option<bool>,
     pub grant: Grant,
     pub directory: Directory,
     pub probe: Option<Probe>,
@@ -109,7 +112,19 @@ impl Plan {
         } else {
             None
         };
+        let workspace_tools = if matches!(
+            self.request,
+            Request::Native(_, Intent::Inspect(Provider::Pi | Provider::Rpi, _))
+        ) && probe
+            .as_ref()
+            .is_some_and(|p| p.status == crate::domain::native::Status::Ready)
+        {
+            Some(self.host.workspace_tools().await)
+        } else {
+            None
+        };
         Ok(Observation {
+            workspace_tools,
             request: self.request,
             grant: self.grant,
             directory,

@@ -43,6 +43,8 @@ enum Status {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Catalog {
+    #[serde(default)]
+    workspace_tools: bool,
     host: String,
     root: String,
     workspace_id: String,
@@ -1043,6 +1045,16 @@ impl Setup {
                         "  Text only · Permission requests denied · Model checked at creation",
                         "  仅文本 · 自动拒绝权限请求 · 创建时核对模型",
                     )
+                } else if matches!(self.agent, Agent::Pi | Agent::Rpi) && !data.workspace_tools {
+                    tr(
+                        "  Chat only · Check Linux userns, bwrap, Python 3, Bash and Node. r recheck",
+                        "  仅对话 · 检查 Linux 用户命名空间、bwrap、Python 3、Bash 和 Node。r 重新检测",
+                    )
+                } else if matches!(self.agent, Agent::Pi | Agent::Rpi) {
+                    tr(
+                        "  Text input · Review workspace tool requests",
+                        "  文本输入 · 工作区工具需要审批",
+                    )
                 } else {
                     tr("  Text only · No tools", "  仅文本 · 无工具")
                 }
@@ -1084,8 +1096,8 @@ impl Setup {
                 wrap(
                     &mut frame.rows,
                     tr(
-                        "  Pi SDK · Text only. Tools and extensions disabled.",
-                        "  Pi SDK · 仅文本。工具和扩展已停用。",
+                        "  Pi SDK · Steer or follow up during a turn.",
+                        "  Pi SDK · 运行时可以引导或追加消息。",
                     ),
                     width,
                 );

@@ -1,0 +1,67 @@
+[
+  {
+    "name": "mcp__yiwo__read",
+    "description": "Read a small UTF-8 file by workspace-relative path.",
+    "parameters": {
+      "type": "object",
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "mcp__yiwo__write",
+    "description": "Create a new UTF-8 file. Never overwrites.",
+    "parameters": {
+      "type": "object",
+      "required": ["path", "content"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "mcp__yiwo__edit",
+    "description": "Replace one exact, unique text range.",
+    "parameters": {
+      "type": "object",
+      "required": ["path", "oldText", "newText"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "oldText": {
+          "type": "string"
+        },
+        "newText": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "mcp__yiwo__run",
+    "description": "Run a shell command in the workspace without network access.",
+    "parameters": {
+      "type": "object",
+      "required": ["command"],
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        }
+      }
+    }
+  }
+]

@@ -2568,6 +2568,8 @@ class RpiReplayTests(NativeReplayTests):
         native = "projects/" + self.project["id"] + "/native?provider=rpi"
         catalog = self.request(self.address, native, 200, self.member)[0]
         self.assertEqual((catalog["version"], catalog["status"]), ("0.1.11", "ready"))
+        # This fixture has RPi but no Node in its isolated search path.
+        self.assertIs(catalog["workspaceTools"], False)
         self.assertEqual(catalog["models"], [dict(id=self.model, inputs=["text"], efforts=["low"],
                                                   defaultEffort="low")])
         headers = {**self.member, "Idempotency-Key": "create"}

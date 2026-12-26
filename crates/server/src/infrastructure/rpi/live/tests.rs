@@ -95,6 +95,14 @@ fn peer() -> (Live, tokio::io::DuplexStream) {
         .unwrap();
     (
         Live {
+            #[cfg(target_os = "linux")]
+            tools: None,
+            history: None,
+            seal: false,
+            verifying: false,
+            prior: None,
+            entries: 0,
+            prompt: Zeroizing::default(),
             rpc,
             read: BufReader::new(Box::new(read)),
             write: Box::new(write),

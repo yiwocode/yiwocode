@@ -160,6 +160,7 @@ export function parseNative(
   return {
     provider,
     revision,
+    workspaceTools: data.workspaceTools === true,
     host: safeText(data.host),
     root: safeText(data.root),
     status,

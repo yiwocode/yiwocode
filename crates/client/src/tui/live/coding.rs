@@ -57,7 +57,7 @@ fn frozen(state: &Snapshot) -> bool {
 fn has_tool_output(state: &Snapshot) -> bool {
     !matches!(
         Agent::for_profile(state.binding.profile_id.as_str()),
-        Some(Agent::Acp | Agent::Pi | Agent::Grok | Agent::Agy | Agent::Rpi)
+        Some(Agent::Acp | Agent::Grok | Agent::Agy)
     )
 }
 
@@ -1035,6 +1035,22 @@ mod tests {
     fn key(room: &mut Room, key: Key) {
         let input = Event::Key(KeyEvent::new(key, KeyModifiers::NONE));
         assert!(matches!(room.edit_coding(input, false), Command::Stay));
+    }
+
+    #[test]
+    fn pi_and_rpi_expand_historical_tools() {
+        for name in ["pi", "rpi"] {
+            let mut session = room_with(1, "ok", |state| {
+                state["binding"]["profileId"] = json!(name);
+                state["binding"]["provider"] = json!(name);
+                state["binding"]["model"] = json!("local/model");
+                state["binding"]["effort"] = json!("low");
+            });
+            let event = Event::Key(KeyEvent::new(Key::Char('o'), KeyModifiers::CONTROL));
+            assert!(matches!(session.edit_coding(event, false), Command::Stay));
+            assert!(session.tools_expanded());
+            assert!(session.menu_flags().tools);
+        }
     }
 
     #[test]

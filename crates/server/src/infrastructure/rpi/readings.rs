@@ -1,4 +1,4 @@
-//! RPi 0.1.11 text mode. Only matching counters in all three final
+//! RPi 0.1.11 terminal usage. Only matching counters in all three final
 //! assistant copies survive. Cost and timing are separate evidence.
 use super::{Phase, Rpi, Value};
 use crate::domain::display::{
@@ -12,9 +12,19 @@ pub(super) struct Readings {
     input: Option<u64>,
     output: Option<u64>,
     delivered: bool,
+    prior: Option<[Option<u64>; 2]>,
 }
 
 impl Readings {
+    // The cycle checks message_end against turn_end before a later
+    // response can consume these totals. Missing fields stay unknown.
+    pub(super) fn add_round(&mut self, raw: &Value) {
+        let totals = self.prior.get_or_insert([Some(0); 2]);
+        for (total, key) in totals.iter_mut().zip(["input", "output"]) {
+            *total = total.and_then(|n| n.checked_add(raw[key].as_u64()?));
+        }
+    }
+
     pub(super) fn begin(&mut self, raw: &Value) {
         self.input = raw["input"].as_u64();
         self.output = raw["output"].as_u64();
@@ -63,6 +73,13 @@ impl Rpi {
             return None;
         }
         self.readings.delivered = true;
+        if let Some([input, output]) = self.readings.prior {
+            self.readings.input = self.readings.input.and_then(|n| n.checked_add(input?));
+            self.readings.output = self.readings.output.and_then(|n| n.checked_add(output?));
+            if !self.readings.observed() {
+                return None;
+            }
+        }
         let native = |tokens| Count {
             tokens,
             source: Measurement::Native,
@@ -73,4 +90,19 @@ impl Rpi {
             ..Usage::default()
         })
     }
+}
+
+#[test]
+fn sum_verified_tool_rounds_once_and_keep_overflow_unknown() {
+    use serde_json::json;
+    let mut rpc = Rpi::new(std::num::NonZeroU64::MIN, "p", "m").unwrap();
+    rpc.phase = Phase::Ready;
+    rpc.readings
+        .add_round(&json!({"input":12,"output":u64::MAX}));
+    rpc.readings.add_round(&json!({"input":6,"output":0}));
+    rpc.readings.begin(&json!({"input":0,"output":1}));
+    let usage = rpc.take_usage().unwrap();
+    assert_eq!(usage.input.unwrap().tokens, 18);
+    assert!(usage.output.is_none());
+    assert!(rpc.take_usage().is_none());
 }

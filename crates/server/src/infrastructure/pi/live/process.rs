@@ -21,7 +21,14 @@ use tokio::{
 use zeroize::Zeroizing;
 
 static SLOTS: Semaphore = Semaphore::const_new(8);
-const SOURCE: &str = include_str!("bridge.mjs");
+const SOURCE: &str = concat!(
+    "const catalog = ",
+    include_str!("../../coding/workspace/catalog.json"),
+    ";\n",
+    include_str!("../../coding/workspace/tools.mjs"),
+    "\n",
+    include_str!("bridge.mjs")
+);
 
 fn command(directory: Option<&Path>) -> Result<Command> {
     let root = env::var_os("PI_CODING_AGENT_DIR")

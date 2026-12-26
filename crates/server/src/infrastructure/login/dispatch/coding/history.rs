@@ -35,8 +35,8 @@ pub(super) async fn expected(
             answer: Zeroizing::new(answer),
         });
     }
-    let mut rows = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
-        "SELECT t.state, u.body, r.body FROM commands c
+    let mut rows = sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(
+        "SELECT t.state, u.body, r.body,h.digest FROM commands c LEFT JOIN pi_history h USING(command_id)
          JOIN dispatch_attempts a USING(command_id) JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id
          JOIN turns t ON t.command_id=c.command_id
          LEFT JOIN items u ON u.session_id=c.session_id AND u.item_id=c.turn_id||'-user'
@@ -46,7 +46,11 @@ pub(super) async fn expected(
     )
     .bind(session.encode())
     .fetch(db);
-    while let Some((state, prompt, answer)) = rows.try_next().await? {
+    while let Some((state, prompt, answer, digest)) = rows.try_next().await? {
+        if let Some(digest) = digest {
+            history.push(Exchange::Sealed(digest));
+            continue;
+        }
         let Some(prompt) = prompt else {
             return Ok(None);
         };
