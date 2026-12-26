@@ -613,6 +613,30 @@ where
                 if path == "settings" {
                     return state.settings(&session, &request, &data).await;
                 }
+                if method == Method::GET
+                    && let Some(key) = path
+                        .strip_prefix("sessions/")
+                        .and_then(|v| v.strip_suffix("/capabilities"))
+                {
+                    let id =
+                        crate::domain::authorization::SessionId::decode(key).ok_or(NotFound)?;
+                    let plan = state
+                        .flow
+                        .capability_plan(&session, id)
+                        .await
+                        .map_err(projects::error)?;
+                    drop(state);
+                    let reading = plan.inspect().await.map_err(projects::error)?;
+                    let mut state = service.lock().await;
+                    let current = state
+                        .flow
+                        .capability_plan(&session, id)
+                        .await
+                        .map_err(projects::error)?;
+                    let report = plan.release(current, reading).map_err(projects::error)?;
+                    drop(state);
+                    return Ok(native::capabilities(report));
+                }
                 if matches!(*method, Method::GET | Method::POST)
                     && let Some(id) = native::session(path)
                 {

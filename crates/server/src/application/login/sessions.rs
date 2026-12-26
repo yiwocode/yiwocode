@@ -164,6 +164,12 @@ pub(crate) trait SessionStore:
     RestoreStore + super::coding::CodingStore + ProjectStore + super::holds::HoldStore
 {
     type Reader: super::native::ReadOnlyAdapter;
+    async fn capability_plan(
+        &mut self,
+        actor: &PasswordSession,
+        session: SessionId,
+        clock: &Clock,
+    ) -> ProjectResult<super::capabilities::Plan>;
     async fn native_reader(
         &mut self,
         actor: &PasswordSession,

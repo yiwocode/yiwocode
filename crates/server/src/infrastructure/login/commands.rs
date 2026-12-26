@@ -19,10 +19,39 @@ use sqlx::{Connection, Row};
 
 // Reject unsupported wire input before any attempt or queue mutation.
 fn admissible(profile: &str, text: &str) -> bool {
-    super::super::coding::valid_prompt(text)
-        && text.trim() != "/compact"
-        && !(matches!(profile, "acp" | "grok") && text.trim_start().starts_with(['/', '!']))
-        && !(profile == "grok" && text.contains('\0'))
+    ordinary(super::coding::namespace(profile).unwrap_or_default(), text).is_some()
+}
+
+/// Admit the original draft and decode a literal exactly once at the receiver.
+/// Never infer control intent from text, including previously persisted input.
+pub(super) fn ordinary<'a>(namespace: &str, text: &'a str) -> Option<std::borrow::Cow<'a, str>> {
+    use yiwocode_protocol::native::slash::{Route, resolve};
+    if !super::super::coding::valid_prompt(text)
+        || text.contains('\0')
+        || (matches!(namespace, "acp-native" | "grok-native")
+            && text
+                .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                .starts_with('!'))
+    {
+        return None;
+    }
+    match resolve(text, &[], None) {
+        Route::Text(raw) => Some(raw.into()),
+        Route::Literal(literal)
+            if matches!(namespace, "codex-native" | "pi-native" | "claude-native") =>
+        {
+            Some(literal.into())
+        }
+        _ => None,
+    }
+}
+
+fn require_checked(input: &Submission, binding: &str) -> ProjectResult<()> {
+    match input.checked_binding.as_deref() {
+        None => Err(Error::Expired),
+        Some(bound) if bound == binding => Ok(()),
+        Some(_) => Err(Error::Conflict),
+    }
 }
 
 impl CommandStore for Store {
@@ -52,7 +81,7 @@ impl CommandStore for Store {
         input: Self::Verification,
     ) -> ProjectResult<crate::application::login::composer::Scope> {
         let scope = input.plan.scope.clone();
-        input.materialize().await?;
+        input.materialize(None).await?;
         Ok(scope)
     }
     async fn context_plan(
@@ -282,10 +311,7 @@ impl CommandStore for Store {
                     return Err(Error::Unsupported);
                 }
                 let prompt = super::dispatch::command_text(body)?;
-                if !prompt
-                    .strip_prefix("/subagent ")
-                    .is_some_and(|task| !task.trim().is_empty())
-                {
+                if !yiwocode_protocol::native::slash::delegation(&prompt) {
                     return Err(Error::Invalid);
                 }
             }
@@ -307,11 +333,20 @@ impl CommandStore for Store {
                     return Err(Error::Conflict);
                 }
                 uploads = prepared.uploads;
-            } else if coding {
+            } else if coding && !matches!(input.intent, Intent::Subagent) {
                 let text = super::dispatch::command_text(body)?;
                 if !admissible(&profile, &text) {
-                    return Err(Error::Invalid);
+                    return Err(
+                        if text.contains('\0') || !super::super::coding::valid_prompt(&text) {
+                            Error::Invalid
+                        } else {
+                            Error::Unsupported
+                        },
+                    );
                 }
+            }
+            if coding && matches!(input.intent, Intent::TextStart(None) | Intent::Subagent) {
+                require_checked(input, &binding)?;
             }
             if profile == "rpi-probe" {
                 if overrides.is_some() {
@@ -395,5 +430,30 @@ impl CommandStore for Store {
         };
         tx.commit().await.map_err(super::commit_failure)?;
         Ok(receipt)
+    }
+}
+
+#[cfg(test)]
+mod slash_tests {
+    #[test]
+    fn control_text_is_never_an_ordinary_native_message() {
+        for profile in [
+            "pi", "rpi", "codex", "codex-1", "codex-2", "agy", "claude", "acp", "grok",
+        ] {
+            for text in [
+                "/compact",
+                " /Compact",
+                "/unknown 🐧",
+                "/subagent run",
+                "\u{feff} /model",
+                "/",
+                "/help\nmore",
+            ] {
+                assert!(!super::admissible(profile, text), "{profile}");
+            }
+            for text in ["try /model", "> /help", "\x60\x60\x60\n/task\n\x60\x60\x60"] {
+                assert!(super::admissible(profile, text), "{profile}");
+            }
+        }
     }
 }

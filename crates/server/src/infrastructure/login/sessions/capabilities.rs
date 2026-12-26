@@ -1,0 +1,135 @@
+//! Reauthorize the owner and resolve the actual checkout on both sides of
+//! host inspection. Never return raw host or login data to the client.
+use super::super::{locations, writers};
+use super::{Clock, Error, Failure, PasswordSession, ProjectResult, SessionId, Store};
+use crate::{
+    application::login::capabilities::{Plan, Scope},
+    domain::native::Provider,
+    infrastructure::roots::inputs::setup::SetupHost,
+};
+use sha2::{Digest, Sha256};
+use sqlx::{Connection, Row};
+use std::sync::Arc;
+
+pub(super) async fn plan(
+    store: &mut Store,
+    actor: &PasswordSession,
+    session: SessionId,
+    clock: &Clock,
+) -> ProjectResult<Plan> {
+    let exposure = store.exposure();
+    let parent = store.2.as_ref().ok_or(Error::Missing)?;
+    let mut tx = store.0.begin().await?;
+    let server = writers::authorize(&mut tx, actor, session, clock, exposure, store.3).await?;
+    let row=sqlx::query(
+        "SELECT s.workspace_id,s.revision,b.binding_id,b.profile_id,b.profile_revision,b.model,b.namespace,x.effort,
+        coalesce(t.state,'idle') AS state,coalesce(n.generation,0) AS lease,
+        (EXISTS(SELECT 1 FROM handoff_holds h WHERE h.session_id=s.session_id) OR EXISTS(SELECT 1 FROM unresolved_handoffs h WHERE h.session_id=s.session_id)) AS held,
+        coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=w.project_id),1) AS acl,
+        CASE WHEN t.state='running' AND o.state='attempting' AND NOT EXISTS(
+              SELECT 1 FROM commands child WHERE child.session_id=t.session_id AND child.turn_id=t.turn_id
+              AND child.operation IN ('turn.follow_up','turn.steer'))
+        THEN (SELECT coalesce(json_extract(e.payload,'$.steer')=1,0) FROM events e
+              WHERE e.session_id=t.session_id AND e.turn_id=t.turn_id AND e.command_id=t.command_id
+              AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1 ORDER BY e.seq DESC LIMIT 1)
+        END AS live
+        FROM sessions s JOIN active_bindings b USING(session_id)
+        JOIN workspaces w ON w.workspace_id=s.workspace_id
+        JOIN active_coding x ON x.session_id=s.session_id AND x.owner_id=s.owner_id AND x.workspace_id=s.workspace_id
+         AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
+        LEFT JOIN native_leases n ON n.namespace=b.namespace AND n.native_id=b.native_id
+        LEFT JOIN turns t ON t.session_id=s.session_id AND t.state NOT IN ('completed','interrupted','failed','closed')
+        LEFT JOIN outbox o ON o.command_id=t.command_id
+        WHERE s.session_id=? AND NOT EXISTS(SELECT 1 FROM archived_sessions WHERE session_id=s.session_id)")
+        .bind(session.encode()).fetch_optional(&mut *tx).await?.ok_or(Error::Conflict)?;
+    let location = locations::resolve(&mut tx, parent, row.try_get("workspace_id")?).await?;
+    location.verify_checkout().map_err(Error::Worktree)?;
+    parent
+        .coding_path(&location.root, &location.identity)
+        .map_err(Error::Worktree)?;
+    let provider = match row.try_get::<&str, _>("namespace")? {
+        "pi-native" => Provider::Pi,
+        "rpi-native" => Provider::Rpi,
+        "codex-native" => Provider::Codex,
+        "claude-native" => Provider::Claude,
+        "grok-native" => Provider::Grok,
+        "agy-native" => Provider::Agy,
+        "acp-native" => Provider::Acp,
+        _ => return Err(Error::Unsupported),
+    };
+    let mut stamp = Sha256::new();
+    for field in [
+        server.as_str(),
+        actor.user.as_str(),
+        location.identity.as_str(),
+        row.try_get("profile_id")?,
+        row.try_get("model")?,
+        row.try_get("effort")?,
+        row.try_get("workspace_id")?,
+        row.try_get("binding_id")?,
+    ] {
+        stamp.update((field.len() as u64).to_be_bytes());
+        stamp.update(field.as_bytes());
+    }
+    stamp.update(actor.binding.device);
+    stamp.update(&actor.login_id);
+    stamp.update([actor.binding.client as u8]);
+    stamp.update(row.try_get::<i64, _>("profile_revision")?.to_be_bytes());
+    stamp.update(row.try_get::<i64, _>("lease")?.to_be_bytes());
+    stamp.update(actor.version.to_be_bytes());
+    stamp.update(row.try_get::<i64, _>("acl")?.to_be_bytes());
+    stamp.update(row.try_get::<i64, _>("revision")?.to_be_bytes());
+    let live = row.try_get::<Option<bool>, _>("live")?;
+    // Match replay's live request, current responder, lease and deadline.
+    // A deny-only tool must never grant the allow-once action.
+    let request: Option<(String, bool)> = if matches!(
+        row.try_get::<&str, _>("state")?,
+        "waiting_input" | "waiting_approval"
+    ) {
+        let now = clock()?;
+        sqlx::query_as("SELECT l.kind,coalesce(ca.allow_once,1)
+              FROM live_requests l JOIN current_responders r ON r.session_id=l.session_id AND r.target_id=?
+              LEFT JOIN coding_approvals ca ON ca.request_id=l.request_id
+              LEFT JOIN coding_inputs ci ON ci.request_id=l.request_id
+              WHERE l.session_id=? AND (l.kind='input' OR r.approve)
+              AND (ca.expires_at IS NULL OR ca.expires_at>?) AND (ci.expires_at IS NULL OR ci.expires_at>?)
+              AND NOT EXISTS(SELECT 1 FROM approval_deadlines d JOIN interaction_requests a USING(command_id)
+              WHERE d.command_id=l.command_id AND a.kind='approval' AND a.state IN ('pending','accepted') AND d.expires_at<=?)")
+            .bind(&actor.user).bind(session.encode()).bind(now).bind(now).bind(now).fetch_optional(&mut *tx).await?
+    } else {
+        None
+    };
+    let scope = Scope {
+        session,
+        provider,
+        binding: row.try_get("binding_id")?,
+        profile: row.try_get("profile_id")?,
+        profile_revision: row.try_get("profile_revision")?,
+        generation: data_encoding::HEXLOWER.encode(&stamp.finalize()),
+        model: row.try_get("model")?,
+        effort: row.try_get("effort")?,
+        revision: row.try_get("revision")?,
+        state: row.try_get("state")?,
+        held: row.try_get("held")?,
+        resident: provider != Provider::Acp
+            || store
+                .4
+                .acp_sessions
+                .iter()
+                .any(|(id, peer)| *id == session && peer.strong_count() > 0),
+        approval: request
+            .as_ref()
+            .filter(|(kind, _)| kind == "approval")
+            .map(|(_, allow)| *allow),
+        question: request.is_some_and(|(kind, _)| kind == "input"),
+        correlated: live.is_some(),
+        steer: live == Some(true),
+    };
+    tx.commit()
+        .await
+        .map_err(|e| Failure::Commit(Box::new(e)))?;
+    Ok(Plan {
+        scope,
+        host: Arc::new(SetupHost(parent.clone())),
+    })
+}

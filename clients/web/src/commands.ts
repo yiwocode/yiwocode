@@ -1,3 +1,4 @@
+import { resolveSlash } from "./slash";
 import { current, Failure, record, request, text, type Identity } from "./api";
 import {
   check,
@@ -83,10 +84,17 @@ export function available(state: Snapshot, choice: Delivery) {
   }
 }
 
-export function plainMessage(value: string) {
+export function plainMessage(value: string, literal = true, provider?: string) {
+  if (
+    (provider === "grok" || provider === "acp") &&
+    value.trimStart().startsWith("!")
+  )
+    return false;
+  const route = resolveSlash(value, []);
   return (
     !!value.trim() &&
-    value.trim() !== "/compact" &&
+    (route.kind === "text" || (route.kind === "literal" && literal)) &&
+    !value.includes("\0") &&
     new TextEncoder().encode(value).length <= 4096
   );
 }

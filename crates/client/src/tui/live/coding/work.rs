@@ -23,8 +23,22 @@ pub(super) fn question(state: &Snapshot) -> Option<&Input> {
     .then_some(input)
 }
 
-fn text_only(text: &str) -> bool {
-    !text.trim().is_empty() && text.len() <= 4096 && text.trim() != "/compact"
+fn text_only(text: &str, state: &Snapshot) -> bool {
+    if (super::acp(state) || super::grok(state)) && text.trim_start().starts_with('!') {
+        return false;
+    }
+    let literal = super::pi(state)
+        || super::claude(state)
+        || state.binding.profile_id.as_str().starts_with("codex");
+    use yiwocode_protocol::native::slash::{Route, resolve};
+    !text.trim().is_empty()
+        && text.len() <= 4096
+        && !text.contains('\0')
+        && match resolve(text, &[], None) {
+            Route::Text(_) => true,
+            Route::Literal(_) => literal,
+            _ => false,
+        }
 }
 
 impl Room {
@@ -89,10 +103,13 @@ impl Room {
             Delivery::FollowUp => Control::FollowUp(turn.clone()),
             Delivery::Changed => return None,
         };
-        if self.position.context.active() || self.settings.changed() || !text_only(&self.draft) {
+        if self.position.context.active()
+            || self.settings.changed()
+            || !text_only(&self.draft, self.snapshot())
+        {
             self.notice = tr(
-                "Text only, 1–4096 bytes. Remove files, overrides or /compact. Draft kept.",
-                "仅限 1–4096 字节正文。请移除文件、参数或 /compact。草稿已保留。",
+                "Text only, 1–4096 bytes. Remove files, overrides or commands. Draft kept.",
+                "仅限 1–4096 字节正文。请移除文件、参数或命令。草稿已保留。",
             )
             .into();
             return None;
@@ -327,12 +344,12 @@ impl Panel {
                     }
                 }
                 Mode::Edit(entry) => {
-                    if text_only(&self.text) {
+                    if text_only(&self.text, state) {
                         return Command::Apply(Control::Replace(entry.clone()), self.text.clone());
                     }
                     self.warning = tr(
-                        "Enter nonblank text without /compact.",
-                        "请输入非空正文，不可使用 /compact。",
+                        "Enter nonblank text without commands.",
+                        "请输入非空正文，不可使用命令。",
                     );
                 }
                 _ => (),

@@ -283,10 +283,6 @@ impl Room {
         self.position.reading.is_none() && !self.position.expanded
     }
 
-    pub(super) fn empty_draft(&self) -> bool {
-        self.draft.is_empty()
-    }
-
     pub(super) fn file_position(&mut self) -> &mut Option<(crate::review::Query, usize, usize)> {
         &mut self.position.file_review
     }
@@ -345,6 +341,7 @@ impl Room {
             preview: None,
             next: Instant::now(),
         });
+        room.discover(wire, token);
         room.schedule();
         Ok(room)
     }
@@ -993,6 +990,7 @@ impl Room {
             && self.snapshot().active_turn.is_none()
             && !self.coding.menu()
             && !self.coding.reviewing()
+            && !self.capability_details()
             && matches!(&event, Event::Key(key) if key.code == Key::F(4) && key.kind == crossterm::event::KeyEventKind::Press)
         {
             let access = wire.members(token, self.id()).await?;
@@ -1216,6 +1214,7 @@ impl Desk {
                         && room.coding.at_editor()
                         && room.position.reading.is_none()
                         && !room.position.expanded)
+                    && !room.slash_open()
                     && !room.thinking_focused()
                     && !room.readings.open
                     && room.transfer.is_none()
@@ -1232,6 +1231,9 @@ impl Desk {
                 .await
                 .map(|_| true),
         };
+        if result.is_ok() {
+            room.discover(&wire, token);
+        }
         if result.is_err() && room.invalidated
             || matches!(
                 result,

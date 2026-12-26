@@ -109,11 +109,13 @@ impl Preparing {
         let Live::Acp(peer) = &mut slots[index].live else {
             return None;
         };
-        if !peer.matches(
-            &self.target.thread,
-            &self.target.directory,
-            &self.target.model,
-        ) {
+        if peer.revision() != self.target.profile_revision
+            || !peer.matches(
+                &self.target.thread,
+                &self.target.directory,
+                &self.target.model,
+            )
+        {
             return None;
         }
         if peer.drain_idle().await.is_err() {

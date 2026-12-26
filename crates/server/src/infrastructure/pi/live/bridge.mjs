@@ -200,7 +200,13 @@ if (!id) {
   let childReceipt, child, gate, parentEntry;
   if (subagent) {
     const task = start.text.slice("/subagent ".length);
-    if (!start.text.startsWith("/subagent ") || !task.trim()) fail();
+    if (
+      !start.text.startsWith("/subagent ") ||
+      !/[^\p{White_Space}\uFEFF]/u.test(task) ||
+      task.includes("\0") ||
+      Buffer.byteLength(start.text) > 65536
+    )
+      fail();
     // Run the authorized task once before parent inference. Never ask the
     // parent model to decide if, or with which arguments, to delegate.
     const transform = agent.transformContext;

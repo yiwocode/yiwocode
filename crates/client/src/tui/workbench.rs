@@ -37,11 +37,10 @@ impl Desk {
             {
                 Some(Overlay::Sessions(Box::default()))
             }
-            (Key::Tab, KeyModifiers::NONE) if editor.is_some() => Some(Overlay::Actions(
-                Palette::for_turn(editor.is_some_and(|r| r.menu_flags().active)),
-            )),
-            (Key::Char('/'), KeyModifiers::NONE) if editor.is_some_and(|r| r.empty_draft()) => {
-                Some(Overlay::Actions(Palette::new(true)))
+            (Key::Tab, KeyModifiers::NONE) if editor.is_some_and(|r| !r.slash_open()) => {
+                Some(Overlay::Actions(Palette::for_turn(
+                    editor.is_some_and(|r| r.menu_flags().active),
+                )))
             }
             _ => None,
         }

@@ -68,3 +68,23 @@ pub(super) fn reply(result: native::Reply) -> Reply {
     }
     Reply::new(body.to_string())
 }
+
+pub(super) fn capabilities(report: crate::application::login::capabilities::Report) -> Reply {
+    use crate::domain::native::Status;
+    let s = report.scope;
+    let status = match report.status {
+        Status::Ready => "ready",
+        Status::Missing => "missing",
+        Status::MissingModel => "missingModel",
+        Status::SignedOut => "signedOut",
+        Status::UnsupportedLogin => "unsupportedLogin",
+        Status::Unsupported => "unsupported",
+        Status::Unavailable => "unavailable",
+    };
+    Reply::new(json!({
+        "sessionId":s.session.encode(),"bindingId":s.binding,"profileId":s.profile,"profileRevision":s.profile_revision,
+        "model":s.model,"effort":s.effort,"revision":s.revision,"generation":s.generation,
+        "status":status,"version":report.version,"state":s.state,"literal":report.literal,
+        "capabilityCatalog":report.catalog
+    }).to_string())
+}

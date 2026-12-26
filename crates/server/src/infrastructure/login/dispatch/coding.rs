@@ -34,12 +34,18 @@ use zeroize::Zeroizing;
 type Checked = (Delivery, String);
 type Ready = (Live, Option<Checked>);
 type Task = Pin<Box<dyn Future<Output = ProjectResult<Ready>> + Send>>;
+enum Pending {
+    Receiver(Task),
+    Resident(Pin<Box<dyn Future<Output = ProjectResult<()>> + Send>>),
+}
+
 type Scope = crate::domain::login::Exposure;
 type Root = std::sync::Arc<crate::infrastructure::roots::Parent>;
 
 #[derive(PartialEq, Eq)]
 struct Target {
     subagent: bool,
+    profile_revision: i64,
     storage: SessionId,
     thread: String,
     namespace: String,
@@ -52,7 +58,7 @@ struct Target {
 pub(in crate::infrastructure::login) struct Preparing {
     job: Job,
     target: Target,
-    pending: Option<Task>,
+    pending: Pending,
     opening: bool,
 }
 
@@ -94,7 +100,7 @@ async fn target(
         return Ok(None);
     };
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
-        b.model,b.native_id,b.namespace,x.effort,x.directory,p.root,p.root_identity,c.turn_id,
+        b.profile_revision,b.model,b.native_id,b.namespace,x.effort,x.directory,p.root,p.root_identity,c.turn_id,
         CASE WHEN b.namespace='pi-native' AND c.operation='turn.start' THEN
           json_type(CAST(c.canonical AS TEXT),'$.payload.overrides.subagent') IS 'true'
         ELSE 0 END AS subagent,
@@ -157,6 +163,7 @@ async fn target(
         return Ok(None);
     };
     Ok(Some(Target {
+        profile_revision: row.try_get("profile_revision")?,
         subagent: row.try_get("subagent")?,
         storage: SessionId::decode(row.try_get("directory")?).ok_or(Failure::InvalidState)?,
         thread: row.try_get("native_id")?,
@@ -206,8 +213,11 @@ pub(in crate::infrastructure::login) async fn poll(
     }
     if let Some(mut p) = store.4.pending.take() {
         let ready = match &mut p.pending {
-            Some(task) => task.as_mut().now_or_never().map(Some),
-            None => Some(None),
+            Pending::Receiver(task) => task.as_mut().now_or_never().map(Some),
+            Pending::Resident(task) => task
+                .as_mut()
+                .now_or_never()
+                .map(|check| check.err().map(Err)),
         };
         if let Some(result) = ready {
             changed |= p.launch(store, clock, result, limits).await?;
@@ -221,6 +231,25 @@ pub(in crate::infrastructure::login) async fn poll(
         changed,
         store.4.pending.is_some() || !store.4.active.is_empty(),
     ))
+}
+
+fn admitted(target: &Target, raw: &[u8]) -> ProjectResult<(bool, bool)> {
+    let extended = target.namespace == "codex-native" && super::super::composer::extended(raw)?;
+    let allowed = if extended {
+        match super::super::composer::action(raw) {
+            Ok(_) => true,
+            Err(Error::Invalid) => false,
+            Err(e) => return Err(e),
+        }
+    } else {
+        let draft = playback::command_text(raw)?;
+        if target.subagent {
+            yiwocode_protocol::native::slash::delegation(&draft)
+        } else {
+            super::super::commands::ordinary(&target.namespace, &draft).is_some()
+        }
+    };
+    Ok((extended, allowed))
 }
 
 async fn schedule(
@@ -255,6 +284,27 @@ async fn schedule(
         tx.rollback().await?;
         return Ok(false);
     }
+    // A legacy draft must pass before spawning even a preparation process.
+    // Route refusals through launch's fenced queue hold or terminal receipt.
+    if let Some(current) = &target {
+        let raw: Vec<u8> = sqlx::query_scalar(
+            "SELECT canonical FROM commands WHERE command_id=? AND session_id=?",
+        )
+        .bind(&job.command)
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !admitted(current, &Zeroizing::new(raw))?.1 {
+            tx.rollback().await?;
+            store.4.pending = Some(Preparing {
+                job,
+                target: target.ok_or(Failure::InvalidState)?,
+                pending: Pending::Receiver(Box::pin(async { Err(Error::Unsupported) })),
+                opening: false,
+            });
+            return Ok(false);
+        }
+    }
     tx.rollback().await?;
     let Some(target) = target else {
         let mut tx = store.0.begin_with("BEGIN IMMEDIATE").await?;
@@ -265,10 +315,15 @@ async fn schedule(
     // A resident stays in the pool until the command is still current
     // under the final authorization check, including after a queue edit.
     if target.namespace == "acp-native" {
+        let revision = target.profile_revision;
         store.4.pending = Some(Preparing {
             job,
             target,
-            pending: None,
+            pending: Pending::Resident(Box::pin(async move {
+                crate::infrastructure::acp::live::Live::verify_profile(revision)
+                    .await
+                    .map_err(native_error)
+            })),
             opening: false,
         });
         return Ok(false);
@@ -370,7 +425,7 @@ async fn schedule(
     store.4.pending = Some(Preparing {
         job,
         target,
-        pending: Some(pending),
+        pending: Pending::Receiver(pending),
         opening,
     });
     Ok(false)
@@ -414,7 +469,12 @@ impl Preparing {
             commit(tx).await?;
             return Ok(true);
         }
-        let result = if let Some(prepared) = result {
+        // Old clients and persisted queue entries may predate slash routing.
+        // Refuse before opening a thread, reserving a writer or starting an attempt.
+        let (extended, allowed) = admitted(&self.target, &raw)?;
+        let result = if !allowed {
+            Err(Error::Unsupported)
+        } else if let Some(prepared) = result {
             prepared
         } else if let Some(index) = resident {
             if full(&mut tx, limits, false).await? {
@@ -457,7 +517,7 @@ impl Preparing {
                 )
                 .await;
             self.opening = false;
-            self.pending = Some(Box::pin(async move {
+            self.pending = Pending::Receiver(Box::pin(async move {
                 result.map_err(native_error)?;
                 live.opened().await.map_err(native_error)?;
                 Ok((Live::Codex(live), None))
@@ -475,27 +535,53 @@ impl Preparing {
                 tx.rollback().await?;
                 return Ok(false);
             }
-            self.pending = Some(Box::pin(async move { Ok((live, None)) }));
+            self.pending = Pending::Receiver(Box::pin(async move { Ok((live, None)) }));
             store.4.pending = Some(self);
             return Ok(false);
         }
         let (delivery, effort) = if let Some(checked) = checked {
             checked
-        } else if self.target.namespace == "codex-native" && super::super::composer::extended(&raw)?
-        {
+        } else if let Live::Codex(peer) = &live {
+            let version = peer.version();
             // Reassemble after receiver startup. A refusal before the claim
             // can restore the draft. Check the grant again on the next poll.
-            let input =
-                super::super::composer::prepare(&mut tx, job.session, store.2.as_ref(), &raw)
-                    .await?;
+            let input = if extended {
+                Some(
+                    super::super::composer::prepare(&mut tx, job.session, store.2.as_ref(), &raw)
+                        .await?,
+                )
+            } else {
+                None
+            };
             tx.rollback().await?;
-            self.pending = Some(Box::pin(async move {
-                Ok((live, Some(input.materialize().await?)))
+            let model = self.target.model.clone();
+            let effort = self.target.effort.clone();
+            self.pending = Pending::Receiver(Box::pin(async move {
+                let checked = if let Some(input) = input {
+                    input.materialize(Some(version)).await?
+                } else {
+                    super::super::composer::verify_model(&model, &effort, false, Some(version))
+                        .await?;
+                    let text = playback::command_text(&raw)?;
+                    let literal = super::super::commands::ordinary("codex-native", &text)
+                        .ok_or(Error::Unsupported)?;
+                    (
+                        Delivery::Message(vec![Input::Text(Zeroizing::new(literal.into_owned()))]),
+                        effort,
+                    )
+                };
+                Ok((live, Some(checked)))
             }));
             store.4.pending = Some(self);
             return Ok(false);
         } else {
-            let text = playback::command_text(&raw)?;
+            let mut text = playback::command_text(&raw)?;
+            if !self.target.subagent
+                && let Some(std::borrow::Cow::Owned(literal)) =
+                    super::super::commands::ordinary(&self.target.namespace, &text)
+            {
+                text = Zeroizing::new(literal);
+            }
             (
                 Delivery::Message(vec![Input::Text(text)]),
                 self.target.effort.clone(),

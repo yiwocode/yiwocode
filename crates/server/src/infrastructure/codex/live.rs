@@ -338,6 +338,10 @@ impl Live {
         Ok(id.into())
     }
 
+    pub(crate) fn version(&self) -> &'static str {
+        self.adapter.release.0
+    }
+
     #[cfg(test)]
     pub(crate) async fn start(&mut self, text: &str, effort: &str) -> Result<()> {
         use crate::infrastructure::coding::{Delivery, Input};

@@ -13,6 +13,15 @@ type Route =
 
 const leading = /^[\p{White_Space}\uFEFF]*\/([^\p{White_Space}\uFEFF]*)/u;
 
+export function delegation(text: string) {
+  return (
+    text.startsWith("/subagent ") &&
+    /[^\p{White_Space}\uFEFF]/u.test(text.slice("/subagent ".length)) &&
+    !text.includes("\0") &&
+    new TextEncoder().encode(text).length <= 65536
+  );
+}
+
 // DOM selection offsets are UTF-16 code units. Suppress during IME composition.
 export function slashQuery(text: string, caret: number) {
   const match = leading.exec(text);

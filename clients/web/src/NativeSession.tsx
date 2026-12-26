@@ -1,3 +1,4 @@
+import { useCapabilities } from "./Capabilities";
 import { EnterHelp } from "./Preferences";
 import { NativeSetup } from "./NativeSetup";
 import { printable } from "./Markdown";
@@ -403,6 +404,7 @@ export function NativeSession(props: Props) {
     unsent,
   } = props;
   const { active, shared, archived, sid } = state;
+  const availability = useCapabilities(user, state, connected);
   const prior = earlier(state);
   const agent = agentNames[target.provider];
   const readOnly = shared || archived;
@@ -691,6 +693,7 @@ export function NativeSession(props: Props) {
             !state.shared &&
             !active &&
             target.provider === "pi" &&
+            availability.has("agent.delegate") &&
             !props.saved.data.composition.delivery
               ? () => {
                   if (!props.draft.startsWith("/subagent "))
@@ -706,7 +709,8 @@ export function NativeSession(props: Props) {
             !props.blocked &&
             !state.controls.blocksStart &&
             !active &&
-            target.provider === "codex"
+            target.provider === "codex" &&
+            availability.has("session.compact.start")
               ? () => {
                   props.submit({
                     type: "turn.start",
@@ -953,6 +957,7 @@ export function NativeSession(props: Props) {
             />
           )}
           <NativeComposer
+            availability={availability}
             {...props}
             project={workspace}
             title={session ? sessionTitle(session, projectName) : projectName}

@@ -37,7 +37,7 @@ def gate(name):
 
 def state(request, path=None, count=0):
     model = dict(provider="local", id="sample", input=["text", "image"])
-    if (root / "changed-model").exists():
+    if (root / "changed-model").exists() or (path and (root / "changed-after-probe").exists()):
         model["id"] = "other"
     reply(request, model=model, thinkingLevel="low", sessionId=SESSION, messageCount=count,
           sessionFile=str(path) if path else None, isStreaming=False, isCompacting=False,

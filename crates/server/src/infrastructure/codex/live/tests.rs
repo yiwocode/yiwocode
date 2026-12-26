@@ -89,20 +89,13 @@ async fn next(live: &mut Live) -> Event {
 }
 
 #[tokio::test]
-async fn compact_must_never_fall_back_to_a_text_turn() {
+async fn routed_literal_is_text_even_when_it_names_a_command() {
     let (mut live, mut peer) = ready().await;
-    assert!(live.start("/compact", "low").await.is_err());
-    drop(live);
-    assert_eq!(
-        timeout(
-            Duration::from_secs(1),
-            peer.input.read_to_end(&mut Vec::new())
-        )
-        .await
-        .unwrap()
-        .unwrap(),
-        0
-    );
+    let message = Delivery::Message(vec![text("/compact")]);
+    live.deliver(&message, "low").await.unwrap();
+    let frame = peer.receive().await;
+    assert_eq!(frame["method"], "turn/start");
+    assert_eq!(frame["params"]["input"][0]["text"], "/compact");
 }
 
 async fn ready() -> (Live, Peer) {

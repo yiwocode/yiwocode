@@ -354,6 +354,15 @@ function Palette({
             href: base + "/files",
           },
         ]),
+    ...(state.native && !state.shared && !state.archived
+      ? [
+          {
+            id: "status",
+            label: t("/status · Session capabilities", "/status · 会话能力"),
+            action: () => activate("session-capabilities"),
+          },
+        ]
+      : []),
     ...(subagent
       ? [
           {
@@ -607,8 +616,8 @@ function Palette({
             <p role="status">
               {!sessions && term.trim().startsWith("/")
                 ? t(
-                    "Native commands are unavailable here. Draft text never runs as a command.",
-                    "此处暂不支持原生命令，草稿文字不会自动执行。",
+                    "No matching command here. Type /status in your draft to check capabilities.",
+                    "没有匹配命令。请在草稿输入 /status 查看会话能力。",
                   )
                 : sessions && !branches && entries.some((e) => e.project)
                   ? t("Checking branches…", "正在查找分支…")
@@ -654,8 +663,10 @@ function Palette({
                     {item.id === "compact"
                       ? compact
                         ? t("Codex command", "Codex 命令")
-                        : t("Codex · Wait until idle", "Codex · 请等待空闲")
-                      : t("Platform", "平台操作")}
+                        : t("Codex · Check /status", "Codex · 请查看 /status")
+                      : item.id === "subagent"
+                        ? t("Pi command", "Pi 命令")
+                        : t("Platform", "平台操作")}
                   </small>
                 )}
               </button>

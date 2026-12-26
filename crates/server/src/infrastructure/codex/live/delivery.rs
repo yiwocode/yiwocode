@@ -22,6 +22,8 @@ const QUESTION_TRANSPORT: &str = concat!(
     "If the synchronous tool is unavailable, report that instead."
 );
 
+/// A Message is already routed, including explicitly escaped literals.
+/// Only the typed Compact variant can start native compaction.
 /// Check encoded size before recording a delivery attempt. Attachment limits
 /// apply to original bytes, while quoting and base64 expand the wire input.
 pub(crate) fn fits(delivery: &Delivery) -> bool {
@@ -31,7 +33,7 @@ pub(crate) fn fits(delivery: &Delivery) -> bool {
     let Some(Input::Text(first)) = parts.first() else {
         return false;
     };
-    if !valid_prompt(first) || first.trim() == "/compact" || parts.len() > 17 {
+    if !valid_prompt(first) || parts.len() > 17 {
         return false;
     }
     // Include the array delimiters and each part's type, key and punctuation.

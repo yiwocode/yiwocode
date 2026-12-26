@@ -2205,6 +2205,23 @@ class NativeReplayTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, (state, current, self.received()))
             time.sleep(.03)
 
+    def enqueue(self, text):
+        self.submit(self.command("later", "queue.add", bindingId=self.snapshot()["binding"]["bindingId"],
+                                 content=[dict(type="text", text=text)]))
+
+    def assert_blocked_without_attempt(self, count):
+        deadline = time.monotonic() + 6
+        while True:
+            queue = self.snapshot()["queue"]
+            if queue and queue[0]["state"] == "blocked":
+                break
+            self.assertLess(time.monotonic(), deadline, self.received())
+            time.sleep(.03)
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (count,))
+        self.assertNotIn("later", self.received())
+        self.assertNotIn("start later", self.received())
+
     def wait_received(self, event):
         deadline = time.monotonic() + 6
         while event not in self.received():
@@ -2248,6 +2265,19 @@ class AcpRestoreTests(NativeReplayTests):
 
     def reopen(self, key, status=200):
         return self.change("reopen", self.archived["revision"], key, status)
+
+    def test_changed_launcher_blocks_queued_text(self):
+        self.reopen("restore")
+        hold = self.root / "hold-prompt"
+        hold.touch()
+        self.submit(self.command("second"))
+        self.wait_received("second")
+        self.wait_for("running")
+        self.enqueue("later")
+        with (self.root / "acp").open("a") as launcher:
+            launcher.write("# updated launcher\n")
+        hold.unlink()
+        self.assert_blocked_without_attempt(2)
 
     def test_exact_replay_is_required_before_reopening(self):
         for fault in ("disabled", "changed", "partial", "duplicate"):
@@ -2405,6 +2435,47 @@ class CodexReplayTests(NativeReplayTests):
         super().setUp()
         self.create_session()
         self.assertEqual(self.received(), ["thread/start"])
+
+    def deny(self, key):
+        approval, = self.wait_for("waiting_approval")["approvals"]
+        self.submit(self.command(key, "approval.respond", approvalId=approval["approvalId"], decision="deny"))
+        self.wait_for(None)
+
+    def test_literal_direct(self):
+        self.submit(self.command("literal", content=[dict(type="text", text="//compact")]))
+        self.deny("deny")
+        self.assertIn("start /compact", self.received())
+
+    def test_literal_composed(self):
+        self.submit(self.command("literal", content=[dict(type="text", text="//compact")],
+                                 overrides=dict(reasoning="low")))
+        self.deny("deny")
+        self.assertIn("start /compact", self.received())
+
+    def test_literal_queued(self):
+        self.submit(self.command("first"))
+        self.wait_for("waiting_approval")
+        self.enqueue("//compact")
+        self.deny("deny")
+        self.wait_received("start /compact")
+        self.deny("deny2")
+
+    def stale_queue(self, marker):
+        self.submit(self.command("first"))
+        self.wait_for("waiting_approval")
+        self.enqueue("later")
+        (self.root / marker).touch()
+        self.deny("deny")
+        self.assert_blocked_without_attempt(1)
+
+    def test_changed_login_blocks_queued_text(self):
+        self.stale_queue("unsupported")
+
+    def test_changed_effort_blocks_queued_text(self):
+        self.stale_queue("missing-effort")
+
+    def test_changed_model_blocks_queued_text(self):
+        self.stale_queue("missing-model")
 
     def test_read_only_and_revoked_before_dispatch(self):
         def draft_reset():
@@ -2730,6 +2801,15 @@ class RpiReplayTests(NativeReplayTests):
         binding = self.snapshot()["binding"]
         self.assertEqual((binding["provider"], binding["model"], binding["effort"]), ("rpi", self.model, "low"))
         changed.touch()
+        stale = self.command("stale")
+        self.submit(stale, 422)
+        self.request(self.address, self.path + "/commands/stale", 404, self.member)
+        self.assertEqual(self.snapshot()["revision"], stale["expectedRevision"])
+        self.check_attempts(0)
+        changed.unlink()
+        # A change after successful admission still fails before dispatch.
+        changed = self.root / "changed-after-probe"
+        changed.touch()
         self.finish("stale", "failed")
         events = self.request(self.address, self.path + "/events?epoch=initial&afterSeq=0", 200, self.member)[0]
         failed = events["items"][-1]
@@ -2738,7 +2818,8 @@ class RpiReplayTests(NativeReplayTests):
         self.check_attempts(0)
         changed.unlink()
         self.finish("fresh")
-        self.assertEqual(self.received(), ["probe"] * 5 + ["open", "empty", "empty", "prompt fresh"])
+        self.assertEqual(self.received(), ["probe"] * 5 + ["open", "probe", "probe", "empty",
+                                                           "probe", "empty", "prompt fresh"])
         self.check_attempts(1)
 
     def test_native_error_does_not_claim_non_delivery(self):
@@ -2768,7 +2849,8 @@ class RpiReplayTests(NativeReplayTests):
         self.assertEqual(self.submit(command), ack)
         self.check_attempts(0)
         self.finish("fresh")
-        self.assertEqual(self.received(), ["probe", "open", "empty", "hold-history", "empty", "prompt fresh"])
+        self.assertEqual(self.received(), ["probe", "open", "probe", "empty", "hold-history",
+                                           "probe", "empty", "prompt fresh"])
         self.check_attempts(1)
 
     def test_interrupt_waits_for_late_abort_response(self):
@@ -2801,8 +2883,8 @@ class RpiReplayTests(NativeReplayTests):
         self.check_attempts(1)
         history.write_text(original)
         self.finish("again")
-        self.assertEqual(self.received(), ["probe", "open", "empty", "prompt stream", "abort", "hold-ack",
-                                           "resume", "resume", "prompt again"])
+        self.assertEqual(self.received(), ["probe", "open", "probe", "empty", "prompt stream", "abort",
+                                           "hold-ack", "probe", "resume", "probe", "resume", "prompt again"])
         self.check_attempts(2)
 
     @unittest.skipUnless(os.name == "posix", "Host custody and writer contention use POSIX modes and flock")
@@ -3087,11 +3169,12 @@ class RpiReplayTests(NativeReplayTests):
         self.finish("stale", "failed")
         history.unlink()
         self.finish("missing", "failed")
-        self.assertEqual(self.received(), ["probe", "open", "empty", "prompt first"])
+        self.assertEqual(self.received(), ["probe", "open", "probe", "empty", "prompt first", "probe", "probe"])
         self.check_attempts(1)
         history.write_text(original)
         self.finish("next")
-        self.assertEqual(self.received(), ["probe", "open", "empty", "prompt first", "resume", "prompt next"])
+        self.assertEqual(self.received(), ["probe", "open", "probe", "empty", "prompt first", "probe",
+                                           "probe", "probe", "resume", "prompt next"])
         self.check_attempts(2)
 
     def test_resume_refuses_divergent_history_with_matching_count(self):
@@ -3128,8 +3211,8 @@ class RpiReplayTests(NativeReplayTests):
         self.assertEqual(history.read_bytes(), earlier)
         history.write_bytes(current)
         self.finish("fresh")
-        self.assertEqual(self.received(), ["probe", "open", "empty", "prompt first", "resume", "prompt second",
-                                           "resume", "resume", "prompt fresh"])
+        self.assertEqual(self.received(), ["probe", "open", "probe", "empty", "prompt first", "probe", "resume",
+                                           "prompt second", "probe", "resume", "probe", "resume", "prompt fresh"])
         self.check_attempts(3)
 
 

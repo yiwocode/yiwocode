@@ -62,6 +62,17 @@ pub(super) async fn plan(
 /// Both admission and dispatch reconstruct the same typed selection from
 /// the normalized envelope. No dialect fallback or decoding of slash text.
 pub(super) fn action(body: &[u8]) -> ProjectResult<Action> {
+    let action = parse(body)?;
+    if let Action::Message { prompt, .. } = &action
+        && super::commands::ordinary("codex-native", prompt).is_none()
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(action)
+}
+
+// Retain readable history for text accepted before slash routing.
+fn parse(body: &[u8]) -> ProjectResult<Action> {
     let value: Value = serde_json::from_slice(body).map_err(|e| Failure::Storage(Box::new(e)))?;
     let payload = &value["payload"];
     let content = payload["content"].as_array().ok_or(Error::Invalid)?;
@@ -138,7 +149,7 @@ pub(super) fn action(body: &[u8]) -> ProjectResult<Action> {
             _ => return Err(Error::Invalid),
         }
     }
-    if !valid_prompt(&prompt) || prompt.trim() == "/compact" || parts.len() > 8 {
+    if !valid_prompt(&prompt) || parts.len() > 8 {
         return Err(Error::Invalid);
     }
     Ok(Action::Message {
@@ -198,8 +209,32 @@ pub(super) async fn prepare(
     })
 }
 
+pub(super) async fn verify_model(
+    model: &str,
+    effort: &str,
+    image: bool,
+    version: Option<&str>,
+) -> ProjectResult<()> {
+    let report = probe().await;
+    if report.status != Status::Ready
+        || version.is_some_and(|v| report.version.as_deref() != Some(v))
+        || !report.models.iter().any(|m| {
+            m.id == model
+                && m.efforts.iter().any(|e| e == effort)
+                && m.inputs.contains(&"text")
+                && (!image || m.inputs.contains(&"image"))
+        })
+    {
+        return Err(Error::Unsupported);
+    }
+    Ok(())
+}
+
 impl Prepared {
-    pub(super) async fn materialize(self) -> ProjectResult<(Delivery, String)> {
+    pub(super) async fn materialize(
+        self,
+        version: Option<&str>,
+    ) -> ProjectResult<(Delivery, String)> {
         let scope = &self.plan.scope;
         let effort = match &self.action {
             Action::Message {
@@ -209,20 +244,11 @@ impl Prepared {
             _ => scope.effort.clone(),
         };
         {
-            let report = probe().await;
             let image = self
                 .uploads
                 .iter()
                 .any(|(_, obj)| obj.media() == "image/png");
-            if report.status != Status::Ready
-                || !report.models.iter().any(|m| {
-                    m.id == scope.model
-                        && m.efforts.contains(&effort)
-                        && (!image || m.inputs.contains(&"image"))
-                })
-            {
-                return Err(Error::Unsupported);
-            }
+            verify_model(&scope.model, &effort, image, version).await?;
         }
         let files = self.plan.inspect(self.action.paths()).await?;
         let delivery = assemble(self.action, files, self.uploads)?;
@@ -244,7 +270,8 @@ fn assemble(
     };
     let mut files = files.into_iter();
     let mut uploads = uploads.into_iter();
-    let mut input = vec![Input::Text(prompt)];
+    let raw = super::commands::ordinary("codex-native", &prompt).ok_or(Error::Invalid)?;
+    let mut input = vec![Input::Text(Zeroizing::new(raw.into_owned()))];
     let mut total = 0;
     for part in parts {
         let (object, label, range) = match part {
@@ -315,7 +342,7 @@ pub(super) fn extended(body: &[u8]) -> ProjectResult<bool> {
 /// The timeline can identify the operation without copying attachment bytes,
 /// absolute paths or identifiers into a potentially shared message.
 pub(super) fn description(body: &[u8]) -> ProjectResult<Zeroizing<String>> {
-    match action(body)? {
+    match parse(body)? {
         Action::Compact => Ok(Zeroizing::new("/compact".into())),
         Action::Message {
             mut prompt,

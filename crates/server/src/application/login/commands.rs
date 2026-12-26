@@ -50,6 +50,8 @@ pub(crate) struct Submission {
     pub intent: Intent,
     pub canonical: Zeroizing<Vec<u8>>,
     pub device_bound: bool,
+    /// Bound inside the service after reauthorization. Never deserialized.
+    pub checked_binding: Option<String>,
 }
 
 pub(crate) struct Receipt {

@@ -1,3 +1,4 @@
+import { report } from "./capabilities";
 import { expect, test } from "@playwright/test";
 import { preview } from "vite";
 
@@ -87,6 +88,10 @@ test("context stays with its draft through cancellation, stale versions, lost up
           return list([session]);
         case "sessions/" + sid:
           return json(session);
+        case "sessions/" + sid + "/capabilities":
+          return json(
+            report(binding, sid, revision, activeTurn ? "running" : "idle"),
+          );
         case "sessions/" + sid + "/snapshot":
           return json({
             ...scope,
@@ -403,6 +408,12 @@ test("context stays with its draft through cancellation, stale versions, lost up
       "Deleted from server and removed from draft · image.png",
     );
     await expect.poll(() => deleted.length).toBe(2);
+    await draft.fill("/com");
+    await expect(page.locator(".slash-list")).toContainText("Compact context");
+    await draft.press("Tab");
+    await expect(draft).toHaveValue("/compact");
+    await draft.press("Tab");
+    expect(writes).toHaveLength(1);
     await draft.fill("/compact");
     await button("Send").click();
     await expect(compose).toContainText("Nothing sent");
@@ -410,6 +421,9 @@ test("context stays with its draft through cancellation, stale versions, lost up
       await button("Find actions").click();
       const actions = page.getByRole("textbox", { name: "Search" });
       await actions.fill("/compact");
+      await expect(
+        page.getByRole("button", { name: /Compact conversation/ }),
+      ).toBeEnabled();
       await actions.press("Enter");
     };
     await draft.fill("Keep this draft");

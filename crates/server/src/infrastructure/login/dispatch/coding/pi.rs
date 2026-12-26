@@ -70,6 +70,8 @@ pub(super) async fn consume(
         return Ok(None);
     };
     let text = playback::command_text(&Zeroizing::new(bytes))?;
+    let text = super::super::super::commands::ordinary("pi-native", &text).ok_or(Error::Invalid)?;
+    let text = Zeroizing::new(text.into_owned());
     let stage = match mode {
         LiveAction::Steer => "completed",
         LiveAction::FollowUp => "dispatched",
@@ -116,4 +118,28 @@ pub(super) async fn finish(
         .await?;
     }
     follow_up::recover(db, parent, now).await
+}
+
+#[test]
+fn persisted_delegation_requires_a_bounded_nonblank_task() {
+    let target = Target {
+        subagent: true,
+        profile_revision: 1,
+        storage: 1.into(),
+        thread: "one".into(),
+        namespace: "pi-native".into(),
+        model: "model".into(),
+        effort: "low".into(),
+        directory: "repo".into(),
+        turn: "turn".into(),
+    };
+    for (task, allowed) in [
+        ("\u{feff}\u{85} ", false),
+        ("x\0", false),
+        (&"x".repeat(65536), false),
+        ("  读文档 🌟", true),
+    ] {
+        let raw = serde_json::to_vec(&serde_json::json!({"payload":{"content":[{"type":"text","text":format!("/subagent {task}")}],"overrides":{"subagent":true}}})).unwrap();
+        assert_eq!(super::admitted(&target, &raw).unwrap(), (false, allowed));
+    }
 }

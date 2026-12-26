@@ -1,3 +1,5 @@
+import { CapabilityDetails, reason, type Availability } from "./Capabilities";
+import { delegation, resolveSlash, slashQuery, type SlashEntry } from "./slash";
 import { useTurnControl } from "./useTurnControl";
 import { EnterSends } from "./Preferences";
 import {
@@ -46,6 +48,7 @@ const compactHint = Symbol();
 
 type Props = {
   title: string;
+  availability: Availability;
   queueNotice: ReactNode;
   user: Identity;
   t: Copy;
@@ -63,6 +66,7 @@ type Props = {
 };
 
 export function NativeComposer({
+  availability,
   title,
   queueNotice,
   user,
@@ -111,7 +115,66 @@ export function NativeComposer({
           type: choice.type,
           payload: { turnId: choice.turnId, ...content(draft) },
         });
-  const valid = action && plainMessage(draft) && fitsCommand(state, action);
+  const [details, inspect] = useState(false);
+  const [caret, move] = useState<number>();
+  const [dismissed, dismiss] = useState<string>();
+  const [selection, select] = useState<{ scope: string; index: number }>();
+  const choiceScope = JSON.stringify([
+    state.bindingId,
+    state.revision,
+    availability.report?.generation,
+    caret,
+    draft,
+  ]);
+  const index = selection?.scope === choiceScope ? selection.index : -1;
+  const highlight = (index: number) => select({ scope: choiceScope, index });
+  const generation = availability.report?.generation ?? state.bindingId;
+  const offered: SlashEntry[] = [
+    { id: "status", source: "platform", name: "status", generation },
+  ];
+  if (
+    ready &&
+    !blocked &&
+    !active &&
+    !delivery &&
+    !submitted &&
+    !state.controls.blocksStart &&
+    !workState.busy
+  ) {
+    if (target.provider === "pi" && availability.has("agent.delegate"))
+      offered.push({
+        id: "subagent",
+        name: "subagent",
+        source: "native",
+        generation,
+      });
+    if (
+      target.provider === "codex" &&
+      availability.has("session.compact.start")
+    )
+      offered.push({
+        id: "compact",
+        name: "compact",
+        source: "native",
+        generation,
+      });
+  }
+  const typed =
+    readOnly || dismissed === draft || caret === undefined
+      ? undefined
+      : slashQuery(draft, caret);
+  const visible =
+    typed === undefined ? [] : offered.filter((e) => e.name.startsWith(typed));
+  const route = resolveSlash(draft, offered);
+  const ordinary =
+    (route.kind === "text" &&
+      !(
+        (target.provider === "acp" || target.provider === "grok") &&
+        draft.trimStart().startsWith("!")
+      )) ||
+    (route.kind === "literal" && availability.report?.literal);
+  const valid =
+    action && ordinary && plainMessage(draft) && fitsCommand(state, action);
   const { items } = inputs;
   const upload = items.some((p) => "key" in p && p.upload === null);
   const [audience, show] = useState<Audience>();
@@ -125,7 +188,8 @@ export function NativeComposer({
     warn((message) => (message === stale ? "" : message));
   }, [items, stale]);
   useEffect(() => {
-    if (submitted?.compact || draft.trim() !== "/compact")
+    if (submitted?.compact || !draft) warn("");
+    else if (draft.trim() !== "/compact")
       warn((current) => (current === compactHint ? "" : current));
   }, [submitted?.compact, draft]);
   const { busy, wait } = workState;
@@ -319,12 +383,85 @@ export function NativeComposer({
       }
     });
   }
+  function selectCommand(entry: SlashEntry, completeOnly = false) {
+    move(undefined);
+    highlight(-1);
+    warn("");
+    if (!completeOnly && entry.name === "status") {
+      inspect(true);
+      return;
+    }
+    const match =
+      /^([\p{White_Space}\uFEFF]*)\/[^\p{White_Space}\uFEFF]*/u.exec(draft);
+    if (!match) return;
+    const tail = draft.slice(match[0].length);
+    if (
+      !completeOnly &&
+      entry.name === "compact" &&
+      draft.trim() === "/compact" &&
+      route.kind === "action" &&
+      route.entry.id === "compact"
+    ) {
+      submit({
+        type: "turn.start",
+        payload: { content: [{ type: "native_command", name: "compact" }] },
+      });
+    } else {
+      edit(
+        (entry.name === "subagent" ? "" : match[1]) +
+          "/" +
+          entry.name +
+          (entry.name === "subagent" && !tail.startsWith(" ") ? " " : "") +
+          tail,
+      );
+    }
+    focus();
+  }
   function send() {
-    if (draft.trim() === "/compact") {
+    if (
+      route.kind === "action" &&
+      route.entry.id === "status" &&
+      !route.arguments.trim()
+    ) {
+      inspect(true);
+      return;
+    }
+    if (draft.trim() === "/compact" && route.kind === "action") {
       warn(compactHint);
       return;
     }
-    if (oversized) return;
+    if (
+      !ordinary &&
+      !(child && route.kind === "action" && route.entry.id === "subagent")
+    ) {
+      warn(
+        availability.loading
+          ? t(
+              "Checking capabilities. Nothing sent. Draft kept.",
+              "正在检查能力，未发送。草稿已保留。",
+            )
+          : route.kind === "literal"
+            ? t(
+                "Literal delivery is unavailable here. Nothing sent.",
+                "此处无法保证按原文发送，未发送。",
+              )
+            : t(
+                "Command unavailable here. Check /status or edit the draft. Nothing sent.",
+                "此处无法执行该命令。请用 /status 核对或修改草稿。未发送。",
+              ),
+      );
+      return;
+    }
+    if (availability.denied) {
+      warn(reason("denied", t));
+      return;
+    }
+    if (availability.report && availability.report.status !== "ready") {
+      warn(reason(availability.report.status, t));
+      return;
+    }
+
+    if (oversized || (child && !delegation(draft))) return;
     if (!hasItems && !inputs.effort) {
       reportDelete("");
       warn("");
@@ -357,6 +494,18 @@ export function NativeComposer({
   );
   return (
     <>
+      {details && !readOnly && (
+        <CapabilityDetails
+          availability={availability}
+          agent={agent}
+          model={target.model}
+          t={t}
+          cancel={() => {
+            inspect(false);
+            focus();
+          }}
+        />
+      )}
       {!readOnly && !frozen && pickerChoice && (
         <DeliveryPicker
           turnControl={turnControl}
@@ -372,6 +521,7 @@ export function NativeComposer({
       )}
       {!readOnly && queueOpen && (
         <QueuePanel
+          literal={availability.report?.literal === true}
           turnControl={turnControl}
           title={title}
           ready={ready}
@@ -661,15 +811,10 @@ export function NativeComposer({
           ? !submitted?.compact &&
             draft.trim() === "/compact" && (
               <div role="alert">
-                {target.provider !== "codex"
-                  ? t(
-                      `${agent} does not support /compact. Nothing sent.`,
-                      `${agent} 不支持 /compact。未发送。`,
-                    )
-                  : t(
-                      "Use Find actions to run /compact. Nothing sent.",
-                      "请通过查找操作执行 /compact。未发送。",
-                    )}
+                {t(
+                  "Use Find actions to run /compact. Nothing sent.",
+                  "请通过查找操作执行 /compact。未发送。",
+                )}
               </div>
             )
           : notice && <div role="alert">{notice}</div>}
@@ -721,22 +866,112 @@ export function NativeComposer({
                   "请移除文件并还原本轮参数，或等待本轮结束后再发送。",
                 )
               : t(
-                  "Use nonblank plain text up to 4096 bytes. /compact is unavailable.",
-                  "请填写非空纯文本，最多 4096 字节。不支持 /compact。",
+                  "Enter plain text up to 4096 bytes. Commands cannot be queued.",
+                  "请填写非空纯文本，最多 4096 字节。不可排队执行命令。",
                 )}
+          </div>
+        )}
+        {typed !== undefined && !details && (
+          <div
+            className="slash-list"
+            aria-label={t("Commands", "命令")}
+            role="group"
+          >
+            {visible.map((entry, i) => (
+              <button
+                type="button"
+                key={entry.id}
+                aria-current={index === i}
+                onClick={() => selectCommand(entry)}
+              >
+                <b>/{entry.name}</b>
+                <span>
+                  {entry.name === "status"
+                    ? t("Check capabilities", "查看会话能力")
+                    : entry.name === "subagent"
+                      ? t("Delegate · task required", "委派 · 需输入任务")
+                      : draft.trim() === "/compact"
+                        ? t("Run compaction", "执行压缩")
+                        : t("Compact context", "压缩上下文")}
+                </span>
+                <small>
+                  {entry.source === "platform" ? "YiwoCode" : agent}
+                </small>
+              </button>
+            ))}
+            {availability.loading ? (
+              <div role="status">{t("Checking…", "检查中…")}</div>
+            ) : (
+              !visible.length && (
+                <button type="button" onClick={() => inspect(true)}>
+                  {t("Unavailable · Check capabilities", "不可用 · 查看能力")}
+                </button>
+              )
+            )}
           </div>
         )}
         <textarea
           ref={composer}
           data-after-save
+          onSelect={(e) => {
+            if (
+              !composing.current &&
+              e.currentTarget.selectionStart === e.currentTarget.selectionEnd
+            )
+              move(e.currentTarget.selectionStart);
+          }}
           onCompositionStart={() => {
+            move(undefined);
             composing.current = true;
           }}
-          onCompositionEnd={() => {
+          onCompositionEnd={(event) => {
+            move(event.currentTarget.selectionStart);
             composing.current = false;
             lastComposition.current = performance.now();
           }}
           onKeyDown={(e) => {
+            if (
+              typed !== undefined &&
+              !e.nativeEvent.isComposing &&
+              !composing.current &&
+              e.nativeEvent.keyCode !== 229 &&
+              !e.altKey &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.shiftKey
+            ) {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                dismiss(draft);
+                move(undefined);
+                return;
+              }
+              if (
+                visible.length &&
+                (e.key === "ArrowUp" || e.key === "ArrowDown")
+              ) {
+                e.preventDefault();
+                highlight(
+                  index < 0
+                    ? e.key === "ArrowDown"
+                      ? 0
+                      : visible.length - 1
+                    : (index +
+                        (e.key === "ArrowDown" ? 1 : -1) +
+                        visible.length) %
+                        visible.length,
+                );
+                return;
+              }
+              const entry =
+                visible[index] ?? (e.key === "Tab" ? visible[0] : undefined);
+              if (entry && (e.key === "Tab" || e.key === "Enter")) {
+                e.preventDefault();
+                if (!e.repeat) selectCommand(entry, e.key === "Tab");
+                return;
+              }
+            }
             if (
               !enter ||
               e.key !== "Enter" ||
@@ -763,12 +998,19 @@ export function NativeComposer({
             if (!e.repeat) sendButton.current.click();
           }}
           aria-label={t("Message", "消息")}
-          placeholder={t("Write a message", "输入消息")}
+          placeholder={t(
+            "Write a message · / for commands",
+            "输入消息 · / 查看命令",
+          )}
           value={readOnly ? "" : draft}
           onChange={(e) => {
             const input = e.target;
             const text = input.value;
             const caret = input.selectionStart;
+            dismiss(undefined);
+            move(composing.current ? undefined : caret);
+            highlight(-1);
+            warn("");
             const event = e.nativeEvent;
             if (
               event instanceof InputEvent &&
@@ -795,6 +1037,17 @@ export function NativeComposer({
         />
         <footer>
           <div className="composer-tools" inert={busy}>
+            {!readOnly && (
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                id="session-capabilities"
+                aria-label={t("Session capabilities", "会话能力")}
+                onClick={() => inspect(true)}
+              >
+                /
+              </button>
+            )}
             {!readOnly && target.provider === "codex" && (
               <>
                 <input
@@ -914,7 +1167,7 @@ export function NativeComposer({
                 missing ||
                 (hasItems && !audience) ||
                 !draft.trim() ||
-                (child && !draft.slice("/subagent ".length).trim()) ||
+                (child && !delegation(draft)) ||
                 state.controls.blocksStart
               }
               onClick={send}

@@ -147,6 +147,7 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
         intent,
         canonical: Zeroizing::new(serde_json::to_vec(&value).map_err(|_| InvalidArgument)?),
         device_bound: false,
+        checked_binding: None,
     })
 }
 
