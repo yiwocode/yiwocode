@@ -637,6 +637,15 @@ impl Room {
             return false;
         }
 
+        if super::pi(state) && state.active_turn.is_none() && self.draft.starts_with("/subagent ") {
+            footer.push(
+                tr(
+                    " One Pi subagent · This task only · Uses extra model quota",
+                    " 一个 Pi 子 Agent · 仅本次任务 · 额外使用模型额度",
+                )
+                .into(),
+            );
+        }
         // Keep at least one output line and the caret when space is tight.
         let height = frame.height;
         let (mut draft, mut focus) =

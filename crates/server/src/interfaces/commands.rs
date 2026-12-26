@@ -33,7 +33,19 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
             content,
             overrides: settings,
         } => {
-            if content.iter().all(|part| matches!(part, Part::Text { .. })) {
+            if settings
+                .as_ref()
+                .is_some_and(|o| o.contains_key("subagent"))
+            {
+                if !settings
+                    .as_ref()
+                    .is_some_and(|o| o.len() == 1 && o["subagent"] == true)
+                    || !matches!(content.as_slice(), [Part::Text { .. }])
+                {
+                    return Err(InvalidArgument);
+                }
+                Intent::Subagent
+            } else if content.iter().all(|part| matches!(part, Part::Text { .. })) {
                 match settings.as_ref().map(overrides).transpose() {
                     Ok(value) => Intent::TextStart(value),
                     Err(_)
@@ -141,6 +153,27 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagent_requires_a_single_explicit_turn_and_no_other_override() {
+        let decode_start = |overrides: Value| {
+            let body = serde_json::json!({"sessionId":"00000000000000000000000000000003","version":1,"kind":"command","type":"turn.start","id":"one","payload":{"content":[{"type":"text","text":"/subagent Check 19 + 28"}],"overrides":overrides},"expectedRevision":1});
+            decode(
+                Route::WebSocket {
+                    negotiated_version: 1,
+                },
+                &serde_json::to_vec(&body).unwrap(),
+            )
+        };
+        assert!(decode_start(serde_json::json!({"subagent":true})).is_ok());
+        for invalid in [
+            serde_json::json!({"subagent":false}),
+            serde_json::json!({"subagent":"true"}),
+            serde_json::json!({"subagent":true,"model":"another"}),
+        ] {
+            assert!(decode_start(invalid).is_err());
+        }
+    }
 
     #[test]
     fn canonical_command_keeps_only_sorted_intent_fields() {

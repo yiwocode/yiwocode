@@ -214,6 +214,7 @@ impl CommandStore for Store {
                 input.intent,
                 Intent::Queue(Queue::Add { .. })
                     | Intent::TextStart(_)
+                    | Intent::Subagent
                     | Intent::Composed(_)
                     | Intent::NativeEffort
             ) {
@@ -256,7 +257,7 @@ impl CommandStore for Store {
             }
             let overrides = match input.intent {
                 Intent::TextStart(o) => o,
-                Intent::Composed(_) | Intent::NativeEffort => None,
+                Intent::Composed(_) | Intent::NativeEffort | Intent::Subagent => None,
                 _ => return Err(Error::Unsupported),
             };
             let expected = input.expected_revision;
@@ -276,6 +277,18 @@ impl CommandStore for Store {
             .ok_or(Error::Unsupported)?;
             let coding = super::coding::namespace(&profile).is_some();
             let mut uploads = Vec::new();
+            if matches!(input.intent, Intent::Subagent) {
+                if profile != "pi" {
+                    return Err(Error::Unsupported);
+                }
+                let prompt = super::dispatch::command_text(body)?;
+                if !prompt
+                    .strip_prefix("/subagent ")
+                    .is_some_and(|task| !task.trim().is_empty())
+                {
+                    return Err(Error::Invalid);
+                }
+            }
             if matches!(input.intent, Intent::NativeEffort) && !coding && profile != "rpi-probe" {
                 return Err(Error::Invalid);
             }

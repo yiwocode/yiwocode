@@ -128,25 +128,88 @@ impl Receiver {
     }
     pub(super) async fn observe(mut self, capture: Capture) -> ProjectResult<Outcome> {
         timeout(Duration::from_secs(90), async {
-            let mut hash = Sha256::new();
-            let mut started = false;
+            let mut answer = Answer::default();
             loop {
                 // Claude yields after a bounded batch of private frames. Resume the same read, never repeat the write.
                 let Ok(event) = timeout(Duration::from_millis(100), self.live.next()).await else {
                     continue;
                 };
-                match event.map_err(native_error)? {
-                    Event::Started(_) if !started => started = true,
-                    Event::Text(text) if started => hash.update(text.as_bytes()),
-                    Event::Completed(_) if started => {
-                        self.binding.answer = hash.finalize().into();
+                match answer.accept(event.map_err(native_error)?) {
+                    Progress::Completed => {
+                        self.binding.answer = answer.hash.finalize().into();
                         return Ok(Outcome::Native(capture, self.binding));
                     }
-                    _ => return Ok(Outcome::Uncertain),
+                    Progress::Uncertain => return Ok(Outcome::Uncertain),
+                    Progress::Reading => {}
                 }
             }
         })
         .await
         .map_err(native_error)?
+    }
+}
+
+#[derive(Default)]
+struct Answer {
+    started: bool,
+    hash: Sha256,
+}
+
+#[derive(Debug, PartialEq)]
+enum Progress {
+    Reading,
+    Completed,
+    Uncertain,
+}
+
+impl Answer {
+    fn accept(&mut self, event: Event) -> Progress {
+        match event {
+            Event::Started(_) if !self.started => self.started = true,
+            // A handoff has no display stream. Only answer text contributes to the receipt.
+            Event::Thinking(_) if self.started => {}
+            Event::Text(text) if self.started => self.hash.update(text.as_bytes()),
+            Event::Completed(_) if self.started => return Progress::Completed,
+            _ => return Progress::Uncertain,
+        }
+        Progress::Reading
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::display::thinking::Signal;
+
+    #[test]
+    fn transfer_only_hashes_answer_text() {
+        let mut answer = Answer::default();
+        for event in [
+            Event::Started("turn".into()),
+            Event::Thinking(Signal::Start),
+            Event::Thinking(Signal::End),
+            Event::Text("one".into()),
+            Event::Thinking(Signal::Delta("private".into())),
+            Event::Thinking(Signal::Transition),
+            Event::Text("two".into()),
+        ] {
+            assert_eq!(answer.accept(event), Progress::Reading);
+        }
+        assert_eq!(answer.accept(Event::Completed(None)), Progress::Completed);
+        assert_eq!(answer.hash.finalize(), Sha256::digest(b"onetwo"));
+        for event in [
+            Event::ChildRequest,
+            Event::UnsupportedQuestion,
+            Event::Failed,
+            Event::Started("other".into()),
+        ] {
+            let mut attempt = Answer::default();
+            attempt.accept(Event::Started("turn".into()));
+            assert_eq!(attempt.accept(event), Progress::Uncertain);
+        }
+        assert_eq!(
+            Answer::default().accept(Event::Completed(None)),
+            Progress::Uncertain
+        );
     }
 }

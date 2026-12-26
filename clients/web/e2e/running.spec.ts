@@ -13,7 +13,16 @@ test("turn transitions leave keyboard focus in the active dialog or composer wit
   await runRoom(page, "focus");
 });
 
-async function runRoom(page: Page, scenario: "delivery" | "focus") {
+test("Pi delegation keeps the draft until an explicit send", async ({
+  page,
+}) => {
+  await runRoom(page, "subagent");
+});
+
+async function runRoom(
+  page: Page,
+  scenario: "delivery" | "focus" | "subagent",
+) {
   const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
   try {
     const address = server.httpServer.address();
@@ -34,12 +43,12 @@ async function runRoom(page: Page, scenario: "delivery" | "focus") {
       name: "Garden",
     };
     const binding = {
-      provider: "codex",
-      profileId: "codex",
+      provider: scenario === "subagent" ? "pi" : "codex",
+      profileId: scenario === "subagent" ? "pi" : "codex",
       bindingId: "b",
       profileRevision: 1,
       root: "projects/atlas",
-      model: "example",
+      model: scenario === "subagent" ? "host/model" : "example",
       host: "worker",
       effort: "low",
     };
@@ -91,7 +100,7 @@ async function runRoom(page: Page, scenario: "delivery" | "focus") {
       recordedAt: 1700000000,
       read: false,
     };
-    if (scenario === "focus") {
+    if (scenario !== "delivery") {
       state = "";
       approvalId = "";
     } else
@@ -263,6 +272,28 @@ async function runRoom(page: Page, scenario: "delivery" | "focus") {
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`http://127.0.0.1:${address.port}/#session/${sessionId}`);
+    if (scenario === "subagent") {
+      await draft.fill("Count these items");
+      await button("Find actions").click();
+      await page.getByRole("button", { name: /Delegate this draft/ }).click();
+      await expect(draft).toHaveValue("/subagent Count these items");
+      await expect(page.getByText(/additional model quota/)).toBeVisible();
+      await draft.fill("/subagent ");
+      await expect(button("Send")).toBeDisabled();
+      expect(commands).toHaveLength(0);
+      await draft.fill("/subagent Count these items");
+      await button("Send").click();
+      await expect
+        .poll(() => commands[0])
+        .toMatchObject({
+          type: "turn.start",
+          payload: {
+            overrides: { subagent: true },
+            content: [{ type: "text", text: "/subagent Count these items" }],
+          },
+        });
+      return;
+    }
     if (scenario === "focus") {
       const group = page.getByRole("group", { name: "Message composer" });
       await draft.fill("ordinary draft\n");

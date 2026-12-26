@@ -248,7 +248,8 @@ impl Room {
             interrupt: review::interruptible(state),
             swap: self.saved_drafts() > 0,
             tools: has_tool_output(state),
-            plain_native: claude(state) || grok(state) || agy(state) || acp(state),
+            subagent: pi(state) && turn.is_none() && self.position.delivery.is_none(),
+            plain_native: pi(state) || claude(state) || grok(state) || agy(state) || acp(state),
             queue: !state.queue.is_empty(),
             active: turn.is_some() && !frozen(state),
             platform: turn.is_some_and(|t| t.platform_queue),
@@ -393,6 +394,18 @@ impl Room {
                 }
                 Key::Char('r') => return Command::Refresh,
                 Key::Char(c @ ('m' | '@' | 'h' | 'f')) => return Command::Open(c),
+                Key::Char('g')
+                    if pi(state)
+                        && state.active_turn.is_none()
+                        && self.position.delivery.is_none() =>
+                {
+                    if !self.draft.starts_with("/subagent ") {
+                        self.position.caret = Some(0);
+                        self.insert_coding("/subagent ");
+                        self.position.caret = None;
+                    }
+                    return Command::Back;
+                }
                 Key::Char('c') => return Command::Compact,
                 Key::Char('d') => {
                     if let Some(drafts) = &mut self.position.drafts
@@ -721,7 +734,27 @@ impl Room {
             request_id: command_id()?,
         };
         let revision = state.revision;
-        let submission = if matches!(action, Command::Send) && self.position.context.active() {
+        let child =
+            matches!(action, Command::Send) && pi(state) && self.draft.starts_with("/subagent ");
+        let submission = if child {
+            if self.draft["/subagent ".len()..].trim().is_empty() {
+                self.notice = tr(
+                    "Enter a task after /subagent.",
+                    "请在 /subagent 后输入任务。",
+                )
+                .into();
+                return Ok(());
+            }
+            let payload = serde_json::json!({"content":[{"type":"text","text":self.draft}],"overrides":{"subagent":true}});
+            match lookup.command(revision, Intent::Composed(&payload)) {
+                Err(Error::ScriptUsage) => {
+                    self.notice =
+                        tr("Shorten the task. Nothing sent.", "请缩短任务。未发送。").into();
+                    return Ok(());
+                }
+                other => other?,
+            }
+        } else if matches!(action, Command::Send) && self.position.context.active() {
             match self.prepare(wire, token, &lookup, prompts).await {
                 Ok(Some(submission)) => submission,
                 Ok(None) => return Ok(()),
@@ -1129,6 +1162,25 @@ mod tests {
     }
 
     #[test]
+    fn pi_delegation_only_prepares_the_current_draft() {
+        let mut session = room_with(1, "", |state| {
+            state["binding"]["profileId"] = json!("pi");
+            state["binding"]["provider"] = json!("pi");
+            state["binding"]["model"] = json!("local/test");
+            state["binding"]["effort"] = json!("low");
+            state["activeTurn"] = json!(null);
+        });
+        session.insert_coding("Count these items");
+        assert!(session.menu_flags().subagent);
+        for _ in 0..2 {
+            session.open_menu();
+            let key = Event::Key(KeyEvent::new(Key::Char('g'), KeyModifiers::NONE));
+            assert!(matches!(session.edit_coding(key, true), Command::Back));
+            assert_eq!(session.draft, "/subagent Count these items");
+        }
+    }
+
+    #[test]
     fn pi_unknown_keeps_drafts_without_delivery_actions() {
         let mut session = room_with(1, "partial", |state| {
             state["binding"]["profileId"] = json!("pi");
@@ -1140,6 +1192,7 @@ mod tests {
         session.insert_coding("saved");
         session.position.delivery = Some(("turn".into(), Delivery::Changed));
         assert!(!session.menu_flags().active);
+        assert!(!session.menu_flags().subagent);
         assert!(!session.menu_flags().changed);
         assert!(!session.can_submit_draft());
         let frame = render(&mut session, 77, 20);

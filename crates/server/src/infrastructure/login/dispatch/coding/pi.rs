@@ -10,6 +10,7 @@ use sqlx::SqliteConnection;
 use zeroize::Zeroizing;
 
 pub(super) async fn prepare(store: &mut Store, target: &Target) -> ProjectResult<Task> {
+    let subagent = target.subagent;
     let directory = store
         .2
         .as_ref()
@@ -40,6 +41,7 @@ pub(super) async fn prepare(store: &mut Store, target: &Target) -> ProjectResult
             &model,
             &effort,
             Prior {
+                subagent,
                 directory: &directory,
                 id: &id,
                 history: history.as_deref(),

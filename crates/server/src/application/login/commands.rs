@@ -32,6 +32,7 @@ pub(crate) enum Intent {
     /// Plain text with an effort outside the Mock vocabulary. Validate
     /// against the authorized native binding before admitting it.
     NativeEffort,
+    Subagent,
     TextStart(Option<crate::domain::profiles::Overrides>),
     Interrupt {
         turn: String,
