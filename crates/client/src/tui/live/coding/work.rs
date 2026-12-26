@@ -8,7 +8,7 @@ use crate::{
     connections::{DeferredReply, Position},
     tui::screen::visible,
 };
-use yiwocode_protocol::events::snapshot::{Input, QueueEntry};
+use yiwocode_protocol::events::snapshot::{Input, QueueEntry, ReplyFormat};
 
 pub(super) fn question(state: &Snapshot) -> Option<&Input> {
     let [input] = state.inputs.as_slice() else {
@@ -16,7 +16,6 @@ pub(super) fn question(state: &Snapshot) -> Option<&Input> {
     };
     let turn = state.active_turn.as_ref()?;
     (!rpi(state)
-        && !super::pi(state)
         && turn.state.as_str() == "waiting_input"
         && turn.turn_id == input.turn_id
         && !input.prompt.as_str().trim().is_empty())
@@ -326,7 +325,32 @@ impl Panel {
             }
             Key::Enter if plain && confirmed && self.last => match &self.mode {
                 Mode::Answer { turn, prompt } if let Some(q) = question(state) => {
-                    if self.text.lines().count() != usize::from(q.question_count.unwrap_or(1))
+                    if let Some(format) = &q.reply_format {
+                        let choice = match format {
+                            ReplyFormat::Select { options } => self
+                                .text
+                                .trim()
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|n| n.checked_sub(1))
+                                .and_then(|i| options.get(i)),
+                            _ => Some(&self.text),
+                        };
+                        if let Some(answer) = choice.filter(|s| format.accepts(s)) {
+                            return Command::Apply(
+                                Control::Input {
+                                    turn: turn.clone(),
+                                    prompt: prompt.clone(),
+                                },
+                                answer.clone(),
+                            );
+                        }
+                        self.warning = tr(
+                            "Check the requested answer format.",
+                            "请检查要求的回答格式。",
+                        );
+                    } else if self.text.lines().count()
+                        != usize::from(q.question_count.unwrap_or(1))
                         || self.text.lines().any(|line| line.trim().is_empty())
                     {
                         self.warning = tr(
@@ -469,11 +493,34 @@ impl Panel {
                 for line in q.prompt.as_str().split('\n') {
                     wrap(&mut detail, line, w);
                 }
-                footer.push(ui_format!(
-                    "─  Reply only · Draft kept · Questions: {} · One answer per line",
-                    "─  仅回复问题 · 普通草稿已保留 · 每题一行，共 {} 行",
-                    q.question_count.unwrap_or(1)
-                ));
+                if let Some(format) = &q.reply_format {
+                    let hint = match format {
+                        ReplyFormat::Select { options } => {
+                            for (i, value) in options.iter().enumerate() {
+                                wrap(&mut detail, &format!("{}. {}", i + 1, value), w);
+                            }
+                            tr("Reply with the option number.", "请回复选项编号。")
+                        }
+                        ReplyFormat::Confirm => tr(
+                            "Reply yes or no. No tool permission granted.",
+                            "回复 yes 或 no，不授予工具权限。",
+                        ),
+                        ReplyFormat::Editor => tr(
+                            "Multiline reply. No credentials.",
+                            "支持多行回复，请勿输入凭证。",
+                        ),
+                        ReplyFormat::Input => {
+                            tr("One line. No credentials.", "单行回复，请勿输入凭证。")
+                        }
+                    };
+                    footer.push(hint.into());
+                } else {
+                    footer.push(ui_format!(
+                        "─  Reply only · Draft kept · Questions: {} · One answer per line",
+                        "─  仅回复问题 · 普通草稿已保留 · 每题一行，共 {} 行",
+                        q.question_count.unwrap_or(1)
+                    ));
+                }
                 frame.keys = tr(
                     " Enter reply   Ctrl+J newline   Esc later ",
                     " Enter 回复问题   Ctrl+J 换行   Esc 稍后回答 ",

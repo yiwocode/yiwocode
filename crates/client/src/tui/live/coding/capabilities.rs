@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 #[derive(Default)]
 pub(super) struct Menu {
-    scoped: Option<(String, u64, String)>,
+    scoped: Option<(String, u64, String, Option<String>)>,
     pending: Option<Pending>,
     report: Option<Report>,
     closed: bool,
@@ -169,6 +169,11 @@ impl Menu {
         self.details
     }
     pub(super) fn open(&mut self) {
+        // A background probe can race a prompt transition. Retry once on
+        // explicit entry without replacing a live lookup or a denial.
+        if self.report.is_none() && self.pending.is_none() {
+            self.invalidate();
+        }
         self.details = true;
         self.start = 0;
         self.filter.clear();
@@ -269,6 +274,12 @@ impl Room {
             state.binding.binding_id.as_str().to_owned(),
             state.revision,
             turn(state).to_owned(),
+            state
+                .inputs
+                .first()
+                .map(|q| &q.input_id)
+                .or_else(|| state.approvals.first().map(|q| &q.approval_id))
+                .map(|id| id.as_str().to_owned()),
         );
         if self.coding.capabilities.scoped.as_ref() == Some(&scope) {
             return;
@@ -540,6 +551,27 @@ mod tests {
     fn key(code: Key) -> Event {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
     }
+    #[test]
+    fn opening_status_rechecks_a_failed_background_lookup_once() {
+        let scope = (
+            "session".to_owned(),
+            7,
+            "waiting_input".to_owned(),
+            Some("first".to_owned()),
+        );
+        let mut menu = Menu {
+            scoped: Some(scope.clone()),
+            ..Menu::default()
+        };
+        menu.open();
+        assert!(menu.scoped.is_none());
+        menu.scoped = Some(scope.clone());
+        menu.enable("extension.ui.select");
+        menu.open();
+        assert_eq!(menu.scoped, Some(scope));
+        assert!(menu.has("extension.ui.select"));
+    }
+
     #[test]
     fn tab_preserves_multiline_arguments_and_paste_does_not_compact() {
         let mut room = super::super::tests::room(1, "");

@@ -1,6 +1,7 @@
 //! One supervised print process per delivery. A continuation has a fresh
 //! turn, and only the bound UUID can select its native history.
 mod files;
+use crate::infrastructure::coding::changes::Report;
 mod identity;
 mod results;
 use crate::infrastructure::roots::inputs::Workspace;
@@ -76,7 +77,7 @@ pub(crate) enum Purpose {
     Transfer,
 }
 
-type Proof = tokio::task::JoinHandle<Result<(files::Report, Option<String>)>>;
+type Proof = tokio::task::JoinHandle<Result<(Report, Option<String>)>>;
 
 pub(crate) struct Live {
     purpose: Purpose,
@@ -93,7 +94,7 @@ pub(crate) struct Live {
     shell: bool,
     reader: Option<Workspace>,
     ordinal: u16,
-    changes: files::Report,
+    changes: Report,
     proof: Option<Proof>,
     remaining: usize,
     ticket: Option<review::Ticket>,
@@ -135,7 +136,7 @@ impl Live {
             shell,
             reader,
             ordinal: 0,
-            changes: files::Report::default(),
+            changes: Report::default(),
             proof: None,
             remaining: 16 * 1024 * 1024,
             ticket: None,

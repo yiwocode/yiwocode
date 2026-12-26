@@ -151,6 +151,7 @@ impl Running {
             }
             Event::Question {
                 key,
+                format,
                 detail,
                 count,
                 timeout,
@@ -174,6 +175,16 @@ impl Running {
                 let deadline = now.saturating_add(timeout.as_secs() as i64);
                 sqlx::query("INSERT INTO coding_inputs(request_id,detail,question_count,expires_at) VALUES(?,?,?,?)")
                     .bind(&request).bind(detail).bind(count).bind(deadline).execute(&mut **tx).await?;
+                if let Some(format) = format {
+                    one(
+                        sqlx::query("INSERT INTO input_formats(request_id,format) VALUES(?,?)")
+                            .bind(&request)
+                            .bind(json!(format).to_string())
+                            .execute(&mut **tx)
+                            .await?
+                            .rows_affected(),
+                    )?;
+                }
                 one(sqlx::query(
                     "UPDATE turns SET state='waiting_input' WHERE command_id=? AND state='running'",
                 )

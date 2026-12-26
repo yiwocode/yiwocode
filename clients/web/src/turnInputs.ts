@@ -207,7 +207,9 @@ export async function capabilities(
 ) {
   if (
     !project ||
-    (room.native?.provider !== "codex" && room.native?.provider !== "claude")
+    (room.native?.provider !== "codex" &&
+      room.native?.provider !== "claude" &&
+      room.native?.provider !== "pi")
   )
     throw new Failure(422);
   const probe = await discover(user, project, signal, room.native.provider);
@@ -236,7 +238,8 @@ export async function prepareTurn(
     !inputs.invalid &&
       draft.trim() &&
       (room.native?.provider === "codex" ||
-        (room.native?.provider === "claude" &&
+        ((room.native?.provider === "claude" ||
+          room.native?.provider === "pi") &&
           !inputs.effort &&
           inputs.items.every((p) => "path" in p))),
   );

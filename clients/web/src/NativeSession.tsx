@@ -132,8 +132,10 @@ function Decision({
         <div>
           {target.host} / {target.root} ·{" "}
           {canAllow
-            ? target.provider === "claude" &&
-              detail.startsWith("Claude Code · Read\n")
+            ? (target.provider === "claude" &&
+                detail.startsWith("Claude Code · Read\n")) ||
+              (target.provider === "pi" &&
+                detail.split("\n")[1]?.startsWith("Read "))
               ? t(
                   "Shares the requested file content with this model.",
                   "会向当前模型发送请求的文件内容。",
@@ -195,7 +197,19 @@ function Question({
     payload: { inputId: input.id, value },
   } as const;
   const valid =
-    validAnswer(value, input.questionCount) && fitsCommand(state, action);
+    validAnswer(value, input.questionCount, input.replyFormat) &&
+    fitsCommand(state, action);
+  const format = input.replyFormat;
+  const choices =
+    format?.kind === "select"
+      ? format.options
+      : format?.kind === "confirm"
+        ? ["yes", "no"]
+        : undefined;
+  function update(value: string) {
+    edit(value);
+    saved.answer = { id: input.id, turnId, value };
+  }
   function later() {
     show(false);
     queueMicrotask(() => composer.current?.focus({ preventScroll: true }));
@@ -208,32 +222,63 @@ function Question({
               "Claude Code is waiting for an answer",
               "Claude Code 正在等待回答",
             )
-          : t("Codex is waiting for an answer", "Codex 正在等待回答")}
+          : state.native?.provider === "pi"
+            ? t("Pi extension is waiting for an answer", "Pi 扩展正在等待回答")
+            : t("Codex is waiting for an answer", "Codex 正在等待回答")}
       </strong>
       <pre>{printable(input.prompt)}</pre>
       {open ? (
         <>
           <label>
             {t("Your answer", "本轮回答")}
-            <textarea
-              autoFocus
-              autoComplete="off"
-              value={value}
-              rows={Math.min(input.questionCount, 4)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && !e.nativeEvent.isComposing) later();
-              }}
-              onChange={(e) => {
-                edit(e.target.value);
-                saved.answer = { id: input.id, turnId, value: e.target.value };
-              }}
-            />
+            {choices ? (
+              <select
+                autoFocus
+                value={value}
+                onChange={(e) => update(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") later();
+                }}
+              >
+                <option value="">{t("Choose an answer", "请选择回答")}</option>
+                {choices.map((s) => (
+                  <option key={s} value={s}>
+                    {printable(s)}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <textarea
+                autoFocus
+                autoComplete="off"
+                value={value}
+                rows={
+                  format?.kind === "editor"
+                    ? 5
+                    : Math.min(input.questionCount, 4)
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !e.nativeEvent.isComposing) later();
+                }}
+                onChange={(e) => update(e.target.value)}
+              />
+            )}
           </label>
           <small>
-            {t(
-              `One nonblank line per question (${input.questionCount}), 4096 bytes total. Do not enter credentials.`,
-              `每题一行非空回答（共 ${input.questionCount} 题），合计最多 4096 字节。请勿输入凭证。`,
-            )}
+            {choices
+              ? t(
+                  "This answers the extension only. Workspace permissions are separate.",
+                  "仅回复扩展，工作区操作需另行审批。",
+                )
+              : format?.kind === "editor"
+                ? t(
+                    "Multiple lines allowed, 4096 bytes total. Do not enter credentials.",
+                    "允许多行，合计最多 4096 字节。请勿输入凭证。",
+                  )
+                : t(
+                    `One nonblank line per question (${input.questionCount}), 4096 bytes total. Do not enter credentials.`,
+                    `每题一行非空回答（共 ${input.questionCount} 题），合计最多 4096 字节。请勿输入凭证。`,
+                  )}
           </small>
           <footer>
             <button onClick={later}>{t("Answer later", "稍后回答")}</button>
@@ -899,7 +944,9 @@ export function NativeSession(props: Props) {
               />
             )}
             {!readOnly &&
-              (target.provider === "codex" || target.provider === "claude") &&
+              (target.provider === "codex" ||
+                target.provider === "claude" ||
+                target.provider === "pi") &&
               active?.state === "waiting_input" &&
               state.controls.input && (
                 <Question
@@ -1010,7 +1057,7 @@ export function NativeSession(props: Props) {
           {empty && (
             <p>
               <EnterHelp t={t} />
-              {target.provider === "claude" &&
+              {(target.provider === "claude" || target.provider === "pi") &&
                 availability.has("input.projectFile") &&
                 t(
                   " · Type @ to include project text.",
@@ -1063,7 +1110,7 @@ export function NativeSession(props: Props) {
             quote={
               !readOnly &&
               (target.provider === "codex" ||
-                (target.provider === "claude" &&
+                ((target.provider === "claude" || target.provider === "pi") &&
                   availability.has("input.lines"))) &&
               props.ready &&
               !props.blocked &&

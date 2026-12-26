@@ -1,4 +1,4 @@
-import { sendCommand, content, readReceipt } from "./commands";
+import { sendCommand, content, readReceipt, validAnswer } from "./commands";
 import { expect, test, vi } from "vitest";
 import { advance, applyPage, hasEvidence, initial } from "./replay";
 import { parseSnapshot } from "./sessions";
@@ -836,7 +836,21 @@ test("native queue text stays separate from messages and live controls are opt-i
     prompt: "Test?",
     questionCount: 2,
   });
+  const selection = { kind: "select" as const, options: ["First", "Second"] };
+  const reply = question({ questionCount: 1, replyFormat: selection }).controls
+    .input!;
+  expect(validAnswer("Second", reply.questionCount, reply.replyFormat)).toBe(
+    true,
+  );
+  expect(validAnswer("second", 1, reply.replyFormat)).toBe(false);
+  expect(validAnswer("yes", 1, { kind: "confirm" })).toBe(true);
+  expect(validAnswer("allow", 1, { kind: "confirm" })).toBe(false);
+  expect(validAnswer("one\ntwo", 1, { kind: "input" })).toBe(false);
+  expect(validAnswer("one\ntwo", 1, { kind: "editor" })).toBe(true);
   for (const change of [
+    { replyFormat: selection },
+    { questionCount: 1, replyFormat: { kind: "select", options: ["x", "x"] } },
+    { questionCount: 1, replyFormat: { kind: "password" } },
     { turnId: "other" },
     { questionCount: 0 },
     { questionCount: 9 },

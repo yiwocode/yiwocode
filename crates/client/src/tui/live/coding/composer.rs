@@ -75,14 +75,6 @@ impl Room {
             .into();
             return Ok(());
         }
-        if super::pi(access.state) {
-            self.notice = tr(
-                "Pi accepts text input. Describe the file or command in your message.",
-                "Pi 接收文本输入。请在消息中说明文件或命令。",
-            )
-            .into();
-            return Ok(());
-        }
         if super::grok(access.state) {
             self.notice = tr(
                 "Grok accepts plain text only. Choose Codex for files and commands.",
@@ -99,12 +91,8 @@ impl Room {
             .into();
             return Ok(());
         }
-        if super::claude(access.state) && !matches!(key, '@' | 'm') {
-            self.notice = tr(
-                "Use @ to include project text with Claude Code.",
-                "使用 @ 向 Claude Code 发送项目文本。",
-            )
-            .into();
+        if super::project_only(access.state) && !matches!(key, '@' | 'm') {
+            self.notice = tr("Use @ to include project text.", "使用 @ 发送项目文本。").into();
             return Ok(());
         }
         if rpi(access.state) {

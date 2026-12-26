@@ -6,6 +6,7 @@ import {
   sequence,
   snapshot,
   type Snapshot,
+  type ReplyFormat,
 } from "./sessions";
 import type { TurnOptions } from "./profiles";
 
@@ -99,7 +100,24 @@ export function plainMessage(value: string, literal = true, provider?: string) {
   );
 }
 
-export function validAnswer(value: string, count: number) {
+export function validAnswer(
+  value: string,
+  count: number,
+  format?: ReplyFormat,
+) {
+  if (format) {
+    if (
+      count !== 1 ||
+      !value.trim() ||
+      value.includes("\r") ||
+      value.includes("\0") ||
+      new TextEncoder().encode(value).length > 4096
+    )
+      return false;
+    if (format.kind === "select") return format.options.includes(value);
+    if (format.kind === "confirm") return value === "yes" || value === "no";
+    return format.kind === "editor" || !value.includes("\n");
+  }
   const lines = value.split("\n");
   if (lines.at(-1) === "") lines.pop();
   return (
@@ -148,7 +166,8 @@ export async function sendCommand(
       check(
         (state.native.provider === "pi" &&
           (action.type === "turn.steer" || action.type === "turn.follow_up")) ||
-          (state.native.provider === "claude" &&
+          ((state.native.provider === "claude" ||
+            state.native.provider === "pi") &&
             (action.type === "input.respond" ||
               (action.type === "turn.start" &&
                 !action.payload.overrides &&
@@ -209,7 +228,11 @@ export async function sendCommand(
       check(
         state.active?.state === "waiting_input" &&
           input?.id === action.payload.inputId &&
-          validAnswer(action.payload.value, input.questionCount),
+          validAnswer(
+            action.payload.value,
+            input.questionCount,
+            input.replyFormat,
+          ),
       );
     }
     if (action.type === "approval.respond")

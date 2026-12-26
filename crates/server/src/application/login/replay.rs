@@ -82,6 +82,7 @@ pub(crate) struct Queued {
 
 pub(crate) struct Prompt {
     pub question_count: Option<u8>,
+    pub reply_format: Option<yiwocode_protocol::events::snapshot::ReplyFormat>,
     pub id: String,
     pub turn: String,
     pub approval: bool,

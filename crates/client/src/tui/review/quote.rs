@@ -83,7 +83,7 @@ fn numbers(patch: &str, content: &str, blob: &str) -> Option<Vec<Option<usize>>>
 }
 
 pub(super) fn enabled(panel: &Panel) -> bool {
-    matches!(panel,Panel::Room(room) if room.coding() && room.snapshot().binding.provider.as_ref().is_some_and(|p|matches!(p.as_str(),"codex"|"claude")))
+    matches!(panel,Panel::Room(room) if room.coding() && room.snapshot().binding.provider.as_ref().is_some_and(|p|matches!(p.as_str(),"codex"|"claude"|"pi")))
 }
 
 impl Access<'_> {

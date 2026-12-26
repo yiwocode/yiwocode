@@ -193,3 +193,82 @@ async fn large_reads_and_commands_report_omissions_and_preserve_diagnostics() {
     assert_eq!(code, Some(9));
     assert!(body.contains("[output truncated]") && body.contains("diagnostic"));
 }
+
+#[tokio::test]
+async fn sdk_save_requires_the_approved_preimage_and_preserves_native_bytes() {
+    if !sandbox::available().await {
+        return;
+    }
+    let dir = env::temp_dir().join(format!("sdk-save-{}", getrandom::u64().unwrap()));
+    data::create_directory(&dir).unwrap();
+    let root = Directory(dir);
+    let file = root.0.join("example");
+    let before = "one\r\ntwo\r\nthree\r\n";
+    let content = "ONE\r\ntwo\r\nTHREE\r\n";
+    let save: Action = serde_json::from_value(serde_json::json!({
+        "name":"save", "args":{"path":"example","before":before,"content":content}
+    }))
+    .unwrap();
+    let (_, preview) = save.preview().unwrap();
+    assert!(preview.contains("-one") && preview.contains("+THREE"));
+    fs::write(&file, "EXTERNAL").unwrap();
+    let (code, _) = sandbox::finish(save.launch(&root.0).await.unwrap())
+        .await
+        .unwrap();
+    assert_ne!(code, Some(0));
+    assert_eq!(fs::read(&file).unwrap(), b"EXTERNAL");
+    fs::write(&file, before).unwrap();
+    let (code, _) = sandbox::finish(save.launch(&root.0).await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(code, Some(0));
+    assert_eq!(fs::read(&file).unwrap(), content.as_bytes());
+}
+
+#[tokio::test]
+async fn pi_bash_bounds_short_lines_before_the_sdk_can_spool_to_disk() {
+    if !sandbox::available().await {
+        return;
+    }
+    let dir = env::temp_dir().join(format!("pi-lines-{}", getrandom::u64().unwrap()));
+    data::create_directory(&dir).unwrap();
+    let dir = Directory(dir);
+    let root = dir.0.join("project");
+    data::create_directory(&root).unwrap();
+    let mut workspace = Workspace::open(&dir.0, &root, "Pi").unwrap().unwrap();
+    let fd = fs::File::open(workspace.directory()).unwrap();
+    let mut peer = UnixStream::connect(format!("/proc/self/fd/{}/call", fd.as_raw_fd()))
+        .await
+        .unwrap();
+    let command = "yes a | head -n 1300; yes b | head -n 1100 >&2; echo last >&2; exit 7";
+    let req = serde_json::json!({"name":"bash","args":{"command":command}});
+    peer.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+    assert!(matches!(
+        workspace.next().await.unwrap(),
+        Event::Tool { .. }
+    ));
+    assert!(matches!(
+        workspace.next().await.unwrap(),
+        Event::Approval { allow: true, .. }
+    ));
+    workspace.decide(1, true).await.unwrap();
+    assert!(matches!(
+        workspace.next().await.unwrap(),
+        Event::Resolved(1)
+    ));
+    assert!(matches!(
+        workspace.next().await.unwrap(),
+        Event::Tool {
+            stage: ToolStage::Failed,
+            ..
+        }
+    ));
+    let mut line = String::new();
+    BufReader::new(peer).read_line(&mut line).await.unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["exitCode"], 7);
+    let output = reply["data"].as_str().unwrap();
+    assert!(output.len() < 8192 && output.split('\n').count() < 2000);
+    assert!(output.starts_with("a\n") && output.contains("[output truncated]"));
+    assert!(output.contains("[stderr]") && output.trim_end().ends_with("last"));
+}

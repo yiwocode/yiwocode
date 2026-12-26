@@ -1,4 +1,5 @@
 //! Verified observations shared by live native text receivers.
+pub(crate) mod changes;
 mod totals;
 #[cfg(target_os = "linux")]
 pub(crate) mod workspace;
@@ -30,6 +31,7 @@ pub(crate) enum Event {
         allow: bool,
     },
     Question {
+        format: Option<yiwocode_protocol::events::snapshot::ReplyFormat>,
         key: u64,
         detail: String,
         count: u8,
@@ -176,7 +178,8 @@ impl Live {
         match self {
             Self::Codex(live) => live.answer(key, value).await?,
             Self::Claude(live) => live.answer(key, value).await?,
-            Self::Acp(_) | Self::Pi(_) | Self::Grok(_) | Self::Agy(_) | Self::Rpi(_) => {
+            Self::Pi(live) => live.answer(key, value).await?,
+            Self::Acp(_) | Self::Grok(_) | Self::Agy(_) | Self::Rpi(_) => {
                 return Err(Error::Unsupported);
             }
         }

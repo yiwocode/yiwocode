@@ -62,8 +62,12 @@ fn has_tool_output(state: &Snapshot) -> bool {
     )
 }
 
+fn project_only(state: &Snapshot) -> bool {
+    claude(state) || pi(state)
+}
+
 fn plain_input(state: &Snapshot) -> bool {
-    pi(state) || rpi(state) || grok(state) || agy(state) || acp(state)
+    rpi(state) || grok(state) || agy(state) || acp(state)
 }
 
 fn rpi(state: &Snapshot) -> bool {
@@ -269,8 +273,8 @@ impl Room {
                 && self.coding.capabilities.has("agent.delegate")
                 && turn.is_none()
                 && self.position.delivery.is_none(),
-            project_only: claude(state),
-            plain_native: pi(state) || grok(state) || agy(state) || acp(state),
+            project_only: project_only(state),
+            plain_native: grok(state) || agy(state) || acp(state),
             queue: !state.queue.is_empty(),
             active: turn.is_some() && !frozen(state),
             platform: turn.is_some_and(|t| t.platform_queue),
@@ -707,6 +711,14 @@ impl Room {
         let revision = state.revision;
         let child =
             matches!(action, Command::Send) && pi(state) && self.draft.starts_with("/subagent ");
+        if child && self.position.context.active() {
+            self.notice = tr(
+                "Remove project inputs or the subagent command. Nothing sent.",
+                "请移除项目输入或子任务命令。尚未发送。",
+            )
+            .into();
+            return Ok(());
+        }
         let submission = if child {
             let payload = serde_json::json!({"content":[{"type":"text","text":self.draft}],"overrides":{"subagent":true}});
             match lookup.command(revision, Intent::Composed(&payload)) {

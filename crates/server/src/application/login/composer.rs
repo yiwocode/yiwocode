@@ -19,7 +19,7 @@ static READERS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Scope {
-    pub claude: bool,
+    pub provider: crate::domain::native::Provider,
     pub binding: String,
     pub root: String,
     pub identity: String,

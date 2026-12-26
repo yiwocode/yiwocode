@@ -303,7 +303,7 @@ fn body(
             if control.is_some()
                 && row.try_get::<bool, _>("unsupported_question")?
                 && execution(session, row)?
-                    .is_some_and(|e| matches!(e.provider, "codex" | "claude"))
+                    .is_some_and(|e| matches!(e.provider, "codex" | "claude" | "pi"))
             {
                 activity = Some(Activity::UnsupportedQuestion);
             }
@@ -496,15 +496,16 @@ async fn snapshot(
         .is_some_and(|t| matches!(t.state.as_str(), "waiting_approval" | "waiting_input"))
         && let Some(approve) = responder(db, session, user).await?
     {
-        for row in sqlx::query("SELECT request_id,turn_id,kind,coalesce(ca.detail,ci.detail) AS detail,ci.question_count,
+        for row in sqlx::query("SELECT request_id,turn_id,kind,coalesce(ca.detail,ci.detail) AS detail,ci.question_count, i.format,
             coalesce(allow_once,1) AS allow_once FROM live_requests l
-            LEFT JOIN coding_approvals ca USING(request_id) LEFT JOIN coding_inputs ci USING(request_id)
+            LEFT JOIN coding_approvals ca USING(request_id) LEFT JOIN coding_inputs ci USING(request_id) LEFT JOIN input_formats i USING(request_id)
             WHERE session_id=? AND (kind='input' OR ?) AND (ca.expires_at IS NULL OR ca.expires_at>?)
             AND (ci.expires_at IS NULL OR ci.expires_at>?)
             AND NOT EXISTS(SELECT 1 FROM approval_deadlines d JOIN interaction_requests a USING(command_id)
             WHERE d.command_id=l.command_id AND a.kind='approval' AND a.state IN ('pending','accepted')
             AND d.expires_at<=?)").bind(session.id.encode()).bind(approve).bind(now).bind(now).bind(now).fetch_all(&mut *db).await?{
-            prompts.push(crate::application::login::replay::Prompt{question_count:row.try_get("question_count")?,detail:row.try_get("detail")?,allow:row.try_get("allow_once")?,id:row.try_get("request_id")?,turn:row.try_get("turn_id")?,approval:row.try_get::<&str,_>("kind")?=="approval"});
+            let reply_format = row.try_get::<Option<&str>,_>("format")?.map(serde_json::from_str).transpose().map_err(|_|crate::application::login::Failure::InvalidState)?;
+            prompts.push(crate::application::login::replay::Prompt{reply_format,question_count:row.try_get("question_count")?,detail:row.try_get("detail")?,allow:row.try_get("allow_once")?,id:row.try_get("request_id")?,turn:row.try_get("turn_id")?,approval:row.try_get::<&str,_>("kind")?=="approval"});
         }
     }
     let follow_up = if let Some(turn) = active.as_ref()

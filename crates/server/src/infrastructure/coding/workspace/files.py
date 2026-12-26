@@ -33,14 +33,15 @@ def apply(action):
         current = os.open(component, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         os.close(parent)
         parent = current
-    if "content" in action:
+    if "content" in action and action.get("before") is None:
         fd = os.open(leaf, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644, dir_fd=parent)
         with os.fdopen(fd, "wb") as file:
             file.write(action["content"].encode())
-        report(path, None, action["content"])
+        if "before" not in action:
+            report(path, None, action["content"])
         return
 
-    flags = os.O_RDWR if "oldText" in action else os.O_RDONLY
+    flags = os.O_RDWR if "oldText" in action or "before" in action else os.O_RDONLY
     fd = os.open(leaf, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -50,6 +51,14 @@ def apply(action):
         if len(data) > 524288 or b"\0" in data:
             raise ValueError()
         text = data.decode()
+        if "before" in action:
+            if text != action["before"]:
+                print("File changed. Read it again before proposing another edit.")
+                sys.exit(1)
+            file.seek(0)
+            file.write(action["content"].encode())
+            file.truncate()
+            return
         if "oldText" not in action:
             sys.stdout.buffer.write(data)
             return

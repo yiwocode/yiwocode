@@ -150,6 +150,7 @@ pub(super) fn inspect(
             return Ok((
                 ticket,
                 Event::Question {
+                    format: None,
                     key,
                     detail,
                     count,

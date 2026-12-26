@@ -352,7 +352,7 @@ fn entry(event: &Value, kind: &str, state: &Snapshot) -> Result<Entry, Error> {
         "turn.cancelling" if body["unsupportedQuestion"] == true => Entry::Interaction {
             turn: turn()?,
             seq: seq()?,
-            label: if super::claude(state) {tr("Claude Code asked an unsupported question. No answer sent. Ask for a simpler question.", "Claude Code 的问题格式不受支持。未发送回答，请要求简化问题。")} else {tr(
+            label: if super::pi(state) {tr("Pi extension question unavailable. No answer sent.","Pi 扩展问题不可用。未发送回答。")} else if super::claude(state) {tr("Claude Code asked an unsupported question. No answer sent. Ask for a simpler question.", "Claude Code 的问题格式不受支持。未发送回答，请要求简化问题。")} else {tr(
                 "Codex asked a question without a reply ID. No answer sent.",
                 "Codex 提问缺少回复标识，未发送回答。",
             )}

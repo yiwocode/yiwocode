@@ -74,7 +74,7 @@ impl Live {
                             let file =
                                 std::sync::Arc::try_unwrap(file).map_err(|_| Error::Identity)?;
                             file.verify(&reader)?;
-                            let patch = report.record(file);
+                            let patch = report.record(file.into());
                             Ok((report, patch))
                         }));
                         (ToolStage::Completed(None), text)

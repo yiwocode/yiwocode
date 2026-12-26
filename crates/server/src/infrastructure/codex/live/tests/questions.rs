@@ -33,6 +33,7 @@ async fn native_question_answers_once_by_rpc_and_field_id() {
         count,
         detail,
         timeout,
+        format: None,
     } = next(&mut live).await
     else {
         panic!("expected question")
