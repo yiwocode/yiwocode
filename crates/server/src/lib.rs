@@ -46,6 +46,10 @@ pub use infrastructure::rpi::{Rpi, RpiError, RpiQuery, RpiResume};
 pub fn serve() -> ExitCode {
     let raw: Vec<_> = std::env::args_os().skip(1).collect();
     let words: Vec<_> = raw.iter().map(|s| s.to_str().unwrap_or("")).collect();
+    #[cfg(target_os = "linux")]
+    if let ["--internal-agy-worker", parent, conversation] = words.as_slice() {
+        return infrastructure::agy::live::worker::run(parent, conversation);
+    }
     if let Some(status) = usage(true, &words) {
         return status;
     }

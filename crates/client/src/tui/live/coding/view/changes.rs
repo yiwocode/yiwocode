@@ -34,6 +34,15 @@ pub(super) fn append_review(rows: &mut Rows, log: &history::History, width: usiz
         line.text = crate::tui::screen::visible(text, width);
         push(rows, line);
     };
+    if patch.contains("\nAGY reported path.") {
+        add(
+            Tone::Heading,
+            super::tr(
+                "AGY paths · Workspace diff may include other edits",
+                "AGY 报告的路径 · 工作区差异可能包含其他编辑",
+            ),
+        );
+    }
     add(Tone::Heading, &format!("  {first}"));
     for row in excerpt
         .lines()

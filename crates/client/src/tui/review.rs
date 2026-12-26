@@ -164,7 +164,7 @@ impl Desk {
             Panel::Room(room) if diff => room.review_position().take(),
             _ => None,
         };
-        if diff && quote::enabled(&self.panel) && !matches!(saved, Some((Query::Diff { .. }, _, _)))
+        if diff && quote::reports(&self.panel) && !matches!(saved, Some((Query::Diff { .. }, _, _)))
         {
             match access.load(&Query::Reports).await {
                 Ok(reports @ Page::Reports(..)) if count(&reports) > 0 => {
@@ -234,7 +234,7 @@ impl Desk {
                 position.index = index;
             }
         }
-        position.can_quote = quote::enabled(&self.panel);
+        position.reports = quote::reports(&self.panel);
         let mut search = None;
         let mut next = Instant::now() + Duration::from_secs(1);
         let mut notice = None;
@@ -348,7 +348,7 @@ impl Desk {
                         });
                         continue;
                     }
-                    Key::Char('t') if quote::enabled(&self.panel) => Query::Reports,
+                    Key::Char('t') if quote::reports(&self.panel) => Query::Reports,
                     Key::Char('f') => {
                         back = true;
                         position.query.clone()
@@ -362,7 +362,7 @@ impl Desk {
                         history.clear();
                         Query::root()
                     }
-                    Key::Char('w') if position.can_quote => Query::Status {},
+                    Key::Char('w') if position.reports => Query::Status {},
                     Key::Char('g') if diff && matches!(access.scope, Scope::Session(_)) => {
                         let Scope::Session(sid) = &access.scope else {
                             return Err(Error::Denied);
@@ -466,7 +466,7 @@ struct Position {
     overview: Vec<String>,
     mode: Option<&'static str>,
     quote: Option<quote::Pin>,
-    can_quote: bool,
+    reports: bool,
     query: Query,
     index: usize,
     column: usize,
@@ -498,7 +498,7 @@ impl Position {
             overview: vec![],
             mode: None,
             quote: None,
-            can_quote: false,
+            reports: false,
             query,
             index: 0,
             column: 0,

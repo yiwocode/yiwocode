@@ -1,4 +1,4 @@
-//! Require a confirmed user step, one response stream and its matching result.
+//! Require a confirmed user step, correlated tool and response streams and a matching result.
 //! Strictly increasing step indices prevent late replay across turns.
 use super::*;
 
@@ -54,6 +54,9 @@ impl Agy {
             return Err(AgyError::Protocol);
         }
         self.identity.conversation = id.into();
+        if let Some(tools) = &mut self.coding {
+            tools.discover(init["tools"].as_array().ok_or(AgyError::Protocol)?);
+        }
         self.initialized = true;
         Ok(())
     }
@@ -67,12 +70,30 @@ impl Agy {
             || self.identity.last_step.is_some_and(|last| index <= last)
             || self
                 .identity
-                .interrupted_step
+                .occupied_step
                 .is_some_and(|last| index <= last)
-            || !step["tool_info"].is_null()
             || !step["subagent_info"].is_null()
             || !step["error"].is_null()
         {
+            return Err(AgyError::Protocol);
+        }
+        if let Some(tools) = &mut self.coding {
+            if step["step_type"] == "tool" && matches!(self.phase, Phase::Input | Phase::Response) {
+                if tools.update(step, index, &self.identity.cwd)? {
+                    if step["state"] == "ERROR" {
+                        self.identity.occupied_step = Some(index);
+                    } else {
+                        self.identity.last_step = Some(index);
+                    }
+                }
+                self.phase = Phase::Input;
+                return Ok(());
+            }
+            if tools.active().is_some() {
+                return Err(AgyError::Protocol);
+            }
+        }
+        if !step["tool_info"].is_null() || !step["tool_name"].is_null() {
             return Err(AgyError::Protocol);
         }
         let done = match step["state"].as_str() {
@@ -105,14 +126,16 @@ impl Agy {
                     }
                 }
                 if done {
-                    if self.text.is_empty() {
+                    if self.text.is_empty() && self.coding.is_none() {
                         return Err(AgyError::Protocol);
                     }
                     self.phase = Phase::Response;
                     events.push(StreamEvent::MessageCompleted);
                 }
             }
-            (Some("checkpoint"), Phase::Response) if done && step["text_delta"].is_null() => {}
+            (Some("checkpoint"), Phase::Response) if done && step["text_delta"].is_null() => {
+                self.phase = Phase::Checkpoint;
+            }
             _ => return Err(AgyError::Unsupported),
         }
         if done {
@@ -125,9 +148,23 @@ impl Agy {
         if result["conversation_id"] != self.identity.conversation {
             return Err(AgyError::Protocol);
         }
+        let mut denied = false;
+        if result["status"] == "SUCCESS" {
+            if let Some(tools) = &mut self.coding {
+                tools.finish(result)?;
+                denied = tools.denied;
+            } else if result
+                .get("denied_actions")
+                .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))
+            {
+                return Err(AgyError::Protocol);
+            }
+        }
         match result["status"].as_str() {
             Some("SUCCESS")
-                if self.phase == Phase::Response
+                if (matches!(self.phase, Phase::Response | Phase::Checkpoint)
+                    || (denied && self.phase == Phase::Input))
+                    && (!self.text.is_empty() || denied)
                     && result["response"] == self.text.as_str()
                     && (result["error"].is_null() || result["error"] == "")
                     && result["finished_reason"].is_null() =>
@@ -147,7 +184,10 @@ impl Agy {
             {
                 if let Phase::Output(index) = self.phase {
                     // An active step is already occupied but was never DONE.
-                    self.identity.interrupted_step = Some(index);
+                    self.identity.occupied_step = Some(index);
+                }
+                if let Some(index) = self.coding.as_ref().and_then(|t| t.active()) {
+                    self.identity.occupied_step = Some(index);
                 }
                 self.text.zeroize();
                 self.phase = Phase::Interrupted;

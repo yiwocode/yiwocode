@@ -4,8 +4,23 @@ use super::{
     Error, Live, ProjectResult, Running, Sqlite, Store, Target, Task, Transaction, native_error,
 };
 
-pub(super) async fn prepare(store: &mut Store, target: &Target) -> ProjectResult<Task> {
+pub(super) async fn prepare(
+    store: &mut Store,
+    target: &Target,
+    session: super::SessionId,
+) -> ProjectResult<Task> {
     let workspace = target.directory.clone();
+    let workspace_id: String =
+        sqlx::query_scalar("SELECT workspace_id FROM sessions WHERE session_id=?")
+            .bind(session.encode())
+            .fetch_one(&mut store.0)
+            .await?;
+    let reader = super::locations::resolve(
+        &mut store.0,
+        store.2.as_ref().ok_or(Error::Missing)?,
+        &workspace_id,
+    )
+    .await?;
     let thread = target.thread.clone();
     let valid = target.model == crate::domain::native::AGY_MODEL && target.effort == "default";
     let (generation,position,resumable)=sqlx::query_as::<_,(i64,i64,bool)>(
@@ -20,10 +35,11 @@ pub(super) async fn prepare(store: &mut Store, target: &Target) -> ProjectResult
         if !valid || !resumable {
             return Err(Error::Conflict);
         }
-        let live =
+        let mut live =
             crate::infrastructure::agy::live::Live::open(&workspace, &thread, generation, position)
                 .await
                 .map_err(native_error)?;
+        live.bind(reader);
         Ok((Live::Agy(Box::new(live)), None))
     }))
 }

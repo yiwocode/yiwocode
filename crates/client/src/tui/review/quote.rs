@@ -82,6 +82,11 @@ fn numbers(patch: &str, content: &str, blob: &str) -> Option<Vec<Option<usize>>>
     rows.iter().any(Option::is_some).then_some(rows)
 }
 
+pub(super) fn reports(panel: &Panel) -> bool {
+    enabled(panel)
+        || matches!(panel,Panel::Room(room) if room.coding() && room.snapshot().binding.provider.as_ref().is_some_and(|p|p.as_str()=="agy"))
+}
+
 pub(super) fn enabled(panel: &Panel) -> bool {
     matches!(panel,Panel::Room(room) if room.coding() && room.snapshot().binding.provider.as_ref().is_some_and(|p|matches!(p.as_str(),"codex"|"claude"|"pi"|"rpi")))
 }
@@ -167,9 +172,11 @@ impl Access<'_> {
         page: &mut Page,
     ) -> Result<(), Error> {
         position.quote = None;
-        position.can_quote = enabled(panel);
-        if position.can_quote {
+        position.reports = reports(panel);
+        if enabled(panel) {
             position.quote = self.pin(panel, position, page).await?;
+        }
+        if position.reports {
             position.overview = self.overview(position, page).await?;
             if position.index == 0
                 && let Page::Diff(diff) = page

@@ -5,6 +5,7 @@ pub(crate) mod live;
 mod records;
 #[cfg(test)]
 mod tests;
+mod tools;
 
 use crate::StreamEvent;
 use crate::domain::display::{Content, Item, Measurement, Scope};
@@ -48,6 +49,7 @@ enum Phase {
     Input,
     Output(u64),
     Response,
+    Checkpoint,
     Interrupted,
     Closed,
 }
@@ -59,7 +61,7 @@ pub struct AgyResume {
     cwd: String,
     conversation: String,
     last_step: Option<u64>,
-    interrupted_step: Option<u64>,
+    occupied_step: Option<u64>,
 }
 impl AgyResume {
     /// Require the same verified local account, namespace, profile and project
@@ -82,6 +84,7 @@ pub struct Agy {
     interrupt_requested: bool,
     line: Zeroizing<Vec<u8>>,
     text: Zeroizing<String>,
+    coding: Option<Box<tools::Tools>>,
 }
 
 impl Agy {
@@ -100,7 +103,7 @@ impl Agy {
                 cwd: cwd.into(),
                 conversation: String::new(),
                 last_step: None,
-                interrupted_step: None,
+                occupied_step: None,
             },
             false,
         ))
@@ -116,11 +119,16 @@ impl Agy {
             interrupt_requested: false,
             line: Zeroizing::default(),
             text: Zeroizing::default(),
+            coding: None,
         }
     }
 
     /// Process arguments only. No prompt, implicit continuation or remote route.
     pub fn args(&self) -> Vec<&str> {
+        Self::arguments(self.resumed.then_some(self.identity.conversation.as_str()))
+    }
+
+    fn arguments(conversation: Option<&str>) -> Vec<&str> {
         let mut args = vec![
             "--input-format",
             "stream-json",
@@ -129,8 +137,8 @@ impl Agy {
             "--sandbox",
             "--disable-slash-commands",
         ];
-        if self.resumed {
-            args.extend(["--conversation", self.identity.conversation.as_str()])
+        if let Some(id) = conversation {
+            args.extend(["--conversation", id])
         }
         args
     }
@@ -275,7 +283,7 @@ impl Agy {
             || self.interrupt_requested
             || !matches!(
                 self.phase,
-                Phase::Input | Phase::Output(_) | Phase::Response
+                Phase::Input | Phase::Output(_) | Phase::Response | Phase::Checkpoint
             )
         {
             return Err(AgyError::State);
@@ -298,6 +306,7 @@ impl Agy {
     /// the owned process and reconcile any outstanding input without retry.
     pub fn close(&mut self) {
         self.phase = Phase::Closed;
+        self.coding = None;
         self.line.zeroize();
         self.text.zeroize();
     }

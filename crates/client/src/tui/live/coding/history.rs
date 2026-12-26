@@ -75,6 +75,11 @@ pub(in crate::tui::live) struct History {
 impl History {
     pub(super) fn result(&self) -> Option<&str> {
         self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Outcome {
+                kind,
+                permission_denied: true,
+                ..
+            } if kind == "turn.completed" => Some("permission.denied"),
             Entry::Outcome { kind, .. } => Some(kind.as_str()),
             Entry::Refused {
                 interrupted: true, ..
@@ -436,7 +441,7 @@ fn entry(event: &Value, kind: &str, state: &Snapshot) -> Result<Entry, Error> {
             Entry::Outcome {
                 turn,
                 kind: kind.into(),
-                permission_denied: super::acp(state) && body["permissionDenied"] == true,
+                permission_denied: (super::acp(state) || super::agy(state)) && body["permissionDenied"] == true,
                 usage,
             }
         }

@@ -351,7 +351,7 @@ fn body(
     }
     if matches!(kind, "turn.completed" | "turn.failed" | "turn.interrupted")
         && activity.is_none()
-        && execution(session, row)?.is_some_and(|e| e.provider == "acp")
+        && execution(session, row)?.is_some_and(|e| matches!(e.provider, "acp" | "agy"))
         && row.try_get::<bool, _>("permission_denied")?
     {
         activity = Some(Activity::PermissionDenied);

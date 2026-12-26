@@ -372,3 +372,208 @@ fn resumed_system_notice_is_not_exposed_as_a_reply() {
     wrong["step_update"]["text_delta"] = json!("private");
     assert!(instance.feed(1, &lines(&[wrong])).is_err());
 }
+
+fn coding_turn() -> Agy {
+    let mut a = local();
+    a.coding = Some(Box::default());
+    let mut start = init();
+    start["init"]["tools"] = json!([
+        "view_file",
+        "replace_file_content",
+        "write_to_file",
+        "run_command"
+    ]);
+    a.feed(1, &lines(&[start])).unwrap();
+    a.prompt("work").unwrap();
+    a.feed(1, &lines(&[step(1, "user_input", "DONE")])).unwrap();
+    a
+}
+
+fn tool(index: u32, state: &str, name: &str, args: Value) -> Value {
+    let mut row = step(index, "tool", state);
+    row["step_update"]["tool_name"] = json!(name);
+    row["step_update"]["tool_info"] = json!({"name":name,"parameters":args});
+    row
+}
+
+#[test]
+fn agy_native_coding_recognizes_an_empty_prelude_and_matched_step_pair() {
+    let mut a = coding_turn();
+    let mut end = tool(3, "DONE", "run_command", json!({"CommandLine":"check"}));
+    end["step_update"]["tool_info"]["output"] =
+        json!("Command exited with code 1.\n\nCommand output:\nassertion");
+    let mut reply = step(4, "agent_response", "DONE");
+    reply["step_update"]["text_delta"] = json!("ok");
+    let batch = lines(&[
+        step(2, "agent_response", "DONE"),
+        tool(3, "ACTIVE", "run_command", json!({"CommandLine":"check"})),
+        end,
+        reply,
+        step(5, "checkpoint", "DONE"),
+        result("ok"),
+    ]);
+    assert!(a.feed(1, &batch).is_ok());
+    assert_eq!(a.confirmed_step(), Some(5));
+}
+
+fn command_step(state: &str) -> Value {
+    tool(2, state, "run_command", json!({"CommandLine":"check"}))
+}
+
+fn denied(action: &str) -> Value {
+    let mut frame = result("");
+    frame["result"]["denied_actions"] = json!([{"action":action,"display_name":"private"}]);
+    frame
+}
+
+#[test]
+fn coding_requires_a_live_advertisement_and_exact_step_pair() {
+    for frame in [
+        command_step("ACTIVE"),
+        tool(3, "DONE", "run_command", json!({"CommandLine":"check"})),
+        tool(2, "DONE", "run_command", json!({"CommandLine":"changed"})),
+        tool(2, "DONE", "read_file", json!({"Path":"/work/file"})),
+        step(3, "agent_response", "DONE"),
+        denied("command"),
+        json!({"event":"approval","approval":{"allow":true}}),
+    ] {
+        let mut a = coding_turn();
+        a.feed(1, &lines(&[command_step("ACTIVE")])).unwrap();
+        assert!(a.feed(1, &lines(&[frame])).is_err());
+        assert!(a.coding.is_none());
+    }
+    let mut a = coding_turn();
+    a.coding = Some(Box::default());
+    assert!(a.feed(1, &lines(&[command_step("ACTIVE")])).is_err());
+    let mut a = coding_turn();
+    let mut wrong = command_step("ACTIVE");
+    wrong["step_update"]["tool_info"]["name"] = json!("read_file");
+    assert!(a.feed(1, &lines(&[wrong])).is_err());
+}
+
+#[test]
+fn denial_is_a_turn_receipt_and_cannot_manufacture_a_tool_success() {
+    use crate::infrastructure::coding::{Event, ToolStage};
+    let mut a = coding_turn();
+    let mut failed = command_step("ERROR");
+    failed["step_update"]["tool_info"]["error"] = json!({"message":"private"});
+    a.feed(1, &lines(&[command_step("ACTIVE"), failed]))
+        .unwrap();
+    assert_eq!(a.confirmed_step(), Some(1));
+    assert_eq!(a.identity.occupied_step, Some(2));
+    assert_eq!(
+        a.feed(1, &lines(&[denied("command")])).unwrap(),
+        [StreamEvent::TurnCompleted]
+    );
+    let tools = a.coding.unwrap();
+    assert!(tools.denied);
+    assert!(
+        matches!(tools.events.back(),Some(Event::Tool {ordinal:1,stage:ToolStage::Failed,text}) if text.contains("denied") && !text.contains("private"))
+    );
+    let mut duplicate = denied("command");
+    duplicate["result"]["denied_actions"] =
+        json!([{"action":"command","display_name":"x"},{"action":"command","display_name":"x"}]);
+    for bad in [duplicate, denied("write_file"), result("")] {
+        let mut a = coding_turn();
+        assert!(
+            a.feed(
+                1,
+                &lines(&[command_step("ACTIVE"), command_step("DONE"), bad])
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn ambiguous_writes_cannot_emit_a_report_or_share_a_denial_with_a_successful_command() {
+    use crate::infrastructure::coding::{Event, ToolStage};
+    let mut a = coding_turn();
+    let mut done = command_step("DONE");
+    done["step_update"]["tool_info"]["output"] =
+        json!("Command exited with code 0.\n\nCommand output:\nOK");
+    a.feed(1, &lines(&[command_step("ACTIVE"), done])).unwrap();
+    let stream = &a.coding.as_ref().unwrap().events;
+    assert!(matches!(
+        stream.back(),
+        Some(Event::Tool {
+            stage: ToolStage::Completed(Some(0)),
+            ..
+        })
+    ));
+    for i in [3, 4] {
+        let file = |state| tool(i, state, "edit_file", json!({"Path":format!("/work/{i}")}));
+        a.feed(1, &lines(&[file("ACTIVE"), file("DONE")])).unwrap();
+    }
+    a.feed(1, &lines(&[denied("write_file")])).unwrap();
+    let stream = a.coding.unwrap().events;
+    assert_eq!(
+        stream
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Event::Tool {
+                    stage: ToolStage::Output,
+                    ..
+                }
+            ))
+            .count(),
+        2
+    );
+    assert!(!stream.iter().any(|e| matches!(
+        e,
+        Event::Tool {
+            stage: ToolStage::Reported(_) | ToolStage::Failed,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn no_late_tool_after_checkpoint_or_reuse_after_interrupt() {
+    let mut a = coding_turn();
+    let mut response = step(2, "agent_response", "DONE");
+    response["step_update"]["text_delta"] = json!("final");
+    a.feed(1, &lines(&[response, step(3, "checkpoint", "DONE")]))
+        .unwrap();
+    assert!(
+        a.feed(
+            1,
+            &lines(&[tool(4, "ACTIVE", "read_file", json!({"Path":"/work/file"}))])
+        )
+        .is_err()
+    );
+    let mut a = coding_turn();
+    a.feed(1, &lines(&[command_step("ACTIVE")])).unwrap();
+    a.request_interrupt(1).unwrap();
+    let mut stop = interrupted();
+    stop["result"]["response"] = json!("");
+    assert_eq!(
+        a.feed(1, &lines(&[stop])).unwrap(),
+        [StreamEvent::TurnInterrupted]
+    );
+    assert_eq!(a.finish_interrupted(1).unwrap().occupied_step, Some(2));
+}
+
+#[test]
+fn unconfirmed_receipts_and_unknown_exit_formats_never_complete() {
+    for value in [
+        "",
+        "Command exited with code +1.",
+        "output only",
+        "Command exited with code 0. extra",
+    ] {
+        let mut a = coding_turn();
+        let mut done = command_step("DONE");
+        done["step_update"]["tool_info"]["output"] = json!(value);
+        let mut reply = step(3, "agent_response", "DONE");
+        reply["step_update"]["text_delta"] = json!("ok");
+        assert!(
+            a.feed(
+                1,
+                &lines(&[command_step("ACTIVE"), done, reply, result("ok")])
+            )
+            .is_err()
+        );
+    }
+}

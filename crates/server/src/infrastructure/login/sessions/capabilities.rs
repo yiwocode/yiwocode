@@ -132,7 +132,22 @@ pub(super) async fn plan(
     } else {
         None
     };
+    let agy_tools = if provider == Provider::Agy && cfg!(any(target_os = "linux", windows)) {
+        let native: &str = row.try_get("native_id")?;
+        let generation = row.try_get("lease")?;
+        Some(
+            store
+                .4
+                .active
+                .iter()
+                .find_map(|r| r.agy_tools(session, native, generation))
+                .unwrap_or_default(),
+        )
+    } else {
+        None
+    };
     let scope = Scope {
+        agy_tools,
         pending_codex,
         imported: row.try_get("imported")?,
         observed_mcp,

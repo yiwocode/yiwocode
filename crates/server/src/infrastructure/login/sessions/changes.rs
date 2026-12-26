@@ -26,15 +26,22 @@ pub(super) async fn read(
         return Err(Error::Invalid);
     }
     let end = (after + 32).min(session.last_seq);
-    let rows=sqlx::query(
+    let rows = sqlx::query(
         "SELECT e.seq, json_extract(e.payload,'$.fileEvidence') AS observations,
          b.binding_id,b.profile_id,b.profile_revision
          FROM events e JOIN commands c ON c.command_id=e.command_id AND c.session_id=e.session_id
          JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=e.session_id
          WHERE e.session_id=? AND e.seq>? AND e.seq<=? AND e.kind='tool.completed'
-         AND json_extract(e.payload,'$.exitCode')=0 AND json_type(e.payload,'$.fileEvidence')='array'
+         AND (json_extract(e.payload,'$.exitCode')=0 OR
+              (b.namespace='agy-native' AND json_type(e.payload,'$.exitCode') IS NULL))
+         AND json_type(e.payload,'$.fileEvidence')='array'
          ORDER BY e.seq",
-    ).bind(session.id.encode()).bind(after).bind(end).fetch_all(db).await?;
+    )
+    .bind(session.id.encode())
+    .bind(after)
+    .bind(end)
+    .fetch_all(db)
+    .await?;
     let mut items = Vec::new();
     for row in rows {
         let Some(execution) = super::super::replay::execution(session, &row)? else {
@@ -104,7 +111,10 @@ pub(super) async fn turns(db: &mut SqliteConnection, session: &Session) -> Proje
         let Some(execution) = super::super::replay::execution(session, &row)? else {
             continue;
         };
-        if !matches!(execution.provider, "codex" | "pi" | "rpi" | "claude") {
+        if !matches!(
+            execution.provider,
+            "codex" | "pi" | "rpi" | "claude" | "agy"
+        ) {
             continue;
         }
         let Some(seq) = row.try_get::<Option<i64>, _>("report")? else {

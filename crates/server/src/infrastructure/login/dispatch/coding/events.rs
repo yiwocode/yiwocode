@@ -24,6 +24,9 @@ impl Running {
         if let super::Live::Acp(peer) = &self.process {
             cx.permission_denied = peer.denied();
         }
+        if let super::Live::Agy(peer) = &self.process {
+            cx.permission_denied = peer.denied();
+        }
         if !matches!(event, Event::Thinking(_)) {
             self.thinking.transition();
         }
@@ -138,6 +141,10 @@ impl Running {
                         .await?;
                 }
                 let (kind, payload) = match stage {
+                    ToolStage::Reported(path) => (
+                        "tool.completed",
+                        json!({"fileEvidence":[{"path":path,"evidence":["toolReport"]}]}),
+                    ),
                     ToolStage::Completed(Some(code)) => {
                         ("tool.completed", json!({"exitCode":code}))
                     }

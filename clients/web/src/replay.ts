@@ -404,7 +404,8 @@ export function applyPage(
           toolBytes: new TextEncoder().encode(entry.detail).length,
         }),
         fragment,
-        ...(next.native.provider === "acp" &&
+        ...((next.native.provider === "acp" ||
+          next.native.provider === "agy") &&
           event.payload.permissionDenied === true && {
             permissionDenied: true,
           }),

@@ -6,6 +6,15 @@ import type { Copy } from "./Access";
 import type { Timeline } from "./replay";
 
 function result(event: Stream, t: Copy, agent: string) {
+  if (
+    event.permissionDenied &&
+    agent === "AGY" &&
+    event.type === "turn.completed"
+  )
+    return t(
+      "AGY denied an operation. Check host permissions and review changes before continuing.",
+      "AGY 已拒绝操作。继续前请检查主机权限并核对变更。",
+    );
   if (event.permissionDenied && agent === "ACP") {
     if (event.type === "turn.completed")
       return t(
