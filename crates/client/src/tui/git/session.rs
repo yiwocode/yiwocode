@@ -2,12 +2,13 @@
 //! to a successful stage here and to the exact staged diff read back.
 mod screen;
 use super::{Browser, Error, Git, Key, Mode, Pages, Plan, Prompts, Target, Trees, Wire};
+use crate::tui::event;
 use crate::{
     presentation::text as tr,
     review::{Change, Page, Query, Status},
     tui::review::Scope,
 };
-use crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyEventKind, KeyModifiers};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::{Duration, Instant},

@@ -1,6 +1,10 @@
 //! Keyboard-only workbench. The active view exists only after verification.
 mod actions;
 mod administration;
+#[cfg(unix)]
+mod event;
+#[cfg(not(unix))]
+use crossterm::event;
 mod git;
 mod handoff;
 mod history;
@@ -23,7 +27,7 @@ mod worktrees;
 use crate::presentation;
 use crate::presentation::text as tr;
 use crate::{Connections, Error, Target, directory::Directory, prompt::Prompts, wire::Wire};
-use crossterm::event::{self, Event, KeyCode as Key, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode as Key, KeyEventKind, KeyModifiers};
 use screen::{Frame, Screen};
 use std::{
     io::{self, IsTerminal},
@@ -201,6 +205,8 @@ fn at(
                     }
                 }
             }
+            #[cfg(unix)]
+            let _input = event::open()?;
             let mut screen = Screen::open()?;
             let outcome = desk.drive(&screen, &mut prompts).await;
             let restored = screen.restore();

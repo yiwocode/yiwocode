@@ -2,7 +2,8 @@
 use super::{Desk, Error, Frame, Key, Panel, Prompts, Wire, live::Room};
 use crate::notifications::{Alert, Kind, Page};
 use crate::presentation::text as tr;
-use crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
+use crate::tui::event;
+use crossterm::event::{Event, KeyEventKind, KeyModifiers};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;

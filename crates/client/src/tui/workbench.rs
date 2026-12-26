@@ -8,7 +8,8 @@ use super::{
     switcher::{Choice, Switcher},
     tr,
 };
-use crossterm::event::{self, KeyEvent};
+use crate::tui::event;
+use crossterm::event::KeyEvent;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
