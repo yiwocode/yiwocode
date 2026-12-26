@@ -437,7 +437,14 @@ export function NativeSession(props: Props) {
     )
       delete props.saved.answer;
   }, [props.saved, state.controls.input?.id, active?.turnId]);
-  const tabs = useReviewTabs(sid, hash, user, state.bindingId);
+  const tabs = useReviewTabs(
+    sid,
+    hash,
+    user,
+    state.bindingId,
+    props.saved.review,
+    connected,
+  );
   const mode = !shared && reviewRoute(hash)?.mode;
   const chat = "#session/" + sid;
   useEffect(() => {
@@ -962,6 +969,7 @@ export function NativeSession(props: Props) {
         </div>
         {!shared && (
           <ReviewPane
+            position={props.saved.review}
             git={
               project &&
               session &&

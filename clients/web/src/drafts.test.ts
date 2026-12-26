@@ -100,6 +100,36 @@ test("native text is isolated by identity and target, including after tab reload
   }
 });
 
+test("review selections survive only a return to the same authorized live draft", () => {
+  const drafts = new Drafts(identity);
+  const original = write(drafts);
+  const path = "private-review.ts";
+  original.review.anchors.current.review = { path, start: 3, end: 3 };
+  original.review.tabs = { owner: "test", files: path };
+  original.review.review = { hash: "#private-review", top: 42 };
+  original.save({ focus: "composer" });
+  expect([...storage].join("")).not.toContain("private-review");
+  const back = drafts.open(room);
+  expect(back.review).toEqual(original.review);
+  delete original.review.anchors.current.review.start;
+  expect(back.review.anchors.current.review.start).toBe(3);
+  for (const change of [
+    { sid: "other" },
+    { epoch: "replacement" },
+    { draftReset: 1 },
+    { bindingId: "replacement" },
+    { shared: true },
+    { archived: true },
+  ]) {
+    const restored = drafts.open({ ...room, ...change }).review;
+    expect(restored.review.hash).toBe("");
+    expect(restored.tabs).toBeUndefined();
+  }
+  expect(new Drafts(identity).open(room).review.review.hash).toBe("");
+  drafts.retain(new Set());
+  expect(drafts.open(room).review.review.hash).toBe("");
+});
+
 test("revoked entries cannot be rewritten by detached editors", () => {
   const drafts = new Drafts(identity);
   const old = write(drafts);
