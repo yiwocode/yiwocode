@@ -3,7 +3,8 @@
 use super::{Desk, Error, Frame, Key, Prompts, Screen, Wire, navigation::command_id};
 use crate::presentation::text as tr;
 use crate::settings::{FIELDS, Field, Settings, display};
-use crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
+use crate::tui::event;
+use crossterm::event::{Event, KeyEventKind, KeyModifiers};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use yiwocode_protocol::http::ReauthAction;

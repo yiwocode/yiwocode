@@ -96,6 +96,22 @@ class TerminalTests(unittest.TestCase):
         self.expect("Password: ", b"y")
         return self.expect("s switch", b"fixture-password\r")
 
+    def after_preview(self, label, key):
+        # A marker can arrive during painting. Model a separate keypress
+        # after the preview settles, not a confirmation queued during redraw.
+        import select
+
+        deadline = time.monotonic() + 2
+        while select.select([self.master], [], [], .05)[0]:
+            self.assertLess(time.monotonic(), deadline)
+            data = os.read(self.master, 65536)
+            self.assertTrue(data)
+            self.pending += data
+            self.assertNotIn(b"fixture-password", self.pending)
+            self.assertNotIn(b"\x1b]2;unsafe-title", self.pending)
+        self.assertNotIn(label.encode(), self.pending)
+        return self.expect(label, key)
+
     def stop(self, keys=b"q"):
         import termios
 
@@ -953,7 +969,7 @@ class TerminalTests(unittest.TestCase):
         self.expect("Enlarge terminal", b"y")
         termios.tcsetwinsize(self.slave, (32, 114))
         self.expect("y save policy")
-        self.expect("Current password: ", b"y")
+        self.after_preview("Current password: ", b"y")
         self.assertFalse(termios.tcgetattr(self.slave)[3] & termios.ECHO)
         self.stop(b"\x03")
         with closing(sqlite3.connect(self.db)) as db:
@@ -2700,6 +2716,39 @@ class TerminalTests(unittest.TestCase):
         self.assertNotIn(b"retired", home)
         other.stop()
 
+    def test_terminal_hangup_without_signal(self):
+        import fcntl
+        import pty
+        import struct
+        import termios
+
+        self.register("test", *self.instance())
+        master, slave = pty.openpty()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 114, 0, 0))
+            # No controlling terminal. The client must notice a closed PTY
+            # even if it receives no hangup signal while waiting for input.
+            with subprocess.Popen([CLI], env=self.env, stdin=slave, stdout=slave, stderr=slave,
+                                  start_new_session=True) as child:
+                try:
+                    self.client, self.master = child, master
+                    self.pending, self.modes = b"", {}
+                    self.expect("Enter choose")
+                    self.expect("y confirm", b"\r")
+                    time.sleep(.15)
+                    self.assertIsNone(child.poll())
+                    os.close(master)
+                    master = None
+                    # Restoration can fail after the device disappears.
+                    self.assertIn(child.wait(timeout=3), (0, 5))
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        finally:
+            if master is not None:
+                os.close(master)
+            os.close(slave)
+
     def test_live_and_reconnect(self):
         import re
 
@@ -3864,11 +3913,11 @@ print(json.dumps(dict(id=frame["id"],result=result)),flush=True)
         self.expect("s save profile", b"Personal\r")
         self.assertIn(b"second", self.expect("s save profile", b"\x1b[C"))
         self.assertIn(b"low", self.expect("s save profile", b"]"))
-        self.expect("Saved.", b"s")
+        self.after_preview("Saved.", b"s")
         self.expect("Profile name", b"2")
         self.expect("s save profile", b"Team\r")
         self.expect("s save profile", b"\x1b[D")
-        self.expect("Saved.", b"s")
+        self.after_preview("Saved.", b"s")
         self.expect("Enter select")
         selected = self.expect("Enter create private session", b"\r")
         self.assertIn(b"Selected", selected)
@@ -4058,7 +4107,7 @@ print(json.dumps(dict(id=frame["id"],result=result)),flush=True)
                 self.expect("Enter choose", b"\x1b")
                 directory = json.loads((self.root / "other/connections.json").read_text())
                 self.assertEqual(len(directory["connections"]), 1)
-        self.expect("Password: ", b"\r")
+        self.after_preview("Password: ", b"\r")
         self.assertIn(b"service-1", self.expect("s switch", b"fixture-password\r"))
         self.stop()
 

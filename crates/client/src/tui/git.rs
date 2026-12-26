@@ -3,11 +3,12 @@
 mod session;
 mod view;
 use super::{Desk, Error, Key, Prompts, Wire};
+use crate::tui::event;
 use crate::{
     git::{Draft, Git, Plan, Target, Trees, unique},
     review::Status,
 };
-use crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyEventKind, KeyModifiers};
 pub(super) use session::{CommitDraft, open};
 use std::{
     collections::BTreeSet,

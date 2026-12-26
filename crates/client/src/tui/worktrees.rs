@@ -8,13 +8,13 @@ use super::{
     setup::{self, Setup},
     switcher, tr,
 };
+use crate::tui::event;
 use crate::{
     git::{self, Plan, Target},
     projects::{self, Project},
     review::{Page, Query},
     sessions::Summary,
 };
-use crossterm::event;
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;

@@ -3,11 +3,12 @@ mod overview;
 mod quote;
 mod view;
 use super::{Desk, Error, Key, Panel, Prompts, Wire};
+use crate::tui::event;
 use crate::{
     review::{Page, Query},
     sessions::id,
 };
-use crossterm::event::{self, Event, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyEventKind, KeyModifiers};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 use yiwocode_protocol::{VERSION, http};
