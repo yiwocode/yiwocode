@@ -410,11 +410,10 @@ async fn grok_rejects_nul_before_accepting_or_replacing_work() -> sqlx::Result<(
         service.flow.submit(&user, &start).await,
         Err(Error::Invalid)
     ));
-    service
-        .flow
-        .submit(&user, &super::dispatch::input("valid"))
-        .await
-        .unwrap();
+    let mut valid = super::dispatch::input("valid");
+    // No host process in this store-only fixture.
+    valid.checked_binding = Some(binding.clone());
+    service.flow.submit(&user, &valid).await.unwrap();
     let invalid = request(
         "bad-add",
         2,
@@ -425,11 +424,9 @@ async fn grok_rejects_nul_before_accepting_or_replacing_work() -> sqlx::Result<(
         service.flow.submit(&user, &invalid).await,
         Err(Error::Invalid)
     ));
-    let pending = service
-        .flow
-        .submit(&user, &add("later", 2, &binding))
-        .await
-        .unwrap();
+    let mut later = add("later", 2, &binding);
+    later.checked_binding = Some(binding.clone());
+    let pending = service.flow.submit(&user, &later).await.unwrap();
     let edit = request(
         "bad-edit",
         3,

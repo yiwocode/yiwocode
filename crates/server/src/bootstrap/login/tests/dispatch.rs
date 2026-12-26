@@ -392,13 +392,16 @@ fn coding_command(
     let id = SessionId::from(4);
     let value = serde_json::json!({"kind":"command","version":1,"id":key,"sessionId":id.encode(),
             "expectedRevision":revision,"type":kind,"payload":payload});
-    crate::interfaces::commands::decode(
+    let mut command = crate::interfaces::commands::decode(
         Route::WebSocket {
             negotiated_version: 1,
         },
         value.to_string().as_bytes(),
     )
-    .unwrap()
+    .unwrap();
+    // This fixture exercises the store after an isolated host check.
+    command.checked_binding = Some(format!("{:032x}", 5));
+    command
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -443,12 +446,24 @@ async fn native_queue_requires_an_active_turn_and_original_authority() -> sqlx::
         Err(Error::Conflict)
     ));
     let start = service.flow.submit(&first, &submit).await.unwrap();
-    for text in ["   ", " /compact ", &"字".repeat(1366)] {
+    for text in [
+        "   ",
+        " /compact ",
+        "/unknown",
+        "/subagent task",
+        &"字".repeat(1366),
+    ] {
         assert!(matches!(
             service.flow.submit(&first, &add("invalid", 2, text)).await,
             Err(Error::Invalid)
         ));
     }
+    let mut unchecked = add("next", 2, "later");
+    unchecked.checked_binding = None;
+    assert!(matches!(
+        service.flow.submit(&first, &unchecked).await,
+        Err(Error::Expired)
+    ));
     let next = add("next", 2, "later");
     let entry = service.flow.submit(&first, &next).await.unwrap();
     assert!(service.flow.submit(&first, &next).await.unwrap().turn_id == entry.turn_id);

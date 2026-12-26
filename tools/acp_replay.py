@@ -39,6 +39,8 @@ for line in sys.stdin:
     elif method == "session/prompt":
         assert params["sessionId"] == native
         record(params["prompt"][0]["text"])
+        while (root / "hold-prompt").exists():
+            time.sleep(.02)
         if params["prompt"][0]["text"] == "large":
             for _ in range(16):
                 update(False, "a" * 4096)

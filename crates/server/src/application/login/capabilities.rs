@@ -1,0 +1,438 @@
+//! Evidence for one authorized native binding. Release the service while
+//! inspecting the host, then rebuild and compare the entire authorized scope.
+
+use super::{
+    LoginFlow, PasswordSession,
+    onboarding::Host,
+    projects::{Error, ProjectResult},
+    sessions::SessionStore,
+};
+use crate::domain::{
+    authorization::SessionId,
+    native::{Probe, Provider, Status},
+};
+use std::sync::Arc;
+use yiwocode_protocol::capabilities::{Catalog, FEATURES, Offer, Origin, Sources};
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct Scope {
+    pub session: SessionId,
+    pub binding: String,
+    pub profile: String,
+    pub profile_revision: i64,
+    pub provider: Provider,
+    pub model: String,
+    pub effort: String,
+    pub revision: i64,
+    pub generation: String,
+    pub state: String,
+    pub held: bool,
+    pub resident: bool,
+    pub approval: Option<bool>,
+    pub question: bool,
+    pub correlated: bool,
+    pub steer: bool,
+}
+
+pub(crate) struct Plan {
+    pub scope: Scope,
+    pub host: Arc<dyn Host>,
+}
+
+pub(crate) struct Reading {
+    probe: Probe,
+    workspace_tools: bool,
+}
+
+pub(crate) struct Report {
+    pub scope: Scope,
+    pub status: Status,
+    pub version: Option<String>,
+    pub catalog: Catalog,
+    pub literal: bool,
+}
+
+impl Report {
+    pub(crate) fn check(self, command: &super::commands::Submission) -> ProjectResult<String> {
+        use super::commands::Intent;
+        use yiwocode_protocol::capabilities::Decision;
+        if self.scope.session != command.session || self.scope.revision != command.expected_revision
+        {
+            return Err(Error::Conflict);
+        }
+        if self.status != Status::Ready {
+            return Err(match self.status {
+                Status::Unavailable => Error::Busy,
+                _ => Error::Unsupported,
+            });
+        }
+        let name = match command.intent {
+            Intent::Subagent => "agent.delegate",
+            Intent::TextStart(None) => "turn.start",
+            // Platform queue admission checks text transport now and checks
+            // the actual native receiver again before sending after the turn.
+            Intent::Queue(_) => "input.text",
+            _ => return Err(Error::Unsupported),
+        };
+        let row = self.catalog.features.get(name).ok_or(Error::Unsupported)?;
+        if row.effective != Decision::Available {
+            return Err(Error::Busy);
+        }
+        Ok(self.scope.binding)
+    }
+}
+
+impl<S: SessionStore> LoginFlow<S> {
+    pub(crate) async fn capability_plan(
+        &mut self,
+        actor: &PasswordSession,
+        session: SessionId,
+    ) -> ProjectResult<Plan> {
+        self.require_access(actor, actor.binding)?;
+        self.store
+            .capability_plan(actor, session, &*self.clock)
+            .await
+    }
+}
+
+impl Plan {
+    pub(crate) async fn inspect(&self) -> ProjectResult<Reading> {
+        static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        let _permit = PROBES.try_acquire().map_err(|_| super::Failure::Busy)?;
+        let probe = self.host.probe(self.scope.provider).await;
+        let workspace_tools = matches!(self.scope.provider, Provider::Pi | Provider::Rpi)
+            && probe.status == Status::Ready
+            && self.host.workspace_tools().await;
+        Ok(Reading {
+            probe,
+            workspace_tools,
+        })
+    }
+    pub(crate) fn release(self, current: Self, reading: Reading) -> ProjectResult<Report> {
+        if self.scope != current.scope {
+            return Err(Error::Conflict);
+        }
+        Ok(self.scope.report(reading))
+    }
+}
+
+impl Scope {
+    fn report(mut self, reading: Reading) -> Report {
+        let Reading {
+            probe,
+            workspace_tools,
+        } = reading;
+        let selected = probe
+            .models
+            .iter()
+            .find(|m| m.id == self.model && m.efforts.contains(&self.effort));
+        let acp = self.provider == Provider::Acp;
+        let status = match probe.status {
+            Status::Ready if acp && probe.profile_revision != Some(self.profile_revision) => {
+                Status::Unsupported
+            }
+            Status::Ready if !self.resident => Status::Unavailable,
+            Status::Ready if selected.is_none() => Status::MissingModel,
+            status => status,
+        };
+        let ready = status == Status::Ready;
+        let text = selected.is_some_and(|m| m.inputs.contains(&"text"));
+        let idle = self.state == "idle" && !self.held;
+        // Changes outside the snapshot must invalidate a previous selection too.
+        use sha2::{Digest, Sha256};
+        let mut stamp = Sha256::new();
+        for field in [
+            &self.generation,
+            &self.state,
+            probe.version.as_deref().unwrap_or_default(),
+        ] {
+            stamp.update((field.len() as u64).to_be_bytes());
+            stamp.update(field.as_bytes());
+        }
+        stamp.update([
+            status as u8,
+            self.provider as u8,
+            self.held as u8,
+            self.approval.is_some() as u8,
+            (self.approval == Some(true)) as u8,
+            self.question as u8,
+            self.correlated as u8,
+            self.steer as u8,
+            workspace_tools as u8,
+            text as u8,
+            selected.is_some_and(|m| m.inputs.contains(&"image")) as u8,
+            selected.is_some_and(|m| m.inputs.contains(&"audio")) as u8,
+        ]);
+        self.generation = data_encoding::HEXLOWER.encode(&stamp.finalize());
+        // Only verified features of this particular transport. CLI inventory
+        // alone is never positive evidence. ACP must have completed initialize.
+        let mut supplied = vec!["turn.start", "input.text", "interrupt"];
+        let mut implemented = supplied.clone();
+        let mut enabled = Vec::new();
+        if !self.held && self.state != "unknown" {
+            enabled.push("input.text");
+        }
+        if idle {
+            enabled.push("turn.start");
+        }
+        if matches!(
+            self.state.as_str(),
+            "running" | "waiting_approval" | "waiting_input" | "accepted"
+        ) {
+            enabled.push("interrupt");
+        }
+        // Readings are observable during a turn. They never guarantee a
+        // particular message, measurement or visible thinking delta.
+        let mut observations = vec!["stream", "output.text"];
+        match self.provider {
+            Provider::Pi | Provider::Rpi | Provider::Claude => {
+                observations.extend(["thinking.status", "thinking.text"])
+            }
+            Provider::Grok | Provider::Acp => observations.push("thinking.text"),
+            Provider::Codex => observations.push("thinking.status"),
+            Provider::Agy => (),
+        }
+        if matches!(self.provider, Provider::Pi | Provider::Acp) {
+            observations.extend(["context.used", "context.limit"]);
+        }
+        if self.provider == Provider::Codex {
+            observations.push("context.limit");
+        }
+        if !matches!(self.provider, Provider::Agy | Provider::Acp) {
+            observations.extend(["usage", "usage.input", "usage.output"]);
+        }
+        if matches!(
+            self.provider,
+            Provider::Pi | Provider::Rpi | Provider::Claude | Provider::Codex
+        ) {
+            observations.push("toolEvents");
+            let approvals = ["approval", "approval.allowOnce", "approval.deny"];
+            supplied.extend(approvals);
+            implemented.extend(approvals);
+            if self.state == "waiting_approval"
+                && let Some(allow) = self.approval
+            {
+                enabled.extend(["approval", "approval.deny"]);
+                if allow {
+                    enabled.push("approval.allowOnce");
+                }
+            }
+        }
+        if self.provider == Provider::Codex {
+            supplied.extend(["input", "input.answer"]);
+            implemented.extend(["input", "input.answer"]);
+            if self.state == "waiting_input" && self.question {
+                enabled.extend(["input", "input.answer"]);
+            }
+        }
+        supplied.extend(&observations);
+        implemented.extend(&observations);
+        enabled.extend(observations);
+        if matches!(self.provider, Provider::Pi | Provider::Rpi) {
+            supplied.extend([
+                "session.compact.start",
+                "model.set",
+                "thinking.level.set",
+                "nativeCommands.list",
+            ]);
+            let tools = ["tools.read", "tools.edit", "tools.write", "tools.shell"];
+            if cfg!(target_os = "linux") {
+                implemented.extend(tools);
+            }
+            if workspace_tools {
+                supplied.extend(tools);
+                if idle {
+                    enabled.extend(tools);
+                }
+            }
+        }
+        if self.provider == Provider::Pi {
+            supplied.extend(["agent.delegate", "steer", "followUp"]);
+            implemented.extend(["agent.delegate", "steer", "followUp"]);
+            if idle {
+                enabled.push("agent.delegate");
+            }
+            if self.correlated {
+                enabled.push("followUp");
+            }
+            if self.steer {
+                enabled.push("steer");
+            }
+        }
+        let mut absent = Vec::new();
+        if self.provider == Provider::Codex {
+            let mut features = vec![
+                "session.compact.start",
+                "input.file",
+                "input.projectFile",
+                "input.lines",
+                "reasoning",
+            ];
+            if let Some(model) = selected {
+                if model.inputs.contains(&"image") {
+                    features.push("input.image");
+                } else {
+                    implemented.push("input.image");
+                    absent.push("input.image");
+                }
+                if model.inputs.contains(&"audio") {
+                    supplied.push("input.audio");
+                } else {
+                    absent.push("input.audio");
+                }
+            }
+            supplied.extend(&features);
+            implemented.extend(&features);
+            if idle {
+                enabled.extend(features);
+            }
+        }
+        let supported = if ready {
+            Offer::support(&supplied, &absent)
+        } else {
+            Offer::support(&[], &[])
+        };
+        let origin = if acp {
+            Origin::Acp(&supported)
+        } else {
+            Origin::Native(&supported)
+        };
+        let missing: Vec<_> = FEATURES
+            .iter()
+            .copied()
+            .filter(|f| !implemented.contains(f))
+            .collect();
+        let sources = Sources {
+            server: Offer::support(&implemented, &missing),
+            adapter: Offer::support(&implemented, &[]),
+            model: Offer::support(if ready && text { &implemented } else { &[] }, &[]),
+            policy: Offer::support(&enabled, &[]),
+            client: Offer::support(&implemented, &[]),
+        };
+        let catalog = sources.catalog(origin);
+        let literal = matches!(
+            self.provider,
+            Provider::Pi | Provider::Claude | Provider::Codex
+        ) && ready
+            && text;
+        Report {
+            scope: self,
+            status,
+            version: probe.version,
+            catalog,
+            literal,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::native::Model;
+    use yiwocode_protocol::capabilities::Decision;
+
+    fn scope(provider: Provider) -> Scope {
+        Scope {
+            session: 1.into(),
+            binding: "one".into(),
+            profile: "test".into(),
+            profile_revision: 2,
+            provider,
+            model: "model".into(),
+            effort: "low".into(),
+            revision: 1,
+            generation: "initial".into(),
+            state: "idle".into(),
+            held: false,
+            resident: true,
+            approval: None,
+            question: false,
+            correlated: false,
+            steer: false,
+        }
+    }
+    fn reading(status: Status) -> Reading {
+        Reading {
+            workspace_tools: true,
+            probe: Probe {
+                version: Some("1".into()),
+                profile_revision: Some(2),
+                status,
+                models: vec![Model {
+                    id: "model".into(),
+                    efforts: vec!["low".into()],
+                    inputs: vec!["text"],
+                    default_effort: "low".into(),
+                }],
+            },
+        }
+    }
+    fn yes(r: &Report, key: &str) -> bool {
+        r.catalog
+            .features
+            .get(key)
+            .is_some_and(|v| v.effective == Decision::Available)
+    }
+
+    #[test]
+    fn integration_is_distinct_from_native_evidence_and_current_turn() {
+        for provider in [
+            Provider::Pi,
+            Provider::Rpi,
+            Provider::Claude,
+            Provider::Grok,
+            Provider::Codex,
+            Provider::Agy,
+        ] {
+            let active = scope(provider).report(reading(Status::Ready));
+            assert_eq!(active.catalog.features.len(), FEATURES.len());
+            assert!(yes(&active, "turn.start"));
+            assert!(!yes(&active, "interrupt"));
+            assert_eq!(
+                yes(&active, "session.compact.start"),
+                provider == Provider::Codex
+            );
+            assert_eq!(yes(&active, "agent.delegate"), provider == Provider::Pi);
+            if matches!(provider, Provider::Pi | Provider::Rpi) {
+                let compact = active.catalog.features["session.compact.start"];
+                assert_eq!(compact.reported, Decision::Available);
+                assert!(matches!(compact.integration, Decision::Unavailable { .. }));
+            }
+            let mut busy = scope(provider);
+            busy.state = "running".into();
+            let running = busy.report(reading(Status::Ready));
+            assert!(!yes(&running, "turn.start") && !yes(&running, "session.compact.start"));
+            assert!(yes(&running, "interrupt"));
+            assert_ne!(running.scope.generation, active.scope.generation);
+        }
+    }
+
+    #[test]
+    fn stale_profile_missing_login_and_lost_acp_receiver_do_not_grant_actions() {
+        let good = scope(Provider::Acp).report(reading(Status::Ready));
+        assert!(yes(&good, "turn.start"));
+        assert!(!good.catalog.features.contains_key("agent.delegate"));
+        let mut stale = scope(Provider::Acp);
+        stale.profile_revision += 1;
+        let mut absent = scope(Provider::Acp);
+        absent.resident = false;
+        for r in [
+            stale.report(reading(Status::Ready)),
+            absent.report(reading(Status::Ready)),
+        ] {
+            assert!(r.catalog.features.is_empty());
+            assert_ne!(r.scope.generation, good.scope.generation);
+        }
+        let before = scope(Provider::Pi).report(reading(Status::SignedOut));
+        let repaired = scope(Provider::Pi).report(reading(Status::Ready));
+        assert!(!yes(&before, "turn.start") && !before.literal);
+        assert!(yes(&repaired, "turn.start") && repaired.literal);
+        assert_ne!(before.scope.generation, repaired.scope.generation);
+        let mut mismatch = scope(Provider::Pi);
+        mismatch.model = "other".into();
+        assert_eq!(
+            mismatch.report(reading(Status::Ready)).status,
+            Status::MissingModel
+        );
+    }
+}

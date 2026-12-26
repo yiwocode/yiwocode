@@ -17,14 +17,30 @@ async fn native_question_requires_current_access_lease_and_one_reply() -> sqlx::
         let second = actor(&mut service, 2).await;
         let id = SessionId::from(4);
         super::super::dispatch::seed_coding(&mut service).await?;
-        let start = super::super::budgets::input(
+        let mut start = super::super::budgets::input(
             id,
             "begin",
             1,
             "turn.start",
             json!({"content":[{"type":"text","text":"example"}]}),
         );
+        assert!(matches!(
+            service.flow.submit(&first, &start).await,
+            Err(Error::Expired)
+        ));
+        start.checked_binding = Some("other".into());
+        assert!(matches!(
+            service.flow.submit(&first, &start).await,
+            Err(Error::Conflict)
+        ));
+        // The isolated command-store fixture supplies the result of the host check.
+        start.checked_binding = Some(format!("{:032x}", 5));
         let ack = service.flow.submit(&first, &start).await.unwrap();
+        start.checked_binding = None;
+        assert_eq!(
+            service.flow.submit(&first, &start).await.unwrap().turn_id,
+            ack.turn_id
+        );
         service
             .db()
             .execute(

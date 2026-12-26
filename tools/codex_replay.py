@@ -54,10 +54,17 @@ def serve():
             login = "apiKey" if (root / "unsupported").exists() else "chatgpt"
             emit(id=frame["id"], result=dict(account=dict(type=login), requiresOpenaiAuth=True))
         elif method == "model/list":
+            if (root / "unsupported").exists():
+                # Account refusal can reach the client before this pending reply.
+                time.sleep(.1)
             if (root / "change-after-probe").exists():
                 (root / "version").write_text("0.179.0")
             model = dict(id="sample", model="sample", isDefault=True, hidden=False, inputModalities=["text"],
                          defaultReasoningEffort="low", supportedReasoningEfforts=[dict(reasoningEffort="low")])
+            if (root / "missing-effort").exists():
+                model.update(defaultReasoningEffort="high", supportedReasoningEfforts=[dict(reasoningEffort="high")])
+            if (root / "missing-model").exists():
+                model.update(id="other", model="other")
             emit(id=frame["id"], result=dict(data=[model]))
             return
         elif method in ("thread/start", "thread/resume"):
@@ -76,6 +83,8 @@ def serve():
             record("start " + turn)
             assert params["threadId"] == "thread" and params["cwd"] == cwd
             assert params["sandboxPolicy"] == sandbox and params["effort"] == "low"
+            if turn == "/compact":
+                turn = "literal"
             started = dict(id=turn, status="inProgress", items=[])
             emit(id=frame["id"], result=dict(turn=started))
             emit(method="turn/started", params=dict(threadId="thread", turn=started))

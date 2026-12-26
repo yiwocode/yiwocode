@@ -4,6 +4,7 @@ pub(crate) mod accounts;
 pub(crate) mod administration;
 pub(crate) mod audit;
 pub(crate) mod authorization;
+pub(crate) mod capabilities;
 pub(crate) mod coding;
 pub(crate) mod commands;
 pub(crate) mod composer;

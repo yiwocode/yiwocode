@@ -126,7 +126,18 @@ pub(super) async fn discover(version: &mut Option<String>) -> Result<Probe, Erro
     let mut cmd = host.command()?;
     cmd.args(["app-server", "--stdio"]).stdin(Stdio::piped());
     let child = Owned::launch(cmd, permit).await?;
-    let probe = inspect(release, child.output, child.input.ok_or(CodexError::State)?).await?;
+    let mut output = child.output;
+    let probe = inspect(release, &mut output, child.input.ok_or(CodexError::State)?).await?;
+    if probe.status != Status::Ready {
+        // An account refusal can precede the other outstanding reply. Stdin
+        // is closed. Drain at most one bounded reply under the probe deadline
+        // so a broken pipe cannot obscure the actual login recovery.
+        let limit = super::MAX_FRAME as u64;
+        let bytes = tokio::io::copy(&mut output.take(limit + 1), &mut tokio::io::sink()).await?;
+        if bytes > limit {
+            return Err(CodexError::Limit.into());
+        }
+    }
     drop(child.guard.wait().await?);
     Ok(probe)
 }

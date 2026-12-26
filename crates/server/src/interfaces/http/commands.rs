@@ -117,6 +117,50 @@ pub(super) async fn submit<S: CommandStore>(
     // Authenticate and look up the original receipt before consulting a
     // single-use handle. Another request can win while we inspect files.
     let previous = service.lock().await.flow.submit(actor, &command).await;
+    use crate::application::login::commands::Queue;
+    if matches!(previous, Err(Error::Expired))
+        && matches!(
+            command.intent,
+            Intent::TextStart(None)
+                | Intent::Subagent
+                | Intent::Queue(Queue::Add { .. } | Queue::Update { .. })
+        )
+    {
+        let plan = service
+            .lock()
+            .await
+            .flow
+            .capability_plan(actor, command.session)
+            .await;
+        let inspection = match plan {
+            Ok(plan) => plan.inspect().await.map(|reading| (plan, reading)),
+            Err(e) => Err(e),
+        };
+        let mut state = service.lock().await;
+        let checked = match inspection {
+            Ok((plan, reading)) => state
+                .flow
+                .capability_plan(actor, command.session)
+                .await
+                .and_then(|current| plan.release(current, reading))
+                .and_then(|report| report.check(&command)),
+            Err(e) => Err(e),
+        };
+        let failure = match checked {
+            Ok(binding) => {
+                command.checked_binding = Some(binding);
+                None
+            }
+            Err(e) => Some(e),
+        };
+        // A competing request may have won during inspection. Consult the
+        // authenticated receipt even after a failed or stale host observation.
+        return match state.flow.submit(actor, &command).await {
+            Ok(receipt) => accepted(&receipt),
+            Err(Error::Expired) => rejection(error(failure.unwrap_or(Error::Conflict)), data),
+            Err(e) => rejection(error(e), data),
+        };
+    }
     if matches!(
         command.intent,
         Intent::Composed(None) | Intent::NativeEffort | Intent::TextStart(Some(_))

@@ -161,6 +161,10 @@ impl Room {
 
     pub(in crate::tui::live) fn render_coding(&mut self, frame: &mut Frame) -> bool {
         let state = self.replay.snapshot();
+        if self.coding.capabilities.details() {
+            self.coding.capabilities.render(frame, state);
+            return false;
+        }
         let binding = &state.binding;
         let (Some(host), Some(root), Some(model), Some(effort)) = (
             &binding.host,
@@ -293,6 +297,9 @@ impl Room {
         let mut footer = Vec::new();
         if let Some(hint) = self.coding.size_hint {
             wrap(&mut footer, hint, width);
+        }
+        if let Some(hint) = self.slash_hint() {
+            wrap(&mut footer, &hint, width)
         }
         if !self.notice.is_empty() && !self.composer_open() {
             wrap(&mut footer, &self.notice, width);

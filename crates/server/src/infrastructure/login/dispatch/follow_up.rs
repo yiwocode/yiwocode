@@ -164,7 +164,7 @@ async fn authorized_text(
     now: i64,
     exposure: Exposure,
 ) -> ProjectResult<Option<Zeroizing<String>>> {
-    let Some(row)=sqlx::query("SELECT c.user_id,c.canonical,f.credential_version,f.admin,f.has_factor FROM commands c
+    let Some(row)=sqlx::query("SELECT c.user_id,c.canonical,(SELECT namespace FROM active_bindings WHERE binding_id=c.binding_id AND session_id=c.session_id) AS namespace,f.credential_version,f.admin,f.has_factor FROM commands c
         JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
         AND f.device_id=c.device_id AND f.client=c.client
         WHERE c.command_id=? AND f.revoked_at IS NULL AND f.created_at<=? AND f.expires_at>? AND c.recorded_at<=?")
@@ -173,6 +173,10 @@ async fn authorized_text(
         return Ok(None);
     }
     let text = super::playback::command_text(row.try_get("canonical")?)?;
+    if row.try_get::<Option<&str>, _>("namespace")? == Some("pi-native") {
+        return Ok(super::super::commands::ordinary("pi-native", &text)
+            .map(|v| Zeroizing::new(v.into_owned())));
+    }
     Ok(Some(text))
 }
 

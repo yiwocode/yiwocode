@@ -200,6 +200,17 @@ impl Live {
             .ok_or(AcpError::Limit)?;
         Ok(line)
     }
+    pub(crate) async fn verify_profile(revision: i64) -> Result<()> {
+        if tokio::task::spawn_blocking(Host::read).await??.revision != revision {
+            return Err(Error::Profile);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn revision(&self) -> i64 {
+        self.host.revision
+    }
+
     pub(crate) fn matches(&self, session: &str, path: &Path, model: &str) -> bool {
         self.session.as_deref() == Some(session)
             && path == Path::new(&self.rpc.cwd)

@@ -33,6 +33,7 @@ pub(super) struct Flags {
     pub swap: bool,
     pub tools: bool,
     pub plain_native: bool,
+    pub compact: bool,
     pub subagent: bool,
     pub question: bool,
     pub queue: bool,
@@ -83,6 +84,7 @@ impl Action {
             Self::Editor('@') => "reference",
             Self::Editor('h') => "reasoning",
             Self::Editor('g') => "subagent",
+            Self::Editor('z') => "status capabilities",
             Self::Editor('c') => "compact",
             Self::Editor('n') => "newline",
             Self::Editor('a') => "approval",
@@ -195,6 +197,11 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
         tr("Review changes · Git diff", "审阅变更 · Git 差异"),
     );
     push(Files, "v", tr("Review files", "审阅文件"));
+    push(
+        Editor('z'),
+        "",
+        tr("/status · Session capabilities", "/status · 会话能力"),
+    );
     if flags.subagent {
         push(
             Editor('g'),
@@ -256,18 +263,14 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
     push(Members, "", tr("Project members", "项目成员"));
     push(Audit, "", tr("Audit", "审计"));
     push(Help, "?", tr("Keyboard help", "键盘帮助"));
-    if !flags.plain_native {
+    if flags.compact {
         push(
             Editor('c'),
             "",
-            if tools {
-                tr(
-                    "Codex command  /compact · Compress context",
-                    "Codex 原生命令  /compact · 压缩上下文",
-                )
-            } else {
-                tr("RPi  /compact · Unavailable", "RPi  /compact · 不支持")
-            },
+            tr(
+                "Codex command  /compact · Compress context",
+                "Codex 原生命令  /compact · 压缩上下文",
+            ),
         );
     }
     items
@@ -285,6 +288,7 @@ impl Palette {
         self.stale = true;
     }
 
+    #[cfg(test)]
     pub(super) fn new(search: bool) -> Self {
         Self {
             search,
@@ -610,6 +614,7 @@ mod tests {
         ] {
             let mut palette = Palette::new(true);
             let flags = Flags {
+                compact: true,
                 tools: true,
                 ..Default::default()
             };
@@ -631,6 +636,7 @@ mod tests {
             keys: String::new(),
         };
         let flags = Flags {
+            compact: true,
             tools: true,
             ..Default::default()
         };

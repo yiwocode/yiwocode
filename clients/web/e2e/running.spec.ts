@@ -1,3 +1,4 @@
+import { report } from "./capabilities";
 import { expect, test, type Page } from "@playwright/test";
 import { preview } from "vite";
 
@@ -125,6 +126,8 @@ async function runRoom(
           },
         ]);
       if (path === "notifications") return list([item]);
+      if (path.endsWith("/capabilities"))
+        return reply(report(binding, sessionId, revision, state || "idle"));
       if (path.endsWith("/snapshot"))
         return reply({
           ...scope,
@@ -273,13 +276,28 @@ async function runRoom(
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`http://127.0.0.1:${address.port}/#session/${sessionId}`);
     if (scenario === "subagent") {
+      await draft.fill("/");
+      const choices = page.locator(".slash-list");
+      await expect(choices).toContainText("/subagent");
+      await draft.press("Escape");
+      await expect(choices).toHaveCount(0);
+      await expect(draft).toHaveValue("/");
+      await draft.fill("/sub 中文  任务");
+      await draft.press("Home");
+      for (let i = 0; i < 4; i++) await draft.press("ArrowRight");
+      await draft.press("Tab");
+      await expect(draft).toHaveValue("/subagent 中文  任务");
+      expect(commands).toHaveLength(0);
       await draft.fill("Count these items");
       await button("Find actions").click();
       await page.getByRole("button", { name: /Delegate this draft/ }).click();
       await expect(draft).toHaveValue("/subagent Count these items");
       await expect(page.getByText(/additional model quota/)).toBeVisible();
-      await draft.fill("/subagent ");
-      await expect(button("Send")).toBeDisabled();
+      for (const task of ["", "\uFEFF\u0085 "]) {
+        await draft.fill("/subagent " + task);
+        await expect(button("Send")).toBeDisabled();
+        await draft.press("Enter");
+      }
       expect(commands).toHaveLength(0);
       await draft.fill("/subagent Count these items");
       await button("Send").click();

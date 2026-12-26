@@ -1,0 +1,263 @@
+import { useEffect, useRef, useState } from "react";
+import { Failure, request, record, text, type Identity } from "./api";
+import { check, type Snapshot } from "./sessions";
+import type { Copy } from "./Access";
+import { Modal } from "./Navigator";
+import "./capabilities.css";
+
+type Feature = { reported: string; integration: string; effective: string };
+type Report = {
+  status: string;
+  version: string;
+  generation: string;
+  literal: boolean;
+  features: Map<string, Feature>;
+};
+function decision(value: unknown) {
+  const d = record(value);
+  check(["available", "unknown", "unavailable"].includes(text(d.state)));
+  return text(d.state);
+}
+export function parseReport(
+  data: Record<string, unknown>,
+  state: Snapshot,
+): Report {
+  check(
+    state.native &&
+      data.sessionId === state.sid &&
+      data.bindingId === state.bindingId &&
+      data.profileId === state.profile &&
+      data.profileRevision === state.profileRevision &&
+      data.model === state.native.model &&
+      data.effort === state.native.effort &&
+      data.revision === state.revision &&
+      data.state === (state.active?.state ?? "idle") &&
+      typeof data.literal === "boolean" &&
+      (!data.literal ||
+        (data.status === "ready" &&
+          ["pi", "claude", "codex"].includes(state.native.provider))) &&
+      /^[a-f0-9]{64}$/.test(text(data.generation)),
+  );
+  const catalog = record(data.capabilityCatalog);
+  check(catalog.mode === (state.native.provider === "acp" ? "acp" : "native"));
+  const features = new Map<string, Feature>();
+  const rows = Object.entries(record(catalog.features));
+  check(rows.length <= 2048);
+  for (const [name, raw] of rows) {
+    check(
+      /^[a-z][a-zA-Z0-9]*(?:\.[a-zA-Z][a-zA-Z0-9]*)*$/.test(name) &&
+        name.length <= 96,
+    );
+    const row = record(raw);
+    const reported = decision(row.reported),
+      integration = decision(row.integration),
+      effective = decision(row.effective);
+    check(
+      (catalog.mode !== "acp" || reported === "available") &&
+        (effective !== "available" ||
+          (integration === "available" &&
+            reported === "available" &&
+            data.status === "ready")),
+    );
+    features.set(name, { reported, integration, effective });
+  }
+  return {
+    status: text(data.status),
+    version: data.version === null ? "" : text(data.version),
+    literal: data.literal,
+    generation: text(data.generation),
+    features,
+  };
+}
+
+export function useCapabilities(
+  user: Identity,
+  state: Snapshot,
+  connected: boolean,
+) {
+  const [attempt, setAttempt] = useState(0);
+  const [answer, setAnswer] = useState<{
+    scope: string;
+    report?: Report;
+    denied?: boolean;
+  }>();
+  const scope = JSON.stringify([
+    user.serverId,
+    user.username,
+    user.deviceId,
+    state.epoch,
+    state.sid,
+    state.bindingId,
+    state.profile,
+    state.native?.model,
+    state.native?.effort,
+    state.profileRevision,
+    state.revision,
+    state.active?.state,
+    attempt,
+  ]);
+  const live = connected && !state.shared && !state.archived;
+  const latest = useRef({ user, state });
+  latest.current = { user, state };
+  useEffect(() => {
+    if (!live) {
+      setAnswer(undefined);
+      return;
+    }
+    const { user, state } = latest.current;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      request(
+        "sessions/" + state.sid + "/capabilities",
+        user,
+        undefined,
+        undefined,
+        undefined,
+        controller.signal,
+      )
+        .then((data) => parseReport(data, state))
+        .then((report) => {
+          if (!controller.signal.aborted) setAnswer({ scope, report });
+        })
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted)
+            setAnswer({
+              scope,
+              denied: error instanceof Failure && error.status === 403,
+            });
+        });
+    }, 160);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [live, scope]);
+  const current = live && answer?.scope === scope ? answer : undefined;
+  const report = current?.report;
+  return {
+    report,
+    denied: current?.denied,
+    loading: live && !current,
+    refresh: () => setAttempt((n) => n + 1),
+    has: (name: string) =>
+      report?.features.get(name)?.effective === "available",
+  };
+}
+export type Availability = ReturnType<typeof useCapabilities>;
+
+export function reason(status: string | undefined, t: Copy) {
+  switch (status) {
+    case "denied":
+      return t(
+        "Access denied. Check project access.",
+        "权限不足。请核对项目权限。",
+      );
+    case "ready":
+      return t("Ready", "就绪");
+    case "missing":
+      return t(
+        "Install this agent on the server host, then check again.",
+        "请在服务主机上安装此 Agent 后重新检查。",
+      );
+    case "signedOut":
+    case "unsupportedLogin":
+      return t(
+        "Sign in on the server host, then check again.",
+        "请在服务主机上登录后重新检查。",
+      );
+    case "missingModel":
+      return t(
+        "Restore the selected model on the host.",
+        "请在主机上恢复所选模型。",
+      );
+    case "unsupported":
+      return t(
+        "Check the agent version and profile on the host.",
+        "请核对主机上的版本和配置。",
+      );
+    default:
+      return t("Check the connection and retry.", "请检查连接后重试。");
+  }
+}
+
+export function CapabilityDetails({
+  availability,
+  agent,
+  model,
+  t,
+  cancel,
+}: {
+  availability: Availability;
+  agent: string;
+  model: string;
+  t: Copy;
+  cancel: () => void;
+}) {
+  const [search, filter] = useState("");
+  const { loading, report } = availability;
+  const rows = Array.from(report?.features ?? [])
+    .filter(([name]) =>
+      name.toLowerCase().includes(search.trim().toLowerCase()),
+    )
+    .sort(
+      ([a, x], [b, y]) =>
+        Number(y.effective === "available") -
+          Number(x.effective === "available") ||
+        Number(y.reported === "available") -
+          Number(x.reported === "available") ||
+        a.localeCompare(b),
+    );
+  const title = t("Session capabilities", "会话能力");
+  return (
+    <Modal label={title} cancel={cancel}>
+      <section className="session-capabilities">
+        <header>
+          <strong>{title}</strong>
+          <button onClick={cancel}>{t("Close", "关闭")}</button>
+        </header>
+        <div>
+          {agent} {report?.version} · {model}
+        </div>
+        <div role="status">
+          {loading
+            ? t("Checking…", "检查中…")
+            : reason(availability.denied ? "denied" : report?.status, t)}
+        </div>
+        <button disabled={loading} onClick={availability.refresh}>
+          {t("Check again", "重新检查")}
+        </button>
+        <input
+          type="search"
+          aria-label={t("Search capabilities", "搜索能力")}
+          placeholder={t("Search capabilities", "搜索能力")}
+          value={search}
+          onChange={(e) => filter(e.target.value)}
+        />
+        <small>
+          {t(
+            "Only available actions can run. Unverified items need a host check. Missing integration requires a YiwoCode update.",
+            "仅可用操作能执行。未核实的项目需复查主机，尚未接入的项目需更新 YiwoCode。",
+          )}
+        </small>
+        <ul tabIndex={0}>
+          {rows.map(([name, row]) => (
+            <li key={name}>
+              <code>{name}</code>
+              {row.effective === "available" ? (
+                <strong>{t("Available", "可用")}</strong>
+              ) : row.reported === "unknown" ? (
+                t("Not verified", "尚未核实")
+              ) : row.reported === "unavailable" ? (
+                t("Unsupported", "原生不支持")
+              ) : row.integration !== "available" ? (
+                t("Not integrated", "尚未接入")
+              ) : (
+                t("Check model and turn", "请检查模型和轮次")
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+    </Modal>
+  );
+}

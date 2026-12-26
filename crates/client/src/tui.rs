@@ -700,6 +700,11 @@ impl Desk {
             send_ready = editable && (send_ready || !event::poll(Duration::ZERO)?);
             prompts.check().await?;
             loop {
+                if let Panel::Room(room) = &mut self.panel
+                    && room.poll_capabilities()
+                {
+                    continue 'drive;
+                }
                 if verify.is_some_and(|due| std::time::Instant::now() >= due)
                     || matches!(self.panel, Panel::Home) && std::time::Instant::now() >= next
                 {

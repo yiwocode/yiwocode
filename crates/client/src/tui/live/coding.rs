@@ -1,5 +1,6 @@
 //! A private, server-bound coding session. Only the editor consumes text.
 //! An active turn never changes an editing key into a queue or approval action.
+mod capabilities;
 mod clipboard;
 mod composer;
 mod editor;
@@ -149,6 +150,7 @@ enum Focus {
 
 #[derive(Default)]
 pub(super) struct Editor {
+    capabilities: capabilities::Menu,
     thinking: thinking::Viewport,
     focus: Focus,
     waiting_to_send: bool,
@@ -193,7 +195,7 @@ impl Editor {
         matches!(self.focus, Focus::Review(_) | Focus::Copy(_))
     }
     pub(super) fn at_editor(&self) -> bool {
-        matches!(self.focus, Focus::Draft)
+        matches!(self.focus, Focus::Draft) && !self.capabilities.details()
     }
 
     pub(super) fn refresh(&mut self, before: &Snapshot, after: &Snapshot) {
@@ -227,6 +229,9 @@ impl Editor {
 }
 
 impl Room {
+    pub(super) fn capability_details(&self) -> bool {
+        self.coding.capabilities.details()
+    }
     pub(in crate::tui) fn editor_active(&self) -> bool {
         self.tools.is_none()
             && self.transfer.is_none()
@@ -257,7 +262,13 @@ impl Room {
             interrupt: review::interruptible(state),
             swap: self.saved_drafts() > 0,
             tools: has_tool_output(state),
-            subagent: pi(state) && turn.is_none() && self.position.delivery.is_none(),
+            compact: self.coding.capabilities.has("session.compact.start")
+                && turn.is_none()
+                && self.position.delivery.is_none(),
+            subagent: pi(state)
+                && self.coding.capabilities.has("agent.delegate")
+                && turn.is_none()
+                && self.position.delivery.is_none(),
             plain_native: pi(state) || claude(state) || grok(state) || agy(state) || acp(state),
             queue: !state.queue.is_empty(),
             active: turn.is_some() && !frozen(state),
@@ -377,6 +388,10 @@ impl Room {
             }
             Focus::Menu => match key.code {
                 Key::Esc | Key::Tab | Key::F(2) => return Command::Back,
+                Key::Char('z') => {
+                    editor.capabilities.open();
+                    return Command::Back;
+                }
                 Key::Char('u') => {
                     self.readings.open = true;
                     return Command::Back;
@@ -405,6 +420,7 @@ impl Room {
                 Key::Char(c @ ('m' | '@' | 'h' | 'f')) => return Command::Open(c),
                 Key::Char('g')
                     if pi(state)
+                        && editor.capabilities.has("agent.delegate")
                         && state.active_turn.is_none()
                         && self.position.delivery.is_none() =>
                 {
@@ -522,7 +538,9 @@ impl Room {
         confirmed: bool,
         prompts: &mut Prompts,
     ) -> Result<(), Error> {
-        let action = if self.composer_open() {
+        let action = if let Some(action) = self.slash_key(&event) {
+            action
+        } else if self.composer_open() {
             match self
                 .composer_input(event, confirmed, wire, token, prompts)
                 .await
@@ -534,7 +552,7 @@ impl Room {
             self.edit_coding(event, confirmed)
         };
         let reviewed = matches!(action, Command::Reviewed);
-        let action = if reviewed { Command::Send } else { action };
+        let action = self.slash_submit(if reviewed { Command::Send } else { action });
         if matches!(action, Command::Stay) {
             return Ok(());
         }
@@ -618,7 +636,10 @@ impl Room {
                 .into();
                 return Ok(());
             }
-            Command::Refresh => return self.recheck(wire, token).await,
+            Command::Refresh => {
+                self.coding.capabilities.invalidate();
+                return self.recheck(wire, token).await;
+            }
             Command::Compact
             | Command::Send
             | Command::Apply(..)
@@ -633,50 +654,10 @@ impl Room {
                 .into();
                 return Ok(());
             }
-            Command::Compact if acp(state) => {
+            Command::Compact if !self.menu_flags().compact => {
                 self.notice = tr(
-                    "ACP accepts plain text only. Nothing sent.",
-                    "ACP 仅接收纯文本。未发送。",
-                )
-                .into();
-                return Ok(());
-            }
-            Command::Compact if grok(state) => {
-                self.notice = tr(
-                    "Grok does not support /compact here. Nothing sent.",
-                    "此处的 Grok 不支持 /compact。未发送。",
-                )
-                .into();
-                return Ok(());
-            }
-            Command::Compact if agy(state) => {
-                self.notice = tr(
-                    "AGY does not support /compact here. Nothing sent.",
-                    "此处的 AGY 不支持 /compact。未发送。",
-                )
-                .into();
-                return Ok(());
-            }
-            Command::Compact if claude(state) => {
-                self.notice = tr(
-                    "Claude Code does not support /compact here. Nothing sent.",
-                    "此处的 Claude Code 不支持 /compact。未发送。",
-                )
-                .into();
-                return Ok(());
-            }
-            Command::Compact if pi(state) => {
-                self.notice = tr(
-                    "Pi session compaction is unavailable. Nothing sent.",
-                    "Pi 会话压缩不可用。未发送。",
-                )
-                .into();
-                return Ok(());
-            }
-            Command::Compact if rpi(state) => {
-                self.notice = tr(
-                    "RPi does not support /compact. Nothing sent.",
-                    "RPi 不支持 /compact。未发送。",
+                    "Command unavailable. Check /status. Nothing sent.",
+                    "命令不可用。请查看 /status。未发送。",
                 )
                 .into();
                 return Ok(());
@@ -688,14 +669,6 @@ impl Room {
                 return Ok(());
             }
             Command::Compact => Intent::Compact,
-            Command::Send if self.draft.trim() == "/compact" => {
-                self.notice = tr(
-                    "Use Tab /compact to run the command. Nothing sent.",
-                    "请使用 Tab /compact 执行原生命令。未发送。",
-                )
-                .into();
-                return Ok(());
-            }
             Command::Send if self.draft.trim().is_empty() => {
                 self.notice = tr("Type a message before sending.", "请先输入消息。").into();
                 return Ok(());
@@ -734,14 +707,6 @@ impl Room {
         let child =
             matches!(action, Command::Send) && pi(state) && self.draft.starts_with("/subagent ");
         let submission = if child {
-            if self.draft["/subagent ".len()..].trim().is_empty() {
-                self.notice = tr(
-                    "Enter a task after /subagent.",
-                    "请在 /subagent 后输入任务。",
-                )
-                .into();
-                return Ok(());
-            }
             let payload = serde_json::json!({"content":[{"type":"text","text":self.draft}],"overrides":{"subagent":true}});
             match lookup.command(revision, Intent::Composed(&payload)) {
                 Err(Error::ScriptUsage) => {
@@ -872,6 +837,10 @@ impl Room {
             }
             Command::Apply(control, _) => self.applied(control),
             Command::Compact => {
+                if self.draft.trim() == "/compact" {
+                    self.draft.clear();
+                    self.position.caret = None;
+                }
                 self.notice = tr(
                     "Service accepted /compact. Check the Codex result.",
                     "服务已受理 /compact 请求。请核对结果。",
@@ -1223,6 +1192,26 @@ mod tests {
     }
 
     #[test]
+    fn corrected_delegation_clears_the_refusal() {
+        let mut session = room_with(1, "", |state| {
+            state["binding"]["profileId"] = json!("pi");
+            state["binding"]["provider"] = json!("pi");
+            state["binding"]["model"] = json!("local/test");
+            state["binding"]["effort"] = json!("low");
+            state["activeTurn"] = json!(null);
+        });
+        session.coding.capabilities.enable("agent.delegate");
+        session.insert_coding("/subagent \u{feff}");
+        assert!(matches!(session.slash_submit(Command::Send), Command::Stay));
+        assert!(!session.notice.is_empty());
+        let edit = Event::Paste("检查".into());
+        assert!(session.slash_key(&edit).is_none());
+        session.edit_coding(edit, true);
+        assert!(session.notice.is_empty());
+        assert!(matches!(session.slash_submit(Command::Send), Command::Send));
+    }
+
+    #[test]
     fn pi_delegation_only_prepares_the_current_draft() {
         let mut session = room_with(1, "", |state| {
             state["binding"]["profileId"] = json!("pi");
@@ -1232,6 +1221,8 @@ mod tests {
             state["activeTurn"] = json!(null);
         });
         session.insert_coding("Count these items");
+        assert!(!session.menu_flags().subagent);
+        session.coding.capabilities.enable("agent.delegate");
         assert!(session.menu_flags().subagent);
         for _ in 0..2 {
             session.open_menu();

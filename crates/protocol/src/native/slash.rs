@@ -50,6 +50,16 @@ pub(super) fn space(c: char) -> bool {
     c.is_whitespace() || c == '\u{feff}'
 }
 
+/// Validate the existing explicit Pi delegation envelope before admission
+/// and again when consuming a persisted draft. Preserve the original task.
+pub fn delegation(text: &str) -> bool {
+    text.len() <= 65_536
+        && !text.contains('\0')
+        && text
+            .strip_prefix("/subagent ")
+            .is_some_and(|task| !task.trim_matches(space).is_empty())
+}
+
 /// Return the completion query only for a caret inside the leading command
 /// token. The offset is a byte index. Do not call during IME composition.
 pub fn query(text: &str, caret: usize) -> Option<&str> {

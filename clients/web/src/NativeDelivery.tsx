@@ -149,6 +149,7 @@ export function DeliveryPicker({
 type Entry = Snapshot["controls"]["queue"][number];
 
 export function QueuePanel({
+  literal,
   state,
   title,
   turnControl,
@@ -159,6 +160,7 @@ export function QueuePanel({
   children,
   notice,
 }: Panel & {
+  literal: boolean;
   submit: (action: Action) => void;
   children: ReactNode;
   notice: ReactNode;
@@ -187,7 +189,9 @@ export function QueuePanel({
       payload: { entryId: edit.entry.entryId, ...content(edit.value) },
     } as const);
   const valid =
-    action && plainMessage(edit.value) && fitsCommand(state, action);
+    action &&
+    plainMessage(edit.value, literal, state.native?.provider) &&
+    fitsCommand(state, action);
   useEffect(() => {
     if (
       edit?.submitted &&
@@ -308,8 +312,8 @@ export function QueuePanel({
             {!valid && (
               <p role="alert">
                 {t(
-                  "Use nonblank plain text up to 4096 bytes. /compact is unavailable.",
-                  "请填写非空纯文本，最多 4096 字节。不支持 /compact。",
+                  "Enter plain text up to 4096 bytes. Commands cannot be queued.",
+                  "请填写非空纯文本，最多 4096 字节。不可排队执行命令。",
                 )}
               </p>
             )}

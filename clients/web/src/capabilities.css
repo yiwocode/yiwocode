@@ -1,0 +1,63 @@
+.session-capabilities {
+  display: grid;
+  gap: 10px;
+  margin: 0 auto;
+  width: min(100%, 50rem);
+  max-height: 100%;
+  grid-template-rows: auto auto auto auto auto auto minmax(0, 1fr);
+  overflow-wrap: anywhere;
+  padding: clamp(12px, 3vw, 28px);
+}
+.session-capabilities header,
+.session-capabilities li,
+.slash-list button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.session-capabilities ul {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0;
+  margin: 0;
+  min-height: 4em;
+}
+.session-capabilities input {
+  width: 100%;
+  min-width: 0;
+}
+.session-capabilities li {
+  border-top: 1px solid var(--line);
+  font-size: 0.88rem;
+  padding: 9px 4px;
+  color: var(--muted);
+}
+.session-capabilities code {
+  color: var(--ink);
+}
+.session-capabilities strong,
+.slash-list b {
+  color: var(--action);
+}
+.slash-list {
+  padding: 6px 0;
+  max-height: min(28dvh, 15rem);
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+}
+.slash-list button {
+  background: var(--panel);
+  width: 100%;
+  text-align: start;
+  color: var(--ink);
+  font-size: 0.88rem;
+}
+.slash-list button[aria-current="true"] {
+  outline: 2px solid var(--action);
+  outline-offset: -2px;
+}
+.slash-list small {
+  color: var(--muted);
+}

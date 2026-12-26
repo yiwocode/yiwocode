@@ -1,5 +1,12 @@
 import { expect, test } from "vitest";
-import { prepareSlash, resolveSlash } from "./slash";
+import { delegation, prepareSlash, resolveSlash } from "./slash";
+
+test("delegation requires an explicit bounded Unicode task", () => {
+  expect(delegation("/subagent 中文 🌟")).toBe(true);
+  for (const task of ["\uFEFF\u0085 ", "x\0", "读".repeat(22000)]) {
+    expect(delegation("/subagent " + task)).toBe(false);
+  }
+});
 
 test("unknown commands never fall through to chat", () => {
   expect(resolveSlash("/unknown", [])).toEqual({ kind: "unknown" });

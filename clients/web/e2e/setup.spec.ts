@@ -1,3 +1,4 @@
+import { report } from "./capabilities";
 import { test, expect } from "@playwright/test";
 import { preview } from "vite";
 import type { Profile } from "../src/native";
@@ -436,6 +437,8 @@ test("RPi recovery creates only the displayed text target and resumes it", async
     await page.route("**/api/v1/**", async (route) => {
       const req = route.request();
       const path = req.url().split("api/v1/")[1]!;
+      if (path.endsWith("/capabilities"))
+        return route.fulfill({ json: report(binding, session.id, revision) });
       if (path.endsWith("/commands")) {
         const { id, payload } = req.postDataJSON();
         prompts.push(payload.content[0].text);
@@ -584,15 +587,29 @@ test("RPi recovery creates only the displayed text target and resumes it", async
       page.getByRole("textbox", { name: "Message", exact: true }),
     ).toBeFocused();
     const draft = page.getByRole("textbox", { name: "Message", exact: true });
+    await draft.fill("/sta");
+    await expect(page.locator(".slash-list")).toContainText("/status");
+    await draft.press("Tab");
+    await expect(draft).toHaveValue("/status");
+    await button("Send").click();
+    const status = page.getByRole("dialog", { name: "Session capabilities" });
+    await expect(status).toContainText("Not integrated");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(status.getByRole("searchbox")).toBeInViewport({ ratio: 1 });
+    await expect(status.getByText("Not integrated")).toBeInViewport({
+      ratio: 1,
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await button("Close").click();
     await draft.fill("/compact");
     await button("Send").click();
-    await expect(composer).toContainText("RPi does not support /compact");
+    await expect(composer).toContainText("Command unavailable here");
     await button("Find actions").click();
     const search = page.getByRole("textbox", { name: "Search" });
     await search.fill("/compact");
     await expect(
       page.getByRole("dialog", { name: "Find actions" }),
-    ).toContainText("Native commands are unavailable");
+    ).toContainText("No matching command");
     await search.press("Enter");
     await search.press("Escape");
     await expect(draft).toHaveValue("/compact");

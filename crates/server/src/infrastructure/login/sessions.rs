@@ -3,6 +3,7 @@
 
 mod archive;
 pub(super) mod attachments;
+mod capabilities;
 mod changes;
 pub(super) mod handoff;
 pub(super) mod preflight;
@@ -32,6 +33,14 @@ struct Access<'a> {
 
 impl SessionStore for Store {
     type Reader = crate::infrastructure::mock::native::Reader;
+    async fn capability_plan(
+        &mut self,
+        actor: &PasswordSession,
+        session: SessionId,
+        clock: &Clock,
+    ) -> ProjectResult<crate::application::login::capabilities::Plan> {
+        capabilities::plan(self, actor, session, clock).await
+    }
 
     async fn native_reader(
         &mut self,

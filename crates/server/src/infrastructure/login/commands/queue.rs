@@ -85,6 +85,7 @@ pub(super) async fn change(
     .ok_or(Error::Unsupported)?;
     if native && !matches!(action, Queue::Cancel { .. }) {
         validate_text(input, &profile)?;
+        super::require_checked(input, &binding)?;
     }
     let (entry, operation, kind) = match action {
         Queue::Add { binding: target } => {
