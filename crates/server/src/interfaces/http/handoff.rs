@@ -154,7 +154,7 @@ pub(crate) fn project(p: Preview) -> Result<(Value, [u8; 32])> {
             if enabled {
                 json!(["Write (approval required)"])
             } else {
-                json!([])
+                json!(["Read/write/edit/run if available (approval required)"])
             }
         };
         view["sourceModel"] = json!(destination.source_model);
@@ -166,7 +166,7 @@ pub(crate) fn project(p: Preview) -> Result<(Value, [u8; 32])> {
         view["capabilityChanges"] = json!([if claude {
             "Write requires approval"
         } else {
-            "Text only"
+            "Workspace tools require approval when available"
         }]);
     }
     let mut digest = Sha256::new();

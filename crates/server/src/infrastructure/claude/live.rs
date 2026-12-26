@@ -66,7 +66,15 @@ enum Stop {
     UnconfirmedWrite,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Conversation { resume: bool },
+    Transfer,
+}
+
 pub(crate) struct Live {
+    purpose: Purpose,
+    transfer_digest: Option<[u8; 32]>,
     rpc: Claude,
     owner: supervisor::Guard,
     input: Option<ChildStdin>,
@@ -87,7 +95,7 @@ impl Live {
     pub(crate) async fn open(
         workspace: PathBuf,
         binding: &str,
-        resume: bool,
+        purpose: Purpose,
         expected: &str,
     ) -> Result<Self> {
         let model = process::model()?
@@ -97,10 +105,12 @@ impl Live {
         let rpc = Claude::new(NonZeroU64::MIN, id, true)?;
         let child = timeout(
             Duration::from_secs(12),
-            process::launch(&workspace, id, resume, model),
+            process::launch(&workspace, id, purpose, model),
         )
         .await??;
         Ok(Self {
+            purpose,
+            transfer_digest: None,
             rpc,
             owner: child.guard,
             input: child.input,
@@ -131,6 +141,9 @@ impl Live {
             || !crate::infrastructure::coding::valid_prompt(text)
         {
             return Err(ClaudeError::State.into());
+        }
+        if self.purpose == Purpose::Transfer {
+            self.transfer_digest = Some(fingerprint(text));
         }
         self.turn = format!("claude-{turn}");
         let mut wire = Zeroizing::new(
@@ -229,7 +242,17 @@ impl Live {
                 .ok_or(ClaudeError::Limit)?;
             let body = bytes.strip_suffix(b"\n").ok_or(ClaudeError::Protocol)?;
             let mut frame = yiwocode_protocol::checked_json(body).map_err(ClaudeError::from)?;
-            identity::verify(&frame, &self.workspace, self.model)?;
+            identity::verify(&frame, &self.workspace, self.model, self.purpose)?;
+            if self.purpose == Purpose::Transfer && frame["type"] == "result" {
+                let answer = frame["result"]
+                    .as_str()
+                    .ok_or(ClaudeError::Protocol)?
+                    .trim();
+                let sent = self.transfer_digest.ok_or(ClaudeError::State)?;
+                if answer.is_empty() || fingerprint(answer) == sent {
+                    return Err(ClaudeError::Protocol.into());
+                }
+            }
             let prior = self.rpc.message.thinking();
             let observed = ordered(&mut self.rpc, &mut self.early, &mut frame)?;
             let current = self.rpc.message.thinking();
@@ -315,4 +338,14 @@ impl Live {
         }
         std::future::pending().await
     }
+}
+
+// A real assistant may respond to selected text instead of using the suggested
+// acknowledgement. Exclude input echoes, including reformatted JSON.
+fn fingerprint(text: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let canonical = yiwocode_protocol::checked_json(text.as_bytes())
+        .ok()
+        .map(|value| Zeroizing::new(value.to_string()));
+    Sha256::digest(canonical.as_ref().map_or(text, |s| s.as_str())).into()
 }
