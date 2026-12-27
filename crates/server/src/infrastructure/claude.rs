@@ -50,6 +50,7 @@ pub enum ClaudeEvent {
     Denied(ClaudePermission),
     Written(ClaudePermission),
     Failed(ClaudePermission),
+    MissingReminder,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -887,7 +887,13 @@
   color: var(--action);
   font-weight: 700;
 }
+.native-transfer .transfer-review {
+  min-height: min(8rem, 36dvh);
+}
 .native-transfer .transfer-warning {
+  flex: none;
+  margin: 0;
+  font-size: 14px;
   border-inline-start: 3px solid var(--action);
   background: var(--panel);
   padding: 10px;

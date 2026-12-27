@@ -57,7 +57,12 @@ export function claudeSession(value: unknown) {
   const limit = ctx ? count(ctx.limit, 4294967295) : 1000000;
   check(limit > 0);
   const result = data.listing === undefined ? undefined : listing(data.listing);
-  if (result?.kind === "history" || result?.kind === "historyUnavailable")
+  if (
+    result?.kind === "history" ||
+    result?.kind === "historyUnavailable" ||
+    result?.kind === "records" ||
+    result?.kind === "recordsUnavailable"
+  )
     check(data.historyProbe === true);
   if (result?.kind === "config")
     check(
@@ -115,6 +120,7 @@ export const inspections = [
   ["commands", "nativeCommands.list"],
   ["cost", "cost.total"],
   ["history", "session.read"],
+  ["records", "session.messages"],
   ["host", "command.version"],
   ["version", "command.version"],
   ["models", "model.list"],
@@ -236,6 +242,7 @@ export function lookupQuery(name: string) {
     "commands",
     "history",
     "cost",
+    "records",
     "host",
     "version",
     "usage",
@@ -326,6 +333,23 @@ function listing(value: unknown) {
         limits: row.limits,
       } as const;
     }
+    case "records": {
+      const messages = count(row.messages, 4096),
+        agents = count(row.agents, 32),
+        children = count(row.children, 4096),
+        replies = count(row.replies, 4096);
+      check(
+        size === 5 &&
+          messages > 0 &&
+          agents <= children &&
+          (agents === 0) === (children === 0) &&
+          replies <= children,
+      );
+      return { kind, messages, agents, children, replies } as const;
+    }
+    case "recordsUnavailable":
+      check(size === 1);
+      return { kind } as const;
     case "history": {
       const users = count(row.users, 4096);
       const assistants = count(row.assistants, 4096);
@@ -408,6 +432,36 @@ function listingRows(
         for (const field of fields) add(source + " · " + field);
       });
       break;
+    case "records":
+      add(
+        t(
+          "Import verified in memory · No saved copy",
+          "内存导入核对通过，未保存副本",
+        ),
+      );
+      add(
+        t("Conversation records ", "主会话记录 ") +
+          data.messages +
+          t(" · Subagents ", " · 子代理 ") +
+          data.agents,
+      );
+      add(
+        t("Subagent records ", "子代理记录 ") +
+          data.children +
+          t(" · Text replies ", " · 文字回复 ") +
+          data.replies,
+      );
+      return rows;
+    case "recordsUnavailable":
+      return [
+        [
+          "records",
+          t(
+            "Check the SDK, history size and files on the host, then retry.",
+            "请在主机核对 SDK、历史大小和文件后重试。",
+          ),
+        ],
+      ];
     case "history":
       add(data.archived ? t("Archived", "已归档") : t("Active", "未归档"));
       add(

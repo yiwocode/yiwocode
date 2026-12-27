@@ -589,15 +589,17 @@ async function runRoom(
     ambiguous = true;
     await button("Add to queue").click();
     await expect(page.getByText(/awaiting confirmation/)).toBeVisible();
-    await page.reload();
+    // The restored room checks once on its own. Wait for that response
+    // before counting the user's check or installing the next receipt.
+    const missingReceipt = () =>
+      page.waitForResponse(
+        (response) =>
+          response.url().includes("/commands/") && response.status() === 404,
+      );
+    await Promise.all([missingReceipt(), page.reload()]);
     await expect(button("Check receipt")).toBeVisible();
     await expect(button("Interrupt")).toBeEnabled();
-    const missingReceipt = page.waitForResponse(
-      (response) =>
-        response.url().includes("/commands/") && response.status() === 404,
-    );
-    await button("Check receipt").click();
-    await missingReceipt;
+    await Promise.all([missingReceipt(), button("Check receipt").click()]);
     expect(commands).toHaveLength(5);
     const last = commands.at(-1)!;
     receipt = {

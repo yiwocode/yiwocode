@@ -1,7 +1,7 @@
 // Exercise the server's embedded script with a local SDK double. No credentials.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -44,12 +44,12 @@ function fixture(t, size = 3) {
       writeFileSync(join(dir, id, "archived.json"), JSON.stringify({ archived: true }));
     }
   `);
-  const run = (input) => {
+  const run = (input, source = script) => {
     const edit = input !== undefined;
     const result = spawnSync(process.execPath, [
       "--permission", "--allow-fs-read", home,
       ...(edit ? ["--allow-fs-write", prefix + "*"] : []),
-      "--input-type=module", "--eval", script, "--", home, home, id, prefix,
+      "--input-type=module", "--eval", source, "--", home, home, id, prefix,
       ...(edit ? ["edit"] : []),
     ], { input, cwd: home, encoding: "utf8", timeout: 8000,
       env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {} });
@@ -57,7 +57,7 @@ function fixture(t, size = 3) {
     if (!edit || input === archive) assert.equal(result.stderr, "");
     return result;
   };
-  return { run, marker };
+  return { run, marker, home, prefix };
 }
 
 const archive = JSON.stringify({ content: [{ type: "native_command", name: "native-archive" }] });
@@ -113,4 +113,60 @@ test("archive validation also applies without room to edit", (t) => {
   const result = run();
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
+});
+
+const records = readFileSync(new URL(
+  "../crates/server/src/infrastructure/claude/live/records.mjs", import.meta.url,
+), "utf8");
+
+function storeFixture(t) {
+  const { run, home, prefix } = fixture(t);
+  const read = (change = "") => {
+    writeFileSync(join(home, "sdk.mjs"), `
+      import { basename } from "node:path";
+      const row = id => ({uuid: "one", session_id: id, type: "user", message: { content: "PRIVATE" }});
+      export function getSessionInfo(sessionId, {dir}) { return {sessionId,cwd:dir,lastModified:1}; }
+      export function listSubagents() { return []; }
+      export function foldSessionSummary(_, k) { return k; }
+      export async function importSessionToStore(id, store, {dir}) {
+        await store.append({sessionId:id,projectKey:basename(dir)},[row(id)]);
+      }
+      export async function listSessions({dir,sessionStore}) {
+        const [entry] = await sessionStore.listSessionSummaries(basename(dir));
+        return [{sessionId:entry.sessionId,cwd:dir}];
+      }
+      export async function getSessionMessages(id,{dir,sessionStore}) {
+        if (!sessionStore) return [row(id)];
+        const [copy] = await sessionStore.load({sessionId:id,projectKey:basename(dir)});
+        ${change}
+        return [copy];
+      }
+    `);
+    return run(undefined, records);
+  };
+  return { read, prefix };
+}
+
+test("verified import exposes counts only and rejects substituted messages or identities", (t) => {
+  const { read } = storeFixture(t);
+  const ok = read();
+  assert.equal(ok.status, 0);
+  assert.deepEqual(JSON.parse(ok.stdout), {kind:"records",messages:1,agents:0,children:0,replies:0});
+  for (const change of ['copy.session_id="other"', 'copy.uuid="other"', 'copy.message.content="changed"']) {
+    const result = read(change);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+  }
+});
+
+test("record verification refuses oversized and linked transcripts", (t) => {
+  const { read, prefix } = storeFixture(t);
+  const path = prefix + ".jsonl";
+  writeFileSync(path, Buffer.alloc(8388609));
+  assert.equal(read().status, 1);
+  if (process.platform !== "win32") {
+    rmSync(path);
+    symlinkSync("sdk.mjs", path);
+    assert.equal(read().status, 1);
+  }
 });

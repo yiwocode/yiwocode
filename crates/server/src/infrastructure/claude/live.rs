@@ -6,6 +6,7 @@ mod compact;
 pub(crate) use clear::Clear;
 mod checks;
 mod control;
+mod cron;
 mod direct;
 mod elicitation;
 mod files;
@@ -114,6 +115,8 @@ pub(crate) struct Live {
     job: Option<job::Job>,
     history_deadline: Option<tokio::time::Instant>,
     wake: wake::Wake,
+    cron: cron::State,
+    timer_requests: cron::Requests,
     hook_ordinal: u16,
     planning: planning::State,
     hooks: hooks::Callbacks,
@@ -177,6 +180,23 @@ impl Live {
             .filter(|id| *id == expected)
             .ok_or(Error::Identity)?;
         let id = process::session(binding)?;
+        let timer = if options.output.as_ref().is_some_and(Choice::cron) {
+            Some(cron::scope(
+                reader.as_ref().ok_or(Error::Identity)?,
+                purpose,
+                &options,
+            )?)
+        } else {
+            None
+        };
+        let (workspace, id, purpose) = match &timer {
+            Some((dir, fresh)) => (
+                dir.clone(),
+                process::session(fresh)?,
+                Purpose::Conversation { resume: false },
+            ),
+            None => (workspace, id, purpose),
+        };
         let restore = rewind::Restore::load(options.restore.take(), options.output.as_ref())?;
         let mut rpc = Claude::new(NonZeroU64::MIN, id, true)?;
         let (mut child, shell) = timeout(
@@ -232,6 +252,8 @@ impl Live {
             job: None,
             history_deadline: None,
             wake: wake::Wake::default(),
+            cron: cron::State::default(),
+            timer_requests: cron::Requests::default(),
             hook_ordinal: 64,
             planning: Default::default(),
             hooks: hooks::Callbacks::default(),
@@ -368,7 +390,28 @@ impl Live {
         self.send(&wire).await
     }
 
+    fn timer(&self) -> bool {
+        self.choice.as_ref().is_some_and(Choice::cron)
+    }
+    pub(crate) fn timer_expired(&self, key: u64) -> bool {
+        self.timer()
+            && self.ticket.as_ref().is_some_and(|t| {
+                t.key == key
+                    && (!self.wake.management_open()
+                        || t.input.as_ref().is_some_and(|i| {
+                            self.cron.preview(&t.name, i, &self.workspace).is_none()
+                        }))
+            })
+    }
+
     fn selected_tool(&self) -> impl Future<Output = bool> + Send + Sync + use<> {
+        let timer_valid = !self.timer()
+            || self.wake.management_open()
+                && self.ticket.as_ref().is_some_and(|t| {
+                    t.input
+                        .as_ref()
+                        .is_some_and(|i| self.cron.preview(&t.name, i, &self.workspace).is_some())
+                });
         let background = matches!(self.choice, Some(Choice::BackgroundShell(true)));
         let selected = match &self.choice {
             Some(Choice::McpTool(item) | Choice::McpCall(item)) => Some((
@@ -379,6 +422,9 @@ impl Live {
             _ => None,
         };
         async move {
+            if !timer_valid {
+                return false;
+            }
             if background {
                 return shell_available().await;
             }
@@ -434,12 +480,13 @@ impl Live {
             .filter(|t| t.key == key && t.name != "AskUserQuestion" && !self.owner.exited())
             .ok_or(ClaudeError::State)?;
         let wire = if allow {
-            if !self.selected_tool().await {
-                return Err(Error::Identity);
-            }
             ticket
                 .check(self.reader.clone().ok_or(Error::Identity)?)
                 .await?;
+            // Recheck the timer deadline after the asynchronous workspace check.
+            if !self.selected_tool().await {
+                return Err(Error::Identity);
+            }
             if matches!(
                 self.choice,
                 Some(Choice::BackgroundShell(true) | Choice::Delegate(_))
@@ -841,7 +888,7 @@ impl Live {
             {
                 job.result(&mut self.rpc, &frame)?;
             }
-            if !running && frame["type"] == "assistant" {
+            if !running && !self.timer() && frame["type"] == "assistant" {
                 self.checkpoint = frame["uuid"]
                     .as_str()
                     .filter(|id| super::uuid(id))
@@ -877,6 +924,9 @@ impl Live {
                         Some(Choice::BudgetMicros(n)) => {
                             return self.budget_started(*n);
                         }
+                        _ if self.timer() => Some(
+                            "One isolated UTC timer · No prior session or workspace · No native history saved",
+                        ),
                         Some(Choice::Bare(true)) => Some(
                             "Bare mode · No tools · History and working directory may still be included",
                         ),

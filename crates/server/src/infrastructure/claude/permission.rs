@@ -40,6 +40,35 @@ pub(super) struct Tool {
 }
 
 impl Tool {
+    // Claude can reject a delete before asking permission when the job
+    // has already fired. Match both error fields and the confirmed input.
+    fn missing_reminder(&self, frame: &Value, block: &Value) -> bool {
+        let Some(id) = frame["tool_use_result"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("Error: No scheduled job with id '"))
+            .and_then(|s| s.strip_suffix('\''))
+        else {
+            return false;
+        };
+        id.len() == 8
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+            && self.input == Some(fingerprint(&json!({"id":id})))
+            && frame["tool_result_meta"].is_null()
+            && block["is_error"] == true
+            && block["content"]
+                == format!("<tool_use_error>No scheduled job with id '{id}'</tool_use_error>")
+    }
+
+    fn timer_limit(&self) -> Result<&'static str> {
+        match self.name.as_str() {
+            "ScheduleWakeup" => Ok(WAKE_LIMIT),
+            "CronCreate" | "CronDelete" | "CronList" => {
+                Ok("Timer action blocked (already requested or due). Do not ask again.")
+            }
+            _ => Err(ClaudeError::State),
+        }
+    }
+
     pub(super) fn direct(id: &Value, name: &str, input: &Value) -> Result<Self> {
         if yiwocode_protocol::native::listing::McpTool::parts(name).is_none() || !input.is_object()
         {
@@ -71,6 +100,9 @@ impl Tool {
                     | "ListAgents"
                     | "ReportFindings"
                     | "ScheduleWakeup"
+                    | "CronCreate"
+                    | "CronDelete"
+                    | "CronList"
                     | "ToolSearch"
                     | "Write"
                     | "Edit"
@@ -145,6 +177,8 @@ impl Tool {
             }
             "TaskCreate" | "TaskGet" => return result.get("task").is_some(),
             "TaskUpdate" => return result["success"].is_boolean() && result["taskId"].is_string(),
+            "CronCreate" | "CronDelete" => return result["id"].is_string(),
+            "CronList" => return result["jobs"].is_array(),
             "ScheduleWakeup" => {
                 return result["scheduledFor"].is_u64() && result["wasClamped"] == false;
             }
@@ -380,11 +414,9 @@ impl Claude {
             tool.decision = Decision::AllowSent;
             json!({"behavior":"allow","updatedInput":input,"toolUseID":tool.id})
         } else if extra_wake {
-            if tool.name != "ScheduleWakeup" {
-                return Err(ClaudeError::State);
-            }
+            let reason = tool.timer_limit()?;
             tool.decision = Decision::BlockedWake;
-            json!({"behavior":"deny","message":WAKE_LIMIT,"toolUseID":tool.id})
+            json!({"behavior":"deny","message":reason,"toolUseID":tool.id})
         } else {
             json!({"behavior":"deny","message":DENIAL,"toolUseID":tool.id})
         };
@@ -428,6 +460,14 @@ impl Claude {
             self.phase = Phase::Result;
             return Ok(None);
         }
+        if self.phase == Phase::Permission && tool.name == "CronDelete" {
+            if !tool.missing_reminder(frame, block) {
+                return Err(ClaudeError::Protocol);
+            }
+            tool.decision = Decision::Refused;
+            self.advance();
+            return Ok(Some(ClaudeEvent::MissingReminder));
+        }
         if self.phase == Phase::Permission {
             if block["is_error"] != true
                 || frame["tool_result_meta"]
@@ -461,7 +501,7 @@ impl Claude {
             return Ok(Some(ClaudeEvent::Written(ClaudePermission(id))));
         }
         let reason = if tool.decision == Decision::BlockedWake {
-            WAKE_LIMIT
+            tool.timer_limit()?
         } else {
             DENIAL
         };

@@ -196,6 +196,11 @@ export function commandHint(
         " · " +
         mcp.map((t) => t.name).join(", ")
       );
+    case "cron":
+      return t(
+        "Within 8 min UTC · minute hour * * * · recurring=false, durable=false · No prior history or native save · Interrupt to cancel",
+        "8 分钟内 UTC 提醒 · 分 时 * * * · recurring=false、durable=false · 不读取或保存原生历史 · 中断可取消",
+      );
     case "wake":
       return t(
         "One reminder · Ask for 60–480 seconds and a message · Timing is approximate · Interrupt to cancel",

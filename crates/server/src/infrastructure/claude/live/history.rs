@@ -13,6 +13,13 @@ use yiwocode_protocol::native::listing::Listing;
 use yiwocode_protocol::native::local::Local;
 use zeroize::Zeroizing;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Inspect,
+    Records,
+    Edit,
+}
+
 pub(super) struct Runtime {
     node: PathBuf,
     sdk: PathBuf,
@@ -41,13 +48,25 @@ impl Runtime {
         Some(Self { node, sdk, config })
     }
 
-    pub(super) async fn inspect(&self, dir: &Path, id: &str, permit: Permit) -> Listing {
-        self.read(dir, id, permit)
+    pub(super) async fn inspect(
+        &self,
+        dir: &Path,
+        id: &str,
+        permit: Permit,
+        records: bool,
+    ) -> Listing {
+        let (mode, unavailable) = if records {
+            (Mode::Records, Listing::RecordsUnavailable {})
+        } else {
+            (Mode::Inspect, Listing::HistoryUnavailable {})
+        };
+        self.read(dir, id, permit, mode)
             .await
-            .unwrap_or(Listing::HistoryUnavailable {})
+            .unwrap_or(unavailable)
     }
 
-    fn command(&self, dir: &Path, id: &str, edit: bool) -> Result<Command> {
+    fn command(&self, dir: &Path, id: &str, mode: Mode) -> Result<Command> {
+        let edit = mode == Mode::Edit;
         if !super::super::uuid(id) {
             return Err(Error::Identity);
         }
@@ -81,13 +100,17 @@ impl Runtime {
         cmd.args([
             "--input-type=module",
             "--eval",
-            include_str!("history.mjs"),
+            if mode == Mode::Records {
+                include_str!("records.mjs")
+            } else {
+                include_str!("history.mjs")
+            },
             "--",
         ])
         .arg(&self.sdk)
         .arg(dir)
         .arg(id);
-        if enabled {
+        if enabled || mode == Mode::Records {
             cmd.arg(prefix);
         }
         if edit {
@@ -110,7 +133,7 @@ impl Runtime {
         permit: Permit,
         op: &Local,
     ) -> Result<Owned> {
-        let mut child = Owned::launch(self.command(dir, id, true)?, permit).await?;
+        let mut child = Owned::launch(self.command(dir, id, Mode::Edit)?, permit).await?;
         let mut output = Zeroizing::new(Vec::new());
         let mut reader = BufReader::new(&mut child.output);
         (&mut reader)
@@ -127,14 +150,21 @@ impl Runtime {
         Ok(child)
     }
 
-    async fn read(&self, dir: &Path, id: &str, permit: Permit) -> Result<Listing> {
-        let child = Owned::launch(self.command(dir, id, false)?, permit).await?;
+    async fn read(&self, dir: &Path, id: &str, permit: Permit, mode: Mode) -> Result<Listing> {
+        let child = Owned::launch(self.command(dir, id, mode)?, permit).await?;
         let mut output = Zeroizing::new(Vec::new());
         child.output.take(513).read_to_end(&mut output).await?;
         if output.len() > 512 {
             return Err(Error::Identity);
         }
         drop(child.guard.wait().await?);
+        if mode == Mode::Records {
+            let value: Listing = serde_json::from_slice(&output).map_err(|_| Error::Identity)?;
+            return match value {
+                Listing::Records { .. } if value.valid() => Ok(value),
+                _ => Err(Error::Identity),
+            };
+        }
         parse(&output)
     }
 }

@@ -18,7 +18,7 @@ import type { Copy } from "./Access";
 import type { Identity } from "./api";
 import { fitsCommand, validAnswer, type Action } from "./commands";
 import { restoreTurnFocus, useTurnControl } from "./useTurnControl";
-import { NativeComposer } from "./NativeComposer";
+import { NativeComposer, type BranchPreview } from "./NativeComposer";
 import { createPortal } from "react-dom";
 import { Navigator, sessionTitle } from "./Navigator";
 import { emptyInputs, limits } from "./turnInputs";
@@ -503,6 +503,7 @@ export function NativeSession(props: Props) {
   const [configuring, configure] = useState(false);
   const [menu, showMenu] = useState(false);
   const [busy, wait] = useState(false);
+  const [fork, previewFork] = useState<BranchPreview>();
   const [branch, setBranch] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
   const menuHost = document.getElementById("session-menu");
@@ -578,6 +579,30 @@ export function NativeSession(props: Props) {
     session?.projectId && project
       ? { ...project, managed: true, workspaceId: session.workspaceId }
       : project;
+  const branches: BranchPreview["name"][] = [];
+  const composition = props.saved.data.composition;
+  if (
+    props.ready &&
+    !props.blocked &&
+    !state.controls.blocksStart &&
+    !active &&
+    !shared &&
+    !archived &&
+    !composition.delivery &&
+    !composition.submitted &&
+    !busy &&
+    target.provider === "claude" &&
+    workspace &&
+    availability.report?.claude?.resumed &&
+    availability.has("session.fork")
+  ) {
+    branches.push("fork");
+    if (
+      availability.has("display.clear") &&
+      availability.report.claude.sessionActions.includes("clear")
+    )
+      branches.push("clear");
+  }
   const projectName = project ? printable(project.name) : target.root;
   if (session?.projectId && target.root !== "yiwo-" + session.workspaceId)
     return (
@@ -774,6 +799,15 @@ export function NativeSession(props: Props) {
           readThrough={props.saved.data.reading?.through ?? state.through}
           drafts={props.drafts}
           branch={setBranch}
+          branchActions={branches.map((name) => ({
+            name,
+            open: () =>
+              previewFork({
+                name,
+                source: "palette",
+                generation: availability.report?.generation ?? state.bindingId,
+              }),
+          }))}
           subagent={
             props.ready &&
             !props.blocked &&
@@ -1079,6 +1113,9 @@ export function NativeSession(props: Props) {
             />
           )}
           <NativeComposer
+            branches={branches}
+            fork={fork}
+            previewFork={previewFork}
             availability={availability}
             {...props}
             project={workspace}

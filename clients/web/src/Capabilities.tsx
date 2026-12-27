@@ -255,8 +255,10 @@ export function CapabilityDetails({
     policy && report.features.get("toolEvents")?.effective === "available";
   const kind = report?.claude?.listing?.kind;
   const history =
-    search.trim().toLowerCase() === "history" &&
-    (kind === "history" || kind === "historyUnavailable");
+    (search.trim().toLowerCase() === "history" &&
+      (kind === "history" || kind === "historyUnavailable")) ||
+    (search.trim().toLowerCase() === "records" &&
+      (kind === "records" || kind === "recordsUnavailable"));
   const rows = Array.from(report?.features ?? [])
     .filter(
       ([name]) =>

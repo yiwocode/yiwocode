@@ -397,6 +397,23 @@ impl Scope {
             }
             if claude.is_some() && idle && ready {
                 if let Some(info) = &claude {
+                    if info.resumed {
+                        observations.extend(["agent.background", "agent.background.manage"]);
+                    }
+                    if info.resumed
+                        && info.history_probe
+                        && matches!(
+                            info.listing,
+                            Some(yiwocode_protocol::native::listing::Listing::Records { .. })
+                        )
+                    {
+                        observations.extend([
+                            "session.list",
+                            "session.messages",
+                            "session.metadata.list",
+                            "externalAgentConfig.import.readHistories",
+                        ]);
+                    }
                     if info.resumed
                         && info.history_probe
                         && matches!(
@@ -771,6 +788,27 @@ mod tests {
                 Decision::Available
             );
         }
+        let records = inspect(Some(Listing::Records {
+            messages: 1,
+            agents: 0,
+            children: 0,
+            replies: 0,
+        }));
+        for feature in [
+            "session.messages",
+            "session.metadata.list",
+            "session.list",
+            "externalAgentConfig.import.readHistories",
+        ] {
+            assert!(yes(&records, feature), "{feature}");
+            assert!(!yes(
+                &inspect(Some(Listing::RecordsUnavailable {})),
+                feature
+            ));
+        }
+        assert!(!yes(&records, "session.archive"));
+        assert!(!yes(&records, "agent.text"));
+        assert!(yes(&records, "agent.background.manage"));
         let verified = inspect(Some(Listing::History {
             tagged: None,
             users: 1,

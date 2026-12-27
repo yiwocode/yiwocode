@@ -139,11 +139,17 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Branch {
+    clear: bool,
+    consume_draft: bool,
+}
+
 #[derive(Default)]
 enum Focus {
     #[default]
     Draft,
-    Fork(u64, bool),
+    Fork(u64, Branch),
     Menu,
     Composer(composer::Panel),
     Review(Review),
@@ -161,6 +167,7 @@ pub(super) struct Editor {
     focus: Focus,
     waiting_to_send: bool,
     receipt_notice: Option<String>,
+    refusal: Option<(u64, String)>,
     size_hint: Option<&'static str>,
     context_visible: bool,
     start: usize,
@@ -176,8 +183,8 @@ enum Command {
     Back,
     Send,
     Reviewed,
-    PreviewFork(bool),
-    Fork(bool),
+    PreviewFork(Branch),
+    Fork(Branch),
     Compact,
     Transfer,
     Open(char),
@@ -187,6 +194,21 @@ enum Command {
     Respond(Control),
     Apply(Control, String),
     Refresh,
+}
+
+#[test]
+fn refusal_expires_at_next_revision_without_erasing_later_notices() {
+    let mut editor = Editor::default();
+    let mut notice = String::from("Refused");
+    editor.refusal = Some((2, notice.clone()));
+    editor.expire_refusal(2, &mut notice);
+    assert_eq!(notice, "Refused");
+    editor.expire_refusal(3, &mut notice);
+    assert!(notice.is_empty());
+    editor.refusal = Some((3, String::from("Refused")));
+    notice.push_str("New notice");
+    editor.expire_refusal(4, &mut notice);
+    assert_eq!(notice, "New notice");
 }
 
 impl Editor {
@@ -205,6 +227,17 @@ impl Editor {
     }
     pub(super) fn at_editor(&self) -> bool {
         matches!(self.focus, Focus::Draft) && !self.capabilities.details()
+    }
+
+    pub(super) fn expire_refusal(&mut self, revision: u64, notice: &mut String) {
+        if let Some((at, message)) = &self.refusal
+            && *at != revision
+        {
+            if message == notice {
+                notice.clear();
+            }
+            self.refusal = None;
+        }
     }
 
     pub(super) fn expire_receipt(&mut self, notice: &mut String) {
@@ -277,6 +310,8 @@ impl Room {
             interrupt: review::interruptible(state),
             swap: self.saved_drafts() > 0,
             tools: has_tool_output(state),
+            fork: self.can_branch(false),
+            clear: self.can_branch(true),
             compact: self.coding.capabilities.has("session.compact.start")
                 && turn.is_none()
                 && self.position.delivery.is_none(),
@@ -394,16 +429,16 @@ impl Room {
         }
         match &mut editor.focus {
             Focus::Composer(_) | Focus::Work(_) => return Command::Stay,
-            Focus::Fork(revision, clear) => match key.code {
+            Focus::Fork(revision, branch) => match key.code {
                 Key::Esc => return Command::Back,
                 Key::Char('y')
                     if confirmed
                         && state.revision == *revision
                         && state.active_turn.is_none()
                         && editor.capabilities.has("session.fork")
-                        && (!*clear || editor.capabilities.has("display.clear")) =>
+                        && (!branch.clear || editor.capabilities.has("display.clear")) =>
                 {
-                    return Command::Fork(*clear);
+                    return Command::Fork(*branch);
                 }
                 _ => return Command::Stay,
             },
@@ -459,6 +494,18 @@ impl Room {
                         self.position.caret = None;
                     }
                     return Command::Back;
+                }
+                Key::Char('b') if self.can_branch(false) => {
+                    return Command::PreviewFork(Branch {
+                        clear: false,
+                        consume_draft: false,
+                    });
+                }
+                Key::Char('B') if self.can_branch(true) => {
+                    return Command::PreviewFork(Branch {
+                        clear: true,
+                        consume_draft: false,
+                    });
                 }
                 Key::Char('c') => return Command::Compact,
                 Key::Char('d') => {
@@ -627,12 +674,12 @@ impl Room {
                 }
                 return Ok(());
             }
-            Command::PreviewFork(clear) => {
-                self.coding.focus = Focus::Fork(state.revision, *clear);
+            Command::PreviewFork(branch) => {
+                self.coding.focus = Focus::Fork(state.revision, *branch);
                 return Ok(());
             }
-            Command::Fork(clear) => {
-                return self.create_fork(wire, token, prompts, *clear).await;
+            Command::Fork(branch) => {
+                return self.create_fork(wire, token, prompts, *branch).await;
             }
             Command::ReviewStop => {
                 self.coding.review(self.replay.snapshot(), Kind::Interrupt);
@@ -827,7 +874,12 @@ impl Room {
                     "请求被拒绝或已失效。请核对当前会话。",
                 )
                 .into();
-                return self.refresh_after_write(wire, token).await;
+                let refusal = self.notice.clone();
+                self.refresh_after_write(wire, token).await?;
+                if self.notice == refusal {
+                    self.coding.refusal = Some((self.snapshot().revision, refusal));
+                }
+                return Ok(());
             }
             Err(e @ (Error::Denied | Error::Status(404))) => return Err(e),
             Err(_) => {

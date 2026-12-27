@@ -348,12 +348,16 @@ async fn discovery(request: Discovery) -> (Probe, Option<ClaudeSession>) {
         {
             let runtime = super::history::Runtime::configured();
             info.history_probe = runtime.is_some();
-            if t.context == Lookup::History {
+            if matches!(t.context, Lookup::History | Lookup::Records) {
                 let runtime = runtime.ok_or(Error::Identity)?;
                 let id = session(&t.binding)?;
-                info.listing = Some(runtime.inspect(&t.directory, id, permit).await);
+                info.listing = Some(
+                    runtime
+                        .inspect(&t.directory, id, permit, t.context == Lookup::Records)
+                        .await,
+                );
             }
-        } else if target.is_some_and(|t| t.context == Lookup::History) {
+        } else if target.is_some_and(|t| matches!(t.context, Lookup::History | Lookup::Records)) {
             return Err(Error::Identity);
         }
         if target.as_ref().is_some_and(|t| t.context == Lookup::Host) {
@@ -442,6 +446,9 @@ pub(crate) async fn shell_available() -> bool {
 pub(super) fn tools(purpose: Purpose, shell: bool, choice: Option<&Choice>) -> Vec<&str> {
     if !matches!(purpose, Purpose::Conversation { .. }) {
         return vec![];
+    }
+    if choice.is_some_and(Choice::cron) {
+        return yiwocode_protocol::native::turn::CRON_TOOLS.to_vec();
     }
     if matches!(choice, Some(Choice::Skill(_) | Choice::RewindFiles(_))) {
         return vec![];
@@ -557,6 +564,12 @@ pub(super) async fn launch(
         choice
     };
     configure(&mut cmd, purpose, model, shell, choice);
+    if choice.is_some_and(Choice::cron) {
+        if purpose != (Purpose::Conversation { resume: false }) || options.fork.is_some() {
+            return Err(Error::Identity);
+        }
+        cmd.env("TZ","UTC").args(["--no-session-persistence","--append-system-prompt","This isolated turn supports one UTC reminder within eight minutes. Use CronCreate with recurring=false, durable=false, exact UTC minute hour day month * and a plain prompt. No other schedule. If asked, list or cancel it before the first reply. Do not schedule again."]);
+    }
     if matches!(
         choice,
         Some(Choice::FileCheckpoint(_) | Choice::RewindFiles(_))
@@ -640,7 +653,11 @@ pub(super) async fn launch(
         }
         cmd.args(["--effort", effort]);
     }
-    let mut child = Owned::launch(cmd, permit).await?;
+    let mut child = if choice.is_some_and(Choice::cron) {
+        Owned::launch_private(cmd, permit).await?
+    } else {
+        Owned::launch(cmd, permit).await?
+    };
     if purpose != Purpose::Transfer {
         super::control::inspect(
             &mut child,

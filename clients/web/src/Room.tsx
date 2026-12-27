@@ -154,6 +154,7 @@ function BoundRoom({
     command: string;
     request?: string;
     target?: Expected;
+    decisionTurn?: { id: string; through: number };
     recovered?: boolean;
     conflict: boolean;
     refused: boolean;
@@ -246,6 +247,26 @@ function BoundRoom({
           ) {
             saved.save(recover(saved.data.composition));
           } else compose({ submitted: null });
+        }
+        // A stale decision still explains a conflict during the same turn.
+        // Clear it only after observing a subsequent turn on this binding.
+        if (next.native?.provider === "claude" && next.high === next.through) {
+          notify((current) => {
+            const turn = current?.decisionTurn;
+            if (
+              !turn ||
+              !current.conflict ||
+              current.target ||
+              current.recovered
+            )
+              return current;
+            return (next.active && next.active.turnId !== turn.id) ||
+              next.activity.some(
+                (e) => e.seq > turn.through && e.turnId && e.turnId !== turn.id,
+              )
+              ? null
+              : current;
+          });
         }
         latest.current = next;
         if (next.archived || next.shared || next.active) show(false);
@@ -499,6 +520,12 @@ function BoundRoom({
           !nativeDraft &&
           !refused && {
             target: expected(state, action),
+          }),
+        ...(state.native?.provider === "claude" &&
+          state.active &&
+          (action.type === "approval.respond" ||
+            action.type === "input.respond") && {
+            decisionTurn: { id: state.active.turnId, through: state.through },
           }),
         ...(action.type === "approval.respond" && {
           request: action.payload.approvalId,

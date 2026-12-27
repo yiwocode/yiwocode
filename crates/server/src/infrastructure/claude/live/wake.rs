@@ -63,6 +63,8 @@ pub(super) enum Wake {
     #[default]
     Idle,
     Scheduled(u64),
+    Cron(u64),
+    WaitingCron(u64, Option<Usage>),
     Waiting(u64, Option<Usage>),
     Starting(String, Option<Usage>),
     Replying(String, Option<Usage>),
@@ -79,6 +81,14 @@ fn now_ms() -> Result<u64> {
 }
 
 impl Wake {
+    pub(super) fn management_open(&self) -> bool {
+        match self {
+            Self::Idle => true,
+            Self::Cron(at) => now_ms().is_ok_and(|now| now < *at),
+            _ => false,
+        }
+    }
+
     pub(super) fn finished(&self) -> bool {
         matches!(self, Self::Idle | Self::Complete)
     }
@@ -133,17 +143,26 @@ impl Wake {
                     text: "Wake-up reply received".into(),
                 }));
             }
-            let Self::Waiting(at, usage) = self else {
-                return Err(Error::Identity);
-            };
-            // The peer can fire before the rounded minute. Correlate the
-            // scheduled time in its record, not the local time of arrival.
-            if frame["state"] != "started"
-                || frame["wakeup_source"] != "loop_wakeup"
-                || frame["scheduled_for"] != *at
-            {
+            if frame["state"] != "started" {
                 return Err(Error::Identity);
             }
+            let usage = match self {
+                Self::Waiting(at, usage)
+                    if frame["wakeup_source"] == "loop_wakeup" && frame["scheduled_for"] == *at =>
+                {
+                    usage
+                }
+                // Cron omits scheduled_for. The isolated process can have at most
+                // one job. Also reject unrelated or stale lifecycle events.
+                Self::WaitingCron(at, usage)
+                    if frame["wakeup_source"] == "schedule_wakeup"
+                        && frame["scheduled_for"].is_null()
+                        && now_ms()?.abs_diff(*at) <= 60_000 =>
+                {
+                    usage
+                }
+                _ => return Err(Error::Identity),
+            };
             *self = Self::Starting(command.into(), usage.take());
             return Ok(Some(Event::Tool {
                 ordinal: 66,
@@ -170,6 +189,9 @@ impl Wake {
             return Err(Error::Identity);
         }
         *self = match self {
+            Self::Cron(at) if frame["result_index"] == 0 => {
+                Self::WaitingCron(*at, rpc.take_usage())
+            }
             Self::Scheduled(at) if frame["result_index"] == 0 => {
                 Self::Waiting(*at, rpc.take_usage())
             }
@@ -250,4 +272,31 @@ fn claude_wake_does_not_complete_on_the_first_answer_or_an_unrelated_timer() {
     assert!(wake.observe(&mut rpc, &done).unwrap().is_some());
     assert!(wake.finished());
     assert!(wake.observe(&mut rpc, &done).is_err());
+}
+
+#[test]
+fn claude_cron_closes_management_at_the_deadline_or_wake() {
+    use super::cron::{Requests, State};
+    let id = "11111111-2222-3333-4444-555555555555";
+    let mut rpc = Claude::new(std::num::NonZeroU64::MIN, id, true).unwrap();
+    rpc.phase = Phase::Complete;
+    let at = now_ms().unwrap() + 30_000;
+    let mut wake = Wake::Cron(at);
+    let state = State::Pending(json!({"id":"abcdef12","nextFireAt":at}));
+    let blocked = |w: &Wake, name| Requests::default().blocked(w, &state, name);
+    for name in ["CronList", "CronDelete"] {
+        assert!(!blocked(&wake, name));
+        assert!(blocked(&Wake::Cron(now_ms().unwrap()), name));
+    }
+    wake.answer(&mut rpc, &json!({"queued_turn_count":0,"result_index":0}))
+        .unwrap();
+    let start = json!({"type":"command_lifecycle","session_id":id,"state":"started","command_uuid":id,"uuid":id,"wakeup_source":"schedule_wakeup"});
+    wake.observe(&mut rpc, &start).unwrap();
+    assert!(blocked(&wake, "CronList"));
+    wake.observe(&mut rpc, &json!({"type":"system","subtype":"init"}))
+        .unwrap();
+    assert!(wake.replying());
+    for name in ["CronList", "CronDelete", "CronCreate"] {
+        assert!(blocked(&wake, name));
+    }
 }

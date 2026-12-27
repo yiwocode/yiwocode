@@ -497,6 +497,7 @@ impl Room {
             {
                 self.coding.expire_receipt(&mut self.notice);
             }
+            self.coding.expire_refusal(state.revision, &mut self.notice);
             self.coding.refresh(previous, state);
             self.activity = rows;
             self.replay = replay;

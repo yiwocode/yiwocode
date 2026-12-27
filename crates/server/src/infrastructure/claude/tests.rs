@@ -161,6 +161,22 @@ fn permission_is_one_shot_and_invalid_after_loss() {
 }
 
 #[test]
+fn claude_deny_duplicate_timer_actions_without_a_second_prompt() {
+    for name in ["CronCreate", "CronDelete", "CronList"] {
+        let mut c = started();
+        tool_request(&mut c, name);
+        let Some(ClaudeEvent::Permission(ticket))=send(&mut c,json!({"type":"control_request","request_id":"repeat","request":{"subtype":"can_use_tool","tool_name":name,"tool_use_id":"call","input":{}}})).unwrap() else {panic!("missing repeated request")};
+        let wire = c.block_extra_wake(&ticket).unwrap();
+        assert!(c.block_extra_wake(&ticket).is_err());
+        let response: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(response["response"]["response"]["behavior"], "deny");
+        let reason = &response["response"]["response"]["message"];
+        assert_ne!(reason, "Denied by user");
+        send(&mut c,json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","is_error":true,"content":reason}]}})).unwrap();
+    }
+}
+
+#[test]
 fn claude_second_result_must_not_reuse_the_first_denial() {
     let mut c = started();
     tool_request(&mut c, "ScheduleWakeup");
@@ -599,5 +615,48 @@ fn structured_output_requires_the_requested_shape_and_correlated_receipts() {
         };
         assert_eq!(send(&mut c, frame).is_ok(), n == 0);
         assert_eq!(c.structured.is_some(), n == 0);
+    }
+}
+
+#[test]
+fn claude_missing_timer_requires_matching_input_and_both_error_fields() {
+    for changed in ["", "id", "result", "content", "flag", "metadata"] {
+        let mut c = started();
+        begin(&mut c, "tool").unwrap();
+        let mut block = json!({"type":"tool_use","name":"CronDelete","id":"call","input":{}});
+        open(&mut c, 0, block.clone());
+        block["input"] = json!({"id":"aabbccdd"});
+        event(&mut c,json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":block["input"].to_string()}})).unwrap();
+        finalize(&mut c, "tool", 0, block);
+        stop(&mut c, "tool_use");
+        let id = if changed == "id" {
+            "1234aaaa"
+        } else {
+            "aabbccdd"
+        };
+        let error = format!("No scheduled job with id '{id}'");
+        let mut frame = json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","is_error":true,"tool_use_id":"call","content":format!("<tool_use_error>{error}</tool_use_error>")}]},"tool_use_result":format!("Error: {error}")});
+        match changed {
+            "content" => frame["message"]["content"][0]["content"] = json!("invalid"),
+            "result" => frame["tool_use_result"] = Value::Null,
+            "flag" => frame["message"]["content"][0]["is_error"] = json!(false),
+            "metadata" => frame["tool_result_meta"] = json!([]),
+            _ => {}
+        }
+        if changed.is_empty() {
+            assert!(matches!(
+                send(&mut c, frame),
+                Ok(Some(ClaudeEvent::MissingReminder))
+            ));
+            begin(&mut c, "after").unwrap();
+            start_text(&mut c, 0);
+            text(&mut c, 0, "ok").unwrap();
+            confirm_text(&mut c, "after", 0, "ok");
+            stop(&mut c, "end_turn");
+            send(&mut c, result("ok")).unwrap();
+            assert!(c.completed());
+        } else {
+            assert!(send(&mut c, frame).is_err());
+        }
     }
 }

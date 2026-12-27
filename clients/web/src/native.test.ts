@@ -329,6 +329,14 @@ test("selected tools can narrow a turn without enabling shell access", () => {
     prompt: " check \n line 2",
     choice: { toolSet: ["Read", "ReportFindings"] },
   });
+  expect(turn("/cron one timer", scope)).toBeUndefined();
+  expect(turn("/cron one timer", { ...scope, resumed: true })).toEqual({
+    prompt: "one timer",
+    choice: { toolSet: ["CronCreate", "CronDelete", "CronList"] },
+  });
+  expect(
+    turn("/tools CronCreate task", { ...scope, resumed: true }),
+  ).toBeUndefined();
   expect(turn("/wake  ask again", scope)).toEqual({
     prompt: " ask again",
     choice: { toolSet: ["ScheduleWakeup"] },
@@ -606,6 +614,27 @@ test("history is limited to native aggregate records on a resumed binding", () =
     settings: [],
   };
   const legacy: Partial<typeof session> = { ...session };
+  const records = {
+    kind: "records",
+    messages: 3,
+    agents: 1,
+    children: 2,
+    replies: 1,
+  };
+  expect(claudeSession({ ...session, listing: records }).listing).toEqual(
+    records,
+  );
+  for (const listing of [
+    { ...records, children: 0 },
+    { ...records, agents: 0 },
+    { ...records, replies: 3 },
+    { ...records, users: 1 },
+    { ...records, messages: 4097 },
+  ])
+    expect(() => claudeSession({ ...session, listing })).toThrow();
+  expect(() =>
+    claudeSession({ ...legacy, historyProbe: false, listing: records }),
+  ).toThrow();
   delete legacy.historyProbe;
   expect(claudeSession(legacy).resumed).toBe(true);
   expect(claudeSession(legacy).historyProbe).toBe(false);

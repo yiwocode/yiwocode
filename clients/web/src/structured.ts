@@ -108,6 +108,7 @@ export const choices = [
   ["mcp-call", "mcp.call"],
   ["mcp-tool", "mcp.call"],
   ["wake", "tools.select"],
+  ["cron", "tools.select"],
   ["report", "tools.select"],
   ["tools", "tools.select"],
   ["json", "output.structured"],
@@ -147,6 +148,14 @@ export type Choice =
   | { agent: string }
   | { outputStyle: string }
   | { autoCompactTokens: number };
+
+const cronTools = ["CronCreate", "CronDelete", "CronList"];
+function cron(names: string[]) {
+  return (
+    names.length === cronTools.length &&
+    names.every((v, i) => v === cronTools[i])
+  );
+}
 
 export function validChoice(value: object): boolean {
   if (Object.keys(value).length !== 1) return false;
@@ -202,7 +211,8 @@ export function validChoice(value: object): boolean {
   if ("toolSet" in value)
     return (
       Array.isArray(value.toolSet) &&
-      ((value.toolSet.length === 1 && value.toolSet[0] === "ScheduleWakeup") ||
+      (cron(value.toolSet) ||
+        (value.toolSet.length === 1 && value.toolSet[0] === "ScheduleWakeup") ||
         (value.toolSet.length === 2 &&
           value.toolSet.includes("EnterPlanMode") &&
           value.toolSet.includes("ExitPlanMode")) ||
@@ -337,6 +347,15 @@ export function turn(
   | undefined {
   if (!scope) return;
   const action = draft.trim();
+  if (
+    scope.resumed &&
+    draft.trimStart().startsWith("/cron ") &&
+    action !== "/cron"
+  )
+    return {
+      prompt: draft.trimStart().slice("/cron ".length),
+      choice: { toolSet: [...cronTools] },
+    };
   if (draft.trimStart().startsWith("/wake ") && action !== "/wake")
     return {
       prompt: draft.trimStart().slice("/wake ".length),
@@ -527,6 +546,7 @@ export function turn(
   }
   if (parts[1] === "tools") {
     const toolSet = value === "none" ? [] : value.split(",");
+    if (cron(toolSet) && !scope.resumed) return;
     if (validChoice({ toolSet }) && (shell || !toolSet.includes("Bash")))
       return { prompt, choice: { toolSet } };
   }

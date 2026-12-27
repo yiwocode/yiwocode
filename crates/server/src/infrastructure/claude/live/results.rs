@@ -35,6 +35,22 @@ impl Live {
         let success = matches!(event, ClaudeEvent::Written(_));
         let denied = matches!(event, ClaudeEvent::Denied(_));
         match event {
+            ClaudeEvent::MissingReminder => {
+                if !self.timer() {
+                    return Err(Error::Identity);
+                }
+                let ordinal = self.ordinal()?;
+                self.pending.push_back(Event::Tool {
+                    ordinal,
+                    stage: ToolStage::Failed,
+                    text: "Claude Code could not find this reminder. Nothing deleted.".into(),
+                });
+                Ok(Event::Tool {
+                    ordinal,
+                    stage: ToolStage::Started("Timer"),
+                    text: "CronDelete refused by Claude Code before approval.\n".into(),
+                })
+            }
             ClaudeEvent::Stream(StreamEvent::ToolFailed) => {
                 let ordinal = self.ordinal()?;
                 self.pending.push_back(Event::Tool {
@@ -67,6 +83,7 @@ impl Live {
                     "Read" => "Read",
                     "ReportFindings" => "Review",
                     "ScheduleWakeup" => "Wake-up",
+                    "CronCreate" | "CronDelete" | "CronList" => "Timer",
                     n if super::planning::supported(n) => "Plan mode",
                     n if super::tasks::supported(n) => "Task",
                     n if super::search::supported(n) => "Search",
@@ -95,12 +112,14 @@ impl Live {
                     "AskUserQuestion" => "Question",
                     _ => return Err(Error::Identity),
                 };
-                if name == "ScheduleWakeup" && ordinal > 1 {
+                if (name == "ScheduleWakeup" && ordinal > 1)
+                    || self.timer_requests.blocked(&self.wake, &self.cron, &name)
+                {
                     self.blocked_wake = Some(wake::Refusal::new(&mut self.rpc, id)?);
                     return Ok(Event::Tool {
                         ordinal,
                         stage: ToolStage::Started(stage),
-                        text: "Repeated wake-up request\n".into(),
+                        text: format!("{name} request blocked\n"),
                     });
                 }
                 let text = format!("{name} requested\n");
@@ -111,7 +130,7 @@ impl Live {
                     &self.workspace,
                     name,
                     frame["request"]["input"].take(),
-                    (self.choice.as_ref(), self.planning.active()),
+                    (self.choice.as_ref(), self.planning.active(), &self.cron),
                 ));
                 Ok(Event::Tool {
                     ordinal,
@@ -127,7 +146,11 @@ impl Live {
                     return Ok(Event::Tool {
                         ordinal: self.ordinal,
                         stage: ToolStage::Failed,
-                        text: "Additional wake-up blocked · One request per turn".into(),
+                        text: if self.timer() {
+                            "Timer action blocked · Already requested or due".into()
+                        } else {
+                            "Additional wake-up blocked · One request per turn".into()
+                        },
                     });
                 }
                 let ticket = self
@@ -172,6 +195,14 @@ impl Live {
                         (ToolStage::Completed(None), text)
                     } else if let Some(mode) = transition {
                         (ToolStage::Completed(None), mode.into())
+                    } else if self.timer() {
+                        let text = self.cron.finish(
+                            &ticket.name,
+                            ticket.input.as_ref().ok_or(Error::Identity)?,
+                            result,
+                            &mut self.wake,
+                        )?;
+                        (ToolStage::Completed(None), text)
                     } else if ticket.name == "ScheduleWakeup" {
                         self.wake
                             .schedule(ticket.input.as_ref().ok_or(Error::Identity)?, result)?;

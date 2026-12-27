@@ -38,6 +38,9 @@ pub const EXTRA_TOOLS: &[&str] = &[
     "TaskUpdate",
 ];
 
+/// Available together only in a fresh, disposable timer process.
+pub const CRON_TOOLS: [&str; 3] = ["CronCreate", "CronDelete", "CronList"];
+
 /// Exactly one validated change to a standard text turn.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +113,10 @@ pub enum Choice {
 }
 
 impl Choice {
+    pub fn cron(&self) -> bool {
+        matches!(self,Self::ToolSet(names) if names.as_slice()==CRON_TOOLS)
+    }
+
     /// Keep command admission and dispatch on the same set of keys.
     pub fn field(key: &str) -> bool {
         matches!(
@@ -214,6 +221,7 @@ impl Choice {
             Self::McpRead(item) => item.valid() && item.resource.is_some(),
             Self::McpReconnect(item) | Self::McpCall(item) | Self::McpTool(item) => item.valid(),
             Self::PromptSuggestions(_) => true,
+            _ if self.cron() => true,
             Self::ToolSet(names) if names.as_slice() == ["ScheduleWakeup"] => true,
             Self::ToolSet(names)
                 if names
@@ -248,6 +256,7 @@ impl Choice {
     pub fn available(&self, info: &ClaudeSession) -> bool {
         self.valid()
             && match self {
+                _ if self.cron() => info.resumed,
                 Self::Local(op) if op.history_edit() => {
                     info.resumed
                         && info.history_probe
@@ -349,6 +358,9 @@ pub fn skill_text(text: &str) -> bool {
 /// Consume one command and one argument. Keep the remainder as task text.
 pub fn parse(text: &str) -> Option<(Choice, &str)> {
     let (command, rest) = text.trim_start().split_once(' ')?;
+    if command == "/cron" && !rest.trim().is_empty() {
+        return Some((Choice::ToolSet(CRON_TOOLS.map(String::from).to_vec()), rest));
+    }
     if command == "/wake" && !rest.trim().is_empty() {
         return Some((Choice::ToolSet(vec!["ScheduleWakeup".into()]), rest));
     }
@@ -433,6 +445,7 @@ fn turn_settings_require_explicit_values_and_one_task() {
         "/deny-tools Edit,Write test",
         "/tools none test",
         "/wake test",
+        "/cron test",
         "/report test",
         "/tools ScheduleWakeup test",
         "/tools Read,ReportFindings test",
@@ -463,6 +476,8 @@ fn turn_settings_require_explicit_values_and_one_task() {
         "/tools ReportFindings,ReportFindings test",
         "/deny-tools ReportFindings test",
         "/tools ScheduleWakeup,Bash test",
+        "/tools CronCreate test",
+        "/tools CronList,CronDelete,CronCreate test",
         "/tools ScheduleWakeup,ScheduleWakeup test",
         "/tools EnterPlanMode test",
         "/tools ExitPlanMode test",

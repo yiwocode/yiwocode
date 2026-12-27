@@ -195,7 +195,8 @@ impl Room {
         );
         frame.title = format!("{status} / {title} {id} / {host} / {root}");
         let width = frame.width.max(5);
-        if let Focus::Fork(revision, clear) = self.coding.focus {
+        if let Focus::Fork(revision, branch) = self.coding.focus {
+            let clear = branch.clear;
             frame.keys = (if clear {
                 tr(
                     " y clear in new session  Esc cancel ",

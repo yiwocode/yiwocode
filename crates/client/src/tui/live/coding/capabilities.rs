@@ -36,7 +36,7 @@ impl Drop for Pending {
         self.task.abort()
     }
 }
-const INSPECTIONS: [(&str, &str); 17] = [
+const INSPECTIONS: [(&str, &str); 18] = [
     ("model", "model.list"),
     ("context", "context.used"),
     ("config", "config.read"),
@@ -45,6 +45,7 @@ const INSPECTIONS: [(&str, &str); 17] = [
     ("commands", "nativeCommands.list"),
     ("cost", "cost.total"),
     ("history", "session.read"),
+    ("records", "session.messages"),
     ("host", "command.version"),
     ("version", "command.version"),
     ("models", "model.list"),
@@ -465,13 +466,15 @@ impl Menu {
             return;
         };
         frame.rows.push(report.message.into());
-        let history = self.filter == "history"
+        let history = matches!(self.filter.as_str(), "history" | "records")
             && report.claude.as_ref().is_some_and(|c| {
                 matches!(
                     c.listing,
                     Some(
                         yiwocode_protocol::native::listing::Listing::History { .. }
                             | yiwocode_protocol::native::listing::Listing::HistoryUnavailable {}
+                            | yiwocode_protocol::native::listing::Listing::Records { .. }
+                            | yiwocode_protocol::native::listing::Listing::RecordsUnavailable {}
                     )
                 )
             });
@@ -655,6 +658,23 @@ impl Room {
                 && slash::query(&self.draft, self.caret()).is_some())
     }
 
+    pub(super) fn can_branch(&self, clear: bool) -> bool {
+        let state = self.snapshot();
+        super::claude(state)
+            && !state.shared
+            && state.active_turn.is_none()
+            && state.state.as_str() != "archived"
+            && self.position.delivery.is_none()
+            && self.position.uncertain.is_none()
+            && self.coding.capabilities.has("session.fork")
+            && self.coding.capabilities.claude().is_some_and(|info| {
+                info.resumed
+                    && (!clear
+                        || self.coding.capabilities.has("display.clear")
+                            && info.session_actions.iter().any(|a| a == "clear"))
+            })
+    }
+
     fn slash_items(&self) -> Vec<&'static str> {
         let Some(prefix) = slash::query(&self.draft, self.caret()) else {
             return vec![];
@@ -675,7 +695,7 @@ impl Room {
                 .is_some_and(|r| !r.details.is_empty())
             {
                 for (name, feature) in INSPECTIONS {
-                    let available = if name == "history" {
+                    let available = if matches!(name, "history" | "records") {
                         self.coding
                             .capabilities
                             .claude()
@@ -753,6 +773,7 @@ impl Room {
                 ("hooks.events", "watch"),
                 ("mcp.call", "mcp-tool"),
                 ("tools.select", "wake"),
+                ("tools.select", "cron"),
                 ("tools.select", "report"),
                 ("tools.select", "tools"),
                 ("output.structured", "json"),
@@ -772,6 +793,12 @@ impl Room {
                         }
                     })
                 {
+                    continue;
+                }
+                if name == "cron" && !self.coding.capabilities.claude().is_some_and(|c| c.resumed) {
+                    continue;
+                }
+                if matches!(name, "fork" | "clear") && !self.can_branch(name == "clear") {
                     continue;
                 }
                 if self.coding.capabilities.has(feature) {
@@ -860,6 +887,7 @@ impl Room {
                     }
                     return Some(tr("Choose /mcp to inspect tools", "用 /mcp 查看工具").into());
                 }
+                "/cron"=>return Some(tr("Within 8 min UTC · minute hour * * * · recurring=false, durable=false · No prior history or native save · Interrupt to cancel","8 分钟内 UTC 提醒 · 分 时 * * * · recurring=false、durable=false · 不读取或保存原生历史 · 中断可取消").into()),
                 "/wake"=>return Some(tr("One reminder · Ask for 60–480 seconds and a message · Timing is approximate · Interrupt to cancel","单次提醒 · 写明 60 至 480 秒的延迟和内容 · 时间有偏差 · 中断可取消").into()),
                 "/report"=>return Some(tr("Review task · Only Read and ReportFindings · Approve each request separately", "审查任务 · 仅限 Read 和 ReportFindings · 逐次审批").into()),
                 "/tools" => {
@@ -920,6 +948,10 @@ impl Room {
                     | "context" | "config" | "agents" | "permissions" | "hooks" => {
                         tr("Claude · inspect", "Claude · 查看")
                     }
+                    "records" => tr(
+                        "Verify native records in memory · No saved copy",
+                        "在内存中核对原生记录，不保存副本",
+                    ),
                     "native-archive" => tr(
                         "Archive native history until the next message",
                         "归档原生历史，发消息后自动取消",
@@ -934,6 +966,10 @@ impl Room {
                     "goal" => tr(
                         "Claude · status, clear or run",
                         "Claude · 查看、清除或运行目标",
+                    ),
+                    "cron" => tr(
+                        "One UTC reminder · Isolated turn",
+                        "单次 UTC 提醒 · 独立轮次",
                     ),
                     "wake" => tr(
                         "Claude · one reminder in this turn · 60–480s",
@@ -970,8 +1006,9 @@ impl Room {
         let hint = if self.coding.capabilities.pending.is_some() {
             tr("Checking…", "检查中…")
         } else if items.is_empty()
-            && self.draft.trim() == "/history"
             && let Some(info) = self.coding.capabilities.claude()
+            && (matches!(self.draft.trim(), "/history" | "/records")
+                || (!info.resumed && self.draft.split_whitespace().next() == Some("/cron")))
         {
             if info.resumed {
                 tr(
@@ -980,8 +1017,8 @@ impl Room {
                 )
             } else {
                 tr(
-                    "Finish your first message, then try /history.",
-                    "首条消息完成后再试 /history。",
+                    "Finish your first message, then try again.",
+                    "首条消息完成后重试。",
                 )
             }
         } else if items.is_empty() {
@@ -1063,7 +1100,10 @@ impl Room {
                         && !self.draft.trim().contains(char::is_whitespace)
                     {
                         menu.cursor = None;
-                        return Some(Command::PreviewFork(name == "clear"));
+                        return Some(Command::PreviewFork(super::Branch {
+                            clear: name == "clear",
+                            consume_draft: true,
+                        }));
                     }
                     if k.code == Key::Enter && name == "effort" && self.draft.trim() == "/effort" {
                         menu.cursor = None;
@@ -1090,6 +1130,7 @@ impl Room {
                             | "style"
                             | "autocompact"
                             | "wake"
+                            | "cron"
                             | "report"
                             | "tools"
                             | "mcp-read"
@@ -1173,16 +1214,12 @@ impl Room {
         wire: &Wire,
         token: &str,
         prompts: &mut super::Prompts,
-        clear: bool,
+        branch: super::Branch,
     ) -> Result<(), Error> {
+        let clear = branch.clear;
         prompts.check().await?;
         let state = self.snapshot();
-        if !super::claude(state)
-            || state.shared
-            || state.active_turn.is_some()
-            || !self.coding.capabilities.has("session.fork")
-            || (clear && !self.coding.capabilities.has("display.clear"))
-        {
+        if !self.can_branch(clear) {
             return Err(Error::Conflict);
         }
         let source = wire.session_summary(token, self.id()).await?;
@@ -1217,8 +1254,10 @@ impl Room {
         match result {
             Ok(item) => {
                 self.coding.branch = Some(item["id"].as_str().ok_or(Error::Protocol)?.to_owned());
-                self.draft.clear();
-                self.position.caret = None;
+                if branch.consume_draft {
+                    self.draft.clear();
+                    self.position.caret = None;
+                }
             }
             Err(e @ (Error::Denied | Error::Missing | Error::Status(403 | 404))) => return Err(e),
             Err(_) if clear => {
@@ -1259,10 +1298,16 @@ impl Room {
             return Command::Stay;
         }
         if self.draft.trim() == "/fork" && self.slash_items().contains(&"fork") {
-            return Command::PreviewFork(false);
+            return Command::PreviewFork(super::Branch {
+                clear: false,
+                consume_draft: true,
+            });
         }
         if self.draft.trim() == "/clear" && self.slash_items().contains(&"clear") {
-            return Command::PreviewFork(true);
+            return Command::PreviewFork(super::Branch {
+                clear: true,
+                consume_draft: true,
+            });
         }
         if self.draft.trim() == "/effort" && self.slash_items().contains(&"effort") {
             return Command::Open('h');
@@ -1297,6 +1342,7 @@ impl Room {
                     | "/agent"
                     | "/autocompact"
                     | "/wake"
+                    | "/cron"
                     | "/report"
                     | "/tools"
                     | "/mcp-read"

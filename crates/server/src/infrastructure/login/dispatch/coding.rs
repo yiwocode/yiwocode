@@ -1036,7 +1036,13 @@ impl Running {
             } else {
                 Some(true)
             };
-            match interactions::prepare(&mut tx, &self.job.command, now, scope, verified).await? {
+            let expired = matches!(&self.process, Live::Claude(peer) if peer.timer_expired(key));
+            let action = if expired {
+                interactions::Action::Obsolete
+            } else {
+                interactions::prepare(&mut tx, &self.job.command, now, scope, verified).await?
+            };
+            match action {
                 interactions::Action::Check => {
                     tx.rollback().await?;
                     self.checking = Some(match &self.process {
@@ -1050,7 +1056,11 @@ impl Running {
                     self.record(&mut tx,now,Event::Tool {
                         ordinal: key.try_into().map_err(|_| Failure::InvalidState)?,
                         stage: crate::infrastructure::coding::ToolStage::Failed,
-                        text: "The preview is no longer valid. No permission sent. Check the file and request a new preview.".into(),
+                        text: if expired {
+                            "Timer approval expired. No permission sent. Check whether the reminder already fired.".into()
+                        } else {
+                            "The preview is no longer valid. No permission sent. Check the file and request a new preview.".into()
+                        },
                     }).await?;
                     stop = true;
                 }

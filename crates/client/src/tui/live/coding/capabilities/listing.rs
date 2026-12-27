@@ -58,6 +58,39 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             }
             ("mcp", &[][..])
         }
+        Listing::Records {
+            messages,
+            agents,
+            children,
+            replies,
+        } => {
+            rows.push(
+                tr(
+                    "/records  Import verified in memory · No saved copy",
+                    "/records  内存导入核对通过，未保存副本",
+                )
+                .into(),
+            );
+            rows.push(ui_format!(
+                "/records  Conversation {messages} · Subagents {agents}",
+                "/records  主会话记录 {messages} · 子代理 {agents}"
+            ));
+            rows.push(ui_format!(
+                "/records  Subagent records {children} · Text replies {replies}",
+                "/records  子代理记录 {children} · 文字回复 {replies}"
+            ));
+            return;
+        }
+        Listing::RecordsUnavailable {} => {
+            rows.push(
+                tr(
+                    "/records  Check SDK, history size and files on the host. Ctrl+R to retry.",
+                    "/records  请在主机核对 SDK、历史大小和文件，按 Ctrl+R 重试。",
+                )
+                .into(),
+            );
+            return;
+        }
         Listing::History {
             users,
             assistants,

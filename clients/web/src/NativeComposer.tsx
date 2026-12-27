@@ -50,9 +50,17 @@ import {
 
 const compactHint = Symbol();
 
+export type BranchPreview = {
+  generation: string;
+  name: "fork" | "clear";
+  source: "palette" | "draft";
+};
 type Props = {
   title: string;
   availability: Availability;
+  branches: BranchPreview["name"][];
+  fork: BranchPreview | undefined;
+  previewFork: (request: BranchPreview | undefined) => void;
   queueNotice: ReactNode;
   user: Identity;
   t: Copy;
@@ -71,6 +79,9 @@ type Props = {
 
 export function NativeComposer({
   availability,
+  branches,
+  fork,
+  previewFork,
   title,
   queueNotice,
   user,
@@ -144,10 +155,6 @@ export function NativeComposer({
   ]);
   const index = selection?.scope === choiceScope ? selection.index : -1;
   const highlight = (index: number) => select({ scope: choiceScope, index });
-  const [fork, previewFork] = useState<{
-    generation: string;
-    name: "fork" | "clear";
-  }>();
   const generation = availability.report?.generation ?? state.bindingId;
   const offered: SlashEntry[] = [
     { id: "status", source: "platform", name: "status", generation },
@@ -164,30 +171,14 @@ export function NativeComposer({
     if (availability.report?.claude)
       for (const [name, feature] of inspections) {
         if (
-          name === "history"
+          name === "history" || name === "records"
             ? availability.report.claude.historyProbe
             : availability.has(feature)
         )
           offered.push({ id: name, name, source: "native", generation });
       }
-    if (
-      target.provider === "claude" &&
-      project &&
-      availability.report?.claude?.resumed &&
-      availability.has("session.fork")
-    ) {
-      offered.push({ id: "fork", name: "fork", source: "native", generation });
-      if (
-        availability.has("display.clear") &&
-        availability.report.claude.sessionActions.includes("clear")
-      )
-        offered.push({
-          id: "clear",
-          name: "clear",
-          source: "native",
-          generation,
-        });
-    }
+    for (const name of branches)
+      offered.push({ id: name, name, source: "native", generation });
     if (target.provider === "claude" && availability.report?.claude)
       for (const [name, feature] of choices) {
         if (name === "native-tag" || name === "native-untag") {
@@ -206,7 +197,7 @@ export function NativeComposer({
         )
           continue;
         if (
-          ["mcp-call", "mcp-read", "mcp-reconnect"].includes(name) &&
+          ["cron", "mcp-call", "mcp-read", "mcp-reconnect"].includes(name) &&
           !availability.report.claude.resumed
         )
           continue;
@@ -541,7 +532,7 @@ export function NativeComposer({
           project.managed ? project.id : undefined,
         );
         if (!signal.aborted) {
-          edit("");
+          if (fork.source === "draft") edit("");
           location.hash = "#session/" + next;
         }
       } catch (error) {
@@ -575,7 +566,7 @@ export function NativeComposer({
       (entry.name === "fork" || entry.name === "clear") &&
       !/\s/u.test(draft.trim())
     ) {
-      previewFork({ generation, name: entry.name });
+      previewFork({ generation, name: entry.name, source: "draft" });
       return;
     }
     if (
@@ -635,7 +626,7 @@ export function NativeComposer({
       (route.entry.id === "fork" || route.entry.id === "clear") &&
       !route.arguments.trim()
     ) {
-      previewFork({ generation, name: route.entry.id });
+      previewFork({ generation, name: route.entry.id, source: "draft" });
       return;
     }
     if (
@@ -1252,15 +1243,18 @@ export function NativeComposer({
             ) : (
               !visible.length && (
                 <button type="button" onClick={() => inspect(true)}>
-                  {draft.trim() === "/history" && availability.report?.claude
+                  {(["/history", "/records"].includes(draft.trim()) ||
+                    (draft.trim().split(/\s/u)[0] === "/cron" &&
+                      !availability.report?.claude?.resumed)) &&
+                  availability.report?.claude
                     ? availability.report.claude.resumed
                       ? t(
                           "Ask the host operator to check the Claude history SDK.",
                           "请主机管理员核对 Claude 历史 SDK。",
                         )
                       : t(
-                          "Finish your first message, then try /history.",
-                          "首条消息完成后再试 /history。",
+                          "Finish your first message, then try again.",
+                          "首条消息完成后重试。",
                         )
                     : t(
                         "Unavailable · Check capabilities",

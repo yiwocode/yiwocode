@@ -180,13 +180,17 @@ pub(super) fn inspect(
     workspace: &Path,
     name: String,
     input: Value,
-    (choice, planning): (Option<&super::Choice>, bool),
+    (choice, planning, cron): (Option<&super::Choice>, bool, &super::cron::State),
 ) -> Inspection {
     let background = matches!(
         choice,
         Some(super::Choice::BackgroundShell(true) | super::Choice::Delegate(_))
     );
     let destination = recipient(choice);
+    let timer = choice
+        .is_some_and(super::Choice::cron)
+        .then(|| cron.preview(&name, &input, workspace));
+    let timer_selected = timer.is_some();
     let guide = matches!(choice, Some(super::Choice::ProjectGuide(true)));
     let root = workspace.to_owned();
     Box::pin(async move {
@@ -216,7 +220,9 @@ pub(super) fn inspect(
                 },
             ));
         }
-        let preview = if ticket.name.starts_with("mcp__") {
+        let preview = if let Some(preview) = timer {
+            preview
+        } else if ticket.name.starts_with("mcp__") {
             let body = input.to_string();
             (input.is_object()
                 && safe_label(&body)
@@ -255,6 +261,8 @@ pub(super) fn inspect(
         let detail = if let Some(preview) = preview.filter(|s| s.len() <= 16000) {
             ticket.input = Some(input);
             format!("{preview}\n{destination}")
+        } else if timer_selected {
+            "Claude Code · Deny this request. Use one UTC reminder within 8 minutes (minute hour * * *, recurring=false, durable=false), a plain message and only this turn's timer ID.".to_owned()
         } else {
             format!(
                 "Claude Code · {} · Cannot verify this operation in the selected workspace. Deny the request.",

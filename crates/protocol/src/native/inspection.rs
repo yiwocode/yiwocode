@@ -67,7 +67,7 @@ impl ClaudeSession {
             "low" | "medium" | "high" | "xhigh" | "max"
         ) && !(self.resumed && self.fork_pending)
             && (!self.history_probe || self.resumed)
-            && (self.history_probe || !matches!(self.listing, Some(super::listing::Listing::History{..} | super::listing::Listing::HistoryUnavailable {})))
+            && (self.history_probe || !matches!(self.listing, Some(super::listing::Listing::History{..} | super::listing::Listing::HistoryUnavailable {} | super::listing::Listing::Records {..} | super::listing::Listing::RecordsUnavailable {})))
             && self.session_actions.iter().enumerate().all(|(i, n)| {
                 self.resumed
                     && matches!(

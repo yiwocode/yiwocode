@@ -31,6 +31,8 @@ pub enum Lookup {
     Commands,
     /// Summary of the currently resumed native history.
     History,
+    /// Check a memory-only import of the selected transcript and its delegates.
+    Records,
     /// Session estimate via the dedicated native control.
     Cost,
     /// Verify the login source, launcher and restricted native control version.
@@ -56,6 +58,7 @@ impl Lookup {
             Some("inspect=models") => Self::Models,
             Some("inspect=commands") => Self::Commands,
             Some("inspect=history") => Self::History,
+            Some("inspect=records") => Self::Records,
             Some("inspect=cost") => Self::Cost,
             Some("inspect=host") => Self::Host,
             Some("inspect=version") => Self::Version,
@@ -77,6 +80,7 @@ impl Lookup {
             "models" => Self::Models,
             "commands" => Self::Commands,
             "history" => Self::History,
+            "records" => Self::Records,
             "cost" => Self::Cost,
             "host" => Self::Host,
             "version" => Self::Version,
@@ -99,6 +103,7 @@ impl Lookup {
             Self::Models => "?inspect=models",
             Self::Commands => "?inspect=commands",
             Self::History => "?inspect=history",
+            Self::Records => "?inspect=records",
             Self::Cost => "?inspect=cost",
             Self::Host => "?inspect=host",
             Self::Version => "?inspect=version",
@@ -133,6 +138,19 @@ pub enum Listing {
     },
     /// The binding is intact but the optional SDK could not confirm its history.
     HistoryUnavailable {},
+    /// Counts verified against an isolated, temporary SDK import.
+    Records {
+        /// Parent conversation records.
+        messages: u32,
+        /// Verified child transcripts.
+        agents: u32,
+        /// Total child conversation records.
+        children: u32,
+        /// Child assistant records with a public text block.
+        replies: u32,
+    },
+    /// A failed import check cannot return partial data.
+    RecordsUnavailable {},
     /// Native estimate with the pricing warning kept separate.
     Cost {
         /// The native peer lacks pricing for at least one model.
@@ -250,6 +268,20 @@ impl Listing {
                 restricted,
             } => return *restricted && login == "environmentKey" && version == "2.1.353",
             Self::HistoryUnavailable {} => return true,
+            Self::RecordsUnavailable {} => return true,
+            Self::Records {
+                messages,
+                agents,
+                children,
+                replies,
+            } => {
+                return (1..=4096).contains(messages)
+                    && *agents <= 32
+                    && *children <= 4096
+                    && agents <= children
+                    && (*agents == 0) == (*children == 0)
+                    && replies <= children;
+            }
             Self::History {
                 users,
                 assistants,
@@ -365,6 +397,9 @@ impl SettingsGroup {
 
 #[test]
 fn claude_history_only_accepts_a_bound_lookup_and_bounded_counts() {
+    assert_eq!(Lookup::shortcut("records").suffix(), "?inspect=records");
+    assert!(Lookup::decode(Some("inspect=records&id=other")).is_none());
+    assert!(Lookup::decode(Some("inspect=records")).is_some());
     let lookup = Lookup::decode(Some("inspect=history")).expect("history inspection");
     assert_eq!(lookup.suffix(), "?inspect=history");
     assert_eq!(Lookup::shortcut("history").suffix(), lookup.suffix());

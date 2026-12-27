@@ -73,6 +73,13 @@ const labels = new Map<string, readonly [string, string]>([
   ],
   ["native-unarchive", ["Unarchive native history", "取消原生历史归档"]],
   ["native-tag", ["Tag native history", "添加原生历史标签"]],
+  [
+    "records",
+    [
+      "Verify native records in memory · No saved copy",
+      "在内存中核对原生记录，不保存副本",
+    ],
+  ],
   ["native-untag", ["Remove native history tag", "清除原生历史标签"]],
   ["rename", ["Session title", "会话名称"]],
   ["color", ["Session color", "会话颜色"]],
@@ -94,6 +101,7 @@ const labels = new Map<string, readonly [string, string]>([
       "代码审查 · Read 和 ReportFindings",
     ],
   ],
+  ["cron", ["One UTC reminder · Isolated turn", "单次 UTC 提醒 · 独立轮次"]],
   [
     "wake",
     ["One reminder in this turn · 60–480s", "本轮单次提醒 · 60 至 480 秒"],
