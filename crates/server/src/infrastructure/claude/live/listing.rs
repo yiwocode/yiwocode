@@ -83,13 +83,18 @@ pub(super) fn project(method: &str, data: &Value) -> Result<Listing> {
                 .map(|m| {
                     let alias = m["value"].as_str().ok_or(Error::Identity)?;
                     let target = m["resolvedModel"].as_str().ok_or(Error::Identity)?;
-                    if [alias, target]
-                        .iter()
-                        .any(|id| id.is_empty() || id.contains(':'))
+                    if ![alias, target]
+                        .into_iter()
+                        .all(yiwocode_protocol::native::model_id)
                     {
                         return Err(Error::Identity);
                     }
-                    Ok(format!("{alias}:{target}"))
+                    let separator = if alias.contains(':') || target.contains(':') {
+                        " → "
+                    } else {
+                        ":"
+                    };
+                    Ok(format!("{alias}{separator}{target}"))
                 })
                 .collect::<Result<Vec<_>>>()?,
         },
@@ -207,6 +212,11 @@ fn claude_extension_listing_never_returns_paths_or_rules() {
             "list_models",
             json!({"models":[{"value":"default","resolvedModel":"selected","description":"private"}]}),
             json!({"kind":"models","names":["default:selected"]}),
+        ),
+        (
+            "list_models",
+            json!({"models":[{"value":"custom/model:1","resolvedModel":"custom/model:1","description":"private"}]}),
+            json!({"kind":"models","names":["custom/model:1 → custom/model:1"]}),
         ),
         (
             "reload_plugins",

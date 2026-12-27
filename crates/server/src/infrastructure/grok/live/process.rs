@@ -1,7 +1,7 @@
 //! Native executable and login checks never take a client-supplied path or command.
 use super::{Error, Result};
 use crate::{
-    domain::native::{GROK_MODEL, Model, Probe, Status},
+    domain::native::{Model, Probe, Status},
     infrastructure::supervisor::{Owned, Permit},
 };
 use std::{
@@ -90,10 +90,11 @@ pub(super) async fn verify() -> Result<(Command, Permit, String)> {
     auth.arg("models");
     let (raw, permit) = inspect(auth, permit).await?;
     let permit = permit?;
+    let model = crate::infrastructure::models::grok().ok_or(Error::Model)?;
     if !std::str::from_utf8(&raw)
         .map_err(|_| Error::Identity)?
         .lines()
-        .any(|s| s.trim().trim_start_matches("* ").split_whitespace().next() == Some(GROK_MODEL))
+        .any(|s| s.trim().trim_start_matches("* ").split_whitespace().next() == Some(model))
     {
         return Err(Error::Model);
     }
@@ -123,7 +124,9 @@ pub(crate) async fn probe() -> Probe {
         .then(|| VERSION.to_owned()),
         models: if status == Status::Ready {
             vec![Model {
-                id: GROK_MODEL.into(),
+                id: crate::infrastructure::models::grok()
+                    .unwrap_or_default()
+                    .into(),
                 inputs: vec!["text"],
                 efforts: vec!["default".into()],
                 default_effort: "default".into(),

@@ -47,12 +47,10 @@ impl Selection {
             || !c.model.as_deref().is_some_and(|model| {
                 if c.profile == "acp" {
                     self.effort == "default" && rpi_target(model, &self.effort).is_some()
-                } else if c.profile == "grok" {
-                    model == crate::domain::native::GROK_MODEL && self.effort == "default"
-                } else if c.profile == "agy" {
-                    model == crate::domain::native::AGY_MODEL && self.effort == "default"
+                } else if matches!(c.profile.as_str(), "grok" | "agy") {
+                    yiwocode_protocol::native::model_id(model) && self.effort == "default"
                 } else if c.profile == "claude" {
-                    crate::domain::native::claude_model(model).is_some()
+                    yiwocode_protocol::native::model_id(model)
                         && (self.effort == "default"
                             || crate::domain::native::CLAUDE_EFFORTS
                                 .contains(&self.effort.as_str()))

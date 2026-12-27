@@ -429,6 +429,7 @@ fn private_thinking_never_becomes_assistant_text() {
         .is_none()
     );
     assert!(event(&mut c,json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private"}})).unwrap().is_none());
+    assert!(event(&mut c,json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"opaque"}})).unwrap().is_none());
     finalize(
         &mut c,
         "a",

@@ -130,43 +130,50 @@ function Decision({
         </div>
         <div>
           {target.host} / {target.root} ·{" "}
-          {canAllow
-            ? target.provider === "claude" &&
-              detail.startsWith("Claude Code · ReportFindings · ")
-              ? t(
-                  "Shares this report with the current model.",
-                  "将这份报告发送给当前模型。",
-                )
-              : target.provider === "claude" &&
-                  detail.startsWith("Claude Code · ScheduleWakeup · ")
+          {canAllow &&
+          target.provider === "claude" &&
+          /^Claude Code · Web(?:Search|Fetch) · /u.test(detail)
+            ? t(
+                "Sends the request below to an external service.",
+                "会将下方请求发送给外部服务。",
+              )
+            : canAllow
+              ? target.provider === "claude" &&
+                detail.startsWith("Claude Code · ReportFindings · ")
                 ? t(
-                    "Schedules one follow-up in this turn. Additional model usage applies.",
-                    "本轮安排一次后续请求，将增加模型用量。",
+                    "Shares this report with the current model.",
+                    "将这份报告发送给当前模型。",
                   )
-                : target.provider === "rpi" &&
-                    detail.includes("\nHost access · ")
+                : target.provider === "claude" &&
+                    detail.startsWith("Claude Code · ScheduleWakeup · ")
                   ? t(
-                      "Runs on the host. May access other files and the network.",
-                      "在主机上运行，可能访问其他文件和网络。",
+                      "Schedules one follow-up in this turn. Additional model usage applies.",
+                      "本轮安排一次后续请求，将增加模型用量。",
                     )
-                  : (target.provider === "claude" &&
-                        detail.startsWith("Claude Code · Read\n")) ||
-                      (target.provider === "rpi" &&
-                        detail.startsWith("RPi · read\n")) ||
-                      (target.provider === "pi" &&
-                        detail.split("\n")[1]?.startsWith("Read "))
+                  : target.provider === "rpi" &&
+                      detail.includes("\nHost access · ")
                     ? t(
-                        "Shares the requested file content with this model.",
-                        "会向当前模型发送请求的文件内容。",
+                        "Runs on the host. May access other files and the network.",
+                        "在主机上运行，可能访问其他文件和网络。",
                       )
-                    : t(
-                        "This operation may run code or change files.",
-                        "该操作可能执行代码或修改文件。",
-                      )
-            : t(
-                "This operation cannot be authorized here.",
-                "无法在此授权该操作。",
-              )}
+                    : (target.provider === "claude" &&
+                          detail.startsWith("Claude Code · Read\n")) ||
+                        (target.provider === "rpi" &&
+                          detail.startsWith("RPi · read\n")) ||
+                        (target.provider === "pi" &&
+                          detail.split("\n")[1]?.startsWith("Read "))
+                      ? t(
+                          "Shares the requested file content with this model.",
+                          "会向当前模型发送请求的文件内容。",
+                        )
+                      : t(
+                          "This operation may run code or change files.",
+                          "该操作可能执行代码或修改文件。",
+                        )
+              : t(
+                  "This operation cannot be authorized here.",
+                  "无法在此授权该操作。",
+                )}
         </div>
         <pre>{printable(detail)}</pre>
       </div>

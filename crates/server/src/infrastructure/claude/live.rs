@@ -234,7 +234,7 @@ impl Live {
         effort: &str,
         reader: Option<Workspace>,
     ) -> Result<Self> {
-        let model = process::model()?
+        let model = process::model()
             .filter(|id| *id == expected)
             .ok_or(Error::Identity)?;
         let id = process::session(binding)?;

@@ -168,7 +168,7 @@ fn contents(
     sha: &str,
     preview: &mut Preview,
 ) -> Result<History> {
-    let model = process::model()?.ok_or(Error::Identity)?;
+    let model = process::model().ok_or(Error::Identity)?;
     let root = super::history::config().ok_or(Error::Identity)?;
     if !root.is_absolute() || fs::canonicalize(&root)? != root {
         return Err(Error::Identity);

@@ -8,6 +8,7 @@ pub(crate) mod grok;
 pub(crate) mod history;
 pub(crate) mod login;
 pub(crate) mod mock;
+pub(crate) mod models;
 pub(crate) mod pi;
 pub(crate) mod rpi;
 pub(crate) mod supervisor;

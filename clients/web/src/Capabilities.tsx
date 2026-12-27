@@ -268,8 +268,8 @@ export function reason(
     case "unsupportedLogin":
       if (agent === "Claude Code")
         return t(
-          "Have the host operator check claude auth status and the service API key, then recheck. Never paste the key.",
-          "请主机管理员核对 claude auth status 和服务 API 密钥后重新检查。请勿粘贴密钥。",
+          "Have the host operator check claude auth status and the service token or API key, then recheck. Never paste the key.",
+          "请主机管理员核对 claude auth status 和服务令牌或 API 密钥后重新检查。请勿粘贴密钥。",
         );
       return t(
         "Sign in on the server host, then check again.",

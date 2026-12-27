@@ -1,7 +1,7 @@
 //! Native executable and login checks never take a client-supplied path or command.
 use super::{Choice, Error, Purpose, Result};
 use crate::{
-    domain::native::{CLAUDE_MODEL, Model, Probe, Status},
+    domain::native::{Model, Probe, Status},
     infrastructure::supervisor::{Owned, Permit},
 };
 use std::{
@@ -12,12 +12,13 @@ use std::{
     time::Duration,
 };
 use tokio::{io::AsyncReadExt, sync::Semaphore, time::timeout};
+use yiwocode_protocol::native::inspection::ClaudeSession;
 use yiwocode_protocol::native::listing::Lookup;
 use zeroize::Zeroizing;
 
 pub(super) const VERSION: &str = "2.1.353";
 
-// Environment API keys have no stable public account ID in auth status.
+// Host credentials have no stable public account ID in auth status.
 // Keep their sessions within one service lifetime. Never store a key or
 // derive an identifier from one, even to continue after a restart.
 pub(super) fn instance() -> Result<&'static str> {
@@ -107,7 +108,12 @@ fn commands() -> Result<[Command; 3]> {
                 cmd.env(key, value);
             }
         }
-        for key in ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"] {
+        for key in [
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ] {
             if let Some(value) = env::var_os(key) {
                 cmd.env(key, value);
             }
@@ -130,6 +136,72 @@ pub(super) async fn inspect(
     Ok((bytes, child.guard.wait().await.map_err(Into::into)))
 }
 
+// The binding namespace lasts for one service process. A change of credential
+// kind needs fresh bindings. Never retain a token or infer one from init alone.
+static LOGIN: OnceLock<Login> = OnceLock::new();
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Login {
+    EnvironmentKey,
+    Token,
+}
+
+impl Login {
+    fn check(status: &super::Value) -> Result<Self> {
+        if status["loggedIn"] == false {
+            return Err(Error::SignedOut);
+        }
+        if status["loggedIn"] != true || status["apiProvider"] != "firstParty" {
+            return Err(Error::Login);
+        }
+        match (status["authMethod"].as_str(), status.get("apiKeySource")) {
+            (Some("api_key"), Some(source)) if source == "ANTHROPIC_API_KEY" => {
+                Ok(Self::EnvironmentKey)
+            }
+            (Some("oauth_token"), None) => Ok(Self::Token),
+            _ => Err(Error::Login),
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Token => "token",
+            Self::EnvironmentKey => "environmentKey",
+        }
+    }
+    fn source(self) -> &'static str {
+        match self {
+            Self::Token => "none",
+            Self::EnvironmentKey => "ANTHROPIC_API_KEY",
+        }
+    }
+}
+
+pub(super) fn key_source() -> &'static str {
+    LOGIN
+        .get()
+        .copied()
+        .unwrap_or(Login::EnvironmentKey)
+        .source()
+}
+
+#[test]
+fn claude_token_requires_positive_native_auth_and_an_unambiguous_source() {
+    let mut status =
+        serde_json::json!({"loggedIn":true,"authMethod":"oauth_token","apiProvider":"firstParty"});
+    let token = Login::check(&status).unwrap();
+    assert_eq!(token.label(), "token");
+    assert_eq!(token.source(), "none");
+    status["apiKeySource"] = serde_json::json!("ANTHROPIC_API_KEY");
+    assert!(Login::check(&status).is_err());
+    status["authMethod"] = serde_json::json!("api_key");
+    assert_eq!(Login::check(&status).unwrap().source(), "ANTHROPIC_API_KEY");
+    status["apiProvider"] = serde_json::json!("other");
+    assert!(Login::check(&status).is_err());
+    status["loggedIn"] = serde_json::json!(false);
+    assert!(matches!(Login::check(&status), Err(Error::SignedOut)));
+    assert!(Login::check(&serde_json::json!({"apiKeySource":"none"})).is_err());
+}
+
 pub(super) async fn verified(slots: &'static Semaphore) -> Result<(Command, Permit)> {
     let permit = slots.try_acquire().map_err(|_| Error::Busy)?;
     let [mut version, mut auth, cmd] = tokio::task::spawn_blocking(commands).await??;
@@ -142,35 +214,15 @@ pub(super) async fn verified(slots: &'static Semaphore) -> Result<(Command, Perm
     auth.args(["auth", "status", "--json"]);
     let (raw, permit) = inspect(auth, permit).await?;
     let status = yiwocode_protocol::checked_json(&raw).map_err(super::ClaudeError::from)?;
-    if status["loggedIn"] == false {
-        return Err(Error::SignedOut);
-    }
-    if status["loggedIn"] != true
-        || status["apiProvider"] != "firstParty"
-        || status["authMethod"] != "api_key"
-        || status["apiKeySource"] != "ANTHROPIC_API_KEY"
-    {
+    let login = Login::check(&status)?;
+    let permit = permit?;
+    if *LOGIN.get_or_init(|| login) != login {
         return Err(Error::Login);
     }
-    Ok((cmd, permit?))
+    Ok((cmd, permit))
 }
 
-pub(super) fn model() -> Result<Option<&'static str>> {
-    use crate::domain::native::{DEEPSEEK_MODEL, claude_model};
-    match env::var("ANTHROPIC_MODEL") {
-        Err(env::VarError::NotPresent) => Ok(Some(CLAUDE_MODEL)),
-        Err(_) => Err(Error::Identity),
-        Ok(id)
-            if id == DEEPSEEK_MODEL
-                && !env::var_os("ANTHROPIC_BASE_URL").is_some_and(|s| !s.is_empty()) =>
-        {
-            Ok(None)
-        }
-        Ok(id) => Ok(claude_model(&id)),
-    }
-}
-
-use yiwocode_protocol::native::inspection::ClaudeSession;
+pub(super) use crate::infrastructure::models::claude as model;
 
 pub(crate) async fn probe() -> Probe {
     discovery(Discovery::Catalog).await.0
@@ -271,7 +323,7 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
         Discovery::Session(t) => Some(t),
         _ => None,
     };
-    let selected = model().ok().flatten();
+    let selected = model();
     let mut efforts = Vec::new();
     let mut details = None;
     let discovery = async {
@@ -438,10 +490,10 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
                 };
                 #[cfg(not(target_os = "linux"))]
                 let help = None;
-                // verified() checked the environment key source before startup.
+                // verified() checked the native login before startup.
                 info.listing = Some(Listing::Host {
                     version,
-                    login: "environmentKey".into(),
+                    login: LOGIN.get().ok_or(Error::Login)?.label().into(),
                     restricted: true,
                     help,
                 });
@@ -603,6 +655,7 @@ pub(super) fn tools(purpose: Purpose, shell: bool, choice: Option<&Choice>) -> V
             "EnterPlanMode",
             "ExitPlanMode",
             "ScheduleWakeup",
+            "WebSearch",
             "NotebookEdit",
         ]);
         tools.retain(|s| names.iter().any(|n| n == s));
@@ -618,7 +671,7 @@ pub(super) fn tools(purpose: Purpose, shell: bool, choice: Option<&Choice>) -> V
 pub(super) enum Launch {
     Standard,
     Reminder,
-    ToolFree,
+    ReadOnlyProject,
 }
 
 // Decide from the same effective tools sent to Claude. A native control
@@ -627,7 +680,8 @@ fn launch_policy(choice: Option<&Choice>, tools: &[&str]) -> Launch {
     match choice {
         Some(c) if c.cron() => Launch::Reminder,
         None | Some(Choice::Local(_) | Choice::RewindFiles(_)) => Launch::Standard,
-        Some(c) if tools.is_empty() && c.mcp().is_none() => Launch::ToolFree,
+        Some(Choice::ToolSet(_)) if tools == ["WebSearch"] => Launch::ReadOnlyProject,
+        Some(c) if tools.is_empty() && c.mcp().is_none() => Launch::ReadOnlyProject,
         Some(_) => Launch::Standard,
     }
 }
@@ -642,8 +696,8 @@ async fn start(
         return Ok(Owned::launch_private(cmd, permit, writer).await?);
     }
     #[cfg(target_os = "linux")]
-    if policy == Launch::ToolFree {
-        return super::inspection::no_tools(cmd, permit, writer).await;
+    if policy == Launch::ReadOnlyProject {
+        return super::inspection::read_only_project(cmd, permit, writer).await;
     }
     Ok(Owned::launch_with_writer(cmd, permit, writer).await?)
 }
@@ -937,8 +991,8 @@ pub(super) fn configure(
 fn tool_free_prompts_and_native_controls_have_distinct_launch_requirements() {
     let chat = Purpose::Conversation { resume: true };
     let policy = |choice: Choice| launch_policy(Some(&choice), &tools(chat, true, Some(&choice)));
-    assert!(policy(Choice::ToolSet(vec![])) == Launch::ToolFree);
-    assert!(policy(Choice::SystemPreset("outline".into())) == Launch::ToolFree);
+    assert!(policy(Choice::ToolSet(vec![])) == Launch::ReadOnlyProject);
+    assert!(policy(Choice::SystemPreset("outline".into())) == Launch::ReadOnlyProject);
     assert!(policy(Choice::ToolSet(vec!["Write".into()])) == Launch::Standard);
     assert!(policy(Choice::RewindFiles("latest".into())) == Launch::Standard);
     assert!(launch_policy(None, &[]) == Launch::Standard);
@@ -1009,6 +1063,11 @@ fn claude_explicit_tool_selection_cannot_add_permissions() {
     assert_eq!(tools(chat, true, Some(&watch)), ["Monitor"]);
     assert!(tools(chat, false, Some(&watch)).is_empty());
     assert!(tools(Purpose::Transfer, true, Some(&watch)).is_empty());
+    let search = Choice::ToolSet(vec!["WebSearch".into()]);
+    assert_eq!(tools(chat, false, Some(&search)), ["WebSearch"]);
+    assert!(!tools(chat, true, None).contains(&"WebSearch"));
+    assert!(tools(Purpose::Transfer, true, Some(&search)).is_empty());
+    assert!(launch_policy(Some(&search), &["WebSearch"]) == Launch::ReadOnlyProject);
     let wake = Choice::ToolSet(vec!["ScheduleWakeup".into()]);
     assert_eq!(tools(chat, true, Some(&wake)), ["ScheduleWakeup"]);
     assert!(!tools(chat, true, None).contains(&"ScheduleWakeup"));

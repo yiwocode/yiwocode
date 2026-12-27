@@ -4,7 +4,7 @@ import { guide } from "./claudeGuide";
 import { settings } from "./claudeSettings";
 import { fetchPage, skills, styles, validMcp } from "./structured";
 import { record, text } from "./api";
-import { check } from "./sessions";
+import { check, nativeModel } from "./sessions";
 import type { Copy } from "./Access";
 
 function count(value: unknown, maximum: number) {
@@ -219,8 +219,8 @@ export function claudeRows(
     [
       "config",
       t(
-        "Restricted mode. Check model and sign-in on the host, then check again here.",
-        "受限模式。请在主机核对模型与登录后在此重新检查。",
+        "Restricted mode. Use /host to check sign-in and /model to check the model.",
+        "受限模式。用 /host 核对登录方式，用 /model 查看模型。",
       ),
     ],
     [
@@ -488,11 +488,16 @@ function listing(value: unknown) {
         ((size === 4 && !("help" in row)) ||
           (size === 5 &&
             (row.help === "verified" || row.help === "unavailable"))) &&
-          row.login === "environmentKey" &&
+          (row.login === "environmentKey" || row.login === "token") &&
           row.restricted === true &&
           row.version === "2.1.353",
       );
-      return { kind, version: row.version, help: row.help } as const;
+      return {
+        kind,
+        version: row.version,
+        help: row.help,
+        login: row.login,
+      } as const;
     case "version":
       check(size === 2 && row.version === "2.1.353");
       return { kind, version: row.version } as const;
@@ -504,6 +509,19 @@ function listing(value: unknown) {
         hidden: count(row.hidden, 2048),
       } as const;
     case "models":
+      check(size === 2);
+      return {
+        kind,
+        names: names(row.names, 256, (name) => {
+          const separator = name.includes(" → ") ? " → " : ":";
+          const split = name.indexOf(separator);
+          return (
+            split > 0 &&
+            nativeModel(name.slice(0, split)) &&
+            nativeModel(name.slice(split + separator.length))
+          );
+        }),
+      } as const;
     case "styles":
     case "skills":
       check(size === 2);
@@ -972,8 +990,12 @@ function listingRows(
       add("Claude Code " + data.version);
       add(
         t(
-          "Restricted · Environment key detected. Model access untested.",
-          "受限模式 · 已检测到环境密钥，未测试模型访问。",
+          data.login === "token"
+            ? "Restricted · Token login detected. Model access untested."
+            : "Restricted · Environment key detected. Model access untested.",
+          data.login === "token"
+            ? "受限模式 · 已检测到令牌登录，未测试模型访问。"
+            : "受限模式 · 已检测到环境密钥，未测试模型访问。",
         ),
       );
       add(

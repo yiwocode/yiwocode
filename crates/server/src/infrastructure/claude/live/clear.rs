@@ -25,7 +25,7 @@ impl Clear {
     ) -> Result<Self> {
         static SLOTS: Semaphore = Semaphore::const_new(2);
         timeout(Duration::from_secs(8), async {
-            if process::model()? != Some(model) {
+            if process::model() != Some(model) {
                 return Err(Error::Identity);
             }
             let branch = process::binding()?;

@@ -109,7 +109,7 @@ impl<S: SessionStore> LoginFlow<S> {
         let valid_target = match (&q.native, q.target.as_str()) {
             (Some(n), "rpi") => crate::domain::native::rpi_target(&n.model, &n.effort).is_some(),
             (Some(n), "claude") => {
-                crate::domain::native::claude_model(&n.model).is_some() && n.effort == "default"
+                yiwocode_protocol::native::model_id(&n.model) && n.effort == "default"
             }
             (None, "mock") => true,
             (None, _) => Alias::parse(q.target.clone()).is_some(),

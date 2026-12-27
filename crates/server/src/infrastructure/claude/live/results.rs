@@ -117,7 +117,7 @@ impl Live {
                             | Choice::Delegate(_)
                     )
                 );
-                if (background || name == "WebFetch")
+                if (background || matches!(name.as_str(), "WebFetch" | "WebSearch"))
                     && (ordinal != 1 || !self.rpc.waiting.is_empty())
                 {
                     return Err(Error::Identity);
@@ -129,9 +129,13 @@ impl Live {
                     "CronCreate" | "CronDelete" | "CronList" => "Timer",
                     n if super::planning::supported(n) => "Plan mode",
                     n if super::tasks::supported(n) => "Task",
-                    n if super::search::supported(n) => "Search",
                     "Edit" | "Write" | "NotebookEdit" => "File change",
                     "Agent" if background => "Subagent",
+                    "WebSearch" if matches!(&self.choice, Some(Choice::ToolSet(names)) if names.as_slice()==["WebSearch"]) => {
+                        "WebSearch"
+                    }
+                    "WebSearch" => return Err(Error::Identity),
+                    n if super::search::supported(n) => "Search",
                     "WebFetch" => "WebFetch",
                     "Monitor" if background => "Monitor command",
                     "Bash" if background => "Background command",
@@ -327,6 +331,8 @@ impl Live {
                     } else {
                         (ToolStage::Completed(None), "Answer received".into())
                     }
+                } else if !denied && ticket.name == "WebSearch" {
+                    (ToolStage::Failed,"WebSearch failed. Check search support on the host model endpoint before making a new request.".into())
                 } else if !denied && ticket.name == "WebFetch" {
                     (ToolStage::Failed,"WebFetch failed. Check site availability and native policy before requesting another fetch.".into())
                 } else if denied {

@@ -8,7 +8,7 @@ mod tests;
 pub(crate) mod worker;
 use super::{Agy, AgyError, MAX_FRAME, Phase, StreamEvent, records};
 use crate::{
-    domain::native::AGY_MODEL,
+    infrastructure::models,
     infrastructure::{
         coding::Event,
         supervisor::{self, Owned},
@@ -26,14 +26,16 @@ use zeroize::Zeroizing;
 // Permission arrays in --settings replace host rules in 1.5.30.
 // Never supply them. Headless Ask is a native refusal.
 #[cfg(any(target_os = "linux", windows))]
-const OPTIONS: [&str; 6] = [
-    "--mode",
-    "accept-edits",
-    "--model",
-    AGY_MODEL,
-    "--settings",
-    r#"{"enableTerminalSandbox":true}"#,
-];
+fn options(model: &str) -> [&str; 6] {
+    [
+        "--mode",
+        "accept-edits",
+        "--model",
+        model,
+        "--settings",
+        r#"{"enableTerminalSandbox":true}"#,
+    ]
+}
 type Result<T> = std::result::Result<T, Error>;
 #[derive(thiserror::Error)]
 pub(crate) enum Error {
@@ -173,6 +175,7 @@ impl Live {
     }
 
     async fn connect(path: &Path, stored: Option<(&str, i64, i64)>) -> Result<Self> {
+        let model = models::agy().ok_or(Error::Identity)?;
         let (mut command, permit, account) = process::verify().await?;
         let mut rpc = Agy::local(
             NonZeroU64::MIN,
@@ -190,10 +193,10 @@ impl Live {
                 command = worker::wrap(&command, &rpc);
             }
             #[cfg(windows)]
-            command.args(rpc.args()).args(OPTIONS);
+            command.args(rpc.args()).args(options(model));
         }
         #[cfg(not(any(target_os="linux",windows)))]
-        command.args(rpc.args()).args(["--mode","plan","--model",AGY_MODEL,"--settings",r#"{"permissions":{"deny":["read_file(*)","write_file(*)","read_url(*)","execute_url(*)","download_url(*)","command(*)","mcp(*)"]}}"#]);
+        command.args(rpc.args()).args(["--mode","plan","--model",model,"--settings",r#"{"permissions":{"deny":["read_file(*)","write_file(*)","read_url(*)","execute_url(*)","download_url(*)","command(*)","mcp(*)"]}}"#]);
         command.current_dir(path).stdin(Stdio::piped());
         let child = Owned::launch(command, permit).await?;
         let mut live = Self {
@@ -211,7 +214,7 @@ impl Live {
         let line = live.line().await?;
         let init = yiwocode_protocol::checked_json(&line).map_err(AgyError::from)?;
         if init["event"] != "init"
-            || init["init"]["model"] != AGY_MODEL
+            || init["init"]["model"] != model
             || !init["init"]["agent"].is_null()
         {
             return Err(Error::Identity);
@@ -365,4 +368,14 @@ fn restore_requires_prior_exit_and_skips_occupied_indices() {
     let _wire = rpc.prompt("new").unwrap();
     let stale = serde_json::json!({"event":"step_update","step_update":{"conversation_id":ID,"step_index":4,"step_type":"user_input","state":"DONE"}});
     assert!(rpc.feed(4, format!("{stale}\n").as_bytes()).is_err());
+}
+
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn agy_passes_the_host_model_as_one_argument() {
+    let args = options("new/alias:1");
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--model", "new/alias:1"])
+    );
 }

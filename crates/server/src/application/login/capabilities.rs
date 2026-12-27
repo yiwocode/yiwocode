@@ -450,9 +450,7 @@ impl Scope {
                         }
                     }
                 }
-                if self.model == crate::domain::native::DEEPSEEK_MODEL {
-                    observations.push("model.set");
-                }
+                observations.push("model.set");
                 if claude
                     .as_ref()
                     .is_some_and(|info| info.agents.iter().any(|s| s == "general-purpose"))
@@ -518,6 +516,7 @@ impl Scope {
                     "option.promptSuggestions",
                     "tools.deny",
                     "tools.select",
+                    "tools.webSearch",
                     "agent.select",
                     "output.schema",
                     "output.structured",

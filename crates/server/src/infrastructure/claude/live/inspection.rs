@@ -117,9 +117,9 @@ pub(super) async fn launch(
     protected(native, permit, writer, service).await
 }
 
-/// An explicit empty tool set still needs native history on the host.
+/// Turns without project access still need native history on the host.
 /// Never make the workspace writable by mounting an overlapping profile.
-pub(super) async fn no_tools(
+pub(super) async fn read_only_project(
     native: Command,
     permit: Permit,
     writer: Option<File>,

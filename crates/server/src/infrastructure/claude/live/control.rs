@@ -296,9 +296,7 @@ pub(super) async fn inspect(
         }
         if let Some(choice) = choice {
             let matches = match (choice, subtype) {
-                (Choice::UseModel(name), "get_settings") => {
-                    name == "current" && model == crate::domain::native::DEEPSEEK_MODEL
-                }
+                (Choice::UseModel(name), "get_settings") => name == "current",
                 (Choice::PermissionMode(_), "set_permission_mode") => {
                     plan = data["mode"] == "plan";
                     plan

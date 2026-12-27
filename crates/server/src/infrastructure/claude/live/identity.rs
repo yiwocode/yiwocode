@@ -11,8 +11,7 @@ pub(super) fn verify(
 ) -> Result<()> {
     // The local Messages endpoint uses title case only on response messages.
     let response = |id: &Value| {
-        id == model
-            || (model == crate::domain::native::DEEPSEEK_MODEL && id == "DeepSeek-V4.1-Flash-1214")
+        id == model || (model == "deepseek-v4.1-flash-1214" && id == "DeepSeek-V4.1-Flash-1214")
     };
     let transfer = purpose == Purpose::Transfer;
     let mode = if matches!(choice, Some(super::Choice::PermissionMode(_))) {
@@ -23,7 +22,7 @@ pub(super) fn verify(
     let matches = match frame["type"].as_str() {
         Some("system") if frame["subtype"] == "init" => {
             frame["model"] == model
-                && frame["apiKeySource"] == "ANTHROPIC_API_KEY"
+                && frame["apiKeySource"] == super::process::key_source()
                 && frame["permissionMode"] == mode
                 && !matches!(choice,Some(super::Choice::OutputStyle(style)) if frame["output_style"]!=*style)
                 && frame["tools"]
@@ -82,7 +81,8 @@ pub(super) fn verify(
 
 #[test]
 fn reject_contradictory_native_identity() {
-    use crate::domain::native::{CLAUDE_MODEL, DEEPSEEK_MODEL};
+    const CLAUDE_MODEL: &str = "claude-sonnet-4-6";
+    const DEEPSEEK_MODEL: &str = "deepseek-v4.1-flash-1214";
     let normal = Purpose::Conversation { resume: false };
     let workspace = Path::new("/repo");
     let reply = json!({"type":"assistant","message":{"model":"DeepSeek-V4.1-Flash-1214"}});

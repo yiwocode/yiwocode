@@ -137,8 +137,8 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
             "请在服务主机上安装后重新检查。",
         ),
         "signedOut" | "unsupportedLogin" if super::claude(state) => tr(
-            "Have the host operator check claude auth status and the service API key, then recheck. Never paste the key.",
-            "请主机管理员核对 claude auth status 和服务 API 密钥后重新检查。请勿粘贴密钥。",
+            "Have the host operator check claude auth status and the service token or API key, then recheck. Never paste the key.",
+            "请主机管理员核对 claude auth status 和服务令牌或 API 密钥后重新检查。请勿粘贴密钥。",
         ),
         "signedOut" | "unsupportedLogin" => tr(
             "Sign in on the host, then recheck.",
@@ -274,8 +274,8 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         ));
         details.push(
             tr(
-                "/config  Restricted mode · Check host login and model, then Ctrl+R",
-                "/config  受限模式 · 在主机核对登录与模型后按 Ctrl+R",
+                "/config  Restricted mode · /host for sign-in · /model for model",
+                "/config  受限模式 · 用 /host 核对登录方式，用 /model 查看模型",
             )
             .into(),
         );
@@ -977,7 +977,7 @@ impl Room {
                         ""
                     };
                     return Some(format!(
-                        "Claude · none / ScheduleWakeup (60–480s) / Read,NotebookEdit / EnterPlanMode,ExitPlanMode / Glob,Grep,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,ToolSearch (+ Task*),Read,Edit,Write,AskUserQuestion{bash} · {task}"
+                        "Claude · none / WebSearch / ScheduleWakeup (60–480s) / Read,NotebookEdit / EnterPlanMode,ExitPlanMode / Glob,Grep,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,ToolSearch (+ Task*),Read,Edit,Write,AskUserQuestion{bash} · {task}"
                     ));
                 }
                 "/autocompact" => {

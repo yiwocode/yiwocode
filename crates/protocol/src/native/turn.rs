@@ -274,7 +274,11 @@ impl Choice {
             Self::ToolSet(names) if names.iter().any(|s| s == "NotebookEdit") => {
                 names.len() == 2 && names.iter().any(|s| s == "Read")
             }
-            Self::ToolSet(names) if names.as_slice() == ["ScheduleWakeup"] => true,
+            Self::ToolSet(names)
+                if names.as_slice() == ["ScheduleWakeup"] || names.as_slice() == ["WebSearch"] =>
+            {
+                true
+            }
             Self::ToolSet(names)
                 if names
                     .iter()
@@ -608,4 +612,13 @@ fn turn_settings_require_explicit_values_and_one_task() {
     ] {
         assert!(parse(example).is_none());
     }
+}
+
+#[test]
+fn web_search_uses_the_shared_explicit_selection_without_other_tools() {
+    let (choice, text) = parse("/tools WebSearch public question").unwrap();
+    assert!(matches!(choice, Choice::ToolSet(ref names) if names.as_slice()==["WebSearch"]));
+    assert_eq!(text, "public question");
+    assert!(!Choice::ToolSet(vec!["Read".into(), "WebSearch".into()]).valid());
+    assert!(!Choice::DenyTools(vec!["WebSearch".into()]).valid());
 }

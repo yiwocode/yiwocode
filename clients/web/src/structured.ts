@@ -194,7 +194,9 @@ export function validChoice(value: object): boolean {
         (value.toolSet.length === 2 &&
           value.toolSet.includes("Read") &&
           value.toolSet.includes("NotebookEdit")) ||
-        (value.toolSet.length === 1 && value.toolSet[0] === "ScheduleWakeup") ||
+        (value.toolSet.length === 1 &&
+          (value.toolSet[0] === "ScheduleWakeup" ||
+            value.toolSet[0] === "WebSearch")) ||
         (value.toolSet.length === 2 &&
           value.toolSet.includes("EnterPlanMode") &&
           value.toolSet.includes("ExitPlanMode")) ||

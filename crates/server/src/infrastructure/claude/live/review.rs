@@ -333,6 +333,8 @@ pub(super) fn inspect(
         let detail = if let Some(preview) = preview.filter(|s| s.len() <= 16000) {
             ticket.input = Some(input);
             format!("{preview}\n{destination}")
+        } else if ticket.name == "WebSearch" {
+            "Claude Code · WebSearch · Deny this request. Ask for one visible public query without extra options.".into()
         } else if ticket.name == "WebFetch" {
             "Claude Code · WebFetch · Deny this request. Ask for the exact registered URL with a short, single-line question and no extra options.".into()
         } else if ticket.name == "NotebookEdit" {

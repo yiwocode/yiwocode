@@ -336,7 +336,11 @@ impl Listing {
                 login,
                 restricted,
                 ..
-            } => return *restricted && login == "environmentKey" && version == "2.1.353",
+            } => {
+                return *restricted
+                    && matches!(login.as_str(), "environmentKey" | "token")
+                    && version == "2.1.353";
+            }
             Self::HistoryUnavailable {} => return true,
             Self::RecordsUnavailable {} => return true,
             Self::Records {
@@ -371,7 +375,18 @@ impl Listing {
                 }
                 names
             }
-            Self::Models { names } | Self::Styles { names } => names,
+            Self::Models { names } => {
+                return names.len() <= 256
+                    && names.iter().enumerate().all(|(i, name)| {
+                        name.split_once(" → ")
+                            .or_else(|| name.split_once(':'))
+                            .is_some_and(|(alias, id)| {
+                                super::model_id(alias) && super::model_id(id)
+                            })
+                            && !names[..i].contains(name)
+                    });
+            }
+            Self::Styles { names } => names,
             Self::Cost { usd, .. } | Self::Usage { usd, .. } => {
                 let (whole, frac) = usd.split_once('.').unwrap_or((usd, "0"));
                 return (1..=12).contains(&whole.len())

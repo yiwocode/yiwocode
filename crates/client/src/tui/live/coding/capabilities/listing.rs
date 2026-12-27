@@ -406,12 +406,25 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             }
             return;
         }
-        Listing::Host { version, help, .. } => {
+        Listing::Host {
+            version,
+            login,
+            help,
+            ..
+        } => {
             rows.push(format!("/host  Claude Code {version}"));
             for tip in [
                 tr(
-                    "Restricted · Environment key detected. Model access untested.",
-                    "受限模式 · 已检测到环境密钥，未测试模型访问。",
+                    if login == "token" {
+                        "Restricted · Token login detected. Model access untested."
+                    } else {
+                        "Restricted · Environment key detected. Model access untested."
+                    },
+                    if login == "token" {
+                        "受限模式 · 已检测到令牌登录，未测试模型访问。"
+                    } else {
+                        "受限模式 · 已检测到环境密钥，未测试模型访问。"
+                    },
                 ),
                 tr(
                     "On the server host, check claude auth status and claude --version.",

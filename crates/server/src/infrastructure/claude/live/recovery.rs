@@ -44,7 +44,7 @@ impl Replay {
                     && v["claude_code_version"] == super::process::VERSION
                     && v["model"] == model
                     && v["permissionMode"] == "default"
-                    && v["apiKeySource"] == "ANTHROPIC_API_KEY"
+                    && v["apiKeySource"] == super::process::key_source()
                     && v["cwd"].as_str().map(Path::new) == Some(root)
                     && v["mcp_servers"] == json!([]) =>
             {

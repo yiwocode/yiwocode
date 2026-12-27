@@ -399,8 +399,8 @@ export function NativeSetup({
             )
           : provider === "claude"
             ? t(
-                "Ask the service administrator to configure Claude Code API access on the host, then recheck. Keep credentials on the host.",
-                "请让服务管理员在主机上配置 Claude Code API 访问权限，再重新检测。凭据留在主机上。",
+                "Ask the service administrator to configure a Claude Code token or API key on the host, then recheck. Keep credentials on the host.",
+                "请让服务管理员在主机上配置 Claude Code 令牌或 API 密钥，再重新检测。凭据留在主机上。",
               )
             : t(
                 "Run codex login on the execution host as the service account, sign in with ChatGPT, then select Recheck here. Keep credentials on that host.",

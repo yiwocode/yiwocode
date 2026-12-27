@@ -1,10 +1,13 @@
 //! Selected search tools require a native decision for each invocation.
-//! Limit file queries to the current project and return filenames only.
+//! Show outbound web queries before approval. Limit file queries to the current project and return filenames only.
 use super::{Path, Value};
 use crate::domain::{native::safe_label, workspace::valid_path};
 
 pub(super) fn supported(name: &str) -> bool {
-    matches!(name, "Glob" | "Grep" | "ListAgents" | "ToolSearch")
+    matches!(
+        name,
+        "Glob" | "Grep" | "ListAgents" | "ToolSearch" | "WebSearch"
+    )
 }
 
 pub(super) fn preview(name: &str, input: &Value, root: &Path) -> Option<String> {
@@ -18,6 +21,18 @@ pub(super) fn preview(name: &str, input: &Value, root: &Path) -> Option<String> 
         })
     };
     match name {
+        "WebSearch" if args.len() == 1 => {
+            let query = text("query")?;
+            if query.trim() != query
+                || query
+                    .contains(|c| matches!(c, '\u{2028}' | '\u{2029}' | '\u{206a}'..='\u{206f}'))
+            {
+                return None;
+            }
+            Some(format!(
+                "Claude Code · WebSearch · Public search\nQuery: {query}\nThe search provider receives this query. Do not approve private information."
+            ))
+        }
         "ListAgents" if args.is_empty() => {
             Some("Claude Code · ListAgents · List reachable agents".into())
         }
@@ -97,6 +112,26 @@ fn glob(pattern: &str) -> bool {
 
 pub(super) fn summary(name: &str, result: &Value) -> Option<String> {
     match name {
+        "WebSearch" => {
+            let mut lines = Vec::new();
+            for section in result["results"].as_array()? {
+                if section.is_string() {
+                    continue;
+                }
+                for hit in section["content"].as_array()? {
+                    let title = hit["title"].as_str()?;
+                    let url = hit["url"].as_str()?;
+                    if lines.len() < 10 {
+                        lines.push(format!("{title}\n{url}"));
+                    }
+                }
+            }
+            Some(format!(
+                "WebSearch · {} links shown\n{}",
+                lines.len(),
+                lines.join("\n")
+            ))
+        }
         "Glob" | "Grep" => {
             let paths = result["filenames"].as_array()?;
             if result["numFiles"].as_u64()? != paths.len() as u64
@@ -147,6 +182,22 @@ pub(super) fn summary(name: &str, result: &Value) -> Option<String> {
 fn claude_search_never_changes_root_or_enables_content_output() {
     use serde_json::json;
     let root = Path::new("project");
+    let public = json!({"query":"site:iana.org example domains"});
+    assert!(
+        preview("WebSearch", &public, root)
+            .unwrap()
+            .contains("site:iana.org example domains")
+    );
+    for hidden in [
+        json!({"query":"project/notes"}),
+        json!({"query":"two\nlines"}),
+        json!({"query":"one\u{206f}two"}),
+        json!({"query":" "}),
+        json!({"query":"one","extra":"two"}),
+        json!({"query":"a".repeat(513)}),
+    ] {
+        assert!(preview("WebSearch", &hidden, root).is_none());
+    }
     for pattern in [
         "../*",
         "/usr/*",

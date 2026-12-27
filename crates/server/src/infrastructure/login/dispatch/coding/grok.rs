@@ -12,7 +12,8 @@ pub(super) async fn prepare(
     let tools = tools_enabled(&mut store.0, command).await?;
     let cwd = target.directory.clone();
     let id = target.thread.clone();
-    let valid = target.model == crate::domain::native::GROK_MODEL && target.effort == "default";
+    let valid = crate::infrastructure::models::grok() == Some(target.model.as_str())
+        && target.effort == "default";
     let previous=sqlx::query_as::<_,(i64,Option<String>,Option<String>)>(
         "SELECT n.generation,h.request_id,h.digest FROM native_leases n
          LEFT JOIN bindings b ON b.namespace=n.namespace AND b.native_id=n.native_id

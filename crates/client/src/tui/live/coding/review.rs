@@ -178,6 +178,15 @@ impl Review {
                             "Schedules one follow-up in this turn. Additional model usage applies.",
                             "本轮安排一次后续请求，将增加模型用量。",
                         )
+                    } else if super::claude(state)
+                        && ["Claude Code · WebSearch · ", "Claude Code · WebFetch · "]
+                            .iter()
+                            .any(|prefix| operation.as_str().starts_with(prefix))
+                    {
+                        tr(
+                            "Sends the request above to an external service.",
+                            "会将上方请求发送给外部服务。",
+                        )
                     } else if super::rpi(state) && operation.as_str().contains("\nHost access · ")
                     {
                         tr(
@@ -394,6 +403,17 @@ mod tests {
         assert!(review.render(&mut frame, &state));
         let text = frame.rows.join("\n");
         assert!(text.contains("Shares this report"));
+        assert!(!text.contains("run tools or change files"));
+        state.approvals[0].detail = Some(
+            String::from("Claude Code · WebSearch · Public search")
+                .try_into()
+                .unwrap(),
+        );
+        let mut review = Review::open(&state, Kind::Approve).unwrap();
+        frame.rows.clear();
+        assert!(review.render(&mut frame, &state));
+        let text = frame.rows.join("\n");
+        assert!(text.contains("external service"));
         assert!(!text.contains("run tools or change files"));
     }
 

@@ -49,7 +49,7 @@ impl Viewer {
         project: impl FnOnce(&Path, &Value) -> Result<T>,
     ) -> Result<T> {
         static SLOTS: Semaphore = Semaphore::const_new(2);
-        let model = process::model()?
+        let model = process::model()
             .filter(|m| *m == self.model)
             .ok_or(Error::Identity)?;
         process::session(&self.binding)?;

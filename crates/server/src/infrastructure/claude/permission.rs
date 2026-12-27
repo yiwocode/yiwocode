@@ -108,6 +108,7 @@ impl Tool {
                     | "NotebookEdit"
                     | "Edit"
                     | "WebFetch"
+                    | "WebSearch"
                     | "Monitor"
                     | "Bash"
                     | "Agent"
@@ -230,6 +231,7 @@ impl Tool {
             {
                 json!([result["description"], result["prompt"]])
             }
+            "WebSearch" if result["query"].is_string() => result["query"].clone(),
             "WebFetch"
                 if result.as_object().is_some_and(|o| o.len() == 6)
                     && result["code"] == 200
@@ -438,7 +440,7 @@ impl Claude {
                 "Bash" if input["run_in_background"] == true => {
                     Some(fingerprint(&Value::Bool(true)))
                 }
-                "ToolSearch" => Some(fingerprint(&input["query"])),
+                "ToolSearch" | "WebSearch" => Some(fingerprint(&input["query"])),
                 "NotebookEdit" => Some(fingerprint(&json!([
                     input["notebook_path"],
                     input["new_source"]
@@ -564,6 +566,7 @@ impl Claude {
             }
             if block.get("is_error").is_some_and(|v| v != false)
                 || !tool.verifies(result)
+                || (tool.name == "WebSearch" && !search_receipt(result, &block["content"]))
                 || (tool.name == "WebFetch" && block["content"] != result["result"])
                 || (tool.name.starts_with("mcp__") && block["content"] != *result)
             {
@@ -585,6 +588,73 @@ impl Claude {
         self.advance();
         Ok(Some(ClaudeEvent::Denied(ClaudePermission(id))))
     }
+}
+
+// Compare the structured links with the actual tool message. The model's
+// final prose and a zero process status cannot establish a successful lookup.
+fn search_receipt(result: &Value, content: &Value) -> bool {
+    use crate::domain::native::safe_label;
+    let (Some(query), Some(items), Some(body)) = (
+        result["query"].as_str(),
+        result["results"].as_array(),
+        content.as_str(),
+    ) else {
+        return false;
+    };
+    if query.is_empty() || !body.contains(query) || result["searchCount"].as_u64() != Some(1) {
+        return false;
+    }
+    let mut seen = false;
+    for section in items {
+        if section.is_string() {
+            continue;
+        }
+        let Some(links) = section["content"].as_array() else {
+            return false;
+        };
+        if seen
+            || identifier(&section["tool_use_id"]).is_err()
+            || !body.contains(&section["content"].to_string())
+        {
+            return false;
+        }
+        seen = true;
+        for link in links {
+            let (Some(title), Some(url)) = (link["title"].as_str(), link["url"].as_str()) else {
+                return false;
+            };
+            if title.trim().is_empty()
+                || !safe_label(title)
+                || !safe_label(url)
+                || url.contains(char::is_whitespace)
+                || !url
+                    .strip_prefix("https://")
+                    .or_else(|| url.strip_prefix("http://"))
+                    .is_some_and(|s| !s.is_empty())
+            {
+                return false;
+            }
+        }
+    }
+    seen
+}
+
+#[test]
+fn claude_web_search_correlates_query_and_returned_links() {
+    let links = json!([{"title":"Example","url":"https://example.com/"}]);
+    let mut result = json!({"query":"example domains","results":[{"tool_use_id":"search","content":links},"summary"],"searchCount":1});
+    let message = json!(format!("example domains\nLinks: {links}"));
+    let mut tool = Tool::new(&json!({"name":"WebSearch","id":"call","input":{}})).unwrap();
+    tool.expected = Some(fingerprint(&result["query"]));
+    assert!(tool.verifies(&result) && search_receipt(&result, &message));
+    assert!(!search_receipt(&result, &json!("example domains")));
+    result["query"] = json!("another");
+    assert!(!tool.verifies(&result));
+    result["query"] = json!("example domains");
+    result["results"][0]["content"][0]["url"] = json!("https://other.example/");
+    assert!(!search_receipt(&result, &message));
+    result["results"] = json!(["search failed"]);
+    assert!(!search_receipt(&result, &message));
 }
 
 #[test]

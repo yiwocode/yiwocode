@@ -241,8 +241,8 @@ impl Catalog {
                     "未找到 Claude Code。在主机安装后按 r 重新检测。",
                 ),
                 Status::SignedOut | Status::UnsupportedLogin => tr(
-                    "Ask the service administrator to configure Claude Code API access on the host, then press r.",
-                    "请让管理员在主机上配置 Claude Code API 访问权限，再按 r 重新检测。",
+                    "Ask the service administrator to configure a Claude Code token or API key on the host, then press r.",
+                    "请让管理员在主机上配置 Claude Code 令牌或 API 密钥，再按 r 重新检测。",
                 ),
                 _ => tr(
                     "Check Claude Code 2.1.353 on the host and press r.",
@@ -324,7 +324,7 @@ fn rpi_catalog_requires_one_exact_text_target() {
     assert!(decode(&catalog).is_ok());
     for (field, value) in [
         ("id", json!("unqualified")),
-        ("id", json!("a/b/c")),
+        ("id", json!("a//c")),
         ("id", json!("a/-b")),
         ("id", json!("a/\u{202e}b")),
         ("inputs", json!(["text", "image"])),

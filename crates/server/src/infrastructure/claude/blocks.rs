@@ -51,6 +51,13 @@ impl Message {
             {
                 Ok(None)
             }
+            // A provider can terminate a thinking block with an opaque signature.
+            // It has no display or tool semantics. Never store or forward it.
+            Some(Block::Thinking)
+                if delta["type"] == "signature_delta" && delta["signature"].is_string() =>
+            {
+                Ok(None)
+            }
             Some(Block::Text) if delta["type"] == "text_delta" => {
                 let part = delta["text"]
                     .as_str()

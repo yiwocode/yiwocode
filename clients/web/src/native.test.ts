@@ -121,12 +121,14 @@ test("RPi accepts one fixed text-only target after missing-model recovery", () =
     "missingModel",
   );
   expect(read().models).toEqual([target]);
+  const custom = { ...target, id: "sample/other/id:latest" };
+  expect(read({ models: [custom] }).models).toEqual([custom]);
   for (const change of [
     { profiles: [profile] },
     { status: "signedOut" },
     { status: "missingModel" },
     { models: [target, { ...target, id: "sample/other" }] },
-    { models: [{ ...target, id: "sample/other/id" }] },
+    { models: [{ ...target, id: "sample//id" }] },
     { models: [{ ...target, id: "missing-provider" }] },
     { models: [{ ...target, id: "-a/b" }] },
     { models: [{ ...target, id: "a/-b" }] },
@@ -155,6 +157,11 @@ test("Claude Code binds just the verified text model and supports login recovery
   const decode = (data: Record<string, unknown>) =>
     parseNative(data, workspaceId, "claude");
   expect(decode(claude).provider).toBe("claude");
+  for (const id of ["glm-5.4", "custom/model:latest"]) {
+    expect(
+      decode({ ...claude, models: [{ ...target, id }] }).models[0]?.id,
+    ).toBe(id);
+  }
   const local = { ...target, id: "deepseek-v4.1-flash-1214" };
   const selected = {
     ...local,
@@ -173,7 +180,7 @@ test("Claude Code binds just the verified text model and supports login recovery
   );
   for (const changes of [
     { version: "other" },
-    { models: [{ ...target, id: "different" }] },
+    { models: [{ ...target, id: "--option" }] },
     { profiles: [profile] },
     { models: [model] },
   ]) {
@@ -202,10 +209,13 @@ test("Grok only accepts its host-bound text target", () => {
     );
   expect(read({ status: "missingModel", models: [] }).models).toEqual([]);
   expect(read({}).models).toEqual([target]);
+  expect(
+    read({ models: [{ ...target, id: "next/model:1" }] }).models[0]?.id,
+  ).toBe("next/model:1");
   expect(read({ status: "signedOut", models: [] }).models).toEqual([]);
   for (const changes of [
     { version: "other" },
-    { models: [{ ...target, id: "other" }] },
+    { models: [{ ...target, id: "-option" }] },
     { models: [{ ...target, inputs: ["text", "image"] }] },
     { profiles: [profile] },
   ])
@@ -232,10 +242,13 @@ test("AGY only accepts its host-bound text target", () => {
       "agy",
     );
   expect(read({}).models).toEqual([target]);
+  expect(
+    read({ models: [{ ...target, id: "next/model:1" }] }).models[0]?.id,
+  ).toBe("next/model:1");
   expect(read({ status: "signedOut", models: [] }).models).toEqual([]);
   for (const changes of [
     { version: "other" },
-    { models: [{ ...target, id: "other" }] },
+    { models: [{ ...target, id: "-option" }] },
     { models: [{ ...target, inputs: ["text", "image"] }] },
     { profiles: [profile] },
   ])
@@ -355,6 +368,10 @@ test("structured output preserves task spacing and rejects ambiguous fields", ()
 });
 test("selected tools can narrow a turn without enabling shell access", () => {
   const scope = { agents: [], styles: [], limit: 0, auto: false };
+  expect(turn("/tools WebSearch task", scope)?.choice).toEqual({
+    toolSet: ["WebSearch"],
+  });
+  expect(turn("/tools WebSearch,Read task", scope)).toBeUndefined();
   expect(
     turn("/tools Glob,Grep,ListAgents,ToolSearch,TaskList task", scope)?.choice,
   ).toEqual({
@@ -932,6 +949,17 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
   ])
     expect(() => check({ ...plugins, manifests })).toThrow();
   expect(claudeSession({ ...sample, listing }).listing?.kind).toBe("host");
+  const aliases = {
+    kind: "models",
+    names: ["default:selected", "custom/model:1 → custom/model:1"],
+  };
+  expect(check(aliases)).toEqual(aliases);
+  expect(() => check({ kind: "models", names: ["missing"] })).toThrow();
+  expect(() => check({ kind: "styles", names: aliases.names })).toThrow();
+  expect(check({ ...listing, login: "token" })).toMatchObject({
+    kind: "host",
+    login: "token",
+  });
   for (const patch of [
     { account: "private" },
     { restricted: false },
