@@ -81,6 +81,9 @@ pub(crate) async fn read(
              json_extract(e.payload,'$.mockOutput') AS output,json_extract(e.payload,'$.mockCumulative') AS cumulative,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
              json_extract(e.payload,'$.name') AS name,json_extract(e.payload,'$.exitCode') AS exit_code,
+             CASE WHEN e.kind='tool.completed' AND b.profile_id='claude'
+                AND json_extract(e.payload,'$.notice')='modelRetry'
+                AND json_remove(e.payload,'$.notice','$.revision')='{}' THEN 1 ELSE 0 END AS model_retry,
              json_extract(e.payload,'$.promptId') AS prompt_id,coalesce(json_extract(e.payload,'$.allowOnce'),1) AS allow_once,
              json_extract(e.payload,'$.agentId') AS agent_id,json_extract(e.payload,'$.state') AS agent_state,
              CASE WHEN e.kind IN ('turn.failed','turn.interrupted') THEN (
@@ -327,6 +330,9 @@ fn body(
             match kind {
                 "tool.started" => activity = Some(Activity::ToolName(row.try_get("name")?)),
                 "tool.delta" => text = Some(row.try_get("content")?),
+                "tool.completed" if row.try_get::<bool, _>("model_retry")? => {
+                    activity = Some(Activity::ModelRetry)
+                }
                 "tool.completed" => {
                     activity = row
                         .try_get::<Option<i32>, _>("exit_code")?

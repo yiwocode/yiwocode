@@ -56,6 +56,7 @@ pub(crate) enum ChildStage {
 /// One verified item notification. A file change has no process exit code.
 pub(crate) enum ToolStage {
     Started(&'static str),
+    ModelRetry,
     // One complete observation, not completion of the activity it describes.
     Snapshot(&'static str),
     Output,

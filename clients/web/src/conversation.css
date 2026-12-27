@@ -312,6 +312,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tool-output.retry-notice summary > bdi {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.thread .tool-output.retry-notice pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .tool-output summary small {
   font-size: 13px;
   color: var(--action);

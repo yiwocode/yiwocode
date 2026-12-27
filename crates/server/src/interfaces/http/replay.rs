@@ -133,6 +133,7 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
                     }
                 }
                 Activity::ToolName(name) => result["payload"]["name"] = json!(name),
+                Activity::ModelRetry => result["payload"]["notice"] = json!("modelRetry"),
                 Activity::Exit(code) => result["payload"]["exitCode"] = json!(code),
                 Activity::Child { id, state } => {
                     result["payload"]["agentId"] = json!(id);

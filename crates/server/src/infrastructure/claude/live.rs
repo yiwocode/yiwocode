@@ -27,6 +27,7 @@ mod listing;
 mod mcp;
 mod prediction;
 mod results;
+mod retry;
 mod search;
 mod shutdown;
 mod tasks;
@@ -858,6 +859,19 @@ impl Live {
                 self.shell,
                 self.choice.as_ref(),
             )?;
+            if let Some(text) = retry::notice(&frame, &self.rpc.session, self.rpc.phase)? {
+                // Keep fixed receipts 65 through 67 available for this turn.
+                self.observation_ordinal = self
+                    .observation_ordinal
+                    .max(67)
+                    .checked_add(1)
+                    .ok_or(ClaudeError::Limit)?;
+                return Ok(Event::Tool {
+                    ordinal: self.observation_ordinal,
+                    stage: ToolStage::ModelRetry,
+                    text,
+                });
+            }
             if let Some(expected) = self.reply_echo {
                 if frame["type"] == "control_response" && control_digest(&frame) == expected {
                     self.reply_echo = None;

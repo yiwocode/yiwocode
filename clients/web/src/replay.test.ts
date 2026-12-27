@@ -569,6 +569,24 @@ test("only a verified private RPi profile opens a native conversation", () => {
     expect(() => read(change)).toThrow();
 });
 
+test("a recorded model retry is a notice without an exit or tool outcome", () => {
+  const read = (payload: unknown) =>
+    applyPage(base, "a", {
+      ...page,
+      items: [{ ...first, type: "tool.completed", payload }, redacted],
+    }).events[0];
+  expect(read({ notice: "modelRetry" })).toMatchObject({
+    retryNotice: true,
+    detail: "",
+  });
+  for (const payload of [
+    { notice: true },
+    { notice: "other" },
+    { notice: "modelRetry", exitCode: 0 },
+    { notice: "modelRetry", output: "private" },
+  ])
+    expect(() => read(payload)).toThrow();
+});
 test("a completed file tool has no invented exit status", () => {
   const result = applyPage(base, "a", {
     ...page,

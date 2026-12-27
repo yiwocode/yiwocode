@@ -135,7 +135,12 @@ impl Running {
                 // Keep the detail and its boundary in the same authorized
                 // transaction. Parallel native items have distinct platform IDs.
                 let id = format!("{}-tool-{ordinal}", self.target.turn);
-                if let ToolStage::Started(name) | ToolStage::Snapshot(name) = stage {
+                let name = match stage {
+                    ToolStage::Started(name) | ToolStage::Snapshot(name) => Some(name),
+                    ToolStage::ModelRetry => Some("Claude Code"),
+                    _ => None,
+                };
+                if let Some(name) = name {
                     cx.append(tx, "tool.started", Some(&id), json!({"name":name}), false)
                         .await?;
                 }
@@ -151,6 +156,7 @@ impl Running {
                     ToolStage::Completed(Some(code)) => {
                         ("tool.completed", json!({"exitCode":code}))
                     }
+                    ToolStage::ModelRetry => ("tool.completed", json!({"notice":"modelRetry"})),
                     ToolStage::Completed(None) | ToolStage::Snapshot(_) => {
                         ("tool.completed", json!({}))
                     }

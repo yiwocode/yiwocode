@@ -497,6 +497,7 @@ impl Scope {
                     }
                 }
                 observations.extend([
+                    "session.retryAttempt",
                     "nativeCommands.list",
                     "command.version",
                     "command.usage",
