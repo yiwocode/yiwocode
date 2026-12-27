@@ -327,7 +327,10 @@ impl Menu {
                 .map(|op| (turn::Choice::Local(op), ""));
         }
         if let Some((command, arg)) = text.trim_start().split_once(' ')
-            && matches!(command, "/rename" | "/color" | "/goal" | "/native-tag")
+            && matches!(
+                command,
+                "/rename" | "/color" | "/goal" | "/native-tag" | "/native-title"
+            )
         {
             let arg_value = if command == "/goal" && arg == "status" {
                 None
@@ -737,6 +740,9 @@ impl Room {
                     .claude()
                     .and_then(|info| info.listing.as_ref())
             {
+                if self.coding.capabilities.has("session.name.set") {
+                    items.push("native-title");
+                }
                 items.push(if *tagged {
                     "native-untag"
                 } else {
@@ -784,7 +790,7 @@ impl Room {
                 ("display.clear", "clear"),
                 ("session.compact.start", "compact"),
             ] {
-                if matches!(name, "init" | "recap" | "list-agents" | "clear")
+                if matches!(name, "init" | "recap" | "list-agents" | "clear" | "rename")
                     && !self.coding.capabilities.claude().is_some_and(|info| {
                         if name == "init" {
                             info.project_guide
@@ -835,6 +841,7 @@ impl Room {
                     return Some(format!("Claude · {list} · {task}{policy}"));
                 }
                 "/style" => return Some(format!("Claude · {} · {task}", info.styles.join(", "))),
+                "/native-title"=>return Some(tr("/native-title · SDK · 1–80 letters, digits, spaces, _ or -", "/native-title 标题 · SDK · 1–80 个中英文字、数字、空格、_ 或 -").into()),
                 "/native-tag"=>return Some(tr("Claude · /native-tag label · Up to 80 letters, digits, spaces, _ or -","Claude · /native-tag 标签 · 最多 80 个中英文字、数字、空格、_ 或 -").into()),
                 "/rename"=>return Some(tr("Claude · /rename title · 1–80 letters, digits, spaces, _ or -","Claude · /rename 名称 · 1–80 个中英文字、数字、空格、_ 或 -").into()),
                 "/color"=>return Some("Claude · /color red | blue | green | yellow | purple | orange | pink | cyan".into()),
@@ -957,6 +964,9 @@ impl Room {
                         "归档原生历史，发消息后自动取消",
                     ),
                     "native-unarchive" => tr("Unarchive native history", "取消原生历史归档"),
+                    "native-title" => {
+                        tr("Rename native history via SDK", "通过 SDK 更改原生历史标题")
+                    }
                     "native-tag" => tr("Tag native history", "添加原生历史标签"),
                     "native-untag" => tr("Remove native history tag", "清除原生历史标签"),
                     "rename" => tr("Claude · session title", "Claude · 会话名称"),
@@ -1159,6 +1169,7 @@ impl Room {
                             | "use-model"
                             | "mode"
                             | "thinking"
+                            | "native-title"
                             | "native-tag"
                             | "rename"
                             | "color"
@@ -1373,6 +1384,7 @@ impl Room {
                     | "/thinking"
                     | "/native-archive"
                     | "/native-unarchive"
+                    | "/native-title"
                     | "/native-tag"
                     | "/native-untag"
                     | "/rename"
@@ -1394,11 +1406,22 @@ impl Room {
                 return action;
             }
             menu.refusal = true;
-            self.notice = tr(
-                "Check option and task. Remove project inputs and turn settings. Nothing sent.",
-                "请核对选项和任务，移除项目输入和本轮设置。未发送。",
-            )
-            .into();
+            self.notice = if name == "/native-title" && menu.choice(&self.draft).is_none() {
+                tr(
+                    "Start with a letter/digit. 1–80 letters, digits, spaces, _ or -. Trim ends.",
+                    "标题限 1–80 个中英文字、数字、空格、_ 或 -。首字符用文字或数字，末尾不能有空格。",
+                )
+            } else if name == "/native-title" && !self.position.context.active() {
+                tr(
+                    "Check /history for SDK title access. Nothing sent.",
+                    "请用 /history 检查 SDK 标题写入权限。未发送。",
+                )
+            } else {
+                tr(
+                    "Check option and task. Remove project inputs and turn settings. Nothing sent.",
+                    "请核对选项和任务，移除项目输入和本轮设置。未发送。",
+                )
+            }.into();
             return Command::Stay;
         }
         if self.draft.starts_with("/subagent ")
@@ -1447,8 +1470,8 @@ impl Room {
 
 fn action_name(text: &str) -> Option<&str> {
     match text.trim() {
-        name @ ("/recap" | "/list-agents" | "/native-archive" | "/native-unarchive"
-        | "/native-untag") => Some(name),
+        name @ ("/native-title" | "/recap" | "/list-agents" | "/native-archive"
+        | "/native-unarchive" | "/native-untag") => Some(name),
         _ => text.trim_start().split_once(' ').map(|(name, _)| name),
     }
 }

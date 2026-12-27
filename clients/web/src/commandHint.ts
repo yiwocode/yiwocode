@@ -113,6 +113,11 @@ export function commandHint(
       );
     case "native-unarchive":
       return t("Unarchive this native history.", "取消当前原生历史的归档。");
+    case "native-title":
+      return t(
+        "/native-title title · Replace the native history title via SDK. Start with a letter or digit. Use 1–80 English letters, Chinese characters, digits, spaces, _ or -. No trailing spaces.",
+        "/native-title 标题 · 通过 SDK 更改原生历史标题。首字符须为文字或数字。限 1–80 个中英文字、数字、空格、_ 或 -，末尾不能有空格。",
+      );
     case "native-tag":
       return t(
         "/native-tag label · Up to 80 letters, digits, spaces, _ or -",

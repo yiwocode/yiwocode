@@ -473,6 +473,12 @@ function listingRows(
       add(t("Subagent histories ", "子代理历史 ") + data.agents);
       if (data.tagged !== undefined) {
         add(
+          t(
+            "/native-title title to rename via SDK",
+            "/native-title 标题 通过 SDK 更改原生历史标题",
+          ),
+        );
+        add(
           data.archived
             ? t("/native-unarchive to reopen", "/native-unarchive 取消原生归档")
             : t(

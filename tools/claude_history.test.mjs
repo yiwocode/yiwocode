@@ -25,6 +25,10 @@ function fixture(t, size = 3) {
   writeFileSync(join(home, "sdk.mjs"), `
     import { readFileSync, writeFileSync } from "node:fs";
     import { join } from "node:path";
+    let customTitle;
+    export function renameSession(id, title) {
+      if (title !== "Ignore") customTitle = title;
+    }
     export function getSessionInfo(sessionId, { dir }) {
       let archived;
       try {
@@ -32,7 +36,7 @@ function fixture(t, size = 3) {
       } catch {
         // The SDK treats both an absent marker and malformed JSON as unknown.
       }
-      return { sessionId, dir, cwd: dir, archived, lastModified: 1, fileSize: ${size} };
+      return { sessionId, dir, cwd: dir, archived, customTitle, lastModified: 1, fileSize: ${size} };
     }
     export function getSessionMessages() { return []; }
     export function listSubagents() { return []; }
@@ -61,6 +65,16 @@ function fixture(t, size = 3) {
 }
 
 const archive = JSON.stringify({ content: [{ type: "native_command", name: "native-archive" }] });
+
+test("native title requires exact readback without releasing the title", t => {
+  const { run } = fixture(t);
+  const request = argument => JSON.stringify({ content: [{type:"native_command", name:"native-title", argument}] });
+  const confirmed = run(request("Atlas 2"));
+  assert.equal(confirmed.status, 0);
+  assert.equal(confirmed.stdout.split("\n")[1], "native-title");
+  assert.equal(confirmed.stdout.includes("Atlas 2"), false);
+  assert.notEqual(run(request("Ignore")).status, 0);
+});
 
 test("missing or partial input leaves the selected history untouched", (t) => {
   const { run, marker } = fixture(t);

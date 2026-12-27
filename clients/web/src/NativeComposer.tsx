@@ -181,6 +181,11 @@ export function NativeComposer({
       offered.push({ id: name, name, source: "native", generation });
     if (target.provider === "claude" && availability.report?.claude)
       for (const [name, feature] of choices) {
+        if (
+          name === "native-title" &&
+          !availability.has("session.metadata.update")
+        )
+          continue;
         if (name === "native-tag" || name === "native-untag") {
           const info = availability.report.claude.listing;
           if (
@@ -192,7 +197,7 @@ export function NativeComposer({
         if (name === "init" && !availability.report.claude.projectGuide)
           continue;
         if (
-          (name === "recap" || name === "list-agents") &&
+          (name === "recap" || name === "list-agents" || name === "rename") &&
           !availability.report.claude.sessionActions.includes(name)
         )
           continue;

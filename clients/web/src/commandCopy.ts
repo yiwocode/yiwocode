@@ -72,6 +72,10 @@ const labels = new Map<string, readonly [string, string]>([
     ],
   ],
   ["native-unarchive", ["Unarchive native history", "取消原生历史归档"]],
+  [
+    "native-title",
+    ["Rename native history via SDK", "通过 SDK 更改原生历史标题"],
+  ],
   ["native-tag", ["Tag native history", "添加原生历史标签"]],
   [
     "records",

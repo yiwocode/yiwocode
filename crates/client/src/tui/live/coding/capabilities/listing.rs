@@ -117,6 +117,13 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             ));
             if let Some(tagged) = tagged {
                 rows.push(
+                    tr(
+                        "/history  /native-title title to rename via SDK",
+                        "/history  /native-title 标题 通过 SDK 更改原生历史标题",
+                    )
+                    .into(),
+                );
+                rows.push(
                     if *archived {
                         tr(
                             "/history  /native-unarchive to reopen",

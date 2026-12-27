@@ -1,3 +1,4 @@
+import { commandHint } from "./commandHint";
 import { expect, test } from "vitest";
 import { available, parseNative } from "./native";
 
@@ -613,6 +614,16 @@ test("history is limited to native aggregate records on a resumed binding", () =
     mcpServers: 0,
     settings: [],
   };
+  const titleHint = (locale: "en" | "zh") =>
+    commandHint(
+      "native-title",
+      claudeSession(session),
+      undefined,
+      false,
+      (en, zh) => (locale === "en" ? en : zh),
+    );
+  expect(titleHint("en")).toContain("Start with");
+  expect(titleHint("zh")).toContain("首字符");
   const legacy: Partial<typeof session> = { ...session };
   const records = {
     kind: "records",
@@ -696,6 +707,27 @@ test("native history edits require an explicit writable observation", () => {
     ...scope,
     listing: { kind: "history", archived: true, tagged: true },
   };
+  expect(turn("/native-title Atlas 2", scope)).toBeUndefined();
+  for (const title of [
+    "_Title",
+    "-Title",
+    "Title ",
+    "Title?",
+    "a".repeat(81),
+  ]) {
+    expect(turn("/native-title " + title, writable)).toBeUndefined();
+  }
+  expect(turn("/native-title 测试_2", writable)).toHaveProperty("native");
+  for (const info of [changed, writable]) {
+    expect(turn("/native-title Atlas 2", info)).toEqual({
+      native: {
+        type: "native_command",
+        name: "native-title",
+        argument: "Atlas 2",
+      },
+    });
+    expect(turn("/native-title  extra", info)).toBeUndefined();
+  }
   for (const draft of ["/native-tag Atlas 1", "/native-archive"]) {
     expect(turn(draft, scope)).toBeUndefined();
     expect(turn(draft, changed)).toBeUndefined();

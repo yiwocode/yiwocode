@@ -178,6 +178,7 @@ impl super::Live {
         let message = match op {
             Local::Archive => "Native history archived. A new message will reopen it.",
             Local::Unarchive => "Native history unarchived.",
+            Local::Title(_) => "Native history title verified.",
             Local::Tag(_) => "Native history tagged.",
             Local::Untag => "Native history tag removed.",
             _ => return Err(Error::Identity),

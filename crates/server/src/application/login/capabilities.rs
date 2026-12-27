@@ -433,7 +433,7 @@ impl Scope {
                             } else {
                                 "session.archive"
                             });
-                            observations.push("session.metadata.update");
+                            observations.extend(["session.metadata.update", "session.name.set"]);
                         }
                     }
                     for name in &info.session_actions {
@@ -819,6 +819,7 @@ mod tests {
         assert!(yes(&verified, "session.read"));
         assert!(!yes(&verified, "session.archive"));
         assert!(!yes(&verified, "session.metadata.update"));
+        assert!(!yes(&verified, "session.name.set"));
         for archived in [true, false] {
             let enabled = inspect(Some(Listing::History {
                 users: 1,
@@ -830,6 +831,7 @@ mod tests {
             assert_eq!(yes(&enabled, "session.archive"), !archived);
             assert_eq!(yes(&enabled, "session.unarchive"), archived);
             assert!(yes(&enabled, "session.metadata.update"));
+            assert!(yes(&enabled, "session.name.set"));
         }
     }
 

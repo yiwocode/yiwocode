@@ -8,6 +8,8 @@ pub enum Local {
     Archive,
     /// Clear the archive mark on that history.
     Unarchive,
+    /// Set the bound history title using the opt-in SDK.
+    Title(String),
     /// Assign a tag to an untagged history.
     Tag(String),
     /// Clear the existing tag.
@@ -33,6 +35,7 @@ impl Local {
         match self {
             Self::Archive => "native-archive",
             Self::Unarchive => "native-unarchive",
+            Self::Title(_) => "native-title",
             Self::Tag(_) => "native-tag",
             Self::Untag => "native-untag",
             Self::Recap => "recap",
@@ -48,7 +51,7 @@ impl Local {
             Self::Archive => "session.archive",
             Self::Unarchive => "session.unarchive",
             Self::Tag(_) | Self::Untag => "session.metadata.update",
-            Self::Rename(_) => "session.name.set",
+            Self::Rename(_) | Self::Title(_) => "session.name.set",
             Self::Color(_) => "display.theme",
             Self::Recap => "nativeCommands.invoke",
             Self::ListAgents => "agent.list",
@@ -61,7 +64,9 @@ impl Local {
     pub fn argument(&self) -> &str {
         match self {
             Self::Archive | Self::Unarchive | Self::Untag => "",
-            Self::Tag(s) | Self::Rename(s) | Self::Color(s) | Self::RunGoal(s) => s,
+            Self::Title(s) | Self::Tag(s) | Self::Rename(s) | Self::Color(s) | Self::RunGoal(s) => {
+                s
+            }
             Self::Recap | Self::ListAgents | Self::Goal => "",
             Self::ClearGoal => "clear",
         }
@@ -70,7 +75,7 @@ impl Local {
     pub fn history_edit(&self) -> bool {
         matches!(
             self,
-            Self::Archive | Self::Unarchive | Self::Tag(_) | Self::Untag
+            Self::Archive | Self::Unarchive | Self::Title(_) | Self::Tag(_) | Self::Untag
         )
     }
     /// Require a fresh listing from the selected native history.
@@ -86,6 +91,7 @@ impl Local {
         match self {
             Self::Archive => !archived,
             Self::Unarchive => *archived,
+            Self::Title(_) => true,
             Self::Tag(_) => !tagged,
             Self::Untag => *tagged,
             _ => false,
@@ -95,7 +101,7 @@ impl Local {
     pub fn valid(&self) -> bool {
         match self {
             Self::Archive | Self::Unarchive | Self::Untag => true,
-            Self::Tag(title) | Self::Rename(title) => {
+            Self::Title(title) | Self::Tag(title) | Self::Rename(title) => {
                 !title.is_empty()
                     && title.chars().count() <= 80
                     && !title.ends_with(' ')
@@ -141,6 +147,7 @@ impl Local {
         let op = match (name, arg) {
             ("native-archive", None) => Self::Archive,
             ("native-unarchive", None) => Self::Unarchive,
+            ("native-title", Some(s)) => Self::Title(s.into()),
             ("native-tag", Some(s)) => Self::Tag(s.into()),
             ("native-untag", None) => Self::Untag,
             ("rename", Some(s)) => Self::Rename(s.into()),
@@ -198,6 +205,7 @@ fn claude_history_writes_are_distinct_exact_commands() {
     for (name, arg, feature) in [
         ("native-archive", None, "session.archive"),
         ("native-unarchive", None, "session.unarchive"),
+        ("native-title", Some("Atlas 2"), "session.name.set"),
         ("native-tag", Some("Atlas 1"), "session.metadata.update"),
         ("native-untag", None, "session.metadata.update"),
     ] {
@@ -207,6 +215,8 @@ fn claude_history_writes_are_distinct_exact_commands() {
     }
     for (name, arg) in [
         ("native-archive", Some("other")),
+        ("native-title", None),
+        ("native-title", Some(" /reset")),
         ("native-tag", None),
         ("native-tag", Some("bad\nlabel")),
         ("native-untag", Some("id")),

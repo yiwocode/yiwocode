@@ -1351,6 +1351,26 @@ mod tests {
     }
 
     #[test]
+    fn claude_invalid_history_title_retains_the_draft_and_explains_characters() {
+        let mut session = room_with(1, "", |state| {
+            state["binding"]["profileId"] = json!("claude");
+            state["binding"]["provider"] = json!("claude");
+            state["binding"]["model"] = json!("claude-sonnet-4-6");
+            state["binding"]["effort"] = json!("default");
+        });
+        for draft in [
+            "/native-title Atlas Harbor?",
+            "/native-title",
+            "/native-title  Atlas",
+        ] {
+            session.draft = draft.into();
+            assert!(matches!(session.slash_submit(Command::Send), Command::Stay));
+            assert_eq!(session.draft, draft);
+            assert!(session.notice.contains("80") && session.notice.contains('_'));
+        }
+    }
+
+    #[test]
     fn claude_unknown_keeps_drafts_without_delivery_actions() {
         let mut session = room_with(1, "partial", |state| {
             state["binding"]["profileId"] = json!("claude");

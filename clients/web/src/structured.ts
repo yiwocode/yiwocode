@@ -74,6 +74,7 @@ export function validMcp(v: unknown): v is McpTool {
 export const choices = [
   ["native-archive", "session.archive"],
   ["native-unarchive", "session.unarchive"],
+  ["native-title", "session.name.set"],
   ["native-tag", "session.metadata.update"],
   ["native-untag", "session.metadata.update"],
   ["rename", "session.name.set"],
@@ -280,7 +281,7 @@ export type LocalPart =
     }
   | {
       type: "native_command";
-      name: "rename" | "color" | "native-tag";
+      name: "rename" | "color" | "native-tag" | "native-title";
       argument: string;
     }
   | {
@@ -297,7 +298,11 @@ export function validLocal(part: LocalPart) {
     part.name === "native-untag"
   )
     return !("argument" in part);
-  if (part.name === "rename" || part.name === "native-tag")
+  if (
+    part.name === "rename" ||
+    part.name === "native-tag" ||
+    part.name === "native-title"
+  )
     return (
       /^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿 _-]{0,79}$/u.test(part.argument) &&
       !part.argument.endsWith(" ")
@@ -381,11 +386,17 @@ export function turn(
       (name === "native-untag" && info.tagged)
     )
       return { native: { type: "native_command", name } };
-    if (!info.tagged && draft.trimStart().startsWith("/native-tag ")) {
+    const command = draft.trimStart().startsWith("/native-title ")
+      ? "native-title"
+      : "native-tag";
+    if (
+      (command === "native-title" || !info.tagged) &&
+      draft.trimStart().startsWith("/" + command + " ")
+    ) {
       const native: LocalPart = {
         type: "native_command",
-        name: "native-tag",
-        argument: draft.trimStart().slice("/native-tag ".length),
+        name: command,
+        argument: draft.trimStart().slice(command.length + 2),
       };
       if (validLocal(native)) return { native };
     }

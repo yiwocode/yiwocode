@@ -36,7 +36,7 @@ for (const entry of messages) {
 const after = await sdk.getSessionInfo(id, { dir });
 if (after?.sessionId !== id || after.cwd !== dir ||
     after.fileSize !== info.fileSize || after.lastModified !== info.lastModified ||
-    after.archived !== info.archived) process.exit(1);
+    after.customTitle !== info.customTitle || after.archived !== info.archived) process.exit(1);
 
 // A nonstandard data directory or a symlink never enables a write. The
 // host owns the SDK and store. These checks do not grant access to a project.
@@ -77,9 +77,10 @@ if (mode !== "edit") {
   const action = JSON.parse(data).content[0];
   const prior = await sdk.getSessionInfo(id, { dir });
   if (prior?.sessionId !== id || prior.cwd !== dir || prior.archived !== info.archived ||
-      prior.tag !== info.tag || key !== identity(prior)) process.exit(1);
+      prior.customTitle !== info.customTitle || prior.tag !== info.tag || key !== identity(prior)) process.exit(1);
   let archived = info.archived;
   let tag = info.tag;
+  let title = info.customTitle;
   switch (action.name) {
     case "native-archive":
       if (archived) process.exit(1);
@@ -90,6 +91,12 @@ if (mode !== "edit") {
       if (!archived) process.exit(1);
       archived = false;
       await sdk.unarchiveSession(id, { dir });
+      break;
+    case "native-title":
+      title = action.argument;
+      if (typeof title !== "string" || !/^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿 _-]{0,79}$/u.test(title) ||
+          title !== title.trimEnd()) process.exit(1);
+      await sdk.renameSession(id, title, { dir });
       break;
     case "native-tag":
       if (tag || typeof action.argument !== "string" || !action.argument) process.exit(1);
@@ -106,6 +113,6 @@ if (mode !== "edit") {
   }
   const result = await sdk.getSessionInfo(id, { dir });
   if (result?.sessionId !== id || result.cwd !== dir ||
-      result.archived !== archived || result.tag !== tag || !identity(result)) process.exit(1);
+      result.customTitle !== title || result.archived !== archived || result.tag !== tag || !identity(result)) process.exit(1);
   process.stdout.write(action.name);
 }
