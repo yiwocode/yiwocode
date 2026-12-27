@@ -622,6 +622,42 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
     restricted: true,
     version: "2.1.353",
   };
+  const check = (row: unknown) =>
+    claudeSession({ ...sample, listing: row }).listing;
+  expect(check({ ...listing, help: "verified" })).toMatchObject({
+    help: "verified",
+  });
+  const report = claudeSession({
+    ...sample,
+    listing: { ...listing, help: "verified" },
+  });
+  const results = (query: string) =>
+    claudeRows(report, "model", (en) => en, query).map(([, label]) => label);
+  expect(results("AUTH STATUS")).toContain("claude auth status --help");
+  expect(results("claude plugin list").join(" ")).toContain(
+    "enrolled manifests",
+  );
+  expect(
+    results("auth status").every((label) => label.includes("auth status")),
+  ).toBe(true);
+  expect(
+    results("--marketplace").every((label) => label.includes("plugin")),
+  ).toBe(true);
+  expect(results("xyz123xyz")).toEqual([]);
+  for (const help of [null, "other", {}, false])
+    expect(() => check({ ...listing, help })).toThrow();
+  const plugins = { kind: "plugins", held: false, names: [], errors: 0 };
+  const pair = { plugin: "passed", marketplace: "refused" };
+  expect(check({ ...plugins, manifests: pair })).toMatchObject({
+    manifests: pair,
+  });
+  for (const manifests of [
+    null,
+    {},
+    { ...pair, plugin: "yes" },
+    { ...pair, error: "private" },
+  ])
+    expect(() => check({ ...plugins, manifests })).toThrow();
   expect(claudeSession({ ...sample, listing }).listing?.kind).toBe("host");
   for (const patch of [
     { account: "private" },

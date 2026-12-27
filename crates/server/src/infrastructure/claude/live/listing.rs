@@ -132,6 +132,7 @@ pub(super) fn project(method: &str, data: &Value) -> Result<Listing> {
             disabled: boolean(&data["policy"]["allDisabled"])?,
         },
         "reload_plugins" => Listing::Plugins {
+            manifests: None,
             names: names("plugins")?,
             held: boolean(&data["held"])?,
             errors: data["error_count"]

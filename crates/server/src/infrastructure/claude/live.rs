@@ -34,6 +34,8 @@ mod picker;
 mod planning;
 pub(crate) use picker::picker;
 mod notebook;
+#[cfg(target_os = "linux")]
+mod operator;
 mod order;
 pub(super) use order::ordered;
 mod process;

@@ -2,10 +2,16 @@ import type { Copy } from "./Access";
 import { inspections } from "./claudeSession";
 
 const labels = new Map<string, readonly [string, string]>([
-  ["host", ["Host status and setup", "主机状态与设置"]],
+  ["host", ["Host status, setup and CLI help", "主机状态、设置与 CLI 帮助"]],
   ["status", ["Check capabilities", "查看会话能力"]],
   ["mcp", ["Connect configured MCP service", "连接已配置的 MCP 服务"]],
-  ["plugins", ["Refresh plugins in an isolated check", "在独立检查中刷新插件"]],
+  [
+    "plugins",
+    [
+      "Refresh plugins and check enrolled manifests",
+      "刷新插件并检查已登记的清单",
+    ],
+  ],
   ["skills", ["Refresh skills in an isolated check", "在独立检查中刷新技能"]],
   [
     "clear",

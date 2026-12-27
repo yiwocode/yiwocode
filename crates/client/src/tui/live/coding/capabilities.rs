@@ -17,6 +17,8 @@ use zeroize::Zeroizing;
 #[derive(Default)]
 pub(super) struct Menu {
     lookup: Lookup,
+    // Discovery consumes lookup. Keep explicit rechecks separate from background probes.
+    inspection: Lookup,
     scoped: Option<(String, u64, String, Option<String>)>,
     pending: Option<Pending>,
     report: Option<Report>,
@@ -263,6 +265,13 @@ fn decode(data: Value, state: &Snapshot) -> Option<Report> {
             };
             details.push(format!("/config  {} · {state}", tr(en, zh)));
         }
+        details.push(
+            tr(
+                "/plugins  Refresh plugins and check workspace manifests when enabled by the host.",
+                "/plugins  刷新插件，主机启用时检查工作区清单。",
+            )
+            .into(),
+        );
         details.push(tr("/config  /language and /style apply once. Manage persistent settings on the host. Restricted mode can ignore them.","/config  /language 和 /style 只作用于本轮。持久设置由主机管理，受限模式可能忽略。").into());
         details.push(ui_format!(
             "/config  Native text commands · {}",
@@ -393,6 +402,7 @@ impl Menu {
         if self.report.is_none() && self.pending.is_none() {
             self.invalidate();
         }
+        self.inspection = Lookup::Basic;
         self.details = true;
         self.start = 0;
         self.filter.clear();
@@ -402,6 +412,7 @@ impl Menu {
         self.open();
         self.filter = name.into();
         self.lookup = Lookup::shortcut(name);
+        self.inspection = self.lookup;
         if self.lookup != Lookup::Basic {
             self.invalidate();
         }
@@ -418,7 +429,11 @@ impl Menu {
             }
             Key::Char('r') if k.modifiers == KeyModifiers::CONTROL => {
                 if claude {
-                    self.lookup = Lookup::shortcut(&self.filter);
+                    self.lookup = match self.inspection {
+                        scope @ (Lookup::Host | Lookup::Plugins) => scope,
+                        _ => Lookup::shortcut(self.filter.trim()),
+                    };
+                    self.inspection = self.lookup;
                 }
                 self.scoped = None;
             }
@@ -432,8 +447,8 @@ impl Menu {
                 self.start = 0;
             }
             Key::Char(c)
-                if (c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-                    && self.filter.len() < 96 =>
+                if (c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
+                    && self.filter.len() + c.len_utf8() <= 96 =>
             {
                 self.filter.push(c.to_ascii_lowercase());
                 self.start = 0;
@@ -488,7 +503,8 @@ impl Menu {
             .map(|name| (name.as_str(), None))
             .chain(report.entries.iter().map(|(key, kind)| (*key, Some(kind))))
             .filter(|(key, kind)| {
-                (!history || kind.is_none()) && key.to_ascii_lowercase().contains(&self.filter)
+                (!history || kind.is_none())
+                    && key.to_ascii_lowercase().contains(self.filter.trim())
             })
             .collect();
         frame.rows.push(format!(
@@ -943,14 +959,19 @@ impl Room {
             .map(|(i, n)| {
                 let description = match *n {
                     "status" => tr("YiwoCode · capabilities", "YiwoCode · 能力"),
-                    "plugins" | "skills" | "styles" => {
-                        tr("Claude · restricted refresh", "Claude · 受限刷新")
-                    }
+                    "plugins" => tr(
+                        "Claude · refresh and check enrolled manifests",
+                        "Claude · 刷新并检查获准的清单",
+                    ),
+                    "skills" | "styles" => tr("Claude · restricted refresh", "Claude · 受限刷新"),
                     "mcp" => tr(
                         "Claude · connect configured service",
                         "Claude · 连接已配置服务",
                     ),
-                    "host" => tr("Claude · host status and setup", "Claude · 主机状态与设置"),
+                    "host" => tr(
+                        "Claude · host status, setup and CLI help",
+                        "Claude · 主机状态、设置与 CLI 帮助",
+                    ),
                     "commands" | "version" | "history" | "cost" | "models" | "usage" | "model"
                     | "context" | "config" | "agents" | "permissions" | "hooks" => {
                         tr("Claude · inspect", "Claude · 查看")
@@ -1578,6 +1599,55 @@ mod tests {
             let mut other = data.clone();
             other[field] = json!("changed");
             assert!(decode(other, room.snapshot()).is_none(), "{field}");
+        }
+    }
+}
+
+#[test]
+fn claude_host_search_preserves_spaces_and_inspection_on_retry() {
+    use crossterm::event::KeyEvent;
+    let mut menu = Menu::default();
+    menu.inspect("host");
+    assert!(std::mem::take(&mut menu.lookup) == Lookup::Host);
+    menu.filter.clear();
+    for c in "Auth status".chars() {
+        menu.detail_key(
+            &Event::Key(KeyEvent::new(Key::Char(c), KeyModifiers::NONE)),
+            true,
+        );
+    }
+    assert_eq!(menu.filter, "auth status");
+    menu.detail_key(
+        &Event::Key(KeyEvent::new(Key::Char('r'), KeyModifiers::CONTROL)),
+        true,
+    );
+    assert!(menu.lookup == Lookup::Host);
+    assert!(std::mem::take(&mut menu.lookup) == Lookup::Host);
+    menu.filter = "mcp".into();
+    menu.detail_key(
+        &Event::Key(KeyEvent::new(Key::Char('r'), KeyModifiers::CONTROL)),
+        true,
+    );
+    assert!(menu.lookup == Lookup::Host);
+    menu.inspect("plugins");
+    assert!(std::mem::take(&mut menu.lookup) == Lookup::Plugins);
+    menu.filter = "marketplace".into();
+    menu.detail_key(
+        &Event::Key(KeyEvent::new(Key::Char('r'), KeyModifiers::CONTROL)),
+        true,
+    );
+    assert!(std::mem::take(&mut menu.lookup) == Lookup::Plugins);
+    menu.open();
+    assert!(menu.inspection == Lookup::Basic);
+    for (filter, scope) in [("host", Lookup::Host), ("plugins", Lookup::Plugins)] {
+        menu.open();
+        for query in [filter, "auth status", "mcp"] {
+            menu.filter = query.into();
+            menu.detail_key(
+                &Event::Key(KeyEvent::new(Key::Char('r'), KeyModifiers::CONTROL)),
+                true,
+            );
+            assert!(std::mem::take(&mut menu.lookup) == scope);
         }
     }
 }

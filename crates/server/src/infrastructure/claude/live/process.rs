@@ -314,6 +314,8 @@ async fn discovery(request: Discovery) -> (Probe, Option<ClaudeSession>) {
             }
             _ => None,
         };
+        #[cfg(target_os = "linux")]
+        let program = std::path::PathBuf::from(cmd.get_program());
         cmd.arg("--no-session-persistence");
         let mut child = Owned::launch(cmd, permit).await?;
         let mut levels = super::control::inspect(
@@ -353,6 +355,48 @@ async fn discovery(request: Discovery) -> (Probe, Option<ClaudeSession>) {
                         .inspect(&t.directory, id, permit, t.context == Lookup::Records)
                         .await,
                 );
+            } else if t.context == Lookup::Plugins {
+                #[cfg(target_os = "linux")]
+                if super::operator::enabled(&t.directory)
+                    && let Some(yiwocode_protocol::native::listing::Listing::Plugins {
+                        manifests,
+                        ..
+                    }) = info.listing.as_mut()
+                {
+                    use yiwocode_protocol::native::listing::{Manifest, Manifests};
+                    *manifests = Some(
+                        super::operator::manifests(&t.directory, &program, permit)
+                            .await
+                            .unwrap_or(Manifests {
+                                plugin: Manifest::Unavailable,
+                                marketplace: Manifest::Unavailable,
+                            }),
+                    );
+                }
+            } else if t.context == Lookup::Host {
+                use yiwocode_protocol::native::listing::Listing;
+                let Some(Listing::Version { version }) = info.listing.take() else {
+                    return Err(Error::Identity);
+                };
+                #[cfg(target_os = "linux")]
+                let help = if super::operator::enabled(&t.directory) {
+                    Some(
+                        super::operator::help(&program, permit)
+                            .await
+                            .unwrap_or(yiwocode_protocol::native::listing::HostHelp::Unavailable),
+                    )
+                } else {
+                    None
+                };
+                #[cfg(not(target_os = "linux"))]
+                let help = None;
+                // verified() checked the environment key source before startup.
+                info.listing = Some(Listing::Host {
+                    version,
+                    login: "environmentKey".into(),
+                    restricted: true,
+                    help,
+                });
             } else if t.context == Lookup::Config {
                 #[cfg(target_os = "linux")]
                 if let Some(yiwocode_protocol::native::listing::Listing::Config {
@@ -364,19 +408,6 @@ async fn discovery(request: Discovery) -> (Probe, Option<ClaudeSession>) {
             }
         } else if target.is_some_and(|t| matches!(t.context, Lookup::History | Lookup::Records)) {
             return Err(Error::Identity);
-        }
-        if target.as_ref().is_some_and(|t| t.context == Lookup::Host) {
-            let info = levels.1.as_mut().ok_or(Error::Identity)?;
-            use yiwocode_protocol::native::listing::Listing;
-            let Some(Listing::Version { version }) = info.listing.take() else {
-                return Err(Error::Identity);
-            };
-            // verified() checked the environment key source before startup.
-            info.listing = Some(Listing::Host {
-                version,
-                login: "environmentKey".into(),
-                restricted: true,
-            });
         }
         Ok(levels)
     };

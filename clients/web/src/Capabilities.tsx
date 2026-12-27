@@ -289,12 +289,13 @@ export function CapabilityDetails({
             : reason(availability.denied ? "denied" : report?.status, t, agent)}
         </div>
         <button
-          disabled={loading}
-          onClick={
-            initialSearch && lookupQuery(initialSearch)
-              ? () => availability.inspect(initialSearch)
-              : availability.refresh
-          }
+          aria-disabled={loading}
+          onClick={() => {
+            if (loading) return;
+            if (initialSearch && lookupQuery(initialSearch))
+              availability.inspect(initialSearch);
+            else availability.refresh();
+          }}
         >
           {t("Check again", "重新检查")}
         </button>
@@ -333,14 +334,12 @@ export function CapabilityDetails({
         </small>
         <ul tabIndex={0}>
           {report?.claude &&
-            claudeRows(report.claude, model, t)
-              .filter(([name]) => name.includes(search.trim().toLowerCase()))
-              .map(([name, value]) => (
-                <li key={name + value}>
-                  <code>/{name}</code>
-                  <span>{value}</span>
-                </li>
-              ))}
+            claudeRows(report.claude, model, t, search).map(([name, value]) => (
+              <li key={name + value}>
+                <code>/{name}</code>
+                <span>{value}</span>
+              </li>
+            ))}
           {report?.observed?.length === 0 && (
             <li>
               {t(

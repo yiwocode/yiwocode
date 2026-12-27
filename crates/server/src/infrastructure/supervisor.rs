@@ -70,8 +70,14 @@ impl Guard {
 
     #[cfg(target_os = "linux")]
     pub(crate) async fn tool_status(self) -> Result<Option<i32>, Error> {
-        let (_, status) = self.worker.await??;
-        Ok(status.code())
+        Ok(self.tool_result().await?.1)
+    }
+
+    /// Sequential inspections can reuse their slot only after confirmed cleanup.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn tool_result(self) -> Result<(Permit, Option<i32>), Error> {
+        let (permit, status) = self.worker.await??;
+        Ok((permit, status.code()))
     }
 }
 

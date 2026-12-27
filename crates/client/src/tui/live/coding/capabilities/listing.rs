@@ -183,7 +183,7 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             }
             ("cost", &[][..])
         }
-        Listing::Host { version, .. } => {
+        Listing::Host { version, help, .. } => {
             rows.push(format!("/host  Claude Code {version}"));
             for tip in [
                 tr(
@@ -207,8 +207,8 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
                     "通过 /config、/permissions、/hooks 核对设置。主机策略始终生效。",
                 ),
                 tr(
-                    "Use claude plugin list on the host. /plugins checks this restricted process only.",
-                    "在主机运行 claude plugin list。/plugins 只检查受限进程。",
+                    "Use claude plugin list on the host. /plugins checks the restricted process and enrolled manifests.",
+                    "在主机运行 claude plugin list。/plugins 检查受限进程和获准的清单。",
                 ),
                 tr(
                     "Use claude mcp --help on the host. Only enrolled services appear in /mcp.",
@@ -224,6 +224,15 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
                 ),
             ] {
                 rows.push(format!("/host  {tip}"));
+            }
+            use yiwocode_protocol::native::listing::HostHelp;
+            match help {
+                Some(HostHelp::Verified)=>{
+                    rows.push(tr("/host  Verified help · On the host, inspect a topic with --help. Flags are references only. Use a trusted directory and obtain authorization before making changes.","/host  帮助已核实 · 在主机用 --help 查看用法。选项仅供查阅，变更前请确认目录可信并取得授权。").into());
+                    rows.extend(HostHelp::GUIDE.lines().map(|row|format!("/host  {row}")));
+                }
+                Some(HostHelp::Unavailable)=>rows.push(tr("/host  Help could not be verified. Check the CLI and host isolation, then retry.","/host  无法核实帮助。请检查 CLI 和主机隔离环境后重试。").into()),
+                None=>{}
             }
             ("host", &[][..])
         }
@@ -344,6 +353,7 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             names,
             held,
             errors,
+            manifests,
         } => {
             rows.push(ui_format!(
                 "/plugins  Reported · {} · Errors {errors}",
@@ -364,6 +374,20 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
                 }
                 .into(),
             );
+            if let Some(pair) = manifests {
+                use yiwocode_protocol::native::listing::Manifest;
+                rows.push(tr("/plugins  Isolated copies · Referenced files omitted, which can cause errors. No installation or activation.","/plugins  隔离副本 · 未包含引用文件，可能因此报错。不安装或启用。").into());
+                for (name, state) in [("plugin", pair.plugin), ("marketplace", pair.marketplace)] {
+                    let status = match state {
+                        Manifest::Absent => tr("File absent", "文件不存在"),
+                        Manifest::Passed => tr("Passed", "通过"),
+                        Manifest::Refused => tr("Copy has errors or warnings", "副本有错误或警告"),
+                        Manifest::Unavailable => tr("Check unavailable", "检查不可用"),
+                    };
+                    rows.push(format!("/plugins  {name}.json · {status}"));
+                }
+                rows.push(tr("/plugins  On host use claude plugin validate --strict <path> for the .claude-plugin file. Recheck with Ctrl+R.","/plugins  在主机对 .claude-plugin 下的文件运行 claude plugin validate --strict <路径>。按 Ctrl+R 复查。").into());
+            }
             ("plugins", names.as_slice())
         }
         Listing::Skills { names } => {

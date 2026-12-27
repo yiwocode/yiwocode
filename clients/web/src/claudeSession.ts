@@ -1,3 +1,4 @@
+import { guide } from "./claudeGuide";
 import { settings } from "./claudeSettings";
 import { skills, styles, validMcp } from "./structured";
 import { record, text } from "./api";
@@ -141,8 +142,10 @@ export function claudeRows(
   data: ReturnType<typeof claudeSession>,
   model: string,
   t: Copy,
+  query = "",
 ) {
-  return [
+  const search = query.trim().toLowerCase();
+  const rows = [
     ...listingRows(data.listing, t, data.sources),
     [
       "model",
@@ -226,7 +229,18 @@ export function claudeRows(
         "受限模式。请在主机核对模型与登录后在此重新检查。",
       ),
     ],
+    [
+      "plugins",
+      t(
+        "Refresh plugins and check workspace manifests when enabled by the host.",
+        "刷新插件，主机启用时检查工作区清单。",
+      ),
+    ],
   ] as const;
+  return rows.filter(
+    ([name, value]) =>
+      name.includes(search) || value.toLowerCase().includes(search),
+  );
 }
 
 export function lookupQuery(name: string) {
@@ -324,14 +338,34 @@ function listing(value: unknown) {
         disabled: row.disabled,
         configured: n(row.configured),
       } as const;
-    case "plugins":
-      check(size === 4 && typeof row.held === "boolean");
+    case "plugins": {
+      const manifests = "manifests" in row ? record(row.manifests) : undefined;
+      check(size === (manifests ? 5 : 4) && typeof row.held === "boolean");
+      const status = (
+        s: unknown,
+      ): "passed" | "refused" | "absent" | "unavailable" => {
+        check(
+          s === "absent" ||
+            s === "unavailable" ||
+            s === "passed" ||
+            s === "refused",
+        );
+        return s;
+      };
+      if (manifests) check(Object.keys(manifests).length === 2);
       return {
         kind,
         names: list(row.names),
         held: row.held,
+        manifests: manifests
+          ? {
+              plugin: status(manifests.plugin),
+              marketplace: status(manifests.marketplace),
+            }
+          : undefined,
         errors: n(row.errors),
       } as const;
+    }
     case "mcpDisabled":
       check(size === 1);
       return { kind } as const;
@@ -412,12 +446,14 @@ function listing(value: unknown) {
     }
     case "host":
       check(
-        size === 4 &&
+        ((size === 4 && !("help" in row)) ||
+          (size === 5 &&
+            (row.help === "verified" || row.help === "unavailable"))) &&
           row.login === "environmentKey" &&
           row.restricted === true &&
           row.version === "2.1.353",
       );
-      return { kind, version: row.version } as const;
+      return { kind, version: row.version, help: row.help } as const;
     case "version":
       check(size === 2 && row.version === "2.1.353");
       return { kind, version: row.version } as const;
@@ -644,8 +680,8 @@ function listingRows(
       );
       add(
         t(
-          "Use claude plugin list on the host. /plugins checks this restricted process only.",
-          "在主机运行 claude plugin list。/plugins 只检查受限进程。",
+          "Use claude plugin list on the host. /plugins checks the restricted process and enrolled manifests.",
+          "在主机运行 claude plugin list。/plugins 检查受限进程和获准的清单。",
         ),
       );
       add(
@@ -666,6 +702,21 @@ function listingRows(
           "再次用 /host 核对版本与登录。主机专属变更请在主机复核。",
         ),
       );
+      if (data.help === "verified") {
+        add(
+          t(
+            "Verified help · On the host, inspect a topic with --help. Flags are references only. Use a trusted directory and obtain authorization before making changes.",
+            "帮助已核实 · 在主机用 --help 查看用法。选项仅供查阅，变更前请确认目录可信并取得授权。",
+          ),
+        );
+        for (const row of guide) add(row);
+      } else if (data.help === "unavailable")
+        add(
+          t(
+            "Help could not be verified. Check the CLI and host isolation, then retry.",
+            "无法核实帮助。请检查 CLI 和主机隔离环境后重试。",
+          ),
+        );
       break;
     case "version":
       add(
@@ -805,6 +856,28 @@ function listingRows(
           " " +
           data.errors,
       );
+      if (data.manifests) {
+        add(
+          t(
+            "Isolated copies · Referenced files omitted, which can cause errors. No installation or activation.",
+            "隔离副本 · 未包含引用文件，可能因此报错。不安装或启用。",
+          ),
+        );
+        const labels = {
+          absent: t("File absent", "文件不存在"),
+          unavailable: t("Check unavailable", "检查不可用"),
+          passed: t("Passed", "通过"),
+          refused: t("Copy has errors or warnings", "副本有错误或警告"),
+        };
+        add("plugin.json · " + labels[data.manifests.plugin]);
+        add("marketplace.json · " + labels[data.manifests.marketplace]);
+        add(
+          t(
+            "On the host use claude plugin validate --strict <path> for the .claude-plugin file. Then check here again.",
+            "在主机对 .claude-plugin 下的文件运行 claude plugin validate --strict <路径>。然后在此复查。",
+          ),
+        );
+      }
       for (const name of data.names) add(name);
       break;
     case "skills":

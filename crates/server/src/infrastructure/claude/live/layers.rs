@@ -34,7 +34,7 @@ pub(super) async fn inspect(dir: &Path, model: &str, permit: Permit) -> Option<B
 }
 
 #[derive(PartialEq)]
-struct Snapshot {
+pub(super) struct Snapshot {
     input: Zeroizing<Vec<u8>>,
     identity: Vec<(u64, u64, i64, i64)>,
 }
@@ -57,18 +57,29 @@ impl Snapshot {
         if !config.is_absolute() || !policy.is_absolute() {
             return Err(Error::Identity);
         }
+        Self::files(
+            dir,
+            [
+                config.join("settings.json"),
+                PathBuf::from(".claude/settings.json"),
+                PathBuf::from(".claude/settings.local.json"),
+                policy.to_owned(),
+            ],
+        )
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.input
+    }
+
+    pub(super) fn files<const N: usize>(dir: &Path, paths: [PathBuf; N]) -> Result<Self> {
         let root = open(dir, OFlags::DIRECTORY)?;
         let workspace = root.metadata()?;
         let mut value = Self {
-            input: Zeroizing::new(Vec::with_capacity((MAX + 4) * 4)),
+            input: Zeroizing::new(Vec::with_capacity((MAX + 4) * N)),
             identity: vec![(workspace.dev(), workspace.ino(), 0, 0)],
         };
-        for path in [
-            config.join("settings.json"),
-            PathBuf::from(".claude/settings.json"),
-            PathBuf::from(".claude/settings.local.json"),
-            policy.to_owned(),
-        ] {
+        for path in paths {
             let handle = if path.is_absolute() {
                 open(&path, OFlags::empty())
             } else {

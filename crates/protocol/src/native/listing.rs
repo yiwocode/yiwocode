@@ -173,6 +173,13 @@ pub enum Listing {
         login: String,
         /// Restricted startup required.
         restricted: bool,
+        /// Optional host guide verification for this version.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        help: Option<HostHelp>,
     },
     /// Validated binary version only.
     Version {
@@ -234,6 +241,13 @@ pub enum Listing {
         held: bool,
         /// Errors reported without private diagnostics.
         errors: u32,
+        /// Explicit workspace manifest checks independent of the running CLI.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        manifests: Option<Manifests>,
     },
     /// Names reported by the isolated skill reload.
     Skills {
@@ -275,6 +289,7 @@ impl Listing {
                 version,
                 login,
                 restricted,
+                ..
             } => return *restricted && login == "environmentKey" && version == "2.1.353",
             Self::HistoryUnavailable {} => return true,
             Self::RecordsUnavailable {} => return true,
@@ -379,6 +394,71 @@ impl McpTool {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     }
+}
+
+/// Match the pinned help only after verifying the actual CLI under isolation.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", try_from = "String")]
+pub enum HostHelp {
+    /// All public topics matched.
+    Verified,
+    /// Incomplete check. No flags should be presented.
+    Unavailable,
+}
+impl TryFrom<String> for HostHelp {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "verified" => Ok(Self::Verified),
+            "unavailable" => Ok(Self::Unavailable),
+            _ => Err("invalid host help status"),
+        }
+    }
+}
+impl HostHelp {
+    /// Static public names. Never populated from process output.
+    pub const GUIDE: &'static str = include_str!("guide.txt");
+}
+
+/// Result of a strict manifest-only check. No content or diagnostics.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", try_from = "String")]
+pub enum Manifest {
+    /// File absent at both reads.
+    Absent,
+    /// Native schema accepted with no warnings.
+    Passed,
+    /// Native validation errors or warnings.
+    Refused,
+    /// Unable to check a stable snapshot.
+    Unavailable,
+}
+impl TryFrom<String> for Manifest {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "passed" => Ok(Self::Passed),
+            "absent" => Ok(Self::Absent),
+            "unavailable" => Ok(Self::Unavailable),
+            "refused" => Ok(Self::Refused),
+            _ => Err("invalid manifest status"),
+        }
+    }
+}
+/// Outcomes do not verify linked resources or enable a plugin.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Manifests {
+    /// Workspace plugin manifest.
+    pub plugin: Manifest,
+    /// Workspace catalog manifest.
+    pub marketplace: Manifest,
+}
+
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 /// A file-only SDK snapshot. Never substitute it for active process policy.
@@ -505,5 +585,34 @@ fn claude_settings_layers_bind_exact_scopes_and_public_names() {
         let mut bad = valid.clone();
         bad[key] = value;
         assert!(!accepts(bad));
+    }
+}
+
+#[test]
+fn claude_host_reports_only_verified_scopes_and_outcomes() {
+    use serde_json::{Value, json};
+    let accepts = |data: Value| serde_json::from_value::<Listing>(data).is_ok_and(|v| v.valid());
+    let mut host = json!({"kind":"host","restricted":true,"login":"environmentKey","version":"2.1.353","help":"verified"});
+    assert!(accepts(host.clone()));
+    for bad in [
+        json!("other"),
+        json!({"verified":null}),
+        Value::Null,
+        json!(true),
+    ] {
+        host["help"] = bad;
+        assert!(!accepts(host.clone()))
+    }
+    let mut plugins = json!({"kind":"plugins","names":[],"held":false,"errors":0,"manifests":{"plugin":"refused","marketplace":"passed"}});
+    assert!(accepts(plugins.clone()));
+    for bad in [
+        json!({"plugin":{"passed":null},"marketplace":"refused"}),
+        json!({"plugin":"passed"}),
+        Value::Null,
+        json!({"plugin":"ok","marketplace":"passed"}),
+        json!({"plugin":"absent","marketplace":"unavailable","raw":"private"}),
+    ] {
+        plugins["manifests"] = bad;
+        assert!(!accepts(plugins.clone()))
     }
 }
