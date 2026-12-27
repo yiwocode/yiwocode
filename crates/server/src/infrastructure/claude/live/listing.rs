@@ -47,7 +47,10 @@ pub(super) fn project(method: &str, data: &Value) -> Result<Listing> {
             }
             for row in entries {
                 let name = row["name"].as_str().ok_or(Error::Identity)?;
-                if row["builtin"] == true && !name.starts_with('_') {
+                if row["builtin"] == true
+                    && !name.starts_with('_')
+                    && name != "workflow-launch-exec"
+                {
                     names.push(name.to_owned());
                 }
             }
@@ -185,8 +188,8 @@ fn claude_extension_listing_never_returns_paths_or_rules() {
         ),
         (
             "commands",
-            json!({"commands":[{"name":"__internal","builtin":true},{"name":"private"},{"name":"compact","builtin":true,"description":"private"}]}),
-            json!({"kind":"commands","names":["compact"],"hidden":2}),
+            json!({"commands":[{"name":"__internal","builtin":true},{"name":"workflow-launch-exec","builtin":true},{"name":"private"},{"name":"compact","builtin":true,"description":"private"}]}),
+            json!({"kind":"commands","names":["compact"],"hidden":3}),
         ),
         (
             "get_session_cost",

@@ -196,6 +196,7 @@ export function validChoice(value: object): boolean {
           value.toolSet.includes("NotebookEdit")) ||
         (value.toolSet.length === 1 &&
           (value.toolSet[0] === "ScheduleWakeup" ||
+            value.toolSet[0] === "Workflow" ||
             value.toolSet[0] === "WebSearch")) ||
         (value.toolSet.length === 2 &&
           value.toolSet.includes("EnterPlanMode") &&
@@ -544,7 +545,10 @@ export function turn(
   if (parts[1] === "tools") {
     const toolSet = value === "none" ? [] : value.split(",");
     if (cron(toolSet) && !scope.resumed) return;
-    if (validChoice({ toolSet }) && (shell || !toolSet.includes("Bash")))
+    if (
+      validChoice({ toolSet }) &&
+      (shell || !toolSet.some((name) => name === "Bash" || name === "Workflow"))
+    )
       return { prompt, choice: { toolSet } };
   }
   const n = Number(value);

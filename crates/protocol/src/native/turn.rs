@@ -275,7 +275,9 @@ impl Choice {
                 names.len() == 2 && names.iter().any(|s| s == "Read")
             }
             Self::ToolSet(names)
-                if names.as_slice() == ["ScheduleWakeup"] || names.as_slice() == ["WebSearch"] =>
+                if names.as_slice() == ["ScheduleWakeup"]
+                    || names.as_slice() == ["WebSearch"]
+                    || names.as_slice() == ["Workflow"] =>
             {
                 true
             }
@@ -387,9 +389,14 @@ impl Choice {
             .ok()
             .filter(serde_json::Value::is_object)
     }
+    /// A local script runs as a single supervised task, never mixed with other tools.
+    pub fn workflow(&self) -> bool {
+        matches!(self,Self::ToolSet(names) if names.as_slice()==["Workflow"])
+    }
     /// The server must separately authorize command execution for an explicit request.
     pub fn requires_shell(&self) -> bool {
         matches!(self, Self::BackgroundShell(true) | Self::MonitorShell(true))
+            || self.workflow()
             || matches!(self,Self::ToolSet(names) if names.iter().any(|n|n=="Bash"))
     }
     /// Roles that exclude edits and shell access for the turn.
@@ -616,6 +623,10 @@ fn turn_settings_require_explicit_values_and_one_task() {
 
 #[test]
 fn web_search_uses_the_shared_explicit_selection_without_other_tools() {
+    let (script, _) = parse("/tools Workflow sample").unwrap();
+    assert!(script.workflow() && script.requires_shell());
+    assert!(!Choice::ToolSet(vec!["Workflow".into(), "Bash".into()]).valid());
+    assert!(!Choice::DenyTools(vec!["Workflow".into()]).valid());
     let (choice, text) = parse("/tools WebSearch public question").unwrap();
     assert!(matches!(choice, Choice::ToolSet(ref names) if names.as_slice()==["WebSearch"]));
     assert_eq!(text, "public question");

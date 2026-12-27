@@ -368,6 +368,11 @@ test("structured output preserves task spacing and rejects ambiguous fields", ()
 });
 test("selected tools can narrow a turn without enabling shell access", () => {
   const scope = { agents: [], styles: [], limit: 0, auto: false };
+  expect(turn("/tools Workflow task", scope, true)?.choice).toEqual({
+    toolSet: ["Workflow"],
+  });
+  expect(turn("/tools Workflow task", scope, false)).toBeUndefined();
+  expect(turn("/tools Workflow,Read task", scope, true)).toBeUndefined();
   expect(turn("/tools WebSearch task", scope)?.choice).toEqual({
     toolSet: ["WebSearch"],
   });
@@ -757,6 +762,39 @@ test("Config ties public fields to their reported sources without values", () =>
     [group, { ...group, fields: ["model", "model"] }],
   ])
     expect(() => read(bad)).toThrow();
+});
+test("Native command inspection explains scope without introducing actions", () => {
+  const listing = {
+    kind: "commands",
+    names: ["insights", "fast", "heapdump", "new-command"],
+    hidden: 2,
+  };
+  const report = claudeSession({
+    resumed: false,
+    forkPending: false,
+    style: "default",
+    styles: ["default"],
+    appliedEffort: "low",
+    agents: [],
+    commands: 4,
+    mcpServers: 0,
+    settings: [],
+    listing,
+  });
+  const rows = claudeRows(report, "model", (en) => en, "commands").map(
+    ([, row]) => row,
+  );
+  expect(
+    rows.some((row) => row.includes("insights") && row.includes("history")),
+  ).toBe(true);
+  expect(
+    rows.some((row) => row.includes("fast") && row.includes("Unavailable")),
+  ).toBe(true);
+  expect(
+    rows.some((row) => row.includes("heapdump") && row.includes("secrets")),
+  ).toBe(true);
+  expect(rows.some((row) => row.includes("new-command"))).toBe(true);
+  expect(rows.join(" ")).not.toContain("team-onboarding");
 });
 test("Host inspection cannot forward credentials or assert unrestricted access", () => {
   const sample = {

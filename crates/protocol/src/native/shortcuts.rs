@@ -63,8 +63,22 @@ impl Action {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Notice {
+    name: &'static str,
+    pub en: &'static str,
+    pub zh: &'static str,
+}
+
+/// Explain a listed name without granting it a route or permission.
+pub fn command_notice(name: &str) -> Option<&'static Notice> {
+    CATALOG.notices.iter().find(|item| item.name == name)
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields, bound(deserialize = "'de: 'static"))]
 struct Catalog {
+    notices: Vec<Notice>,
     inspections: Vec<Inspection>,
     actions: Vec<Action>,
 }
@@ -90,6 +104,10 @@ fn bundled_shortcuts_have_unique_routes_and_typed_presets() {
     use super::{listing::Lookup, turn};
     use crate::capabilities::FEATURES;
     let mut seen = std::collections::BTreeSet::new();
+    for notice in &CATALOG.notices {
+        assert!(seen.insert(notice.name));
+        assert!(!notice.en.is_empty() && !notice.zh.is_empty());
+    }
     for (name, feature) in inspections()
         .iter()
         .map(|i| (i.name, i.feature))

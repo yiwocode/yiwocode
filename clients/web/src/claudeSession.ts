@@ -1083,7 +1083,10 @@ function listingRows(
           "仅供查看。已接入的操作见输入菜单。",
         ),
       );
-      for (const name of data.names) add(name);
+      for (const name of data.names) {
+        const notice = shortcuts.notices.find((entry) => entry.name === name);
+        add(notice ? name + " · " + t(notice.en, notice.zh) : name);
+      }
       break;
     case "mcpDisabled":
       add(

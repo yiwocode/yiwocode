@@ -1,4 +1,4 @@
-//! One approved local shell job, monitor or subagent. Claude may finish the first answer either
+//! One approved local shell job, monitor, workflow or subagent. Claude may finish the first answer either
 //! side of the notification. A watch may also produce interim replies. Only
 //! the final result carries the producer's run identifier.
 use super::super::{Phase, identifier};
@@ -21,11 +21,12 @@ enum Stage {
     Read,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 enum Kind {
     #[default]
     Shell,
     Monitor,
+    Workflow(Script),
     Agent(&'static str),
 }
 
@@ -35,6 +36,12 @@ enum Replies {
     Initial,
     Waiting,
     Final,
+}
+
+struct Script {
+    source: String,
+    description: String,
+    name: String,
 }
 
 #[derive(Default)]
@@ -64,6 +71,19 @@ impl Job {
             ..Self::default()
         }
     }
+    pub(super) fn workflow(tool: String, input: &Value) -> Result<Self> {
+        Ok(Self {
+            kind: Kind::Workflow(Script {
+                source: input["script"].as_str().ok_or(Error::Identity)?.to_owned(),
+                description: input["description"]
+                    .as_str()
+                    .ok_or(Error::Identity)?
+                    .to_owned(),
+                name: String::new(),
+            }),
+            ..Self::new(tool)
+        })
+    }
     pub(super) fn monitor(tool: String) -> Self {
         Self {
             tool,
@@ -78,7 +98,9 @@ impl Job {
         }
     }
     fn task_type(&self) -> &'static str {
-        if matches!(self.kind, Kind::Agent(_)) {
+        if matches!(self.kind, Kind::Workflow(_)) {
+            "local_workflow"
+        } else if matches!(self.kind, Kind::Agent(_)) {
             "local_agent"
         } else {
             "local_bash"
@@ -90,6 +112,12 @@ impl Job {
                 result["agentId"] != self.task
                     || result["resolvedModel"] != model
                     || result["isAsync"] != true
+                    || result["status"] != "async_launched"
+            } else if let Kind::Workflow(script) = &self.kind {
+                result["taskId"] != self.task
+                    || result["taskType"] != self.task_type()
+                    || result["workflowName"] != script.name
+                    || result["summary"] != script.description
                     || result["status"] != "async_launched"
             } else if matches!(self.kind, Kind::Monitor) {
                 result["taskId"] != self.task || result["persistent"] != false
@@ -223,6 +251,7 @@ impl Job {
                 if entry["task_type"] != self.task_type()
                     || matches!(self.kind, Kind::Agent(_))
                         && entry["subagent_type"] != "general-purpose"
+                    || matches!(&self.kind,Kind::Workflow(s) if entry["description"]!=s.description)
                     || !entry["parent_task_id"].is_null()
                 {
                     return Err(Error::Identity);
@@ -239,8 +268,18 @@ impl Job {
                     && (!matches!(self.kind, Kind::Agent(_))
                         || frame["subagent_type"] == "general-purpose"
                             && frame["spawn_depth"] == 1)
-                    && frame["is_backgrounded"] == true =>
+                    && (matches!(self.kind, Kind::Workflow(_))
+                        || frame["is_backgrounded"] == true) =>
             {
+                if let Kind::Workflow(script) = &mut self.kind {
+                    if frame["prompt"] != script.source
+                        || frame["description"] != script.description
+                        || frame.get("is_backgrounded").is_some_and(|v| v != true)
+                    {
+                        return Err(Error::Identity);
+                    }
+                    script.name = identifier(&frame["workflow_name"])?.to_owned();
+                }
                 self.stage = Stage::Started
             }
             Some("task_updated") if self.stage == Stage::Running && self.identity(frame) => {
@@ -257,9 +296,9 @@ impl Job {
                     && frame["tool_use_id"] == self.tool
                     && frame["status"] == if self.success { "completed" } else { "failed" } =>
             {
-                if !matches!(self.kind, Kind::Agent(_)) {
+                if matches!(self.kind, Kind::Shell | Kind::Monitor) {
                     self.wire = request("get_task_output", &self.task);
-                } else if self.success && !self.child_reply {
+                } else if matches!(self.kind, Kind::Agent(_)) && self.success && !self.child_reply {
                     return Err(Error::Identity);
                 }
                 self.stage = Stage::Notified;
@@ -267,8 +306,14 @@ impl Job {
             Some("background_tasks_changed")
                 if self.stage == Stage::Notified && frame["tasks"] == json!([]) =>
             {
-                if matches!(self.kind, Kind::Agent(_)) {
-                    let (stage, text) = if self.success {
+                if matches!(self.kind, Kind::Agent(_) | Kind::Workflow(_)) {
+                    let (stage, text) = if matches!(self.kind, Kind::Workflow(_)) {
+                        if self.success {
+                            (ToolStage::Completed(None), "Local workflow completed")
+                        } else {
+                            (ToolStage::Failed, "Local workflow failed")
+                        }
+                    } else if self.success {
                         (ToolStage::Completed(None), "Subagent completed")
                     } else {
                         (ToolStage::Failed, "Subagent failed")
@@ -451,4 +496,58 @@ fn claude_monitor_line_replies_never_finish_the_job() {
     watch.result(&mut rpc, &final_reply).unwrap();
     assert!(watch.finished());
     assert!(watch.result(&mut rpc, &line).is_err());
+}
+
+#[test]
+fn claude_workflow_correlates_script_receipt_and_final_run() {
+    let sid = "01234567-89ab-4cde-8123-456789abcdef";
+    let mut rpc = Claude::new(std::num::NonZeroU64::MIN, sid, true).unwrap();
+    let mut events = VecDeque::new();
+    let mut job = Job::workflow(
+        "op".into(),
+        &json!({"script":"return 1","description":"sample"}),
+    )
+    .unwrap();
+    let mut receive = |job: &mut Job, mut frame: Value| {
+        frame["type"] = json!("system");
+        frame["session_id"] = json!(sid);
+        job.consume(&mut rpc, &frame, Path::new("/test"), &mut events)
+    };
+    let item =
+        json!({"task_type":"local_workflow","task_id":"id","run_id":"run","description":"sample"});
+    assert!(
+        receive(
+            &mut job,
+            json!({"subtype":"background_tasks_changed","tasks":[item]})
+        )
+        .unwrap()
+    );
+    let mut start = item;
+    start["subtype"] = json!("task_started");
+    start["workflow_name"] = json!("one");
+    start["tool_use_id"] = json!("op");
+    start["prompt"] = json!("return 2");
+    assert!(receive(&mut job, start.clone()).is_err());
+    start["prompt"] = json!("return 1");
+    assert!(receive(&mut job, start).unwrap());
+    let mut receipt = json!({"status":"async_launched","taskId":"id","taskType":"local_workflow","summary":"sample","workflowName":"other","runId":"wf_inner"});
+    assert!(job.launched(&receipt).is_err());
+    receipt["workflowName"] = json!("one");
+    job.launched(&receipt).unwrap();
+    assert_eq!(job.stop().unwrap(), request("stop_task", "id"));
+    assert!(receive(&mut job,json!({"subtype":"task_updated","task_id":"id","run_id":"run","patch":{"status":"completed"}})).unwrap());
+    let mut note = json!({"subtype":"task_notification","task_id":"id","run_id":"wrong","tool_use_id":"op","status":"completed"});
+    assert!(receive(&mut job, note.clone()).is_err());
+    note["run_id"] = json!("run");
+    assert!(receive(&mut job, note).unwrap());
+    assert!(!job.writing());
+    assert!(
+        receive(
+            &mut job,
+            json!({"subtype":"background_tasks_changed","tasks":[]})
+        )
+        .unwrap()
+    );
+    assert!(!job.finished());
+    assert_eq!(events.len(), 1);
 }

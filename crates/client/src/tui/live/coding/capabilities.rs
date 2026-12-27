@@ -972,7 +972,7 @@ impl Room {
                 "/report"=>return Some(tr("Review task · Only Read and ReportFindings · Approve each request separately", "审查任务 · 仅限 Read 和 ReportFindings · 逐次审批").into()),
                 "/tools" => {
                     let bash = if self.coding.capabilities.has("tools.shell") {
-                        ",Bash"
+                        ",Bash / Workflow"
                     } else {
                         ""
                     };

@@ -109,6 +109,7 @@ impl Tool {
                     | "Edit"
                     | "WebFetch"
                     | "WebSearch"
+                    | "Workflow"
                     | "Monitor"
                     | "Bash"
                     | "Agent"
@@ -243,6 +244,15 @@ impl Tool {
                         .is_some_and(|s| !s.trim().is_empty()) =>
             {
                 result["url"].clone()
+            }
+            "Workflow"
+                if result["status"] == "async_launched"
+                    && result["taskType"] == "local_workflow"
+                    && identifier(&result["taskId"]).is_ok()
+                    && identifier(&result["runId"]).is_ok()
+                    && identifier(&result["workflowName"]).is_ok() =>
+            {
+                result["summary"].clone()
             }
             "Monitor"
                 if identifier(&result["taskId"]).is_ok()
@@ -436,6 +446,7 @@ impl Claude {
             tool.expected = match tool.name.as_str() {
                 "Agent" => Some(fingerprint(&json!([input["description"], input["prompt"]]))),
                 "WebFetch" => Some(fingerprint(&input["url"])),
+                "Workflow" => Some(fingerprint(&input["description"])),
                 "Monitor" => Some(fingerprint(&input["timeout_ms"])),
                 "Bash" if input["run_in_background"] == true => {
                     Some(fingerprint(&Value::Bool(true)))

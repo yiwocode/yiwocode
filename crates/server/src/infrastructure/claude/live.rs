@@ -470,10 +470,11 @@ impl Live {
                         .as_ref()
                         .is_some_and(|i| self.cron.preview(&t.name, i, &self.workspace).is_some())
                 });
-        let background = matches!(
-            self.choice,
-            Some(Choice::BackgroundShell(true) | Choice::MonitorShell(true))
-        );
+        let background = self.choice.as_ref().is_some_and(Choice::workflow)
+            || matches!(
+                self.choice,
+                Some(Choice::BackgroundShell(true) | Choice::MonitorShell(true))
+            );
         let selected = match &self.choice {
             Some(Choice::McpTool(item) | Choice::McpCall(item)) => Some((
                 self.workspace.clone(),
@@ -548,20 +549,24 @@ impl Live {
             if !self.selected_tool().await {
                 return Err(Error::Identity);
             }
-            if matches!(
-                self.choice,
-                Some(
-                    Choice::BackgroundShell(true)
-                        | Choice::MonitorShell(true)
-                        | Choice::Delegate(_)
+            if self.choice.as_ref().is_some_and(Choice::workflow)
+                || matches!(
+                    self.choice,
+                    Some(
+                        Choice::BackgroundShell(true)
+                            | Choice::MonitorShell(true)
+                            | Choice::Delegate(_)
+                    )
                 )
-            ) {
+            {
                 if self.job.is_some() {
                     return Err(Error::Identity);
                 }
                 let id = self.rpc.tool.as_ref().ok_or(Error::Identity)?.id.clone();
                 self.job = Some(if ticket.name == "Agent" {
                     job::Job::agent(id, self.model)
+                } else if ticket.name == "Workflow" {
+                    job::Job::workflow(id, ticket.input.as_ref().ok_or(Error::Identity)?)?
                 } else if ticket.name == "Monitor" {
                     job::Job::monitor(id)
                 } else {

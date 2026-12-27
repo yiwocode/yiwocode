@@ -639,7 +639,15 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
         "/{name}  Check host settings and policy, then Ctrl+R",
         "/{name}  请在主机核对设置和策略后按 Ctrl+R"
     ));
-    rows.extend(items.iter().map(|item| format!("/{name}  {item}")));
+    for item in items {
+        if name == "commands"
+            && let Some(note) = yiwocode_protocol::native::shortcuts::command_notice(item)
+        {
+            rows.push(format!("/commands  {item} · {}", tr(note.en, note.zh)));
+        } else {
+            rows.push(format!("/{name}  {item}"));
+        }
+    }
 }
 
 fn cli(rows: &mut Vec<String>, state: yiwocode_protocol::native::listing::SdkState) {

@@ -1,4 +1,14 @@
 {
+  "notices": [
+    {"name":"auto-mode-setup","en":"Host only · Review policy proposals in Claude Code before applying","zh":"仅限主机 · 在 Claude Code 审阅策略建议后再决定是否应用"},
+    {"name":"heapdump","en":"Host only · Memory snapshots may contain secrets. Keep them private","zh":"仅限主机 · 内存快照可能含密钥，请勿分享"},
+    {"name":"insights","en":"Host only · Uses history across sessions. Review scope in Claude Code","zh":"仅限主机 · 涉及跨会话历史，请在 Claude Code 核对范围"},
+    {"name":"team-onboarding","en":"Host only · Review history and sharing scope in Claude Code","zh":"仅限主机 · 请在 Claude Code 核对历史和分享范围"},
+    {"name":"fast","en":"Unavailable in the Agent SDK · Use /model to check alternatives","zh":"当前 SDK 不支持 · 用 /model 查看其他选择"},
+    {"name":"focus","en":"Unavailable in this runtime · Check /version after an upgrade","zh":"当前运行时不支持 · 升级后可用 /version 复查"},
+    {"name":"debug","en":"Host only · Check logs privately in Claude Code","zh":"仅限主机 · 请在 Claude Code 私下查看日志"},
+    {"name":"security-review","en":"Inventory only · No action in this client","zh":"仅列出名称 · 客户端无此操作"}
+  ],
   "inspections": [
     {"name": "commands", "feature": "nativeCommands.list", "query": "?inspect=commands"},
     {"name": "cost", "feature": "cost.total", "query": "?inspect=cost"},

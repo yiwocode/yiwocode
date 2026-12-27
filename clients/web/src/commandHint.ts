@@ -323,7 +323,7 @@ export function commandHint(
           "本轮 · none 或逗号分隔的工具名称，再输入任务 · 仍需审批",
         ) +
         " · WebSearch / ScheduleWakeup (60–480s) / Read,NotebookEdit / EnterPlanMode,ExitPlanMode / Glob,Grep,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,ToolSearch (+ Task*),Read,Edit,Write,AskUserQuestion" +
-        (shell ? ",Bash" : "")
+        (shell ? ",Bash / Workflow" : "")
       );
     case "agent":
       return (

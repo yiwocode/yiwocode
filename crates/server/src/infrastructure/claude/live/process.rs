@@ -613,6 +613,9 @@ pub(super) fn tools(purpose: Purpose, shell: bool, choice: Option<&Choice>) -> V
     if matches!(choice, Some(Choice::WebFetch(_))) {
         return vec!["WebFetch"];
     }
+    if choice.is_some_and(Choice::workflow) {
+        return if shell { vec!["Workflow"] } else { vec![] };
+    }
     if matches!(choice, Some(Choice::MonitorShell(true))) {
         return if shell { vec!["Monitor"] } else { vec![] };
     }
@@ -680,7 +683,10 @@ fn launch_policy(choice: Option<&Choice>, tools: &[&str]) -> Launch {
     match choice {
         Some(c) if c.cron() => Launch::Reminder,
         None | Some(Choice::Local(_) | Choice::RewindFiles(_)) => Launch::Standard,
-        Some(Choice::ToolSet(_)) if tools == ["WebSearch"] => Launch::ReadOnlyProject,
+        // Native startup can create sandbox placeholders before approval.
+        Some(Choice::ToolSet(_)) if tools == ["WebSearch"] || tools == ["Workflow"] => {
+            Launch::ReadOnlyProject
+        }
         Some(c) if tools.is_empty() && c.mcp().is_none() => Launch::ReadOnlyProject,
         Some(_) => Launch::Standard,
     }
@@ -1063,6 +1069,11 @@ fn claude_explicit_tool_selection_cannot_add_permissions() {
     assert_eq!(tools(chat, true, Some(&watch)), ["Monitor"]);
     assert!(tools(chat, false, Some(&watch)).is_empty());
     assert!(tools(Purpose::Transfer, true, Some(&watch)).is_empty());
+    let workflow = Choice::ToolSet(vec!["Workflow".into()]);
+    assert_eq!(tools(chat, true, Some(&workflow)), ["Workflow"]);
+    assert!(launch_policy(Some(&workflow), &["Workflow"]) == Launch::ReadOnlyProject);
+    assert!(tools(chat, false, Some(&workflow)).is_empty());
+    assert!(!tools(chat, true, None).contains(&"Workflow"));
     let search = Choice::ToolSet(vec!["WebSearch".into()]);
     assert_eq!(tools(chat, false, Some(&search)), ["WebSearch"]);
     assert!(!tools(chat, true, None).contains(&"WebSearch"));

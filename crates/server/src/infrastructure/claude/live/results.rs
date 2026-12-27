@@ -109,14 +109,15 @@ impl Live {
                 {
                     return Err(Error::Identity);
                 }
-                let background = matches!(
-                    self.choice,
-                    Some(
-                        Choice::BackgroundShell(true)
-                            | Choice::MonitorShell(true)
-                            | Choice::Delegate(_)
-                    )
-                );
+                let background = self.choice.as_ref().is_some_and(Choice::workflow)
+                    || matches!(
+                        self.choice,
+                        Some(
+                            Choice::BackgroundShell(true)
+                                | Choice::MonitorShell(true)
+                                | Choice::Delegate(_)
+                        )
+                    );
                 if (background || matches!(name.as_str(), "WebFetch" | "WebSearch"))
                     && (ordinal != 1 || !self.rpc.waiting.is_empty())
                 {
@@ -137,6 +138,7 @@ impl Live {
                     "WebSearch" => return Err(Error::Identity),
                     n if super::search::supported(n) => "Search",
                     "WebFetch" => "WebFetch",
+                    "Workflow" if background => "Local workflow",
                     "Monitor" if background => "Monitor command",
                     "Bash" if background => "Background command",
                     "Bash" => "Command",

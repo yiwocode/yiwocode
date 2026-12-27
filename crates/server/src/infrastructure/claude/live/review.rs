@@ -131,6 +131,40 @@ fn claude_fetch_binds_one_page_and_one_visible_question() {
     }
 }
 
+fn workflow(input: &Value) -> Option<String> {
+    let args = input.as_object()?;
+    let description = label(args.get("description")?)?;
+    let script = args.get("script")?.as_str()?;
+    if args.len() != 2
+        || script.trim().is_empty()
+        || !script.split('\n').all(safe_label)
+        || [description, script]
+            .iter()
+            .any(|s| s.contains(['\u{2028}', '\u{2029}']))
+    {
+        return None;
+    }
+    Some(format!(
+        "Claude Code · Local workflow\nRun this script on the host. The project is read-only. The script may access native settings, use the network and start additional model calls. Stop interrupts the turn.\nDescription · {description}\nScript\n{script}"
+    ))
+}
+
+#[test]
+fn claude_workflow_requires_an_exact_reviewable_script() {
+    let input = json!({"script":"return 2 + 2","description":"Compute a sum"});
+    assert!(workflow(&input).unwrap().ends_with("return 2 + 2"));
+    for (k, v) in [
+        ("script", " "),
+        ("script", "a\u{202e}b"),
+        ("description", "a\nb"),
+        ("path", "other.js"),
+    ] {
+        let mut bad = input.clone();
+        bad[k] = json!(v);
+        assert!(workflow(&bad).is_none());
+    }
+}
+
 fn monitor(input: &Value) -> Option<String> {
     // Only the command variant is reviewable. No socket or persistent watch.
     let args = input.as_object()?;
@@ -249,6 +283,7 @@ pub(super) fn inspect(
         Some(super::Choice::WebFetch(p)) => Some(p.clone()),
         _ => None,
     };
+    let scripted = choice.is_some_and(super::Choice::workflow);
     let watch = matches!(choice, Some(super::Choice::MonitorShell(true)));
     let background = matches!(
         choice,
@@ -315,6 +350,8 @@ pub(super) fn inspect(
             super::search::preview(&ticket.name, &input, &root)
         } else if ticket.name == "Agent" && background {
             delegation(&input, &root)
+        } else if ticket.name == "Workflow" && scripted {
+            workflow(&input)
         } else if ticket.name == "Monitor" && watch {
             monitor(&input)
         } else if ticket.name == "Bash" {
