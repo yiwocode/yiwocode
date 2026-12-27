@@ -261,6 +261,8 @@ pub(super) fn inspect(
         let detail = if let Some(preview) = preview.filter(|s| s.len() <= 16000) {
             ticket.input = Some(input);
             format!("{preview}\n{destination}")
+        } else if ticket.name == "NotebookEdit" {
+            "Claude Code · NotebookEdit · Cannot verify this edit. Deny it. Check the workspace path and unique cell IDs. Try a smaller notebook with safe text. Each escaped file copy must fit within 48 KiB.".to_owned()
         } else if timer_selected {
             "Claude Code · Deny this request. Use one UTC reminder within 8 minutes (minute hour * * *, recurring=false, durable=false), a plain message and only this turn's timer ID.".to_owned()
         } else {

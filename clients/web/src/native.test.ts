@@ -322,6 +322,12 @@ test("selected tools can narrow a turn without enabling shell access", () => {
   ).toEqual({
     toolSet: ["Glob", "Grep", "ListAgents", "ToolSearch", "TaskList"],
   });
+  expect(turn("/tools Read,NotebookEdit task", scope)?.choice).toEqual({
+    toolSet: ["Read", "NotebookEdit"],
+  });
+  expect(turn("/tools NotebookEdit task", scope)).toBeUndefined();
+  expect(turn("/tools NotebookEdit,Read,Write task", scope)).toBeUndefined();
+  expect(turn("/deny-tools NotebookEdit task", scope)).toBeUndefined();
   expect(turn("/tools Read,ReportFindings task", scope)?.choice).toEqual({
     toolSet: ["Read", "ReportFindings"],
   });

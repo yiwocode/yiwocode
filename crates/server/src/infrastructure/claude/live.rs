@@ -33,6 +33,7 @@ use std::collections::VecDeque;
 mod picker;
 mod planning;
 pub(crate) use picker::picker;
+mod notebook;
 mod order;
 pub(super) use order::ordered;
 mod process;

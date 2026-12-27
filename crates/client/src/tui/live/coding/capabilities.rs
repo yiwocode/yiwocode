@@ -904,7 +904,7 @@ impl Room {
                         ""
                     };
                     return Some(format!(
-                        "Claude · none / ScheduleWakeup (60–480s) / EnterPlanMode,ExitPlanMode / Glob,Grep,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,ToolSearch (+ Task*),Read,Edit,Write,AskUserQuestion{bash} · {task}"
+                        "Claude · none / ScheduleWakeup (60–480s) / Read,NotebookEdit / EnterPlanMode,ExitPlanMode / Glob,Grep,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,ToolSearch (+ Task*),Read,Edit,Write,AskUserQuestion{bash} · {task}"
                     ));
                 }
                 "/autocompact" => {

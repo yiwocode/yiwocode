@@ -105,6 +105,7 @@ impl Tool {
                     | "CronList"
                     | "ToolSearch"
                     | "Write"
+                    | "NotebookEdit"
                     | "Edit"
                     | "Bash"
                     | "Agent"
@@ -185,6 +186,16 @@ impl Tool {
             "ReportFindings" => return result["findings"].is_array() && result["count"].is_u64(),
             "TaskList" => return result["tasks"].is_array(),
             "ListAgents" => return result["sections"].is_array() && result["listing"].is_string(),
+            "Read" if result["type"] == "notebook" && result["file"]["cells"].is_array() => {
+                result["file"]["filePath"].clone()
+            }
+            "NotebookEdit"
+                if result["error"] == ""
+                    && result["updated_file"].is_string()
+                    && result["original_file"].is_string() =>
+            {
+                json!([result["notebook_path"], result["new_source"]])
+            }
             "Read" if result["type"] == "text" && result["file"]["content"].is_string() => {
                 result["file"]["filePath"].clone()
             }
@@ -398,6 +409,10 @@ impl Claude {
                     Some(fingerprint(&Value::Bool(true)))
                 }
                 "ToolSearch" => Some(fingerprint(&input["query"])),
+                "NotebookEdit" => Some(fingerprint(&json!([
+                    input["notebook_path"],
+                    input["new_source"]
+                ]))),
                 "Read" => Some(fingerprint(&input["file_path"])),
                 "Edit" => Some(fingerprint(&json!([
                     input["file_path"],
@@ -459,6 +474,26 @@ impl Claude {
             tool.decision = Decision::Written;
             self.phase = Phase::Result;
             return Ok(None);
+        }
+        // The CLI can refuse malformed input before asking for permission.
+        // Match both native error fields and the exact call metadata. Never
+        // echo the model or validator payload or fill in a missing argument.
+        if self.phase == Phase::Permission
+            && tool.name == "NotebookEdit"
+            && block["is_error"] == true
+            && frame["tool_result_meta"]
+                == json!([{"id":tool.id,"remedy":{"kind":"advice_to_claude"},"input_invalid":true}])
+            && block["content"].as_str().is_some_and(|s| {
+                s.starts_with("<tool_use_error>InputValidationError: NotebookEdit ")
+                    && s.ends_with("</tool_use_error>")
+            })
+            && frame["tool_use_result"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("InputValidationError: [") && s.ends_with(']'))
+        {
+            tool.decision = Decision::Refused;
+            self.advance();
+            return Ok(Some(ClaudeEvent::InvalidNotebookInput));
         }
         if self.phase == Phase::Permission && tool.name == "CronDelete" {
             if !tool.missing_reminder(frame, block) {

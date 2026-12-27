@@ -35,6 +35,25 @@ impl Live {
         let success = matches!(event, ClaudeEvent::Written(_));
         let denied = matches!(event, ClaudeEvent::Denied(_));
         match event {
+            ClaudeEvent::InvalidNotebookInput => {
+                if !process::tools(self.purpose, self.shell, self.choice.as_ref())
+                    .contains(&"NotebookEdit")
+                {
+                    return Err(Error::Identity);
+                }
+                let ordinal = self.ordinal()?;
+                self.pending.push_back(Event::Tool {
+                    ordinal,
+                    stage: ToolStage::Failed,
+                    text: "Invalid notebook arguments. A corrected edit still requires approval."
+                        .into(),
+                });
+                Ok(Event::Tool {
+                    ordinal,
+                    stage: ToolStage::Started("File change"),
+                    text: "NotebookEdit refused by Claude Code before approval.\n".into(),
+                })
+            }
             ClaudeEvent::MissingReminder => {
                 if !self.timer() {
                     return Err(Error::Identity);
@@ -87,7 +106,7 @@ impl Live {
                     n if super::planning::supported(n) => "Plan mode",
                     n if super::tasks::supported(n) => "Task",
                     n if super::search::supported(n) => "Search",
-                    "Edit" | "Write" => "File change",
+                    "Edit" | "Write" | "NotebookEdit" => "File change",
                     "Agent" if background => "Subagent",
                     "Bash" if background => "Background command",
                     "Bash" => "Command",
@@ -177,12 +196,22 @@ impl Live {
                     if let Some(file) = ticket.file {
                         let reader = self.reader.clone().ok_or(Error::Identity)?;
                         let text = format!("{} completed · {}", ticket.name, file.path);
+                        let notebook =
+                            if ticket.name == "NotebookEdit" {
+                                Some(file.notebook(
+                                    ticket.input.as_ref().ok_or(Error::Identity)?,
+                                    result,
+                                )?)
+                            } else {
+                                None
+                            };
                         let full_read =
                             ticket.name == "Read" && file.matches_read(&self.workspace, result);
                         let mut report = std::mem::take(&mut self.changes);
                         self.proof = Some(tokio::task::spawn_blocking(move || {
-                            let file =
+                            let mut file =
                                 std::sync::Arc::try_unwrap(file).map_err(|_| Error::Identity)?;
+                            file.finish(notebook);
                             file.verify(&reader)?;
                             let read = if full_read {
                                 file.verified_read(&reader)

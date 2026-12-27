@@ -502,7 +502,12 @@ pub(super) fn tools(purpose: Purpose, shell: bool, choice: Option<&Choice>) -> V
     }
     if let Some(Choice::ToolSet(names)) = choice {
         tools.extend_from_slice(yiwocode_protocol::native::turn::EXTRA_TOOLS);
-        tools.extend(["EnterPlanMode", "ExitPlanMode", "ScheduleWakeup"]);
+        tools.extend([
+            "EnterPlanMode",
+            "ExitPlanMode",
+            "ScheduleWakeup",
+            "NotebookEdit",
+        ]);
         tools.retain(|s| names.iter().any(|n| n == s));
     }
     if let Some(Choice::DenyTools(names)) = choice {

@@ -34,7 +34,7 @@ fn relative(root: &Path, input: &Value) -> Option<String> {
     Some(path)
 }
 
-fn display(text: &str) -> bool {
+pub(super) fn display(text: &str) -> bool {
     text.split('\n')
         .all(|line| safe_label(&line.replace('\t', " ")))
 }
@@ -69,7 +69,14 @@ impl File {
         name: &str,
         input: &Value,
     ) -> Option<(Self, String)> {
-        let path = relative(root, input)?;
+        let path = if name == "NotebookEdit" {
+            relative(
+                root,
+                &serde_json::json!({"file_path":input["notebook_path"]}),
+            )?
+        } else {
+            relative(root, input)?
+        };
         let (identity, before) = workspace.approval_source(&path).ok()?;
         let keys = input.as_object()?.keys();
         let mut detail = format!("Claude Code · {name}\n{path}");
@@ -85,6 +92,15 @@ impl File {
                         write!(detail, " · {k} {}", v.as_u64()?).ok()?;
                     }
                 }
+                None
+            }
+            "NotebookEdit" if path.ends_with(".ipynb") => {
+                let original = before.as_ref()?;
+                if !display(original) {
+                    return None;
+                }
+                let preview = super::notebook::preview(original, input)?;
+                write!(detail, "\n{preview}").ok()?;
                 None
             }
             "Write" if keys.len() == 2 => {
@@ -128,6 +144,16 @@ impl File {
             },
             detail,
         ))
+    }
+
+    pub(super) fn notebook(&self, input: &Value, result: &Value) -> Result<Zeroizing<String>> {
+        super::notebook::receipt(self.before.as_ref().ok_or(Error::Identity)?, input, result)
+            .ok_or(Error::Identity)
+    }
+    pub(super) fn finish(&mut self, updated: Option<Zeroizing<String>>) {
+        if let Some(bytes) = updated {
+            self.after = Some(bytes)
+        }
     }
 
     pub(super) fn recheck(&self, workspace: &Workspace) -> Result<()> {

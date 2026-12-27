@@ -222,7 +222,7 @@ export function commandHint(
           "This turn · none or comma-separated names, then task · approval still required",
           "本轮 · none 或逗号分隔的工具名称，再输入任务 · 仍需审批",
         ) +
-        " · ScheduleWakeup (60–480s) / EnterPlanMode,ExitPlanMode / Glob,Grep,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,ToolSearch (+ Task*),Read,Edit,Write,AskUserQuestion" +
+        " · ScheduleWakeup (60–480s) / Read,NotebookEdit / EnterPlanMode,ExitPlanMode / Glob,Grep,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,ToolSearch (+ Task*),Read,Edit,Write,AskUserQuestion" +
         (shell ? ",Bash" : "")
       );
     case "agent":

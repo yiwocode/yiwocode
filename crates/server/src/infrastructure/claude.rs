@@ -51,6 +51,7 @@ pub enum ClaudeEvent {
     Written(ClaudePermission),
     Failed(ClaudePermission),
     MissingReminder,
+    InvalidNotebookInput,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

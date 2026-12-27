@@ -213,6 +213,9 @@ export function validChoice(value: object): boolean {
     return (
       Array.isArray(value.toolSet) &&
       (cron(value.toolSet) ||
+        (value.toolSet.length === 2 &&
+          value.toolSet.includes("Read") &&
+          value.toolSet.includes("NotebookEdit")) ||
         (value.toolSet.length === 1 && value.toolSet[0] === "ScheduleWakeup") ||
         (value.toolSet.length === 2 &&
           value.toolSet.includes("EnterPlanMode") &&

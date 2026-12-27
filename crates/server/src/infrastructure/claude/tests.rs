@@ -660,3 +660,41 @@ fn claude_missing_timer_requires_matching_input_and_both_error_fields() {
         }
     }
 }
+
+#[test]
+fn claude_notebook_invalid_input_is_a_correlated_preapproval_refusal() {
+    for changed in ["", "id", "result", "content", "flag", "metadata", "tool"] {
+        let mut c = started();
+        begin(&mut c, "tool").unwrap();
+        let name = if changed == "tool" {
+            "Write"
+        } else {
+            "NotebookEdit"
+        };
+        let mut block = json!({"type":"tool_use","name":name,"id":"call","input":{}});
+        open(&mut c, 0, block.clone());
+        block["input"] =
+            json!({"notebook_path":"/repo/report.ipynb","cell_id":"a","edit_mode":"delete"});
+        event(&mut c,json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":block["input"].to_string()}})).unwrap();
+        finalize(&mut c, "tool", 0, block);
+        stop(&mut c, "tool_use");
+        let mut refusal = json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","is_error":true,"content":"<tool_use_error>InputValidationError: NotebookEdit failed due to the following issue:\nThe required parameter `new_source` is missing</tool_use_error>"}]},"tool_use_result":"InputValidationError: [\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"new_source\"\n    ],\n    \"message\": \"Invalid input: expected string, received undefined\"\n  }\n]","tool_result_meta":[{"id":"call","remedy":{"kind":"advice_to_claude"},"input_invalid":true}]});
+        match changed {
+            "id" => refusal["tool_result_meta"][0]["id"] = json!("another"),
+            "result" => refusal["tool_use_result"] = Value::Null,
+            "content" => refusal["message"]["content"][0]["content"] = json!("ok"),
+            "flag" => refusal["message"]["content"][0]["is_error"] = json!(false),
+            "metadata" => refusal["tool_result_meta"][0]["input_invalid"] = json!(false),
+            _ => {}
+        }
+        if changed.is_empty() {
+            assert!(matches!(
+                send(&mut c, refusal.clone()),
+                Ok(Some(ClaudeEvent::InvalidNotebookInput))
+            ));
+            assert!(send(&mut c, refusal).is_err());
+        } else {
+            assert!(send(&mut c, refusal).is_err());
+        }
+    }
+}

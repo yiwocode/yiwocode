@@ -222,6 +222,9 @@ impl Choice {
             Self::McpReconnect(item) | Self::McpCall(item) | Self::McpTool(item) => item.valid(),
             Self::PromptSuggestions(_) => true,
             _ if self.cron() => true,
+            Self::ToolSet(names) if names.iter().any(|s| s == "NotebookEdit") => {
+                names.len() == 2 && names.iter().any(|s| s == "Read")
+            }
             Self::ToolSet(names) if names.as_slice() == ["ScheduleWakeup"] => true,
             Self::ToolSet(names)
                 if names
@@ -448,6 +451,7 @@ fn turn_settings_require_explicit_values_and_one_task() {
         "/cron test",
         "/report test",
         "/tools ScheduleWakeup test",
+        "/tools Read,NotebookEdit test",
         "/tools Read,ReportFindings test",
         "/tools EnterPlanMode,ExitPlanMode test",
         "/tools Glob,Grep,ListAgents,ToolSearch,TaskList test",
@@ -482,6 +486,9 @@ fn turn_settings_require_explicit_values_and_one_task() {
         "/tools EnterPlanMode test",
         "/tools ExitPlanMode test",
         "/tools EnterPlanMode,ExitPlanMode,Write test",
+        "/tools NotebookEdit test",
+        "/tools NotebookEdit,Read,Write test",
+        "/deny-tools NotebookEdit test",
         "/tools ToolSearch test",
         "/tools ToolSearch,Read test",
         "/init user test",
