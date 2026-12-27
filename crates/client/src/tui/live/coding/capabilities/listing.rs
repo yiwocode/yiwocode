@@ -204,6 +204,7 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             }
             ("cost", &[][..])
         }
+        Listing::Cli { state } => return cli(rows, *state),
         Listing::Builtins { state } => return builtins(rows, *state),
         Listing::Sdk {
             state,
@@ -626,6 +627,67 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
         "/{name}  请在主机核对设置和策略后按 Ctrl+R"
     ));
     rows.extend(items.iter().map(|item| format!("/{name}  {item}")));
+}
+
+fn cli(rows: &mut Vec<String>, state: yiwocode_protocol::native::listing::SdkState) {
+    use yiwocode_protocol::native::listing::SdkState;
+    let mut add = |s: &str| rows.push(format!("/cli  {s}"));
+    match state {
+        SdkState::Disabled => {
+            add(tr(
+                "Disabled · Ask the host to enable offline SDK checks",
+                "未开启 · 请主机管理员开启离线 SDK 检查",
+            ));
+        }
+        SdkState::Unavailable => {
+            add(tr(
+                "Unavailable · Check CLI, SDK and Linux isolation, then recheck",
+                "未能核实 · 核对 CLI、SDK 和 Linux 隔离环境后重查",
+            ));
+        }
+        SdkState::Verified => {
+            add(tr(
+                "Claude Code 2.1.353 · Offline samples only · No host changes",
+                "Claude Code 2.1.353 · 仅检查离线样例 · 未改动主机",
+            ));
+            add(tr(
+                "auth status · Temporary account signed out · agents list empty",
+                "auth status · 临时环境未登录 · agents 列表为空",
+            ));
+            add(tr(
+                "auto-mode config matches defaults in this blank profile",
+                "空白配置中 auto-mode config 与 defaults 一致",
+            ));
+            add(tr(
+                "mcp add · Local test connected · Duplicate refused",
+                "mcp add · 本地样例已连接 · 拒绝重复添加",
+            ));
+            add(tr(
+                "mcp add-json · Project pending approval · User trust needed",
+                "mcp add-json · 项目等待审批 · 用户配置需信任目录",
+            ));
+            add(tr(
+                "mcp get and list checked · mcp remove verified for all three",
+                "已核对 mcp get 和 list · 三种作用域均核实 mcp remove",
+            ));
+            add(tr(
+                "Local marketplace added, listed and refreshed",
+                "本地 marketplace 已添加、列出并刷新",
+            ));
+            add(tr(
+                "Plugin installed · Details read · Disabled and re-enabled",
+                "样例插件已安装、读取详情、停用并重新启用",
+            ));
+            add(tr(
+                "Version 1.0.0 → 1.0.1 · Verified uninstall and registry removal",
+                "版本 1.0.0 → 1.0.1 · 确认已卸载并移除市场",
+            ));
+            add(tr(
+                "plugin init · Manifest validated · plugin eval files created",
+                "plugin init · 已校验清单 · 已创建 plugin eval 文件",
+            ));
+        }
+    }
 }
 
 fn builtins(rows: &mut Vec<String>, state: yiwocode_protocol::native::listing::SdkState) {

@@ -39,7 +39,7 @@ impl Drop for Pending {
         self.task.abort()
     }
 }
-const INSPECTIONS: [(&str, &str); 20] = [
+const INSPECTIONS: [(&str, &str); 21] = [
     ("model", "model.list"),
     ("context", "context.used"),
     ("config", "config.read"),
@@ -49,6 +49,7 @@ const INSPECTIONS: [(&str, &str); 20] = [
     ("cost", "cost.total"),
     ("history", "session.read"),
     ("records", "session.messages"),
+    ("cli", "command.version"),
     ("builtins", "command.version"),
     ("sdk", "command.version"),
     ("host", "command.version"),
@@ -311,7 +312,11 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         if let Some(result) = &info.listing {
             use yiwocode_protocol::native::listing::{Listing, SdkState};
             let target = match result {
-                Listing::Sdk { state, .. } | Listing::Builtins { state }
+                Listing::McpDisabled => &mut notices,
+                Listing::Mcp { tools } if tools.is_empty() => &mut notices,
+                Listing::Sdk { state, .. }
+                | Listing::Builtins { state }
+                | Listing::Cli { state }
                     if *state != SdkState::Verified =>
                 {
                     &mut notices
@@ -463,7 +468,9 @@ impl Menu {
                 if claude {
                     let filter = Lookup::shortcut(self.filter.trim());
                     self.lookup = match self.inspection {
-                        scope @ (Lookup::Builtins
+                        scope @ (Lookup::Mcp
+                        | Lookup::Cli
+                        | Lookup::Builtins
                         | Lookup::Sdk
                         | Lookup::Host
                         | Lookup::Plugins
@@ -484,7 +491,10 @@ impl Menu {
                             self.lookup = Lookup::Basic;
                         }
                     }
-                    if matches!(self.lookup, Lookup::Builtins | Lookup::Sdk) {
+                    if matches!(
+                        self.lookup,
+                        Lookup::Mcp | Lookup::Cli | Lookup::Builtins | Lookup::Sdk
+                    ) {
                         self.start = 0;
                     }
                     self.inspection = self.lookup;
@@ -1089,6 +1099,10 @@ impl Room {
                     "mcp" => tr(
                         "Claude · connect configured service",
                         "Claude · 连接已配置服务",
+                    ),
+                    "cli" => tr(
+                        "Offline CLI check · Temporary MCP and plugin operations",
+                        "离线 CLI 检查 · 临时 MCP 和插件操作",
                     ),
                     "builtins" => tr(
                         "Claude · Offline tools, skills and startup lists",
@@ -1867,6 +1881,8 @@ fn claude_host_search_preserves_spaces_and_inspection_on_retry() {
     menu.open();
     assert!(menu.inspection == Lookup::Basic);
     for (filter, scope) in [
+        ("mcp", Lookup::Mcp),
+        ("cli", Lookup::Cli),
         ("builtins", Lookup::Builtins),
         ("sdk", Lookup::Sdk),
         ("host", Lookup::Host),
@@ -1876,7 +1892,14 @@ fn claude_host_search_preserves_spaces_and_inspection_on_retry() {
         ("history", Lookup::History),
     ] {
         menu.open();
-        for query in [filter, "sdk local", "sdk project", "auth status", "mcp"] {
+        for query in [
+            filter,
+            "sdk local",
+            "sdk project",
+            "auth status",
+            "mcp",
+            "mcp__atlas__ping",
+        ] {
             menu.start = 127;
             menu.filter = query.into();
             menu.detail_key(
@@ -1884,7 +1907,10 @@ fn claude_host_search_preserves_spaces_and_inspection_on_retry() {
                 true,
             );
             assert!(std::mem::take(&mut menu.lookup) == scope);
-            if matches!(scope, Lookup::Sdk | Lookup::Builtins) {
+            if matches!(
+                scope,
+                Lookup::Mcp | Lookup::Cli | Lookup::Sdk | Lookup::Builtins
+            ) {
                 assert_eq!(menu.start, 0);
             }
         }

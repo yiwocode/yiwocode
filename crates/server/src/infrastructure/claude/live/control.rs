@@ -98,7 +98,7 @@ pub(super) async fn inspect(
             match context {
                 Lookup::Hooks => "get_hooks_listing",
                 Lookup::Cost => "get_session_cost",
-                Lookup::Builtins | Lookup::Sdk | Lookup::Host | Lookup::Version => {
+                Lookup::Cli | Lookup::Builtins | Lookup::Sdk | Lookup::Host | Lookup::Version => {
                     "get_binary_version"
                 }
                 Lookup::Models => "list_models",

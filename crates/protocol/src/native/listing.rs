@@ -35,6 +35,8 @@ pub enum Lookup {
     Records,
     /// Session estimate via the dedicated native control.
     Cost,
+    /// Check local CLI operations on fixed, disposable inputs.
+    Cli,
     /// Compare isolated SDK handshake and zero-turn startup lists.
     Builtins,
     /// Run the explicitly enabled offline SDK checks.
@@ -64,6 +66,7 @@ impl Lookup {
             Some("inspect=history") => Self::History,
             Some("inspect=records") => Self::Records,
             Some("inspect=cost") => Self::Cost,
+            Some("inspect=cli") => Self::Cli,
             Some("inspect=builtins") => Self::Builtins,
             Some("inspect=sdk") => Self::Sdk,
             Some("inspect=host") => Self::Host,
@@ -88,6 +91,7 @@ impl Lookup {
             "history" => Self::History,
             "records" => Self::Records,
             "cost" => Self::Cost,
+            "cli" => Self::Cli,
             "builtins" => Self::Builtins,
             "sdk" => Self::Sdk,
             "host" => Self::Host,
@@ -113,6 +117,7 @@ impl Lookup {
             Self::History => "?inspect=history",
             Self::Records => "?inspect=records",
             Self::Cost => "?inspect=cost",
+            Self::Cli => "?inspect=cli",
             Self::Builtins => "?inspect=builtins",
             Self::Sdk => "?inspect=sdk",
             Self::Host => "?inspect=host",
@@ -182,6 +187,11 @@ pub enum Listing {
         uncertain: bool,
         /// Native session estimate as displayed by this peer, in USD.
         usd: String,
+    },
+    /// Fixed offline operations within a disposable CLI installation.
+    Cli {
+        /// Results apply to the isolated profile only.
+        state: SdkState,
     },
     /// Exact offline inventory snapshot. Does not authorize any action.
     Builtins {
@@ -327,7 +337,7 @@ impl Listing {
                         item.valid() && !tools[..i].iter().any(|t| t.name == item.name)
                     });
             }
-            Self::Builtins { .. } => return true,
+            Self::Cli { .. } | Self::Builtins { .. } => return true,
             Self::Sdk {
                 state,
                 controls,
@@ -767,6 +777,11 @@ fn claude_host_reports_only_verified_scopes_and_outcomes() {
         assert!(!accepts(json!({"kind":"sdk","state":state,"launch":true})));
     }
     assert!(!accepts(json!({"kind":"sdk","state":"other"})));
+    assert_eq!(Lookup::shortcut("cli").suffix(), "?inspect=cli");
+    for state in ["verified", "disabled", "unavailable"] {
+        assert!(accepts(json!({"kind":"cli","state":state})));
+        assert!(!accepts(json!({"kind":"cli","state":state,"plugins":[]})));
+    }
     assert_eq!(Lookup::shortcut("builtins").suffix(), "?inspect=builtins");
     for state in ["verified", "disabled", "unavailable"] {
         assert!(accepts(json!({"kind":"builtins","state":state})));

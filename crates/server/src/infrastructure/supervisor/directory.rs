@@ -30,7 +30,13 @@ fn cleanup_warning() {
 
 impl Directory {
     pub(super) fn fresh(path: PathBuf) -> std::io::Result<Self> {
-        std::fs::create_dir(&path)?;
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path)?;
         let identity = identity_at(&path).inspect_err(|_| cleanup_warning())?;
         Ok(Self { path, identity })
     }

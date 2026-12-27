@@ -799,7 +799,13 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
       rows.some((row) => row.includes("Handshake · Missing · quick_reply_v1")),
     ).toBe(state === "verified");
   }
-  for (const kind of ["sdk", "builtins"]) {
+  for (const listing of [{ kind: "mcp", tools: [] }, { kind: "mcpDisabled" }]) {
+    const report = claudeSession({ ...sample, listing });
+    const shown = claudeRows(report, "model", (en) => en, "mcp__atlas__ping");
+    expect(shown[0]?.[0]).toBe(listing.kind);
+    expect(shown.some(([, value]) => value.includes("operator"))).toBe(true);
+  }
+  for (const kind of ["sdk", "builtins", "cli"]) {
     for (const state of ["unavailable", "disabled"]) {
       const report = claudeSession({ ...sample, listing: { kind, state } });
       for (const query of ["quick_reply_v1", "prewarm", kind, ""]) {
@@ -809,6 +815,30 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
       }
     }
   }
+  const isolated = claudeSession({
+    ...sample,
+    listing: { kind: "cli", state: "verified" },
+  });
+  const shown = claudeRows(isolated, "model", (en) => en, "cli")
+    .filter(([k]) => k === "cli")
+    .map(([, s]) => s);
+  for (const action of [
+    "auth status",
+    "auto-mode",
+    "mcp add",
+    "mcp remove",
+    "marketplace",
+    "plugin init",
+    "plugin eval",
+    "uninstall",
+  ])
+    expect(shown.some((s) => s.includes(action))).toBe(true);
+  expect(() =>
+    claudeSession({
+      ...sample,
+      listing: { kind: "cli", state: "verified", tools: [] },
+    }),
+  ).toThrow();
   const controls = { kind: "sdk", state: "verified", controls: true };
   const showControls = (listing: unknown) =>
     claudeRows(

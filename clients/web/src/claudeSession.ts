@@ -127,6 +127,7 @@ export const inspections = [
   ["cost", "cost.total"],
   ["history", "session.read"],
   ["records", "session.messages"],
+  ["cli", "command.version"],
   ["builtins", "command.version"],
   ["sdk", "command.version"],
   ["host", "command.version"],
@@ -153,8 +154,12 @@ export function claudeRows(
 ) {
   const search = query.trim().toLowerCase();
   const notice =
-    (data.listing?.kind === "builtins" || data.listing?.kind === "sdk") &&
-    data.listing.state !== "verified"
+    data.listing?.kind === "mcpDisabled" ||
+    (data.listing?.kind === "mcp" && !data.listing.tools.length) ||
+    ((data.listing?.kind === "cli" ||
+      data.listing?.kind === "builtins" ||
+      data.listing?.kind === "sdk") &&
+      data.listing.state !== "verified")
       ? data.listing.kind
       : undefined;
   const rows = [
@@ -284,6 +289,7 @@ export function lookupQuery(name: string) {
     "history",
     "cost",
     "records",
+    "cli",
     "builtins",
     "sdk",
     "host",
@@ -499,6 +505,7 @@ function listing(value: unknown) {
       );
       return { kind, usd, uncertain: row.uncertain } as const;
     }
+    case "cli":
     case "builtins":
     case "sdk":
       if (kind === "sdk" && row.state === "verified" && row.controls === true) {
@@ -750,6 +757,84 @@ function listingRows(
           ),
         );
       break;
+    case "cli":
+      if (data.state === "disabled")
+        add(
+          t(
+            "Disabled · Ask the host to enable offline SDK checks",
+            "未开启 · 请主机管理员开启离线 SDK 检查",
+          ),
+        );
+      else if (data.state === "unavailable")
+        add(
+          t(
+            "Unavailable · Check CLI, SDK and Linux isolation, then recheck",
+            "未能核实 · 核对 CLI、SDK 和 Linux 隔离环境后重查",
+          ),
+        );
+      else {
+        add(
+          t(
+            "Claude Code 2.1.353 · Offline samples only · No host changes",
+            "Claude Code 2.1.353 · 仅检查离线样例 · 未改动主机",
+          ),
+        );
+        add(
+          t(
+            "auth status · Temporary account signed out · agents list empty",
+            "auth status · 临时环境未登录 · agents 列表为空",
+          ),
+        );
+        add(
+          t(
+            "auto-mode config matches defaults in this blank profile",
+            "空白配置中 auto-mode config 与 defaults 一致",
+          ),
+        );
+        add(
+          t(
+            "mcp add · Local test connected · Duplicate refused",
+            "mcp add · 本地样例已连接 · 拒绝重复添加",
+          ),
+        );
+        add(
+          t(
+            "mcp add-json · Project pending approval · User trust needed",
+            "mcp add-json · 项目等待审批 · 用户配置需信任目录",
+          ),
+        );
+        add(
+          t(
+            "mcp get and list checked · mcp remove verified for all three",
+            "已核对 mcp get 和 list · 三种作用域均核实 mcp remove",
+          ),
+        );
+        add(
+          t(
+            "Local marketplace added, listed and refreshed",
+            "本地 marketplace 已添加、列出并刷新",
+          ),
+        );
+        add(
+          t(
+            "Plugin installed · Details read · Disabled and re-enabled",
+            "样例插件已安装、读取详情、停用并重新启用",
+          ),
+        );
+        add(
+          t(
+            "Version 1.0.0 → 1.0.1 · Verified uninstall and registry removal",
+            "版本 1.0.0 → 1.0.1 · 确认已卸载并移除市场",
+          ),
+        );
+        add(
+          t(
+            "plugin init · Manifest validated · plugin eval files created",
+            "plugin init · 已校验清单 · 已创建 plugin eval 文件",
+          ),
+        );
+      }
+      return rows;
     case "builtins":
       for (const row of builtins(data.state, t)) add(row);
       return rows;

@@ -20,6 +20,8 @@ pub(crate) mod handoff;
 mod history;
 mod hooks;
 mod identity;
+#[cfg(target_os = "linux")]
+mod inspection;
 mod job;
 #[cfg(target_os = "linux")]
 mod layers;

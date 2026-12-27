@@ -119,6 +119,10 @@ pub(super) async fn load(workspace: &Path, session: &str) -> Result<Option<Host>
 }
 
 impl Host {
+    #[cfg(target_os = "linux")]
+    pub(super) fn directory(&self) -> Option<&Path> {
+        self.program.parent()
+    }
     pub(super) fn registration(&self) -> Value {
         json!({(&self.name):{"type":"stdio","command":self.program,"args":[]}})
     }

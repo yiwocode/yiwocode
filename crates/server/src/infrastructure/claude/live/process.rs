@@ -117,7 +117,10 @@ fn commands() -> Result<[Command; 3]> {
     Ok([build()?, build()?, build()?])
 }
 
-async fn inspect(cmd: Command, permit: Permit) -> Result<(Zeroizing<Vec<u8>>, Result<Permit>)> {
+pub(super) async fn inspect(
+    cmd: Command,
+    permit: Permit,
+) -> Result<(Zeroizing<Vec<u8>>, Result<Permit>)> {
     let child = Owned::launch(cmd, permit).await?;
     let mut bytes = Zeroizing::default();
     child.output.take(16385).read_to_end(&mut bytes).await?;
@@ -325,12 +328,11 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
         let program = std::path::PathBuf::from(cmd.get_program());
         cmd.arg("--no-session-persistence");
         let writer = super::handoff::acquire(custody).await?;
-        let mut child = Owned::launch_with_writer(
-            cmd,
-            permit,
-            writer.as_ref().map(std::fs::File::try_clone).transpose()?,
-        )
-        .await?;
+        let held = writer.as_ref().map(std::fs::File::try_clone).transpose()?;
+        #[cfg(target_os = "linux")]
+        let mut child = super::inspection::launch(cmd, permit, held, host.as_ref()).await?;
+        #[cfg(not(target_os = "linux"))]
+        let mut child = Owned::launch_with_writer(cmd, permit, held).await?;
         let mut levels = super::control::inspect(
             &mut child,
             model,
@@ -393,8 +395,7 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
                             }),
                     );
                 }
-            } else if matches!(t.context, Lookup::Builtins | Lookup::Sdk) {
-                let builtins = t.context == Lookup::Builtins;
+            } else if matches!(t.context, Lookup::Cli | Lookup::Builtins | Lookup::Sdk) {
                 use yiwocode_protocol::native::listing::Listing;
                 let Some(Listing::Version { version }) = info.listing.take() else {
                     return Err(Error::Identity);
@@ -404,10 +405,12 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
                 }
                 #[cfg(target_os = "linux")]
                 let state =
-                    super::diagnostics::inspect(&t.directory, &program, permit, builtins).await;
+                    super::diagnostics::inspect(&t.directory, &program, permit, t.context).await;
                 #[cfg(not(target_os = "linux"))]
                 let state = yiwocode_protocol::native::listing::SdkState::Unavailable;
-                info.listing = Some(if builtins {
+                info.listing = Some(if t.context == Lookup::Cli {
+                    Listing::Cli { state }
+                } else if t.context == Lookup::Builtins {
                     Listing::Builtins { state }
                 } else {
                     let checked = (state == yiwocode_protocol::native::listing::SdkState::Verified)

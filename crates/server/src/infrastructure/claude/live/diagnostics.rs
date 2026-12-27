@@ -8,13 +8,13 @@ use super::{
 };
 use std::{env, path::Path, process::Stdio};
 use tokio::io::AsyncReadExt;
-use yiwocode_protocol::native::listing::SdkState;
+use yiwocode_protocol::native::listing::{Lookup, SdkState};
 
 pub(super) async fn inspect(
     directory: &Path,
     program: &Path,
     permit: Permit,
-    builtins: bool,
+    lookup: Lookup,
 ) -> SdkState {
     if !directory.is_absolute()
         || env::var_os("YIWOCODE_CLAUDE_SDK_CHECK_WORKSPACE").as_deref()
@@ -22,7 +22,7 @@ pub(super) async fn inspect(
     {
         return SdkState::Disabled;
     }
-    match run(program, permit, builtins).await {
+    match run(program, permit, lookup).await {
         Ok(()) => SdkState::Verified,
         Err(_) => SdkState::Unavailable,
     }
@@ -30,7 +30,7 @@ pub(super) async fn inspect(
 
 const RESULT: &[u8] = br#"["controls","initialize","argv","prewarm","query","catalog","model","read","tool","bridge","local","user","project","idle","startup"]"#;
 
-async fn run(program: &Path, permit: Permit, builtins: bool) -> Result<()> {
+async fn run(program: &Path, permit: Permit, lookup: Lookup) -> Result<()> {
     let runtime = Runtime::configured().ok_or(Error::Identity)?;
     let mut cmd = layers::sandbox(&runtime);
     cmd.env("PATH", "/bin:/usr/bin")
@@ -49,16 +49,21 @@ async fn run(program: &Path, permit: Permit, builtins: bool) -> Result<()> {
             "--input-type=module",
             "--eval",
         ]);
-    let expected: &[u8] = if builtins {
+    let expected: &[u8] = if lookup == Lookup::Cli {
+        cmd.arg(include_str!("maintenance.mjs"));
+        b"verified"
+    } else if lookup == Lookup::Builtins {
         cmd.args([
             include_str!("builtins.mjs"),
             "--",
             yiwocode_protocol::native::listing::BUILTINS,
         ]);
         b"verified"
-    } else {
+    } else if lookup == Lookup::Sdk {
         cmd.arg(include_str!("diagnostics.mjs"));
         RESULT
+    } else {
+        return Err(Error::Identity);
     };
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())

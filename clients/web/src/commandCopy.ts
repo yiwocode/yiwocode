@@ -3,6 +3,13 @@ import { inspections } from "./claudeSession";
 
 const labels = new Map<string, readonly [string, string]>([
   [
+    "cli",
+    [
+      "Offline CLI check · Temporary MCP and plugin operations",
+      "离线 CLI 检查 · 临时 MCP 和插件操作",
+    ],
+  ],
+  [
     "builtins",
     [
       "Claude · Offline tools, skills and startup lists",
