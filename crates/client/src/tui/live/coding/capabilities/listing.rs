@@ -58,6 +58,41 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             }
             ("mcp", &[][..])
         }
+        Listing::History {
+            users,
+            assistants,
+            agents,
+            archived,
+        } => {
+            rows.push(format!(
+                "/history  {}",
+                if *archived {
+                    tr("Archived", "已归档")
+                } else {
+                    tr("Active", "未归档")
+                }
+            ));
+            rows.push(format!(
+                "/history  {} {users} · {} {assistants}",
+                tr("User records", "用户记录"),
+                tr("Assistant records", "助手记录")
+            ));
+            rows.push(format!(
+                "/history  {} {agents}",
+                tr("Subagent histories", "子代理历史")
+            ));
+            return;
+        }
+        Listing::HistoryUnavailable {} => {
+            rows.push(
+                tr(
+                    "/history  Check SDK 0.3.353 and the bound history on the host, then retry.",
+                    "/history  请在主机核对 SDK 0.3.353 和绑定的历史后重试。",
+                )
+                .into(),
+            );
+            return;
+        }
         Listing::Cost { usd, uncertain } => {
             rows.push(ui_format!(
                 "/cost  Native estimate USD {usd} · May exclude earlier processes",

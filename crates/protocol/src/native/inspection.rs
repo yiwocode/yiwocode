@@ -11,6 +11,9 @@ pub struct ClaudeSession {
     pub listing: Option<super::listing::Listing>,
     /// Whether the process loaded the bound conversation.
     pub resumed: bool,
+    /// The host has configured a read-only probe. This does not confirm SDK access.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_probe: bool,
     /// This private branch loads the pinned source until its first send.
     pub fork_pending: bool,
     /// The selected model explicitly advertises turning thinking off.
@@ -63,6 +66,8 @@ impl ClaudeSession {
             self.applied_effort.as_str(),
             "low" | "medium" | "high" | "xhigh" | "max"
         ) && !(self.resumed && self.fork_pending)
+            && (!self.history_probe || self.resumed)
+            && (self.history_probe || !matches!(self.listing, Some(super::listing::Listing::History{..} | super::listing::Listing::HistoryUnavailable {})))
             && self.session_actions.iter().enumerate().all(|(i, n)| {
                 self.resumed
                     && matches!(

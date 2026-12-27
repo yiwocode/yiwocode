@@ -163,7 +163,11 @@ export function NativeComposer({
   ) {
     if (availability.report?.claude)
       for (const [name, feature] of inspections) {
-        if (availability.has(feature))
+        if (
+          name === "history"
+            ? availability.report.claude.historyProbe
+            : availability.has(feature)
+        )
           offered.push({ id: name, name, source: "native", generation });
       }
     if (
@@ -1240,7 +1244,20 @@ export function NativeComposer({
             ) : (
               !visible.length && (
                 <button type="button" onClick={() => inspect(true)}>
-                  {t("Unavailable · Check capabilities", "不可用 · 查看能力")}
+                  {draft.trim() === "/history" && availability.report?.claude
+                    ? availability.report.claude.resumed
+                      ? t(
+                          "Ask the host operator to check the Claude history SDK.",
+                          "请主机管理员核对 Claude 历史 SDK。",
+                        )
+                      : t(
+                          "Finish your first message, then try /history.",
+                          "首条消息完成后再试 /history。",
+                        )
+                    : t(
+                        "Unavailable · Check capabilities",
+                        "不可用 · 查看能力",
+                      )}
                 </button>
               )
             )}

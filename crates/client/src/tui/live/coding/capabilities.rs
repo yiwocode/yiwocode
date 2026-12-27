@@ -36,7 +36,7 @@ impl Drop for Pending {
         self.task.abort()
     }
 }
-const INSPECTIONS: [(&str, &str); 16] = [
+const INSPECTIONS: [(&str, &str); 17] = [
     ("model", "model.list"),
     ("context", "context.used"),
     ("config", "config.read"),
@@ -44,6 +44,7 @@ const INSPECTIONS: [(&str, &str); 16] = [
     ("agents", "agent.list"),
     ("commands", "nativeCommands.list"),
     ("cost", "cost.total"),
+    ("history", "session.read"),
     ("host", "command.version"),
     ("version", "command.version"),
     ("models", "model.list"),
@@ -461,13 +462,25 @@ impl Menu {
             return;
         };
         frame.rows.push(report.message.into());
+        let history = self.filter == "history"
+            && report.claude.as_ref().is_some_and(|c| {
+                matches!(
+                    c.listing,
+                    Some(
+                        yiwocode_protocol::native::listing::Listing::History { .. }
+                            | yiwocode_protocol::native::listing::Listing::HistoryUnavailable {}
+                    )
+                )
+            });
         let shown: Vec<_> = report
             .details
             .iter()
             .chain(report.observed.iter())
             .map(|name| (name.as_str(), None))
             .chain(report.entries.iter().map(|(key, kind)| (*key, Some(kind))))
-            .filter(|(key, _)| key.to_ascii_lowercase().contains(&self.filter))
+            .filter(|(key, kind)| {
+                (!history || kind.is_none()) && key.to_ascii_lowercase().contains(&self.filter)
+            })
             .collect();
         frame.rows.push(format!(
             "{} · {}  {}",
@@ -479,7 +492,12 @@ impl Menu {
         let host_tools = policy && self.has("toolEvents");
         wrap(
             &mut frame.rows,
-            if super::grok(state) && report.ready {
+            if history {
+                tr(
+                    "Current session · A reply can have multiple records. Ctrl+R to recheck.",
+                    "当前会话 · 一次回复可能包含多条记录，按 Ctrl+R 复查。",
+                )
+            } else if super::grok(state) && report.ready {
                 if host_tools {
                     tr(
                         "Ask Grok in a message. Host permissions apply. Operations needing approval stop.",
@@ -654,7 +672,15 @@ impl Room {
                 .is_some_and(|r| !r.details.is_empty())
             {
                 for (name, feature) in INSPECTIONS {
-                    if self.coding.capabilities.has(feature) {
+                    let available = if name == "history" {
+                        self.coding
+                            .capabilities
+                            .claude()
+                            .is_some_and(|info| info.history_probe)
+                    } else {
+                        self.coding.capabilities.has(feature)
+                    };
+                    if available {
                         items.push(name);
                     }
                 }
@@ -868,8 +894,8 @@ impl Room {
                         "Claude · 连接已配置服务",
                     ),
                     "host" => tr("Claude · host status and setup", "Claude · 主机状态与设置"),
-                    "commands" | "version" | "cost" | "models" | "usage" | "model" | "context"
-                    | "config" | "agents" | "permissions" | "hooks" => {
+                    "commands" | "version" | "history" | "cost" | "models" | "usage" | "model"
+                    | "context" | "config" | "agents" | "permissions" | "hooks" => {
                         tr("Claude · inspect", "Claude · 查看")
                     }
                     "rename" => tr("Claude · session title", "Claude · 会话名称"),
@@ -914,6 +940,21 @@ impl Room {
             .join("  ");
         let hint = if self.coding.capabilities.pending.is_some() {
             tr("Checking…", "检查中…")
+        } else if items.is_empty()
+            && self.draft.trim() == "/history"
+            && let Some(info) = self.coding.capabilities.claude()
+        {
+            if info.resumed {
+                tr(
+                    "Ask the host operator to check the Claude history SDK.",
+                    "请主机管理员核对 Claude 历史 SDK。",
+                )
+            } else {
+                tr(
+                    "Finish your first message, then try /history.",
+                    "首条消息完成后再试 /history。",
+                )
+            }
         } else if items.is_empty() {
             tr("Unavailable · /status", "不可用 · /status")
         } else {

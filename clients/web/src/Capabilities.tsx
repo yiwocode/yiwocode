@@ -253,9 +253,14 @@ export function CapabilityDetails({
     (agent === "AGY" || agent === "Grok") && report?.status === "ready";
   const hostTools =
     policy && report.features.get("toolEvents")?.effective === "available";
+  const kind = report?.claude?.listing?.kind;
+  const history =
+    search.trim().toLowerCase() === "history" &&
+    (kind === "history" || kind === "historyUnavailable");
   const rows = Array.from(report?.features ?? [])
-    .filter(([name]) =>
-      name.toLowerCase().includes(search.trim().toLowerCase()),
+    .filter(
+      ([name]) =>
+        !history && name.toLowerCase().includes(search.trim().toLowerCase()),
     )
     .sort(
       ([a, x], [b, y]) =>
@@ -299,25 +304,30 @@ export function CapabilityDetails({
           onChange={(e) => filter(e.target.value)}
         />
         <small>
-          {policy && !hostTools
+          {history
             ? t(
-                `This server supports ${agent} text only. Tools are disabled.`,
-                `此服务器仅支持 ${agent} 文本对话，工具已停用。`,
+                "Current session · Native records can include tool activity and multiple records per reply.",
+                "当前会话 · 原生记录可能包含工具活动，一次回复可能包含多条记录。",
               )
-            : hostTools && agent === "Grok"
+            : policy && !hostTools
               ? t(
-                  "Ask Grok in a message. Host permissions apply. Operations needing approval stop.",
-                  "可在消息中向 Grok 提出请求。按主机权限执行，需要审批时操作会停止。",
+                  `This server supports ${agent} text only. Tools are disabled.`,
+                  `此服务器仅支持 ${agent} 文本对话，工具已停用。`,
                 )
-              : hostTools
+              : hostTools && agent === "Grok"
                 ? t(
-                    "AGY lists tools only during a live turn. Ask in a message. Host permissions apply and requests for approval are denied.",
-                    "AGY 仅在轮次运行时报告工具。可在消息中提出请求。按主机权限执行，需审批的操作会被拒绝。",
+                    "Ask Grok in a message. Host permissions apply. Operations needing approval stop.",
+                    "可在消息中向 Grok 提出请求。按主机权限执行，需要审批时操作会停止。",
                   )
-                : t(
-                    "Only available actions can run. Unverified items need a host check. Missing integration requires a YiwoCode update.",
-                    "仅可用操作能执行。未核实的项目需复查主机，尚未接入的项目需更新 YiwoCode。",
-                  )}
+                : hostTools
+                  ? t(
+                      "AGY lists tools only during a live turn. Ask in a message. Host permissions apply and requests for approval are denied.",
+                      "AGY 仅在轮次运行时报告工具。可在消息中提出请求。按主机权限执行，需审批的操作会被拒绝。",
+                    )
+                  : t(
+                      "Only available actions can run. Unverified items need a host check. Missing integration requires a YiwoCode update.",
+                      "仅可用操作能执行。未核实的项目需复查主机，尚未接入的项目需更新 YiwoCode。",
+                    )}
         </small>
         <ul tabIndex={0}>
           {report?.claude &&

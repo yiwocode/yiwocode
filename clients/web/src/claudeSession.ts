@@ -35,9 +35,12 @@ export function claudeSession(value: unknown) {
       typeof data.projectGuide === "boolean") &&
       (data.thinkingOff === undefined ||
         typeof data.thinkingOff === "boolean") &&
+      (data.historyProbe === undefined ||
+        (data.historyProbe === true && data.resumed === true)) &&
       !(ctx && data.listing !== undefined) &&
       Object.keys(data).length ===
         (ctx || data.listing !== undefined ? 10 : 9) +
+          (data.historyProbe === undefined ? 0 : 1) +
           (data.thinkingOff === undefined ? 0 : 1) +
           (data.projectGuide === undefined ? 0 : 1) +
           (data.sessionActions === undefined ? 0 : 1) +
@@ -54,6 +57,8 @@ export function claudeSession(value: unknown) {
   const limit = ctx ? count(ctx.limit, 4294967295) : 1000000;
   check(limit > 0);
   const result = data.listing === undefined ? undefined : listing(data.listing);
+  if (result?.kind === "history" || result?.kind === "historyUnavailable")
+    check(data.historyProbe === true);
   if (result?.kind === "config")
     check(
       Array.isArray(data.settings) &&
@@ -84,6 +89,7 @@ export function claudeSession(value: unknown) {
     thinkingOff: data.thinkingOff === true,
     level,
     limit,
+    historyProbe: data.historyProbe === true,
     resumed: data.resumed,
     pending: data.forkPending,
     auto: ctx ? ctx.autoCompact === true : true,
@@ -108,6 +114,7 @@ export function claudeSession(value: unknown) {
 export const inspections = [
   ["commands", "nativeCommands.list"],
   ["cost", "cost.total"],
+  ["history", "session.read"],
   ["host", "command.version"],
   ["version", "command.version"],
   ["models", "model.list"],
@@ -227,6 +234,7 @@ export function lookupQuery(name: string) {
     "styles",
     "models",
     "commands",
+    "history",
     "cost",
     "host",
     "version",
@@ -318,6 +326,26 @@ function listing(value: unknown) {
         limits: row.limits,
       } as const;
     }
+    case "history": {
+      const users = count(row.users, 4096);
+      const assistants = count(row.assistants, 4096);
+      check(
+        size === 5 &&
+          users + assistants > 0 &&
+          users + assistants <= 4096 &&
+          typeof row.archived === "boolean",
+      );
+      return {
+        kind,
+        users,
+        assistants,
+        agents: count(row.agents, 256),
+        archived: row.archived,
+      } as const;
+    }
+    case "historyUnavailable":
+      check(size === 1);
+      return { kind } as const;
     case "cost": {
       const usd = text(row.usd);
       check(
@@ -378,6 +406,26 @@ function listingRows(
         for (const field of fields) add(source + " · " + field);
       });
       break;
+    case "history":
+      add(data.archived ? t("Archived", "已归档") : t("Active", "未归档"));
+      add(
+        t("User records ", "用户记录 ") +
+          data.users +
+          t(" · Assistant records ", " · 助手记录 ") +
+          data.assistants,
+      );
+      add(t("Subagent histories ", "子代理历史 ") + data.agents);
+      return rows;
+    case "historyUnavailable":
+      return [
+        [
+          "history",
+          t(
+            "Check SDK 0.3.353 and the bound history on the host, then retry.",
+            "请在主机核对 SDK 0.3.353 和绑定的历史后重试。",
+          ),
+        ],
+      ];
     case "cost":
       add(
         t("Native estimate USD ", "原生估算 USD ") +

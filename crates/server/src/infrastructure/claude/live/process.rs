@@ -340,7 +340,22 @@ async fn discovery(request: Discovery) -> (Probe, Option<ClaudeSession>) {
         if child.output.read(&mut extra).await? != 0 {
             return Err(Error::Identity);
         }
-        drop(child.guard.wait().await?);
+        let permit = child.guard.wait().await?;
+        if let (Some(t), Some(info)) = (target, levels.1.as_mut())
+            && t.resume
+            && t.fork.is_none()
+            && info.resumed
+        {
+            let runtime = super::history::Runtime::configured();
+            info.history_probe = runtime.is_some();
+            if t.context == Lookup::History {
+                let runtime = runtime.ok_or(Error::Identity)?;
+                let id = session(&t.binding)?;
+                info.listing = Some(runtime.inspect(&t.directory, id, permit).await);
+            }
+        } else if target.is_some_and(|t| t.context == Lookup::History) {
+            return Err(Error::Identity);
+        }
         if target.as_ref().is_some_and(|t| t.context == Lookup::Host) {
             let info = levels.1.as_mut().ok_or(Error::Identity)?;
             use yiwocode_protocol::native::listing::Listing;

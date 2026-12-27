@@ -29,6 +29,8 @@ pub enum Lookup {
     Models,
     /// Read built-in command names on a command-enabled peer.
     Commands,
+    /// Summary of the currently resumed native history.
+    History,
     /// Session estimate via the dedicated native control.
     Cost,
     /// Verify the login source, launcher and restricted native control version.
@@ -53,6 +55,7 @@ impl Lookup {
             Some("inspect=mcp") => Self::Mcp,
             Some("inspect=models") => Self::Models,
             Some("inspect=commands") => Self::Commands,
+            Some("inspect=history") => Self::History,
             Some("inspect=cost") => Self::Cost,
             Some("inspect=host") => Self::Host,
             Some("inspect=version") => Self::Version,
@@ -73,6 +76,7 @@ impl Lookup {
             "mcp" => Self::Mcp,
             "models" => Self::Models,
             "commands" => Self::Commands,
+            "history" => Self::History,
             "cost" => Self::Cost,
             "host" => Self::Host,
             "version" => Self::Version,
@@ -94,6 +98,7 @@ impl Lookup {
             Self::Mcp => "?inspect=mcp",
             Self::Models => "?inspect=models",
             Self::Commands => "?inspect=commands",
+            Self::History => "?inspect=history",
             Self::Cost => "?inspect=cost",
             Self::Host => "?inspect=host",
             Self::Version => "?inspect=version",
@@ -111,6 +116,19 @@ pub enum Listing {
         /// Public field presence without values or user-defined keys.
         groups: Vec<SettingsGroup>,
     },
+    /// Aggregate SDK records. Counts include native tool messages.
+    History {
+        /// User records in the active conversation.
+        users: u32,
+        /// Assistant records in the active conversation.
+        assistants: u32,
+        /// Unique subagent histories.
+        agents: u32,
+        /// Archive state reported by the SDK.
+        archived: bool,
+    },
+    /// The binding is intact but the optional SDK could not confirm its history.
+    HistoryUnavailable {},
     /// Native estimate with the pricing warning kept separate.
     Cost {
         /// The native peer lacks pricing for at least one model.
@@ -227,6 +245,18 @@ impl Listing {
                 login,
                 restricted,
             } => return *restricted && login == "environmentKey" && version == "2.1.353",
+            Self::HistoryUnavailable {} => return true,
+            Self::History {
+                users,
+                assistants,
+                agents,
+                ..
+            } => {
+                return users
+                    .checked_add(*assistants)
+                    .is_some_and(|n| (1..=4096).contains(&n))
+                    && *agents <= 256;
+            }
             Self::Version { version } => return version == "2.1.353",
             Self::Commands { names, hidden } => {
                 if *hidden > 2048 {
@@ -327,4 +357,26 @@ impl SettingsGroup {
             && self.fields.windows(2).all(|w| w[0] < w[1])
             && self.fields.iter().all(|field| Self::public(field))
     }
+}
+
+#[test]
+fn claude_history_only_accepts_a_bound_lookup_and_bounded_counts() {
+    let lookup = Lookup::decode(Some("inspect=history")).expect("history inspection");
+    assert_eq!(lookup.suffix(), "?inspect=history");
+    assert_eq!(Lookup::shortcut("history").suffix(), lookup.suffix());
+    assert!(Lookup::decode(Some("inspect=history&id=other")).is_none());
+    let valid = |text| serde_json::from_str::<Listing>(text).is_ok_and(|v| v.valid());
+    assert!(valid(r#"{"kind":"historyUnavailable"}"#));
+    assert!(!valid(
+        r#"{"kind":"historyUnavailable","message":"private"}"#
+    ));
+    assert!(valid(
+        r#"{"kind":"history","users":1,"assistants":2,"agents":0,"archived":false}"#
+    ));
+    assert!(!valid(
+        r#"{"kind":"history","users":1,"assistants":4096,"agents":0,"archived":false}"#
+    ));
+    assert!(!valid(
+        r#"{"kind":"history","users":1,"assistants":1,"agents":0,"archived":false,"summary":"private"}"#
+    ));
 }

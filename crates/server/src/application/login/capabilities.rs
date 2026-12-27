@@ -224,6 +224,7 @@ impl Scope {
                     info.project_guide as u8,
                     info.fork_pending as u8,
                     info.resumed as u8,
+                    info.history_probe as u8,
                     info.context.is_some() as u8,
                 ]);
                 if let Some(c) = &info.context {
@@ -396,6 +397,15 @@ impl Scope {
             }
             if claude.is_some() && idle && ready {
                 if let Some(info) = &claude {
+                    if info.resumed
+                        && info.history_probe
+                        && matches!(
+                            info.listing,
+                            Some(yiwocode_protocol::native::listing::Listing::History { .. })
+                        )
+                    {
+                        observations.push("session.read");
+                    }
                     for name in &info.session_actions {
                         match name.as_str() {
                             "rename" => observations.push("session.name.set"),
@@ -724,6 +734,37 @@ mod tests {
             .features
             .get(key)
             .is_some_and(|v| v.effective == Decision::Available)
+    }
+
+    #[test]
+    fn claude_history_requires_a_successful_bound_observation() {
+        use yiwocode_protocol::native::listing::Listing;
+        let inspect = |listing| {
+            let mut input = reading(Status::Ready);
+            let mut info: ClaudeSession = serde_json::from_value(serde_json::json!({
+                "resumed":true, "forkPending":false, "style":"default", "styles":["default"],
+                "appliedEffort":"low", "agents":[], "mcpServers":0, "commands":0, "settings":[]
+            }))
+            .expect("valid Claude session");
+            info.history_probe = true;
+            info.listing = listing;
+            input.claude = Some(info);
+            scope(Provider::Claude).report(input)
+        };
+        for report in [inspect(None), inspect(Some(Listing::HistoryUnavailable {}))] {
+            assert!(!yes(&report, "session.read"));
+            assert_ne!(
+                report.catalog.features["session.read"].reported,
+                Decision::Available
+            );
+        }
+        let verified = inspect(Some(Listing::History {
+            users: 1,
+            assistants: 2,
+            agents: 0,
+            archived: false,
+        }));
+        assert!(yes(&verified, "session.read"));
     }
 
     #[test]

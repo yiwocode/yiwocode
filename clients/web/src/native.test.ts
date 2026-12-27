@@ -271,7 +271,7 @@ test("Pi SDK accepts one pinned text target and no extension inputs", () => {
   }
 });
 
-import { claudeSession } from "./claudeSession";
+import { claudeRows, claudeSession } from "./claudeSession";
 
 test("Claude controls project only bounded public metadata", () => {
   const sample = {
@@ -589,5 +589,64 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
   ])
     expect(() =>
       claudeSession({ ...sample, listing: { ...listing, ...patch } }),
+    ).toThrow();
+});
+
+test("history is limited to native aggregate records on a resumed binding", () => {
+  const session = {
+    resumed: true,
+    historyProbe: true,
+    forkPending: false,
+    style: "default",
+    styles: ["default"],
+    appliedEffort: "low",
+    agents: [],
+    commands: 0,
+    mcpServers: 0,
+    settings: [],
+  };
+  const legacy: Partial<typeof session> = { ...session };
+  delete legacy.historyProbe;
+  expect(claudeSession(legacy).resumed).toBe(true);
+  expect(claudeSession(legacy).historyProbe).toBe(false);
+  const listing = {
+    kind: "history",
+    users: 1,
+    assistants: 2,
+    agents: 1,
+    archived: false,
+  };
+  expect(() =>
+    claudeSession({ ...session, historyProbe: undefined, listing }),
+  ).toThrow();
+  expect(() =>
+    claudeSession({
+      ...session,
+      listing: { kind: "historyUnavailable", message: "private" },
+    }),
+  ).toThrow();
+  const details = claudeRows(
+    claudeSession({ ...session, listing }),
+    "model",
+    (en) => en,
+  ).filter(([key]) => key === "history");
+  expect(details.map(([, text]) => text)).toEqual([
+    "Active",
+    "User records 1 · Assistant records 2",
+    "Subagent histories 1",
+  ]);
+  expect(claudeSession({ ...session, listing }).listing).toEqual(listing);
+  expect(() =>
+    claudeSession({ ...session, resumed: false, listing }),
+  ).toThrow();
+  for (const patch of [
+    { agents: 257 },
+    { users: 4096 },
+    { summary: "private" },
+    { users: 0, assistants: 0 },
+    { archived: 1 },
+  ])
+    expect(() =>
+      claudeSession({ ...session, listing: { ...listing, ...patch } }),
     ).toThrow();
 });

@@ -13,6 +13,7 @@ mod findings;
 mod local;
 use crate::infrastructure::coding::changes::Report;
 mod goal;
+mod history;
 mod hooks;
 mod identity;
 mod job;

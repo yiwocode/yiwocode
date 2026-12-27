@@ -55,6 +55,7 @@ pub(super) async fn inspect(
     let mut levels = Vec::new();
     let mut details = resume.map(|resumed| ClaudeSession {
         resumed,
+        history_probe: false,
         thinking_off: false,
         session_actions: Vec::new(),
         project_guide: false,
