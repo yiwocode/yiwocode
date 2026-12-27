@@ -557,18 +557,39 @@ test("only a verified private RPi profile opens a native conversation", () => {
   });
   expect(read({}, true)).toMatchObject({ native: null });
   expect(read({ profileId: "rpi-history" })).toMatchObject({ native: null });
+  expect(read({ model: "sample/other/model" })).toMatchObject({
+    native: { model: "sample/other/model" },
+  });
   for (const change of [
     { provider: "codex" },
     { profileRevision: 2 },
     { host: undefined },
     { root: "wrong\npath" },
     { model: "missing-provider" },
-    { model: "sample/other/model" },
+    { model: "sample//model" },
     { effort: "" },
   ])
     expect(() => read(change)).toThrow();
 });
 
+test("a recorded model retry is a notice without an exit or tool outcome", () => {
+  const read = (payload: unknown) =>
+    applyPage(base, "a", {
+      ...page,
+      items: [{ ...first, type: "tool.completed", payload }, redacted],
+    }).events[0];
+  expect(read({ notice: "modelRetry" })).toMatchObject({
+    retryNotice: true,
+    detail: "",
+  });
+  for (const payload of [
+    { notice: true },
+    { notice: "other" },
+    { notice: "modelRetry", exitCode: 0 },
+    { notice: "modelRetry", output: "private" },
+  ])
+    expect(() => read(payload)).toThrow();
+});
 test("a completed file tool has no invented exit status", () => {
   const result = applyPage(base, "a", {
     ...page,
@@ -1037,7 +1058,25 @@ test("Claude accepts an explicit project quote but never a device file or model 
       }),
     ).rejects.toThrow();
     await sendCommand(user, state, requestId, { type: "turn.start", payload });
-    expect(sent).toEqual([payload]);
+    const once = { ...payload, overrides: { reasoning: "low" } };
+    await sendCommand(user, state, requestId, {
+      type: "turn.start",
+      payload: once,
+    });
+    const compact = {
+      content: [{ type: "native_command" as const, name: "compact" as const }],
+    };
+    await sendCommand(user, state, requestId, {
+      type: "turn.start",
+      payload: compact,
+    });
+    await expect(
+      sendCommand(user, state, requestId, {
+        type: "turn.start",
+        payload: { ...compact, overrides: { reasoning: "low" } },
+      }),
+    ).rejects.toThrow();
+    expect(sent).toEqual([payload, once, compact]);
   } finally {
     vi.unstubAllGlobals();
   }

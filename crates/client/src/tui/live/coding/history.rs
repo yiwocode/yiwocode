@@ -454,6 +454,10 @@ fn entry(event: &Value, kind: &str, state: &Snapshot) -> Result<Entry, Error> {
             match kind {
                 "tool.started" => name = Some(value(&body["name"])?),
                 "tool.delta" => text = value(&body["text"])?,
+                "tool.completed" if body.get("notice").is_some() => {
+                    if body["notice"]!="modelRetry" || !body.as_object().is_some_and(|fields|fields.len()==1) {return Err(Error::Protocol);}
+                    result=Some(tr("Notice","通知").into());
+                }
                 "tool.completed" => {
                     result = Some(match body.get("exitCode") {
                         Some(v) => {

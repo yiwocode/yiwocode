@@ -15,7 +15,7 @@ pub(crate) struct Parent {
     pub(crate) identity: String,
 }
 
-fn identity_at(path: &Path) -> io::Result<String> {
+pub(super) fn identity_at(path: &Path) -> io::Result<String> {
     #[cfg(unix)]
     {
         identity(&fs::File::open(path)?)
@@ -27,6 +27,12 @@ fn identity_at(path: &Path) -> io::Result<String> {
 }
 
 impl Parent {
+    pub(crate) fn timer_directory(&self, id: &str) -> std::path::PathBuf {
+        self.scratch.join(format!("claude-timer-{id}"))
+    }
+    pub(crate) fn claude_history_root(&self) -> std::path::PathBuf {
+        self.scratch.join("claude-history")
+    }
     pub(crate) fn history_root(&self) -> std::path::PathBuf {
         self.scratch.join("rpi-history")
     }

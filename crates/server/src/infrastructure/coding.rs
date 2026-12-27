@@ -56,8 +56,10 @@ pub(crate) enum ChildStage {
 /// One verified item notification. A file change has no process exit code.
 pub(crate) enum ToolStage {
     Started(&'static str),
+    ModelRetry,
     // One complete observation, not completion of the activity it describes.
     Snapshot(&'static str),
+    FailedSnapshot(&'static str),
     Output,
     Completed(Option<i32>),
     Reported(String),
@@ -120,6 +122,9 @@ impl Live {
     ) -> Result<(), Error> {
         match self {
             Self::Codex(live) => live.deliver(delivery, effort).await?,
+            Self::Claude(live) if matches!(delivery, Delivery::Compact) => {
+                live.compact(turn).await?
+            }
             Self::Acp(_)
             | Self::Pi(_)
             | Self::Grok(_)

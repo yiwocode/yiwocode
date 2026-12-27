@@ -27,6 +27,16 @@ export function NativeHistories({
   const [review, show] = useState(false);
   const [pending, lock] = useState(false);
   const [notice, report] = useState("");
+  const [attempt, refresh] = useState(0);
+  const [previousSource, rememberSource] = useState("");
+  function recheck() {
+    if (pending) return;
+    setItems(undefined);
+    report("");
+    show(false);
+    rememberSource("");
+    refresh((n) => n + 1);
+  }
   const mounted = useRef(false);
   const input = useRef<HTMLInputElement>(null);
   const action = useRef<HTMLButtonElement>(null);
@@ -61,7 +71,7 @@ export function NativeHistories({
       active = false;
       mounted.current = false;
     };
-  }, [target.id, user]);
+  }, [target.id, user, attempt]);
   useEffect(() => {
     if (review) action.current?.focus();
   }, [review]);
@@ -69,6 +79,7 @@ export function NativeHistories({
     item.preview?.title.toLowerCase().includes(query.trim().toLowerCase()),
   );
   const choice = visible?.find((item) => item.id === selected) ?? visible?.[0];
+  const source = choice?.source ?? previousSource;
   const preview = choice?.preview;
   const back = () => {
     if (pending) return;
@@ -103,6 +114,7 @@ export function NativeHistories({
     } catch (error) {
       if (!mounted.current) return;
       setItems(undefined);
+      rememberSource(choice.source);
       show(false);
       lock(false);
       if (
@@ -110,7 +122,18 @@ export function NativeHistories({
         (error instanceof Failure && error.status === 401)
       )
         denied(error);
-      else
+      else if (
+        error instanceof Failure &&
+        error.status === 409 &&
+        !preview.session
+      ) {
+        report(
+          t(
+            "Link not confirmed. Check existing sessions and the host writer, then check again.",
+            "未确认关联。请核对已有会话和主机写入进程，然后重新检查。",
+          ),
+        );
+      } else
         report(
           t(
             "Open not confirmed. Check sessions and host access before trying again.",
@@ -132,7 +155,18 @@ export function NativeHistories({
           : t("Native history", "原生历史")}
       </h2>
       <p>
-        <bdi>{target.name}</bdi> / {choice?.source === "acp" ? "ACP" : "RPi"}
+        <bdi>{target.name}</bdi>
+        {source && (
+          <>
+            {" "}
+            /{" "}
+            {source === "acp"
+              ? "ACP"
+              : source === "claude"
+                ? "Claude Code"
+                : "RPi"}
+          </>
+        )}
       </p>
       {notice ? (
         <p role="alert">{notice}</p>
@@ -198,7 +232,16 @@ export function NativeHistories({
               <bdi>{preview.title}</bdi>
             </strong>
           )}
-          <div>{preview.note || preview.model}</div>
+          {preview.model && (
+            <div>
+              <bdi>{preview.model}</bdi>
+            </div>
+          )}
+          {preview.note && (
+            <div>
+              <bdi>{preview.note}</bdi>
+            </div>
+          )}
           <small>
             {preview.root} ·{" "}
             {preview.session
@@ -220,10 +263,15 @@ export function NativeHistories({
           </small>
           {review && (
             <p>
-              {t(
-                "Link the text history to this private session. Repeating opens the same session. Only sending a message runs RPi.",
-                "关联文本历史到私有会话。重复关联会打开同一会话。发送消息时才运行 RPi。",
-              )}
+              {choice?.source === "claude"
+                ? t(
+                    "Link the text history to this private session. Repeating opens the same session. Sending continues the original Claude Code conversation. A server restart ends access to this native binding.",
+                    "关联文本历史到私有会话。重复关联会打开同一会话。发送消息会延续原 Claude Code 上下文。服务重启后无法再使用此原生绑定。",
+                  )
+                : t(
+                    "Link the text history to this private session. Repeating opens the same session. Only sending a message runs RPi.",
+                    "关联文本历史到私有会话。重复关联会打开同一会话。发送消息时才运行 RPi。",
+                  )}
             </p>
           )}
         </div>
@@ -232,6 +280,11 @@ export function NativeHistories({
         <button disabled={pending} onClick={back}>
           {t("Cancel", "取消")}
         </button>
+        {!review && (items || notice) && (
+          <button disabled={pending} onClick={recheck}>
+            {t("Check again", "重新检查")}
+          </button>
+        )}
         {preview && (choice?.state === "available" || preview.session) && (
           <button
             ref={action}

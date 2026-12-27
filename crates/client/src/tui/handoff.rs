@@ -192,9 +192,14 @@ impl Panel {
                 .into(),
             );
         }
-        frame
-            .rows
-            .push(format!("First  {}", serde_json::json!(d.first_message)));
+        frame.rows.push(ui_format!(
+            "First  {}",
+            "首条消息  {}",
+            d.first_message.as_ref().map_or_else(
+                || tr("None", "无").to_owned(),
+                |text| serde_json::json!(text).to_string()
+            )
+        ));
         match d.mode {
             Mode::Empty => frame
                 .rows
@@ -207,12 +212,22 @@ impl Panel {
                     )
                     .into(),
                 );
-                frame
-                    .rows
-                    .push(format!("Summary  {}", serde_json::json!(d.summary)));
-                frame
-                    .rows
-                    .push(format!("References  {}", serde_json::json!(d.references)));
+                frame.rows.push(ui_format!(
+                    "Summary  {}",
+                    "摘要  {}",
+                    d.summary.as_ref().map_or_else(
+                        || tr("Automatic on preview", "预览时自动生成").to_owned(),
+                        |text| serde_json::json!(text).to_string()
+                    )
+                ));
+                frame.rows.push(ui_format!(
+                    "References  {}",
+                    "引用  {}",
+                    d.references.as_ref().map_or_else(
+                        || tr("None", "无").to_owned(),
+                        |paths| serde_json::json!(paths).to_string()
+                    )
+                ));
             }
             Mode::Full => {
                 frame.rows.push(

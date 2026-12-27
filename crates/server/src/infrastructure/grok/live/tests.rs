@@ -53,7 +53,11 @@ async fn truncated_stdout_separates_thought_from_answer_and_refuses_resume() {
 async fn unexpected_model_rejects_completion_and_stale_interrupt() {
     let mut live = fixture("").await;
     assert!(live.interrupt("earlier").is_err());
-    let frame = serde_json::json!({"type":"end","sessionId":ID,"requestId":"01234567-0123-4567-8901-0123456789ac","cwd":"/work","stopReason":"end_turn","modelUsage":{"other":{}}});
+    let unexpected = match super::models::grok() {
+        Some("other") => "different",
+        _ => "other",
+    };
+    let frame = serde_json::json!({"type":"end","sessionId":ID,"requestId":"01234567-0123-4567-8901-0123456789ac","cwd":"/work","stopReason":"end_turn","modelUsage":{(unexpected):{}}});
     let reader = live.reader.as_mut().unwrap();
     reader
         .feed(1, b"{\"type\":\"text\",\"data\":\"a\"}\n")

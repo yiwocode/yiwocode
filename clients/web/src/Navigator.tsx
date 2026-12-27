@@ -34,6 +34,7 @@ type Props = {
   catalog: Library | undefined;
   state: Timeline;
   add: () => void;
+  branchActions?: { name: "fork" | "clear"; open: () => void }[] | undefined;
   compact: (() => void) | undefined;
   subagent?: (() => void) | undefined;
   collapsed: boolean;
@@ -314,8 +315,12 @@ function Palette({
   state,
   add,
   compact,
+  branchActions,
   subagent,
-}: Pick<Props, "t" | "state" | "add" | "compact" | "subagent"> & {
+}: Pick<
+  Props,
+  "t" | "state" | "add" | "compact" | "branchActions" | "subagent"
+> & {
   branches: ReturnType<typeof useBranches>;
   drafts: Drafts;
   page: Page;
@@ -363,6 +368,14 @@ function Palette({
           },
         ]
       : []),
+    ...(branchActions ?? []).map(({ name, open }) => ({
+      id: name,
+      label:
+        name === "fork"
+          ? t("/fork · Preview private branch", "/fork · 预览私有分支")
+          : t("/clear · Preview a fresh branch", "/clear · 预览全新分支"),
+      action: open,
+    })),
     ...(subagent
       ? [
           {
@@ -382,6 +395,12 @@ function Palette({
             label: t("@ Choose context and attachments", "@ 选择上下文与附件"),
             action: () => activate("open-context"),
           },
+        ]
+      : []),
+    ...(!state.archived &&
+    (state.native?.provider === "codex" ||
+      (state.native?.provider === "claude" && compact))
+      ? [
           {
             id: "compact",
             label: t(
@@ -662,11 +681,15 @@ function Palette({
                   <small>
                     {item.id === "compact"
                       ? compact
-                        ? t("Codex command", "Codex 命令")
+                        ? state.native?.provider === "claude"
+                          ? t("Claude Code command", "Claude Code 命令")
+                          : t("Codex command", "Codex 命令")
                         : t("Codex · Check /status", "Codex · 请查看 /status")
-                      : item.id === "subagent"
-                        ? t("Pi command", "Pi 命令")
-                        : t("Platform", "平台操作")}
+                      : item.id === "fork" || item.id === "clear"
+                        ? t("Claude Code command", "Claude Code 命令")
+                        : item.id === "subagent"
+                          ? t("Pi command", "Pi 命令")
+                          : t("Platform", "平台操作")}
                   </small>
                 )}
               </button>
@@ -710,6 +733,7 @@ export function Navigator({
   state,
   add,
   compact,
+  branchActions,
   subagent,
   collapsed,
   menu,
@@ -825,6 +849,7 @@ export function Navigator({
           drafts={drafts}
           state={state}
           compact={compact}
+          branchActions={branchActions}
           subagent={subagent}
           add={add}
         />

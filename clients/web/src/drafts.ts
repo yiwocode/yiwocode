@@ -335,7 +335,7 @@ export class Drafts {
       const submitted =
         !sent.delivery &&
         room.native &&
-        !(sent.compact && room.native.provider === "codex") &&
+        !(sent.compact && ["codex", "claude"].includes(room.native.provider)) &&
         ack.turnId
           ? { ...sent, turnId: ack.turnId, revision: ack.revision }
           : null;

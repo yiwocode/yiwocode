@@ -37,6 +37,7 @@ pub(crate) enum Activity {
     RateLimited,
     UnsupportedQuestion,
     ToolName(String),
+    ModelRetry,
     Exit(i32),
     Child { id: String, state: Option<String> },
 }

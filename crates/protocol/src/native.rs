@@ -1,7 +1,55 @@
 //! Typed operations for a single authorized catalog generation.
 //! This module never executes commands or grants access to resources.
 
+/// Opaque native model identifier, never a command-line option.
+pub fn model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/:@+".contains(&b))
+}
+
+/// The provider occupies the first segment. The remaining opaque model ID
+/// may include a namespace (for example an upstream model repository).
+pub fn provider_model(target: &str) -> Option<(&str, &str)> {
+    let (provider, id) = target.split_once('/')?;
+    (target.len() <= 128
+        && !provider.is_empty()
+        && !provider.starts_with('-')
+        && provider
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        && id.split('/').all(model_id))
+    .then_some((provider, id))
+}
+
+#[test]
+fn native_model_ids_are_not_a_catalog() {
+    assert_eq!(
+        provider_model("local/org/id:1"),
+        Some(("local", "org/id:1"))
+    );
+    for target in ["a//id", "missing", "-a/id", "a/-id", "a/"] {
+        assert!(provider_model(target).is_none());
+    }
+    for id in ["family:2026", "next/vendor/model+variant@1", "glm-5.4"] {
+        assert!(model_id(id));
+    }
+    for id in ["", "--help", "a\nb", "name with spaces", &"a".repeat(129)] {
+        assert!(!model_id(id));
+    }
+}
+
+pub mod inspection;
+pub mod listing;
+/// Explicit built-in command selections.
+pub mod local;
+pub mod output;
+pub mod shortcuts;
 pub mod slash;
+pub mod turn;
 
 mod family;
 pub use family::family;
@@ -141,6 +189,7 @@ impl Proof {
             Some(Family::Tool) => match feature {
                 "tools.test"
                 | "tools.shell"
+                | "tools.shell.background"
                 | "tools.process"
                 | "command.exec"
                 | "process.spawn"

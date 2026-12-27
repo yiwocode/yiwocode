@@ -195,6 +195,53 @@ impl Room {
         );
         frame.title = format!("{status} / {title} {id} / {host} / {root}");
         let width = frame.width.max(5);
+        if let Focus::Fork(revision, branch) = self.coding.focus {
+            let clear = branch.clear;
+            frame.keys = (if clear {
+                tr(
+                    " y clear in new session  Esc cancel ",
+                    " y 在新会话中清空  Esc 取消 ",
+                )
+            } else {
+                tr(
+                    " y create private branch  Esc cancel ",
+                    " y 创建私有分支  Esc 取消 ",
+                )
+            })
+            .into();
+            wrap(
+                &mut frame.rows,
+                &format!("Claude Code · {} · {target}", model.as_str()),
+                width,
+            );
+            wrap(
+                &mut frame.rows,
+                if clear {
+                    tr(
+                        "Start with empty context? Claude Code runs /clear on a private copy of the last completed turn. The original session and files stay available. Both sessions share the worktree. No draft or files will be sent.",
+                        "使用空白上下文开始？Claude Code 将在上次完成轮次的私有副本中执行 /clear。原会话和文件保留，新会话共用工作树。本次不发送草稿或文件。",
+                    )
+                } else {
+                    tr(
+                        "Branch from the last completed turn? Claude Code will use this history in a new private session. The worktree stays shared. The first message saves the native branch. Nothing is sent now.",
+                        "从上次完成的轮次分叉？Claude Code 将在新私有会话中使用此处的历史。工作树仍共用。发送首条消息后保存原生分支。本次不发送。",
+                    )
+                },
+                width,
+            );
+            let ready = revision == state.revision
+                && !active
+                && self.coding.capabilities.has("session.fork")
+                && (!clear || self.coding.capabilities.has("display.clear"));
+            if !ready {
+                frame.keys = tr(
+                    " Session changed · Esc to return ",
+                    " 会话已变化 · Esc 返回 ",
+                )
+                .into();
+            }
+            return ready && frame.rows.len() <= frame.height;
+        }
         if let Focus::Tool(reader) = &mut self.coding.focus {
             return reader.render(frame, &self.activity.history);
         }
@@ -298,6 +345,16 @@ impl Room {
         let mut footer = Vec::new();
         if let Some(hint) = self.coding.size_hint {
             wrap(&mut footer, hint, width);
+        }
+        if self.coding.capabilities.branch_pending() {
+            wrap(
+                &mut footer,
+                tr(
+                    "Branch prepared. Send the first message to save it in Claude Code.",
+                    "分支已准备。发送首条消息后 Claude Code 将保存分支。",
+                ),
+                width,
+            );
         }
         if let Some(hint) = self.slash_hint() {
             wrap(&mut footer, &hint, width)
@@ -493,7 +550,7 @@ impl Room {
         } else if super::agy(state) {
             format!("AGY / {}", model.as_str())
         } else if super::claude(state) {
-            format!("Claude Code / {}", model.as_str())
+            format!("Claude Code / {} / {}", model.as_str(), effort.as_str())
         } else if rpi(state) {
             ui_format!(
                 "RPi / {} / {} · Text input",

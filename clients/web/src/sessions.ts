@@ -193,7 +193,16 @@ export async function create(
   user: Identity,
   workspaceId: string,
   selected: Pick<ReturnType<typeof profile>, "id" | "model" | "revision">,
-  native?: { effort: string; title: string },
+  native?: {
+    effort: string;
+    title: string;
+    forkFrom?: {
+      clear?: boolean;
+      sessionId: string;
+      bindingId: string;
+      revision: number;
+    };
+  },
   signal?: AbortSignal,
   managedProject?: string,
 ) {
@@ -522,16 +531,20 @@ export function checkAcpTarget(model: string, effort: string) {
   checkRpiTarget(model, effort);
   check(effort === "default");
 }
+export function nativeModel(id: string) {
+  return /^[A-Za-z0-9._/:@+][A-Za-z0-9._/:@+-]{0,127}$/u.test(id);
+}
+
 export function checkGrokTarget(model: string, effort: string) {
-  check(model === "grok-4.7" && effort === "default");
+  check(nativeModel(model) && effort === "default");
 }
 export function checkAgyTarget(model: string, effort: string) {
-  check(model === "gemini-4-neon-low" && effort === "default");
+  check(nativeModel(model) && effort === "default");
 }
 export function checkClaudeTarget(model: string, effort: string) {
   check(
-    (model === "claude-sonnet-4-6" || model === "deepseek-v4.1-flash-1214") &&
-      effort === "default",
+    nativeModel(model) &&
+      ["default", "low", "medium", "high", "xhigh", "max"].includes(effort),
   );
 }
 
@@ -539,8 +552,9 @@ export function checkRpiTarget(model: string, effort: string) {
   const parts = model.split("/");
   check(
     model.length <= 128 &&
-      parts.length === 2 &&
-      parts.every((part) => /^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(part)) &&
+      parts.length >= 2 &&
+      /^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(parts[0] ?? "") &&
+      parts.slice(1).every(nativeModel) &&
       /^[A-Za-z0-9][A-Za-z0-9-]{0,31}$/.test(effort),
   );
 }

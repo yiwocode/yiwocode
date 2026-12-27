@@ -56,6 +56,13 @@ pub enum Part {
     NativeCommand {
         /// Canonical name without a slash.
         name: Id,
+        /// Optional typed argument. Command-specific validation is mandatory.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        argument: Option<Text<4004>>,
     },
 }
 

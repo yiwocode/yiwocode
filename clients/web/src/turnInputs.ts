@@ -129,16 +129,50 @@ export async function addDevice(items: Pick[], files: File[]) {
   return next;
 }
 
+export async function claudeSuggestions(
+  user: Identity,
+  sid: string,
+  query: string,
+  signal: AbortSignal,
+) {
+  const data = await request(
+    "sessions/" + id(sid) + "/inputs/context",
+    user,
+    { claude: "suggest", query },
+    undefined,
+    undefined,
+    signal,
+  );
+  check(
+    Object.keys(data).length === 2 &&
+      data.sessionId === sid &&
+      Array.isArray(data.paths) &&
+      data.paths.length <= 8 &&
+      new Set(data.paths).size === data.paths.length,
+  );
+  return data.paths.map((value: unknown) => {
+    const path = pathOf(value);
+    check(
+      path
+        .split("/")
+        .every((part) => !part.startsWith(".") && part.trim() === part),
+    );
+    return { path, directory: false };
+  });
+}
+
 export async function contextFiles(
   user: Identity,
   sid: string,
   paths: string[],
   signal: AbortSignal,
+  native = false,
 ): Promise<Reference[]> {
+  check(!native || paths.length === 1);
   const data = await request(
     "sessions/" + id(sid) + "/inputs/context",
     user,
-    { paths },
+    native ? { claude: "read", path: paths[0] } : { paths },
     undefined,
     undefined,
     signal,
@@ -242,7 +276,7 @@ export async function prepareTurn(
         ((room.native?.provider === "claude" ||
           room.native?.provider === "pi" ||
           room.native?.provider === "rpi") &&
-          !inputs.effort &&
+          (!inputs.effort || room.native.provider === "claude") &&
           inputs.items.every((p) => "path" in p))),
   );
   const items = inputs.items.slice();

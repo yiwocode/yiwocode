@@ -22,7 +22,8 @@ pub(super) async fn prepare(
     )
     .await?;
     let thread = target.thread.clone();
-    let valid = target.model == crate::domain::native::AGY_MODEL && target.effort == "default";
+    let valid = crate::infrastructure::models::agy() == Some(target.model.as_str())
+        && target.effort == "default";
     let (generation,position,resumable)=sqlx::query_as::<_,(i64,i64,bool)>(
         "SELECT n.generation,n.position,n.holder IS NULL AND EXISTS(
          SELECT 1 FROM bindings b JOIN commands c USING(binding_id) JOIN dispatch_attempts a USING(command_id)

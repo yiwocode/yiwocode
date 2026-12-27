@@ -50,6 +50,9 @@ pub enum ClaudeEvent {
     Denied(ClaudePermission),
     Written(ClaudePermission),
     Failed(ClaudePermission),
+    MissingReminder,
+    InvalidMonitorInput,
+    InvalidNotebookInput,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,6 +72,8 @@ enum Phase {
 /// One submission with correlated tools and one explicit attempt
 /// to reconcile an interrupted text message in a new process generation.
 pub struct Claude {
+    output: Option<yiwocode_protocol::native::output::Fields>,
+    structured: Option<Zeroizing<String>>,
     generation: NonZeroU64,
     session: String,
     phase: Phase,
@@ -78,6 +83,9 @@ pub struct Claude {
     tool: Option<Tool>,
     waiting: Vec<Tool>,
     settled: Vec<Tool>,
+    // Denials belong to one result. Tool IDs must remain unique for
+    // the whole process, including a subsequent native wake-up.
+    settled_at_result: usize,
     requests: std::collections::HashSet<String>,
     usage: Option<crate::domain::display::usage::Usage>,
     remaining: usize,
@@ -109,6 +117,8 @@ impl Claude {
             return Err(ClaudeError::State);
         }
         Ok(Self {
+            output: None,
+            structured: None,
             generation,
             session: session.into(),
             phase: Phase::Init,
@@ -118,6 +128,7 @@ impl Claude {
             tool: None,
             waiting: Vec::new(),
             settled: Vec::new(),
+            settled_at_result: 0,
             requests: Default::default(),
             usage: None,
             remaining: MAX_TEXT,
@@ -186,6 +197,7 @@ impl Claude {
         self.tool = None;
         self.waiting.clear();
         self.settled.clear();
+        self.settled_at_result = 0;
     }
 
     /// Only a confirmed final result can return true.
@@ -261,24 +273,42 @@ impl Claude {
             .as_array()
             .ok_or(ClaudeError::Protocol)?;
         let mut seen = std::collections::HashSet::new();
+        let output = if let Some(fields) = &self.output {
+            let value = &frame["structured_output"];
+            let raw = frame["result"].as_str().ok_or(ClaudeError::Protocol)?;
+            let receipt = self.tool.take().ok_or(ClaudeError::Protocol)?;
+            if frame["stop_reason"] != "tool_use"
+                || !receipt.confirms_output(value)
+                || !fields.accepts(value)
+                || raw.len() > 4096
+                || yiwocode_protocol::checked_json(raw.as_bytes())? != *value
+            {
+                return Err(ClaudeError::Protocol);
+            }
+            Some(Zeroizing::new(value.to_string()))
+        } else {
+            if frame["stop_reason"] != "end_turn"
+                || frame["result"] != self.message.text.as_str()
+                || !frame["structured_output"].is_null()
+            {
+                return Err(ClaudeError::Protocol);
+            }
+            None
+        };
+        let current = &self.settled[self.settled_at_result..];
         let correct = self.tool.is_none()
             && self.waiting.is_empty()
-            && self.settled.iter().filter(|t| t.denied()).count() == denials.len()
+            && current.iter().filter(|t| t.denied()).count() == denials.len()
             && denials.iter().all(|d| {
                 seen.insert(d["tool_use_id"].as_str())
-                    && self
-                        .settled
-                        .iter()
-                        .any(|t| t.denied() && t.matches(d, &d["tool_input"]))
+                    && current.iter().any(|t| t.denied() && t.denial_matches(d))
             });
         if !correct
             || frame["subtype"] != "success"
             || frame["is_error"] != false
             || !frame["api_error_status"].is_null()
             || !frame["error"].is_null()
-            || frame["stop_reason"] != "end_turn"
             || frame["terminal_reason"] != "completed"
-            || frame["result"] != self.message.text.as_str()
         {
             return Err(ClaudeError::Protocol);
         }
@@ -287,6 +317,8 @@ impl Claude {
         if !self.resume {
             self.usage = usage;
         }
+        self.settled_at_result = self.settled.len();
+        self.structured = output;
         self.phase = Phase::Complete;
         self.tool = None;
         self.message = Message::default();

@@ -307,6 +307,8 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
 }
 
 const NATIVE_NOTIFICATION_SCHEMA: &str = include_str!("database/050_native_notifications.sql");
+const CLAUDE_HISTORY_SCHEMA: &str = include_str!("database/061_claude_history.sql");
+const CLAUDE_FORKS_SCHEMA: &str = include_str!("database/060_claude_forks.sql");
 const GROK_TOOLS_SCHEMA: &str = include_str!("database/059_grok_tools.sql");
 const RPI_INPUTS_SCHEMA: &str = include_str!("database/058_rpi_inputs.sql");
 const PI_INPUTS_SCHEMA: &str = include_str!("database/057_pi_inputs.sql");
@@ -372,7 +374,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usiz
         db,
         RENEWAL_SCHEMA,
         MANAGED_BRANCH_SCHEMA,
-        Some(GROK_TOOLS_SCHEMA),
+        Some(CLAUDE_HISTORY_SCHEMA),
     )
     .await
 }
@@ -383,7 +385,9 @@ async fn verify_identity_objects(
     worktrees: &str,
     interactions: Option<&str>,
 ) -> DatabaseResult<usize> {
-    let grok_tools = interactions == Some(GROK_TOOLS_SCHEMA);
+    let history = interactions == Some(CLAUDE_HISTORY_SCHEMA);
+    let claude = history || interactions == Some(CLAUDE_FORKS_SCHEMA);
+    let grok_tools = claude || interactions == Some(GROK_TOOLS_SCHEMA);
     let interactions = if grok_tools {
         Some(RPI_INPUTS_SCHEMA)
     } else {
@@ -413,6 +417,8 @@ async fn verify_identity_objects(
     // interior semicolons. SQLite stores the text without its final terminator.
     expected.extend(
         [
+            if history { CLAUDE_HISTORY_SCHEMA } else { "" },
+            if claude { CLAUDE_FORKS_SCHEMA } else { "" },
             if grok_tools { GROK_TOOLS_SCHEMA } else { "" },
             if interactions.is_some() {
                 PI_TOOLS_SCHEMA
@@ -537,6 +543,9 @@ async fn verify_identity_objects(
         .flat_map(|schema| {
             schema.trim().split("\n\n").filter(move |ddl| {
                 ddl.starts_with("CREATE ")
+                    && !(history
+                        && schema == NATIVE_HISTORY_SCHEMA
+                        && ddl.starts_with("CREATE TRIGGER history_import_no_replace "))
                     && !ddl.starts_with("CREATE TEMP ")
                     && !(interactions.is_some_and(|current| schema != current)
                         && ddl.starts_with("CREATE VIEW live_requests "))
@@ -636,7 +645,7 @@ async fn verify_identity_objects(
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
              'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items',
-             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','coding_opens','active_coding','native_transfers','coding_turns','pi_history','grok_history','grok_tool_scopes','coding_approvals','coding_inputs','input_formats','native_profile_edits','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','administration_receipts','notifications','notification_access','visible_notifications','retention_batches','attachment_links','attachment_tombstones','compact_items','compact_candidates','retained_events')
+             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','coding_opens','active_coding','native_transfers','coding_turns','pi_history','grok_history','grok_tool_scopes','claude_forks','claude_fork_sources','claude_checkpoints','coding_approvals','coding_inputs','input_formats','native_profile_edits','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','administration_receipts','notifications','notification_access','visible_notifications','retention_batches','attachment_links','attachment_tombstones','compact_items','compact_candidates','retained_events')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -885,6 +894,14 @@ const PLAN: &[migrations::Migration] = &[
         version: 59,
         sql: GROK_TOOLS_SCHEMA,
     },
+    migrations::Migration {
+        version: 60,
+        sql: CLAUDE_FORKS_SCHEMA,
+    },
+    migrations::Migration {
+        version: 61,
+        sql: CLAUDE_HISTORY_SCHEMA,
+    },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;
@@ -946,6 +963,22 @@ async fn open_with(
             } else if step.sql == PI_TOOLS_SCHEMA {
                 verify_identity_objects(&mut db, RENEWAL_SCHEMA, MANAGED_BRANCH_SCHEMA, None)
                     .await?;
+            } else if step.sql == CLAUDE_HISTORY_SCHEMA {
+                verify_identity_objects(
+                    &mut db,
+                    RENEWAL_SCHEMA,
+                    MANAGED_BRANCH_SCHEMA,
+                    Some(CLAUDE_FORKS_SCHEMA),
+                )
+                .await?;
+            } else if step.sql == CLAUDE_FORKS_SCHEMA {
+                verify_identity_objects(
+                    &mut db,
+                    RENEWAL_SCHEMA,
+                    MANAGED_BRANCH_SCHEMA,
+                    Some(GROK_TOOLS_SCHEMA),
+                )
+                .await?;
             } else if step.sql == GROK_TOOLS_SCHEMA {
                 verify_identity_objects(
                     &mut db,

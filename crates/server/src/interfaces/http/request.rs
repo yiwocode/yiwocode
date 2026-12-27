@@ -130,6 +130,16 @@ impl<'a> Source<'a> {
                         super::administration::route(req.method(), path).is_some()
                             || super::workspace::route(path).is_some()
                             || (req.method() == hyper::Method::GET
+                                && yiwocode_protocol::native::listing::Lookup::decode(
+                                    req.uri().query(),
+                                )
+                                .is_some()
+                                && path
+                                    .strip_prefix("sessions/")
+                                    .and_then(|p| p.strip_suffix("/capabilities"))
+                                    .and_then(crate::domain::authorization::SessionId::decode)
+                                    .is_some())
+                            || (req.method() == hyper::Method::GET
                                 && path
                                     .strip_prefix("projects/")
                                     .and_then(|p| p.strip_suffix("/native"))

@@ -66,7 +66,19 @@ export function useReading(
             el.getBoundingClientRect().top -
             reading.offset
           : reading.top;
-      } else el.scrollTop = el.scrollHeight;
+      } else {
+        // On a short screen begin a long decision at the requester and
+        // scope. Scrolling to the end would reveal Allow before the request.
+        const card = el.querySelector<HTMLElement>(
+          ".codex-decision:not(.question)",
+        );
+        el.scrollTop =
+          card && card.offsetHeight > height
+            ? el.scrollTop +
+              card.getBoundingClientRect().top -
+              el.getBoundingClientRect().top
+            : el.scrollHeight;
+      }
       placed = el.scrollTop;
       setUnread(!pending && !!reading && through.current > reading.through);
     }

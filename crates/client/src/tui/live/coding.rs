@@ -139,10 +139,17 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Branch {
+    clear: bool,
+    consume_draft: bool,
+}
+
 #[derive(Default)]
 enum Focus {
     #[default]
     Draft,
+    Fork(u64, Branch),
     Menu,
     Composer(composer::Panel),
     Review(Review),
@@ -154,11 +161,13 @@ enum Focus {
 
 #[derive(Default)]
 pub(super) struct Editor {
+    pub(super) branch: Option<String>,
     capabilities: capabilities::Menu,
     thinking: thinking::Viewport,
     focus: Focus,
     waiting_to_send: bool,
     receipt_notice: Option<String>,
+    refusal: Option<(u64, String)>,
     size_hint: Option<&'static str>,
     context_visible: bool,
     start: usize,
@@ -174,6 +183,8 @@ enum Command {
     Back,
     Send,
     Reviewed,
+    PreviewFork(Branch),
+    Fork(Branch),
     Compact,
     Transfer,
     Open(char),
@@ -183,6 +194,21 @@ enum Command {
     Respond(Control),
     Apply(Control, String),
     Refresh,
+}
+
+#[test]
+fn refusal_expires_at_next_revision_without_erasing_later_notices() {
+    let mut editor = Editor::default();
+    let mut notice = String::from("Refused");
+    editor.refusal = Some((2, notice.clone()));
+    editor.expire_refusal(2, &mut notice);
+    assert_eq!(notice, "Refused");
+    editor.expire_refusal(3, &mut notice);
+    assert!(notice.is_empty());
+    editor.refusal = Some((3, String::from("Refused")));
+    notice.push_str("New notice");
+    editor.expire_refusal(4, &mut notice);
+    assert_eq!(notice, "New notice");
 }
 
 impl Editor {
@@ -201,6 +227,17 @@ impl Editor {
     }
     pub(super) fn at_editor(&self) -> bool {
         matches!(self.focus, Focus::Draft) && !self.capabilities.details()
+    }
+
+    pub(super) fn expire_refusal(&mut self, revision: u64, notice: &mut String) {
+        if let Some((at, message)) = &self.refusal
+            && *at != revision
+        {
+            if message == notice {
+                notice.clear();
+            }
+            self.refusal = None;
+        }
     }
 
     pub(super) fn expire_receipt(&mut self, notice: &mut String) {
@@ -273,6 +310,8 @@ impl Room {
             interrupt: review::interruptible(state),
             swap: self.saved_drafts() > 0,
             tools: has_tool_output(state),
+            fork: self.can_branch(false),
+            clear: self.can_branch(true),
             compact: self.coding.capabilities.has("session.compact.start")
                 && turn.is_none()
                 && self.position.delivery.is_none(),
@@ -390,6 +429,19 @@ impl Room {
         }
         match &mut editor.focus {
             Focus::Composer(_) | Focus::Work(_) => return Command::Stay,
+            Focus::Fork(revision, branch) => match key.code {
+                Key::Esc => return Command::Back,
+                Key::Char('y')
+                    if confirmed
+                        && state.revision == *revision
+                        && state.active_turn.is_none()
+                        && editor.capabilities.has("session.fork")
+                        && (!branch.clear || editor.capabilities.has("display.clear")) =>
+                {
+                    return Command::Fork(*branch);
+                }
+                _ => return Command::Stay,
+            },
             Focus::Review(r) => return r.input(key.code, confirmed, state),
             Focus::Copy(s) => return s.input(key.code, confirmed),
             Focus::Tool(reader) => return reader.input(key.code, &self.activity.history),
@@ -442,6 +494,18 @@ impl Room {
                         self.position.caret = None;
                     }
                     return Command::Back;
+                }
+                Key::Char('b') if self.can_branch(false) => {
+                    return Command::PreviewFork(Branch {
+                        clear: false,
+                        consume_draft: false,
+                    });
+                }
+                Key::Char('B') if self.can_branch(true) => {
+                    return Command::PreviewFork(Branch {
+                        clear: true,
+                        consume_draft: false,
+                    });
                 }
                 Key::Char('c') => return Command::Compact,
                 Key::Char('d') => {
@@ -524,6 +588,11 @@ impl Room {
                 Key::Char('@')
                     if press
                         && (ordinary || key.modifiers == KeyModifiers::SHIFT)
+                        && !(claude(self.snapshot())
+                            && matches!(
+                                self.draft.split_whitespace().next(),
+                                Some("/skill" | "/init" | "/code-review")
+                            ))
                         && self.draft[..self.caret()]
                             .chars()
                             .next_back()
@@ -609,6 +678,13 @@ impl Room {
                     Err(e) => return Err(e),
                 }
                 return Ok(());
+            }
+            Command::PreviewFork(branch) => {
+                self.coding.focus = Focus::Fork(state.revision, *branch);
+                return Ok(());
+            }
+            Command::Fork(branch) => {
+                return self.create_fork(wire, token, prompts, *branch).await;
             }
             Command::ReviewStop => {
                 self.coding.review(self.replay.snapshot(), Kind::Interrupt);
@@ -726,7 +802,27 @@ impl Room {
             .into();
             return Ok(());
         }
-        let submission = if child {
+        let output = if matches!(action, Command::Send) && claude(state) {
+            self.coding.capabilities.choice(&self.draft)
+        } else {
+            None
+        };
+        let submission = if let Some((choice, prompt)) = output {
+            let payload = match &choice {
+                yiwocode_protocol::native::turn::Choice::Local(op) => op.payload(),
+                _ => {
+                    serde_json::json!({"content":[{"type":"text","text":prompt}],"overrides":choice})
+                }
+            };
+            match lookup.command(revision, Intent::Composed(&payload)) {
+                Err(Error::ScriptUsage) => {
+                    self.notice =
+                        tr("Shorten the task. Nothing sent.", "请缩短任务。未发送。").into();
+                    return Ok(());
+                }
+                other => other?,
+            }
+        } else if child {
             let payload = serde_json::json!({"content":[{"type":"text","text":self.draft}],"overrides":{"subagent":true}});
             match lookup.command(revision, Intent::Composed(&payload)) {
                 Err(Error::ScriptUsage) => {
@@ -783,7 +879,12 @@ impl Room {
                     "请求被拒绝或已失效。请核对当前会话。",
                 )
                 .into();
-                return self.refresh_after_write(wire, token).await;
+                let refusal = self.notice.clone();
+                self.refresh_after_write(wire, token).await?;
+                if self.notice == refusal {
+                    self.coding.refusal = Some((self.snapshot().revision, refusal));
+                }
+                return Ok(());
             }
             Err(e @ (Error::Denied | Error::Status(404))) => return Err(e),
             Err(_) => {
@@ -862,7 +963,7 @@ impl Room {
                     self.position.caret = None;
                 }
                 self.notice = tr(
-                    "Service accepted /compact. Check the Codex result.",
+                    "Service accepted /compact. Check the native result.",
                     "服务已受理 /compact 请求。请核对结果。",
                 )
                 .into()
@@ -886,6 +987,36 @@ mod tests {
     use crossterm::event::KeyEvent;
     use serde_json::json;
     use yiwocode_protocol::events::{Replay, Stream};
+
+    #[test]
+    fn claude_text_only_commands_keep_typed_at_for_correction() {
+        for prefix in ["/skill doctor ", "/init project ", "/code-review text x "] {
+            let mut room = room_with(1, "", |s| {
+                s["binding"]["profileId"] = json!("claude");
+                s["binding"]["provider"] = json!("claude");
+            });
+            room.insert_coding(prefix);
+            let event = Event::Key(KeyEvent::new(Key::Char('@'), KeyModifiers::NONE));
+            assert!(matches!(room.edit_coding(event, false), Command::Stay));
+            assert_eq!(room.draft, format!("{prefix}@"));
+        }
+    }
+
+    #[test]
+    fn claude_review_hint_requires_available_resumed_command() {
+        for draft in ["/code-review", "/code-review text x"] {
+            let mut room = room_with(1, "", |s| {
+                s["binding"]["profileId"] = json!("claude");
+                s["binding"]["provider"] = json!("claude");
+            });
+            room.insert_coding(draft);
+            let hint = room.slash_hint().unwrap_or_default();
+            assert!(
+                hint.contains("/status") && !hint.contains("Claude message"),
+                "{hint}"
+            );
+        }
+    }
 
     pub(super) fn room(through: u64, reply: &str) -> Room {
         room_with(through, reply, |_| {})
@@ -1251,6 +1382,26 @@ mod tests {
             let key = Event::Key(KeyEvent::new(Key::Char('g'), KeyModifiers::NONE));
             assert!(matches!(session.edit_coding(key, true), Command::Back));
             assert_eq!(session.draft, "/subagent Count these items");
+        }
+    }
+
+    #[test]
+    fn claude_invalid_history_title_retains_the_draft_and_explains_characters() {
+        let mut session = room_with(1, "", |state| {
+            state["binding"]["profileId"] = json!("claude");
+            state["binding"]["provider"] = json!("claude");
+            state["binding"]["model"] = json!("claude-sonnet-4-6");
+            state["binding"]["effort"] = json!("default");
+        });
+        for draft in [
+            "/native-title Atlas Harbor?",
+            "/native-title",
+            "/native-title  Atlas",
+        ] {
+            session.draft = draft.into();
+            assert!(matches!(session.slash_submit(Command::Send), Command::Stay));
+            assert_eq!(session.draft, draft);
+            assert!(session.notice.contains("80") && session.notice.contains('_'));
         }
     }
 

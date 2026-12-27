@@ -533,6 +533,8 @@ impl Wire {
                     );
                     let action = if available {
                         Action::Preview(Import {
+                            origin: None,
+                            source: h.source,
                             project: project.id.clone(),
                             workspace: project.workspace_id.clone(),
                             selector: h.id,
@@ -546,9 +548,28 @@ impl Wire {
             }
             Action::Preview(p) => return Ok(Panel::Import(p)),
             Action::Import(p) => {
-                let receipt = self
-                    .import(token, &p.project, &p.selector, &p.workspace, &command_id()?)
-                    .await?;
+                let receipt = match self
+                    .import(
+                        token,
+                        &p.project,
+                        &p.selector,
+                        &p.workspace,
+                        &command_id()?,
+                        Some(&p.source),
+                    )
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(Error::Conflict) if p.origin.is_some() => {
+                        return Ok(Panel::Histories(Box::new(
+                            super::history::Browser::refused(
+                                *p.origin.ok_or(Error::Conflict)?,
+                                p.source,
+                            ),
+                        )));
+                    }
+                    Err(e) => return Err(e),
+                };
                 prompts.check().await?;
                 return Ok(Panel::Room(
                     Room::open(self, token, &receipt.session_id).await?,
@@ -613,6 +634,7 @@ impl Wire {
                         &choice.project.workspace_id,
                         &choice.profile,
                         Some(crate::sessions::Selection {
+                            fork: None,
                             model: &choice.model,
                             revision: choice.revision,
                             effort: None,

@@ -1,5 +1,6 @@
 //! Each key can start at most one thread. The durable attempt precedes the
 //! native write. A lost response cannot create an executable binding.
+pub(super) mod forks;
 use super::{Store, authorization::current_authority, locations, step_up::one};
 use crate::{
     application::login::{
@@ -31,6 +32,7 @@ use std::{path::PathBuf, time::Instant};
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct Target {
+    fork: Option<forks::Source>,
     server: String,
     project: Option<ProjectId>,
     pub(super) path: PathBuf,
@@ -50,6 +52,7 @@ pub(crate) enum Prepared {
     Agy,
     Grok,
     Claude,
+    Clear(Box<crate::infrastructure::claude::live::Clear>),
 }
 
 pub(crate) struct Opening {
@@ -151,6 +154,7 @@ pub(super) async fn target(
         .coding_path(&location.root, &identity)
         .map_err(Error::Worktree)?;
     Ok(Target {
+        fork: forks::resolve(db, actor, selection).await?,
         server,
         project: location.managed.map(|_| project),
         path,
@@ -241,7 +245,10 @@ impl CodingStore for Store {
             Provider::Pi => crate::infrastructure::pi::live::probe().await,
             Provider::Agy => crate::infrastructure::agy::live::probe().await,
             Provider::Grok => crate::infrastructure::grok::live::probe().await,
-            Provider::Claude => crate::infrastructure::claude::live::probe().await,
+            Provider::Claude => match &t.fork {
+                Some(source) => source.inspect(t).await?,
+                None => crate::infrastructure::claude::live::probe_new(&t.effort).await,
+            },
             Provider::Codex => probe().await,
         };
         if result.status != crate::domain::native::Status::Ready
@@ -257,7 +264,19 @@ impl CodingStore for Store {
             Provider::Pi => Ok(Prepared::Pi),
             Provider::Agy => Ok(Prepared::Agy),
             Provider::Grok => Ok(Prepared::Grok),
-            Provider::Claude => Ok(Prepared::Claude),
+            Provider::Claude => match &t.fork {
+                Some(source) if source.clear => Ok(Prepared::Clear(Box::new(
+                    crate::infrastructure::claude::live::Clear::prepare(
+                        &source.native,
+                        &t.path,
+                        &t.model,
+                        &t.effort,
+                    )
+                    .await
+                    .map_err(native_error)?,
+                ))),
+                _ => Ok(Prepared::Claude),
+            },
             Provider::Rpi => Ok(Prepared::Rpi(std::path::PathBuf::new())),
             Provider::Codex => Ok(Prepared::Codex(Box::new(
                 Codex::prepare(Some(result.version.as_deref().ok_or(Error::Conflict)?))
@@ -331,6 +350,7 @@ impl CodingStore for Store {
                 self.4.track_acp(id, &slot)?;
                 live.open(slot).await.map_err(native_error)?;
             }
+            Prepared::Clear(live) => live.send().await.map_err(native_error)?,
             Prepared::Pi | Prepared::Grok | Prepared::Agy | Prepared::Claude => (),
             Prepared::Rpi(dir) => *dir = self.2.as_ref().ok_or(Error::Missing)?.rpi_sessions(id),
         }
@@ -353,6 +373,10 @@ impl CodingStore for Store {
                 .await
                 .map_err(native_error)?,
             Prepared::Agy => crate::infrastructure::agy::live::create(&t.path)
+                .await
+                .map_err(native_error)?,
+            Prepared::Clear(live) => live
+                .observe(&t.path, &t.model, &t.effort)
                 .await
                 .map_err(native_error)?,
             Prepared::Claude => {
@@ -410,6 +434,17 @@ impl CodingStore for Store {
         one(sqlx::query("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
             SELECT lower(hex(randomblob(16))),session_id,profile_id,profile_revision,model,?,?
             FROM sessions WHERE session_id=?").bind(namespace(&selection.input.profile).ok_or(Error::Invalid)?).bind(thread).bind(id.encode()).execute(&mut *tx).await?.rows_affected())?;
+        if let Some(source) = expected.fork {
+            sqlx::query(
+                "INSERT INTO claude_forks(session_id,command_id,source_revision,cleared) VALUES(?,?,?,?)",
+            )
+            .bind(id.encode())
+            .bind(source.command)
+            .bind(source.revision)
+            .bind(source.clear)
+            .execute(&mut *tx)
+            .await?;
+        }
         one(sqlx::query("INSERT INTO session_creation_audit(session_id,event_id,request_id,recorded_at,server_id,user_id,device_id,action,outcome,reason)
             VALUES(?,randomblob(16),randomblob(16),?,?,?,?,'session.create','success','private')")
             .bind(id.encode()).bind(now).bind(expected.server).bind(&actor.user).bind(actor.binding.device.as_slice())

@@ -78,6 +78,7 @@ async function runRoom(
       attribution: typeof attribution;
     }[] = [];
     let offline = false;
+    let omitDisplay = false;
     function event(type: string, payload: object = {}) {
       events.push({
         version: 1,
@@ -134,7 +135,7 @@ async function runRoom(
           revision,
           throughSeq: events.length,
           display:
-            turnId === "1".repeat(32)
+            !omitDisplay && turnId === "1".repeat(32)
               ? {
                   version: 1,
                   kind: "display",
@@ -167,7 +168,7 @@ async function runRoom(
                   approvalId,
                   canRespond: true,
                   options: ["allow", "deny"],
-                  detail: "Run tests\nmake test",
+                  detail: "Run tests\n" + "make test\n".repeat(40),
                 },
               ]
             : [],
@@ -452,6 +453,13 @@ async function runRoom(
       .getByRole("button", { name: /Remove Device.*notes.txt/ })
       .click();
     await button("Expand thinking").click();
+    await expect(button("Collapse thinking")).toBeVisible();
+    // A snapshot can briefly omit the display while the event cursor
+    // catches up. Hide its contents, retain only the same-turn preference.
+    omitDisplay = true;
+    await expect(page.locator(".thinking")).toHaveCount(0);
+    omitDisplay = false;
+    await expect(button("Collapse thinking")).toBeVisible();
     await button("Add to queue").click();
     await expect(draft).toHaveValue("");
     await expect
@@ -493,8 +501,12 @@ async function runRoom(
     await button("Later").click();
     await page.locator("#site-inbox").click();
     await expect(page.locator(".inbox")).toContainText("Repair boundary tests");
+    await page.setViewportSize({ width: 390, height: 844 });
     await button("Open approval").click();
     await expect(page.locator(".codex-decision")).toBeFocused();
+    await expect(page.locator(".codex-decision > strong")).toBeInViewport();
+    await expect(page.locator(".codex-decision pre")).toBeInViewport();
+    await page.setViewportSize({ width: 1440, height: 900 });
     expect(commands).toHaveLength(3);
     event("approval.resolved", { approvalId, revision: ++revision });
     approvalId = "";
@@ -577,15 +589,17 @@ async function runRoom(
     ambiguous = true;
     await button("Add to queue").click();
     await expect(page.getByText(/awaiting confirmation/)).toBeVisible();
-    await page.reload();
+    // The restored room checks once on its own. Wait for that response
+    // before counting the user's check or installing the next receipt.
+    const missingReceipt = () =>
+      page.waitForResponse(
+        (response) =>
+          response.url().includes("/commands/") && response.status() === 404,
+      );
+    await Promise.all([missingReceipt(), page.reload()]);
     await expect(button("Check receipt")).toBeVisible();
     await expect(button("Interrupt")).toBeEnabled();
-    const missingReceipt = page.waitForResponse(
-      (response) =>
-        response.url().includes("/commands/") && response.status() === 404,
-    );
-    await button("Check receipt").click();
-    await missingReceipt;
+    await Promise.all([missingReceipt(), button("Check receipt").click()]);
     expect(commands).toHaveLength(5);
     const last = commands.at(-1)!;
     receipt = {

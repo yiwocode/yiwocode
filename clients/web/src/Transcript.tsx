@@ -320,9 +320,10 @@ function ToolResult({
   const name = started ? printable(start.detail) : t("Tool output", "工具输出");
   const preview = printable(output.slice(0, 320)).split("\n");
   const heading = preview.find((line) => line.startsWith("$ ")) ?? preview[0];
-  const state =
-    finish?.type === "tool.failed"
-      ? t("Tool failed", "工具执行失败")
+  const state = finish?.retryNotice
+    ? t("Notice", "通知")
+    : finish?.type === "tool.failed"
+      ? t("Failed", "失败")
       : finish?.detail
         ? t("Exit code ", "退出码 ") + finish.detail
         : finish
@@ -334,7 +335,9 @@ function ToolResult({
             : "";
   return (
     <details
-      className="tool-output"
+      className={
+        finish?.retryNotice ? "tool-output retry-notice" : "tool-output"
+      }
       data-seq={start.seq}
       open={open}
       onToggle={(e) => {

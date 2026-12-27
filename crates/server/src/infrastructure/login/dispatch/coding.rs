@@ -44,6 +44,8 @@ type Root = std::sync::Arc<crate::infrastructure::roots::Parent>;
 
 #[derive(PartialEq, Eq)]
 struct Target {
+    compact: bool,
+    output: Option<yiwocode_protocol::native::turn::Choice>,
     subagent: bool,
     profile_revision: i64,
     storage: SessionId,
@@ -101,10 +103,24 @@ async fn target(
         return Ok(None);
     };
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
-        b.profile_revision,b.model,b.native_id,b.namespace,x.effort,x.directory,p.root,p.root_identity,c.turn_id,
+        b.profile_revision,b.model,b.native_id,b.namespace,
+        CASE WHEN b.namespace='claude-native' AND c.operation='turn.start'
+            AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].type') IS 'native_command'
+            AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].name') IS NOT 'compact'
+            THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0]') END AS local_part,
+        CASE WHEN b.namespace='claude-native' AND c.operation='turn.start' THEN
+            json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].type') IS 'native_command'
+            AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].name') IS 'compact'
+            ELSE 0 END AS compact,
+        CASE WHEN b.namespace='claude-native' AND c.operation='turn.start'
+            THEN coalesce(json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.reasoning'),x.effort)
+            ELSE x.effort END AS effort,x.directory,p.root,p.root_identity,c.turn_id,
         CASE WHEN b.namespace='pi-native' AND c.operation='turn.start' THEN
           json_type(CAST(c.canonical AS TEXT),'$.payload.overrides.subagent') IS 'true'
         ELSE 0 END AS subagent,
+        CASE WHEN b.namespace='claude-native' AND c.operation='turn.start' THEN
+          CASE WHEN json_type(CAST(c.canonical AS TEXT),'$.payload.overrides.reasoning') IS NULL THEN
+              json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides') END END AS output,
         EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported
         FROM commands c JOIN dispatch_grants g USING(command_id)
         JOIN sessions s ON s.session_id=c.session_id AND s.owner_id=c.user_id
@@ -164,8 +180,19 @@ async fn target(
         return Ok(None);
     };
     Ok(Some(Target {
+        compact: row.try_get("compact")?,
         profile_revision: row.try_get("profile_revision")?,
         subagent: row.try_get("subagent")?,
+        output: if let Some(encoded) = row.try_get::<Option<String>, _>("local_part")? {
+            let part = serde_json::from_str(&encoded).map_err(|e| Failure::Storage(Box::new(e)))?;
+            let op = yiwocode_protocol::native::local::Local::part(&part)
+                .ok_or(Failure::InvalidState)?;
+            Some(yiwocode_protocol::native::turn::Choice::Local(op))
+        } else {
+            row.try_get::<Option<String>, _>("output")?
+                .map(|s| serde_json::from_str(&s).map_err(|_| Failure::InvalidState))
+                .transpose()?
+        },
         storage: SessionId::decode(row.try_get("directory")?).ok_or(Failure::InvalidState)?,
         thread: row.try_get("native_id")?,
         namespace: row.try_get("namespace")?,
@@ -254,6 +281,16 @@ pub(in crate::infrastructure::login) async fn poll(
 }
 
 fn admitted(target: &Target, raw: &[u8]) -> ProjectResult<(bool, bool)> {
+    if let Some(yiwocode_protocol::native::turn::Choice::Local(op)) = &target.output {
+        let value: serde_json::Value =
+            serde_json::from_slice(raw).map_err(|e| Failure::Storage(Box::new(e)))?;
+        return Ok((
+            false,
+            target.namespace == "claude-native"
+                && value["type"] == "turn.start"
+                && value["payload"] == op.payload(),
+        ));
+    }
     let extended = matches!(
         target.namespace.as_str(),
         "codex-native" | "claude-native" | "pi-native" | "rpi-native"
@@ -371,21 +408,53 @@ async fn schedule(
         )
         .await?;
         let thread = target.thread.clone();
-        let resume=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM active_bindings b WHERE b.session_id=? AND (b.since_revision>1 OR EXISTS(SELECT 1 FROM commands c JOIN dispatch_attempts a USING(command_id) WHERE c.binding_id=b.binding_id AND c.operation IN ('turn.start','queue.add','queue.update'))))")
+        let resume=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM active_bindings b WHERE b.session_id=? AND (b.since_revision>1 OR EXISTS(SELECT 1 FROM history_imports i WHERE i.session_id=b.session_id) OR EXISTS(SELECT 1 FROM claude_forks f WHERE f.session_id=b.session_id AND f.cleared=1) OR EXISTS(SELECT 1 FROM commands c JOIN dispatch_attempts a USING(command_id) WHERE c.binding_id=b.binding_id AND c.operation IN ('turn.start','queue.add','queue.update'))))")
             .bind(session.encode()).fetch_one(&mut store.0).await?;
+        let compact = target.compact;
+        let output = target.output.clone();
+        let prior_read = if matches!(
+            output,
+            Some(yiwocode_protocol::native::turn::Choice::ReadState(_))
+        ) {
+            super::super::coding::forks::verified_read(&mut store.0, session).await?
+        } else {
+            None
+        };
+        let restore = if matches!(
+            output,
+            Some(yiwocode_protocol::native::turn::Choice::RewindFiles(_))
+        ) {
+            super::super::coding::forks::restore(&mut store.0, session).await?
+        } else {
+            None
+        };
+        let parent = store.2.as_ref().ok_or(Error::Missing)?;
+        let fork = super::super::coding::forks::pending(&mut store.0, session, resume).await?;
+        let custody =
+            super::super::imports::native::custody(&mut store.0, parent, &workspace, &thread)
+                .await?;
         let model = target.model.clone();
-        let valid = target.effort == "default";
+        let effort = target.effort.clone();
         (
             Box::pin(async move {
-                if !valid {
-                    return Err(Error::Conflict);
-                }
                 use crate::infrastructure::claude::live::{Live as Claude, Purpose};
                 let live = Claude::open(
                     workspace,
                     &thread,
-                    Purpose::Conversation { resume },
+                    if compact && resume {
+                        Purpose::Compact
+                    } else {
+                        Purpose::Conversation { resume }
+                    },
+                    crate::infrastructure::claude::live::Options {
+                        custody,
+                        fork,
+                        output,
+                        prior_read,
+                        restore,
+                    },
                     &model,
+                    &effort,
                     Some(reader),
                 )
                 .await
@@ -604,7 +673,7 @@ impl Preparing {
         if resident.is_none() && full(&mut tx, limits, false).await? {
             if matches!(
                 live,
-                Live::Grok(_) | Live::Agy(_) | Live::Pi(_) | Live::Rpi(_)
+                Live::Grok(_) | Live::Agy(_) | Live::Pi(_) | Live::Rpi(_) | Live::Claude(_)
             ) {
                 // Never retain a preverified native login across a capacity wait.
                 tx.rollback().await?;
@@ -675,6 +744,9 @@ impl Preparing {
                 self.target.effort.clone(),
             )
         };
+        if self.target.namespace == "claude-native" && effort != self.target.effort {
+            return Err(Failure::InvalidState.into());
+        }
         let lease = match writers::reserve(&mut tx, job.session, job.login.clone()).await {
             Ok(lease) => lease,
             Err(Error::Conflict) => {
@@ -969,7 +1041,13 @@ impl Running {
             } else {
                 Some(true)
             };
-            match interactions::prepare(&mut tx, &self.job.command, now, scope, verified).await? {
+            let expired = matches!(&self.process, Live::Claude(peer) if peer.timer_expired(key));
+            let action = if expired {
+                interactions::Action::Obsolete
+            } else {
+                interactions::prepare(&mut tx, &self.job.command, now, scope, verified).await?
+            };
+            match action {
                 interactions::Action::Check => {
                     tx.rollback().await?;
                     self.checking = Some(match &self.process {
@@ -983,7 +1061,11 @@ impl Running {
                     self.record(&mut tx,now,Event::Tool {
                         ordinal: key.try_into().map_err(|_| Failure::InvalidState)?,
                         stage: crate::infrastructure::coding::ToolStage::Failed,
-                        text: "The preview is no longer valid. No permission sent. Check the file and request a new preview.".into(),
+                        text: if expired {
+                            "Timer approval expired. No permission sent. Check whether the reminder already fired.".into()
+                        } else {
+                            "The preview is no longer valid. No permission sent. Check the file and request a new preview.".into()
+                        },
                     }).await?;
                     stop = true;
                 }
@@ -1050,6 +1132,29 @@ impl Running {
             tx.rollback().await?;
             return Ok((false, false));
         };
+        // Keep a verified storage warning and the unknown outcome atomic.
+        // Never expose new detail on stop, revoked access or an unbound turn.
+        if !stop
+            && self.stopping.is_none()
+            && self.native.is_some()
+            && let Err(crate::infrastructure::coding::Error::Claude(
+                crate::infrastructure::claude::live::Error::WriteLoss(loss),
+            )) = &event
+        {
+            self.record(&mut tx, now, loss.notice()).await?;
+            self.release(&mut tx).await?;
+            transition(
+                &mut tx,
+                &self.job,
+                Step::Unknown {
+                    rate_limited: false,
+                },
+                now,
+            )
+            .await?;
+            commit(tx).await?;
+            return Ok((true, true));
+        }
         let Ok(event) = event else {
             tx.rollback().await?;
             return self.unknown(store, clock).await;

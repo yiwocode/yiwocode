@@ -26,7 +26,7 @@ function occupancy(
 export async function histories(user: Identity, project: string) {
   const data = await request(historyPath(project), user);
   const items = rows(data.items);
-  check(items.length <= 32);
+  check(items.length <= 48);
   const entries = items.map((item) => {
     const state = occupancy(item.state);
     const key = selector(item.id);
@@ -44,7 +44,9 @@ export async function histories(user: Identity, project: string) {
     );
     const session = item.sessionId === null ? undefined : id(item.sessionId);
     check(
-      (item.source === "rpi" && !session && state !== "unsupported") ||
+      ((item.source === "rpi" || item.source === "claude") &&
+        !session &&
+        state !== "unsupported") ||
         (item.source === "acp" && !!session && state === "unsupported"),
     );
     return {
@@ -87,7 +89,12 @@ export async function associate(
   check(
     detail.id === sid &&
       detail.workspaceId === workspace &&
-      detail.profileId === (entry.source === "rpi" ? "rpi" : "rpi-history") &&
+      detail.profileId ===
+        (entry.source === "claude"
+          ? "claude"
+          : entry.source === "rpi"
+            ? "rpi"
+            : "rpi-history") &&
       detail.shared === undefined,
   );
   return sid;

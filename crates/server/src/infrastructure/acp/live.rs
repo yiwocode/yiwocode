@@ -175,7 +175,7 @@ impl Live {
                 .map_err(AcpError::from)?["result"];
             if result["models"]["currentModelId"] != self.host.model
                 || !result["_meta"]["piAcp"]["startupInfo"].is_null()
-                || !crate::domain::native::valid_model(&session)
+                || !crate::domain::native::peer_id(&session)
             {
                 return Err(Error::Profile);
             }

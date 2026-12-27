@@ -145,9 +145,10 @@ impl Grok {
             .filter(|s| uuid(s))
             .ok_or(GrokError::Protocol)?;
         if self.live
-            && !v["modelUsage"]
-                .as_object()
-                .is_some_and(|m| m.len() == 1 && m.contains_key(crate::domain::native::GROK_MODEL))
+            && !v["modelUsage"].as_object().is_some_and(|m| {
+                m.len() == 1
+                    && crate::infrastructure::models::grok().is_some_and(|id| m.contains_key(id))
+            })
             || v["sessionId"] != self.identity.session
             || v["cwd"] != self.identity.cwd
             || self

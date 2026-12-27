@@ -98,7 +98,12 @@ def workspace(triple, base, force):
     output = boot.BUILD / "web"
     output.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temp:
-        work = Path(temp)
+        # Mirror the source layout for imports shared by the two clients.
+        catalog = Path("crates/protocol/src/native/shortcuts.json")
+        boot.reject_links(boot.ROOT / catalog)
+        (Path(temp) / catalog).parent.mkdir(parents=True)
+        shutil.copyfile(boot.ROOT / catalog, Path(temp) / catalog)
+        work = Path(temp) / "clients/web"
         shutil.copytree(SOURCE, work, dirs_exist_ok=True)
         scratch = work / ".tmp"
         scratch.mkdir()

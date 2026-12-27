@@ -257,6 +257,51 @@ impl Room<'_> {
         Ok((item, text, git_blob))
     }
 
+    pub(crate) async fn claude_suggestions(&self, query: &str) -> Result<Vec<String>, Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Suggestions {
+            session_id: String,
+            paths: Vec<String>,
+        }
+        let sid = self.session()?;
+        let raw = self
+            .wire
+            .request(
+                &format!("sessions/{sid}/inputs/context"),
+                Some(json!({"claude":"suggest","query":query}).to_string()),
+                Some(self.token),
+                200,
+            )
+            .await?;
+        let result: Suggestions = http::decode(VERSION, &raw)?;
+        if result.session_id != sid
+            || result.paths.len() > 8
+            || result.paths.iter().enumerate().any(|(i, p)| {
+                !visible(p)
+                    || !crate::review::valid(p)
+                    || p.split('/').any(|s| s.starts_with('.') || s.trim() != s)
+                    || result.paths[..i].contains(p)
+            })
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(result.paths)
+    }
+    pub(crate) async fn claude_reference(&self, path: &str) -> Result<Item, Error> {
+        let sid = self.session()?;
+        let raw = self
+            .wire
+            .request(
+                &format!("sessions/{sid}/inputs/context"),
+                Some(json!({"claude":"read","path":path}).to_string()),
+                Some(self.token),
+                200,
+            )
+            .await?;
+        references(&raw, sid, &[path])?.pop().ok_or(Error::Protocol)
+    }
+
     pub(crate) async fn references(&self, paths: &[&str]) -> Result<Vec<Item>, Error> {
         if paths.is_empty() {
             return Ok(Vec::new());

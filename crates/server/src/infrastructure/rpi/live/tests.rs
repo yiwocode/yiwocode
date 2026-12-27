@@ -19,6 +19,12 @@ fn state() -> Value {
 fn discovery_requires_exact_idle_text_model_and_drops_private_fields() {
     let model = process::inspect(&state()).unwrap();
     assert_eq!(model.id, "test-local/model-v1.0");
+    let mut custom = state();
+    custom["data"]["model"]["id"] = json!("custom/model:1");
+    assert_eq!(
+        process::inspect(&custom).unwrap().id,
+        "test-local/custom/model:1"
+    );
     assert_eq!(model.default_effort, "max");
     assert_eq!(model.efforts, ["max"]);
     assert_eq!(model.inputs, ["text"]);

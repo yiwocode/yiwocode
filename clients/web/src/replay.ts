@@ -20,6 +20,7 @@ export type Activity = {
   itemId: string;
   detail: string;
   refusedRequest?: string;
+  retryNotice?: boolean;
   agentId?: string;
   usage?: Reading[];
 };
@@ -101,6 +102,12 @@ function frame(item: Data, sid: string) {
       detail = text(payload.text);
       break;
     case "tool.completed":
+      if ("notice" in payload) {
+        check(
+          payload.notice === "modelRetry" && Object.keys(payload).length === 1,
+        );
+        break;
+      }
       if (payload.exitCode === undefined) break;
       check(Number.isSafeInteger(payload.exitCode));
       detail = String(payload.exitCode);
@@ -371,6 +378,10 @@ export function applyPage(
       label: event.label,
       type: event.type,
       detail: event.detail,
+      ...(event.type === "tool.completed" &&
+      event.payload.notice === "modelRetry"
+        ? { retryNotice: true }
+        : {}),
       turnId: event.turnId,
       itemId: event.itemId,
     };

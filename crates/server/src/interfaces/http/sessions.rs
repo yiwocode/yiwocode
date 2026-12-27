@@ -11,7 +11,18 @@ use yiwocode_protocol::{error::ErrorCode::*, http};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Origin {
+    #[serde(default)]
+    clear: bool,
+    session_id: String,
+    binding_id: String,
+    revision: i64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Input {
+    #[serde(default, deserialize_with = "present")]
+    fork_from: Option<Origin>,
     workspace_id: String,
     profile_id: String,
     #[serde(default, deserialize_with = "present")]
@@ -120,7 +131,8 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
         }
         (&Method::POST, "sessions") => {
             let input: Input = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
-            if input.profile_id.is_empty()
+            if (input.fork_from.is_some() && input.profile_id != "claude")
+                || input.profile_id.is_empty()
                 || input
                     .profile_revision
                     .is_some_and(|v| !(1..=9_007_199_254_740_991).contains(&v))
@@ -144,6 +156,20 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
             if let Some(effort) = input.effort {
                 Ok(Operation::Coding(
                     crate::application::login::coding::Selection {
+                        origin: input
+                            .fork_from
+                            .map(|source| {
+                                Ok::<_, yiwocode_protocol::error::ErrorCode>(
+                                    crate::application::login::coding::Origin {
+                                        session: SessionId::decode(&source.session_id)
+                                            .ok_or(InvalidArgument)?,
+                                        binding: source.binding_id,
+                                        clear: source.clear,
+                                        revision: source.revision,
+                                    },
+                                )
+                            })
+                            .transpose()?,
                         input: create,
                         effort,
                     },

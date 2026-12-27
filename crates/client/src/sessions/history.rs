@@ -133,9 +133,10 @@ impl<'a> Command<'a> {
     pub(super) async fn run(self, wire: &Wire, token: &str) -> Result<Value, Error> {
         Ok(match self {
             Self::Discover(project) => serde_json::to_value(wire.histories(token, project).await?)?,
-            Self::Import(project, entry, workspace, k) => {
-                serde_json::to_value(wire.import(token, project, entry, workspace, k).await?)?
-            }
+            Self::Import(project, entry, workspace, k) => serde_json::to_value(
+                wire.import(token, project, entry, workspace, k, None)
+                    .await?,
+            )?,
             Self::Members(sid) => serde_json::to_value(wire.members(token, sid).await?)?,
             Self::Change(sid, change, revision, k) => {
                 wire.change_session(token, sid, &change, revision, k)
@@ -157,11 +158,11 @@ impl Wire {
             .await?;
         let list: Histories = yiwocode_protocol::http::decode(1, &raw)?;
         let mut seen = std::collections::HashSet::new();
-        if list.items.len() > 32
+        if list.items.len() > 48
             || list.items.iter().any(|h| {
                 let valid = match (&h.preview, h.source.as_str(), h.fixture) {
                     (None, "fixture-a" | "fixture-b", true) => list.items.len() <= 4,
-                    (Some(p), "rpi", false) => {
+                    (Some(p), "rpi" | "claude", false) => {
                         p.session_id.is_none() && h.state != "unsupported" && !p.title.is_empty()
                     }
                     (Some(p), "acp", false) => {
@@ -192,6 +193,7 @@ impl Wire {
         entry: &str,
         workspace: &str,
         k: &str,
+        source: Option<&str>,
     ) -> Result<Import, Error> {
         let raw = self
             .put(
@@ -218,7 +220,7 @@ impl Wire {
         detail.check()?;
         if detail.id != receipt.session_id
             || detail.workspace_id != workspace
-            || !matches!(detail.profile_id.as_deref(), Some("rpi-history" | "rpi"))
+            || !import_profile(source, detail.profile_id.as_deref())
             || detail.shared
         {
             return Err(Error::Protocol);
@@ -322,4 +324,22 @@ fn invalid_session_routes_and_keys_are_rejected_before_login() {
         .is_err()
     );
     assert!(Command::parse(&["resume", &sid, "--revision", "0", "--key", "k"]).is_err());
+}
+
+fn import_profile(source: Option<&str>, profile: Option<&str>) -> bool {
+    matches!(
+        (source, profile),
+        (None, Some("rpi-history" | "rpi" | "claude"))
+            | (Some("fixture-a" | "fixture-b"), Some("rpi-history"))
+            | (Some("rpi"), Some("rpi"))
+            | (Some("claude"), Some("claude"))
+    )
+}
+#[test]
+fn history_import_checks_the_selected_source() {
+    assert!(import_profile(Some("claude"), Some("claude")));
+    for other in ["rpi", "rpi-history", "acp", "other"] {
+        assert!(!import_profile(Some("claude"), Some(other)));
+        assert!(!import_profile(Some(other), Some("claude")));
+    }
 }

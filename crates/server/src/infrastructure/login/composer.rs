@@ -32,7 +32,7 @@ pub(super) async fn plan(
     parent: Option<&Arc<Parent>>,
 ) -> ProjectResult<Plan> {
     let parent = parent.ok_or(Error::Forbidden)?;
-    let row=sqlx::query("SELECT b.namespace,b.binding_id,b.model,s.workspace_id,p.revision AS project_revision,
+    let row=sqlx::query("SELECT b.namespace,b.binding_id,b.native_id,b.model,s.workspace_id,p.revision AS project_revision,
        s.revision,x.effort, coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl
        FROM sessions s JOIN active_bindings b USING(session_id)
        JOIN active_coding x USING(session_id,workspace_id,owner_id)
@@ -63,7 +63,20 @@ pub(super) async fn plan(
     if scope.binding.is_empty() {
         return Err(Failure::InvalidState.into());
     }
-    Ok(Plan { scope, reader })
+    let picker = if scope.provider == Provider::Claude {
+        Some(crate::infrastructure::claude::live::picker(
+            reader.clone(),
+            row.try_get("native_id")?,
+            scope.model.clone(),
+        ))
+    } else {
+        None
+    };
+    Ok(Plan {
+        scope,
+        reader,
+        picker,
+    })
 }
 
 /// Both admission and dispatch reconstruct the same typed selection from
@@ -193,9 +206,29 @@ pub(super) async fn prepare(
 ) -> ProjectResult<Prepared> {
     let plan = plan(db, session, parent).await?;
     let action = action(namespace(plan.scope.provider)?, body)?;
-    if plan.scope.provider != Provider::Codex
-        && !matches!(&action,Action::Message { parts, effort: None, .. }
-        if !parts.is_empty() && parts.iter().all(|part| matches!(part,Selection::Project{..})))
+    if plan.scope.provider == Provider::Claude && matches!(action, Action::Compact) {
+        // Admission sees the last completed generation. During preparation the
+        // new turn may already be accepted, but has no dispatch attempt yet.
+        let ready = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM active_bindings b
+             JOIN native_leases n ON n.native_id=b.native_id AND n.namespace=b.namespace
+             JOIN commands c ON c.binding_id=b.binding_id AND c.session_id=b.session_id
+             JOIN dispatch_attempts a ON a.command_id=c.command_id AND a.generation=n.generation
+             JOIN claude_checkpoints h ON h.command_id=c.command_id
+             JOIN turns t ON t.command_id=c.command_id AND t.state='completed'
+             WHERE b.namespace='claude-native' AND b.binding_id=? AND b.session_id=?)",
+        )
+        .bind(&plan.scope.binding)
+        .bind(session.encode())
+        .fetch_one(&mut *db)
+        .await?;
+        if !ready {
+            return Err(Error::Unsupported);
+        }
+    } else if plan.scope.provider != Provider::Codex
+        && !matches!(&action,Action::Message { parts, effort, .. }
+        if (if plan.scope.provider == Provider::Claude {effort.is_some() || !parts.is_empty()} else {effort.is_none() && !parts.is_empty()})
+        && parts.iter().all(|part| matches!(part,Selection::Project{..})))
     {
         return Err(Error::Unsupported);
     }
@@ -258,16 +291,20 @@ impl Prepared {
         };
         if scope.provider != Provider::Codex {
             let report = match scope.provider {
-                Provider::Claude if effort == "default" => {
-                    crate::infrastructure::claude::live::probe().await
-                }
+                Provider::Claude => crate::infrastructure::claude::live::probe().await,
                 Provider::Pi => crate::infrastructure::pi::live::probe().await,
                 Provider::Rpi => crate::infrastructure::rpi::live::probe().await,
                 _ => return Err(Error::Unsupported),
             };
             if report.status != Status::Ready
                 || !report.models.iter().any(|m| {
-                    m.id == scope.model && m.inputs.contains(&"text") && m.default_effort == effort
+                    m.id == scope.model
+                        && m.inputs.contains(&"text")
+                        && if scope.provider == Provider::Claude {
+                            m.efforts.contains(&effort)
+                        } else {
+                            m.default_effort == effort
+                        }
                 })
             {
                 return Err(Error::Unsupported);
@@ -281,6 +318,9 @@ impl Prepared {
         }
         let files = self.plan.inspect(self.action.paths()).await?;
         let delivery = assemble(namespace(scope.provider)?, self.action, files, self.uploads)?;
+        if scope.provider == Provider::Claude && matches!(delivery, Delivery::Compact) {
+            return Ok((delivery, effort));
+        }
         if scope.provider != Provider::Codex {
             return Ok((single_message(delivery)?, effort));
         }
@@ -393,11 +433,20 @@ fn assemble(
 pub(super) fn extended(body: &[u8]) -> ProjectResult<bool> {
     let value: Value = serde_json::from_slice(body).map_err(|e| Failure::Storage(Box::new(e)))?;
     let payload = &value["payload"];
+    if let Some(op) = yiwocode_protocol::native::local::Local::part(&payload["content"][0])
+        && *payload == op.payload()
+    {
+        return Ok(false);
+    }
     Ok(payload["content"]
         .as_array()
         .is_some_and(|parts| parts.iter().any(|p| p["type"] != "text"))
         || payload.get("overrides").is_some()
             && payload["overrides"]["subagent"] != true
+            && !payload["overrides"].as_object().is_some_and(|o| {
+                o.keys()
+                    .any(|k| yiwocode_protocol::native::turn::Choice::field(k))
+            })
             && value["type"] == "turn.start")
 }
 

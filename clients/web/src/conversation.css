@@ -312,6 +312,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tool-output.retry-notice summary > bdi {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.thread .tool-output.retry-notice pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .tool-output summary small {
   font-size: 13px;
   color: var(--action);
@@ -887,7 +895,13 @@
   color: var(--action);
   font-weight: 700;
 }
+.native-transfer .transfer-review {
+  min-height: min(8rem, 36dvh);
+}
 .native-transfer .transfer-warning {
+  flex: none;
+  margin: 0;
+  font-size: 14px;
   border-inline-start: 3px solid var(--action);
   background: var(--panel);
   padding: 10px;

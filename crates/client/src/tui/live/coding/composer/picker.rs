@@ -14,6 +14,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub(in crate::tui::live::coding) struct Picker {
     pub device: bool,
+    pub native: bool,
     pub query: String,
     pub index: usize,
     pub paths: Vec<String>,
@@ -91,6 +92,7 @@ impl Picker {
     ) -> Result<Self, Error> {
         let mut picker = Self {
             device,
+            native: false,
             query: String::new(),
             index: 0,
             paths: Vec::new(),
@@ -104,6 +106,7 @@ impl Picker {
     }
 
     async fn search(&mut self, access: &Access<'_>) -> Result<(), Error> {
+        self.native = false;
         self.index = 0;
         self.paths.clear();
         if !selectable(&self.query) {
@@ -238,11 +241,15 @@ impl Picker {
                 sample,
             }
         } else {
-            let mut item = access
-                .references(&[&path])
-                .await?
-                .pop()
-                .ok_or(Error::Protocol)?;
+            let mut item = if self.native {
+                access.claude_reference(&path).await?
+            } else {
+                access
+                    .references(&[&path])
+                    .await?
+                    .pop()
+                    .ok_or(Error::Protocol)?
+            };
             let query = Query::Read { path, offset: 0 };
             let Page::File(File::Text { size, text, .. }) = query
                 .load(access.wire, access.token, &self.workspace)
@@ -274,6 +281,16 @@ impl Picker {
         match key {
             Key::Up => self.index = self.index.saturating_sub(1),
             Key::Down => self.index = (self.index + 1).min(self.paths.len().saturating_sub(1)),
+            Key::Tab if super::super::claude(access.state) => {
+                if self.query.trim().is_empty() || self.query.chars().count() > 128 {
+                    return Err(Error::FileUsage);
+                }
+                self.native = true;
+                self.index = 0;
+                self.changed = false;
+                self.paths.clear();
+                self.paths = access.claude_suggestions(&self.query).await?;
+            }
             Key::Tab if !super::super::project_only(access.state) => {
                 self.device = !self.device;
                 self.changed = false;
@@ -305,7 +322,7 @@ impl Picker {
                         .get(self.index)
                         .cloned()
                         .unwrap_or_else(|| self.query.clone());
-                    if path.is_empty() {
+                    if path.is_empty() || self.native && self.paths.is_empty() {
                         return Err(Error::FileUsage);
                     }
                     if path.ends_with('/') || self.device && path.ends_with(std::path::is_separator)

@@ -6,7 +6,7 @@ mod process;
 mod tests;
 use super::{Grok, GrokError, GrokOutcome};
 use crate::{
-    domain::native::GROK_MODEL,
+    infrastructure::models,
     infrastructure::{
         coding::{Event, NativeTotals},
         supervisor::{self, Owned, Permit},
@@ -60,10 +60,10 @@ impl std::fmt::Debug for Error {
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn configure(cmd: &mut Command, mode: &str, id: &str) {
+fn configure(cmd: &mut Command, mode: &str, id: &str, model: &str) {
     cmd.args([
         "-m",
-        GROK_MODEL,
+        model,
         "--output-format",
         "streaming-json",
         "--no-memory",
@@ -89,7 +89,10 @@ pub(crate) fn run(parent: &str, mode: &str, session: &str) -> std::process::Exit
     let Ok([mut cmd, _, _]) = process::commands() else {
         return ExitCode::from(2);
     };
-    configure(&mut cmd, mode, session);
+    let Some(model) = models::grok() else {
+        return ExitCode::from(2);
+    };
+    configure(&mut cmd, mode, session, model);
     supervisor::worker::run(parent, cmd, 130)
 }
 
@@ -143,6 +146,7 @@ impl Live {
         prior: Option<(String, String)>,
         tools: bool,
     ) -> Result<Self> {
+        let model = models::grok().ok_or(Error::Model)?;
         let (mut cmd, permit, owner) = timeout(Duration::from_secs(8), process::verify()).await??;
         let (epoch, id) = binding.split_once('/').ok_or(Error::Identity)?;
         if epoch != owner || generation < 1 || (generation == 1) != prior.is_none() {
@@ -160,7 +164,7 @@ impl Live {
         }
         reader.live = true;
         if !tools {
-            cmd.args(["-m", GROK_MODEL, "--disallowed-tools", "write"])
+            cmd.args(["-m", model, "--disallowed-tools", "write"])
                 .args(reader.args());
         } else {
             #[cfg(not(any(target_os = "linux", windows)))]
@@ -175,10 +179,10 @@ impl Live {
                 #[cfg(target_os = "linux")]
                 {
                     cmd = supervisor::worker::wrap(&cmd, "--internal-grok-worker");
-                    cmd.args([mode, id]);
+                    cmd.env(models::GROK_ENV, model).args([mode, id]);
                 }
                 #[cfg(windows)]
-                configure(&mut cmd, mode, id);
+                configure(&mut cmd, mode, id, model);
                 reader.tools = Some(Default::default());
             }
         }
@@ -328,4 +332,12 @@ impl Live {
         }
         Ok(terminal)
     }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn grok_passes_the_host_model_as_one_argument() {
+    let mut cmd = Command::new("grok");
+    configure(&mut cmd, "--resume", "id", "new/alias:1");
+    assert_eq!(cmd.get_args().nth(1).unwrap(), "new/alias:1");
 }

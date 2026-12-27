@@ -108,7 +108,7 @@ impl Catalog {
                 [model] => {
                     data.status == Status::Ready
                         && model.inputs == ["text"]
-                        && model.efforts.len() == 1
+                        && (model.efforts.len() == 1 || agent == Agent::Claude)
                         && match agent {
                             Agent::Pi => {
                                 data.version.as_deref() == Some("1.11.0")
@@ -150,6 +150,11 @@ impl Catalog {
                             }
                             Agent::Claude => {
                                 data.version.as_deref() == Some("2.1.353")
+                                    && model.default_effort == "default"
+                                    && model.efforts.iter().enumerate().all(|(i, e)| {
+                                        crate::tui::valid_claude_target(&model.id, e)
+                                            && !model.efforts[..i].contains(e)
+                                    })
                                     && crate::tui::valid_claude_target(
                                         &model.id,
                                         &model.default_effort,
@@ -236,8 +241,8 @@ impl Catalog {
                     "未找到 Claude Code。在主机安装后按 r 重新检测。",
                 ),
                 Status::SignedOut | Status::UnsupportedLogin => tr(
-                    "Ask the service administrator to configure Claude Code API access on the host, then press r.",
-                    "请让管理员在主机上配置 Claude Code API 访问权限，再按 r 重新检测。",
+                    "Ask the service administrator to configure a Claude Code token or API key on the host, then press r.",
+                    "请让管理员在主机上配置 Claude Code 令牌或 API 密钥，再按 r 重新检测。",
                 ),
                 _ => tr(
                     "Check Claude Code 2.1.353 on the host and press r.",
@@ -319,7 +324,7 @@ fn rpi_catalog_requires_one_exact_text_target() {
     assert!(decode(&catalog).is_ok());
     for (field, value) in [
         ("id", json!("unqualified")),
-        ("id", json!("a/b/c")),
+        ("id", json!("a//c")),
         ("id", json!("a/-b")),
         ("id", json!("a/\u{202e}b")),
         ("inputs", json!(["text", "image"])),
@@ -494,6 +499,7 @@ impl Setup {
         };
         let id = command_id()?;
         let selected = crate::sessions::Selection {
+            fork: None,
             model: &row.model,
             revision,
             effort: Some(&row.effort),
@@ -865,6 +871,12 @@ impl Setup {
             Key::Enter if self.agent != Agent::Codex && ready => {
                 return self.create(wire, token).await;
             }
+            Key::Char('[' | ']')
+                if self.agent == Agent::Claude && ready && self.verified().is_some() =>
+            {
+                self.change(false, pressed == Key::Char(']'));
+                self.selected = self.choice.clone();
+            }
             // Fixed profiles cannot enter the Codex editor.
             // No profile mutation, selection PUT or parameter overrides apply.
             _ if self.agent != Agent::Codex => (),
@@ -1029,6 +1041,15 @@ impl Setup {
                 &ui_format!("  Thinking   {}", "  思考等级   {}", row.effort),
                 width,
             );
+            if self.agent == Agent::Claude && data.models.iter().any(|m| m.efforts.len() > 1) {
+                frame.rows.push(
+                    tr(
+                        "  [ or ] change session effort",
+                        "  [ 或 ] 切换会话推理强度",
+                    )
+                    .into(),
+                );
+            }
             frame.rows.push(
                 if self.agent == Agent::Claude {
                     tr(

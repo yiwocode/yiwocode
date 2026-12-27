@@ -1414,6 +1414,8 @@ async fn rpi_inputs_upgrade_preserves_prior_database_and_rejects_altered_views()
         (57, true),
         (58, false),
         (58, true),
+        (59, false),
+        (59, true),
     ] {
         let fixture = Fixture::new(if drift {
             "pi-inputs-drift"
@@ -1448,5 +1450,63 @@ async fn rpi_inputs_upgrade_preserves_prior_database_and_rejects_altered_views()
         assert!(before == fs::read(data.join(format!("yiwocode.v{prior}.recovery"))).unwrap());
         db.close().await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_fork_upgrade_never_invents_history_and_checks_immutable_objects() -> sqlx::Result<()>
+{
+    let fixture = Fixture::new("claude-forks");
+    fixture.run(&super::PLAN[..59]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let data = fixture.0.join("data");
+    let _lock = data::lock(&data).unwrap();
+    assert!(before == fs::read(data.join("yiwocode.v59.recovery")).unwrap());
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+        (SELECT count(*) FROM claude_checkpoints),
+        (SELECT count(*) FROM claude_forks),
+        (SELECT count(*) FROM claude_fork_sources)",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(counts, (0, 0, 0));
+    db.execute("DROP TRIGGER claude_fork_no_replace").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_history_upgrade_requires_the_intact_previous_guard() -> sqlx::Result<()> {
+    let prior = &super::PLAN[..60];
+    let fixture = Fixture::new("claude-history-upgrade");
+    fixture.run(prior).await.unwrap();
+    let original = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let data = fixture.0.join("data");
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let ddl: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='history_import_no_replace'",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert!(ddl.contains("claude-native"));
+    assert!(original == fs::read(data.join("yiwocode.v60.recovery")).unwrap());
+    db.execute("DROP TRIGGER history_import_no_replace").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await?;
+    let drift = Fixture::new("claude-history-drift");
+    drift.run(prior).await.unwrap();
+    let mut db = options(&drift.file()).connect().await?;
+    db.execute("DROP TRIGGER history_import_no_replace").await?;
+    db.close().await?;
+    assert!(drift.run(super::PLAN).await.is_err());
     Ok(())
 }

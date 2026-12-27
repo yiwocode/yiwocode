@@ -348,3 +348,28 @@ fn composer_parts_keep_their_version_and_native_command_identity() {
         );
     }
 }
+
+#[test]
+fn native_local_selection_excludes_other_parts_and_overrides() {
+    assert!(
+        serde_json::from_value::<yiwocode_protocol::native::turn::Choice>(json!({"local":"goal"}))
+            .is_err()
+    );
+    let part = json!({"type":"native_command","name":"goal","argument":"clear"});
+    let decode = |operation: &str, payload: Value| {
+        let body = json!({"version":1,"kind":"command","sessionId":"session","expectedRevision":1,"id":"req","type":operation,"payload":payload});
+        Command::decode(WS, (), body.to_string().as_bytes())
+    };
+    assert!(decode("turn.start", json!({"content":[part]})).is_ok());
+    assert!(decode("queue.add", json!({"content":[part]})).is_err());
+    for payload in [
+        json!({"content":[part,part]}),
+        json!({"content":[part],"overrides":{}}),
+        json!({"content":[{"type":"native_command","name":"rename"}]}),
+        json!({"content":[{"type":"native_command","name":"goal","argument":null}]}),
+        json!({"content":[{"type":"native_command","name":"goal","argument":"clear","extra":true}]}),
+        json!({"content":[{"type":"native_command","name":"compact","argument":"now"}]}),
+    ] {
+        assert!(decode("turn.start", payload.clone()).is_err(), "{payload}");
+    }
+}

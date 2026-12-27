@@ -35,6 +35,8 @@ pub(super) struct Flags {
     pub plain_native: bool,
     pub project_only: bool,
     pub compact: bool,
+    pub fork: bool,
+    pub clear: bool,
     pub subagent: bool,
     pub question: bool,
     pub queue: bool,
@@ -87,6 +89,8 @@ impl Action {
             Self::Editor('g') => "subagent",
             Self::Editor('z') => "status capabilities",
             Self::Editor('c') => "compact",
+            Self::Editor('b') => "fork private branch",
+            Self::Editor('B') => "clear fresh branch",
             Self::Editor('n') => "newline",
             Self::Editor('a') => "approval",
             Self::Editor('s') => "interrupt",
@@ -266,13 +270,33 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
     push(Members, "", tr("Project members", "项目成员"));
     push(Audit, "", tr("Audit", "审计"));
     push(Help, "?", tr("Keyboard help", "键盘帮助"));
+    if flags.fork {
+        push(
+            Editor('b'),
+            "",
+            tr(
+                "Native command  /fork · Preview private branch",
+                "原生命令  /fork · 预览私有分支",
+            ),
+        );
+        if flags.clear {
+            push(
+                Editor('B'),
+                "",
+                tr(
+                    "Native command  /clear · Preview a fresh branch",
+                    "原生命令  /clear · 预览全新分支",
+                ),
+            );
+        }
+    }
     if flags.compact {
         push(
             Editor('c'),
             "",
             tr(
-                "Codex command  /compact · Compress context",
-                "Codex 原生命令  /compact · 压缩上下文",
+                "Native command  /compact · Compress context",
+                "原生命令  /compact · 压缩上下文",
             ),
         );
     }
@@ -583,6 +607,30 @@ mod tests {
     use super::*;
     fn key(code: Key) -> Event {
         Event::Key(crossterm::event::KeyEvent::new(code, KeyModifiers::NONE))
+    }
+    #[test]
+    fn private_branch_actions_require_authorized_idle_state() {
+        for (term, letter) in [("fork", 'b'), ("clear", 'B')] {
+            let mut palette = Palette::default();
+            let flags = Flags {
+                fork: true,
+                clear: true,
+                ..Default::default()
+            };
+            for ch in format!("/{term}").chars() {
+                assert_eq!(palette.input(&key(Key::Char(ch)), flags), None);
+            }
+            assert!(
+                !palette
+                    .choices(Flags::default())
+                    .iter()
+                    .any(|item| item.action == Action::Editor(letter))
+            );
+            assert_eq!(
+                palette.input(&key(Key::Enter), flags),
+                Some(Action::Editor(letter))
+            );
+        }
     }
     #[test]
     fn keyboard_help_can_open_actions_without_inserting_search_text() {

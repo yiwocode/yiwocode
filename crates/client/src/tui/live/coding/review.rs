@@ -160,7 +160,35 @@ impl Review {
                     detail.push(format!("  {}", escape(line)));
                 }
                 detail.push(
-                    if super::rpi(state) && operation.as_str().contains("\nHost access · ") {
+                    if super::claude(state)
+                        && operation
+                            .as_str()
+                            .starts_with("Claude Code · ReportFindings · ")
+                    {
+                        tr(
+                            "Shares this report with the current model.",
+                            "将这份报告发送给当前模型。",
+                        )
+                    } else if super::claude(state)
+                        && operation
+                            .as_str()
+                            .starts_with("Claude Code · ScheduleWakeup · ")
+                    {
+                        tr(
+                            "Schedules one follow-up in this turn. Additional model usage applies.",
+                            "本轮安排一次后续请求，将增加模型用量。",
+                        )
+                    } else if super::claude(state)
+                        && ["Claude Code · WebSearch · ", "Claude Code · WebFetch · "]
+                            .iter()
+                            .any(|prefix| operation.as_str().starts_with(prefix))
+                    {
+                        tr(
+                            "Sends the request above to an external service.",
+                            "会将上方请求发送给外部服务。",
+                        )
+                    } else if super::rpi(state) && operation.as_str().contains("\nHost access · ")
+                    {
                         tr(
                             "! Runs on the host. May access other files and the network.",
                             "! 在主机上运行，可能访问其他文件和网络。",
@@ -349,6 +377,44 @@ mod tests {
         state.shared = false;
         state.binding.profile_id = String::from("rpi-history").try_into().unwrap();
         assert!(!super::super::enabled(&state));
+    }
+
+    #[test]
+    fn claude_report_approval_names_the_effect_without_claiming_execution() {
+        let mut state = pending();
+        state.binding.profile_id = String::from("claude").try_into().unwrap();
+        state.binding.provider = Some(String::from("claude").try_into().unwrap());
+        state.binding.profile_revision = 1;
+        state.approvals[0].detail = Some(
+            String::from(
+                "Claude Code · ReportFindings · Submit this review to the current session\n{}",
+            )
+            .try_into()
+            .unwrap(),
+        );
+        let mut review = Review::open(&state, Kind::Approve).unwrap();
+        let mut frame = Frame {
+            width: 120,
+            height: 36,
+            rows: vec![],
+            title: String::new(),
+            keys: String::new(),
+        };
+        assert!(review.render(&mut frame, &state));
+        let text = frame.rows.join("\n");
+        assert!(text.contains("Shares this report"));
+        assert!(!text.contains("run tools or change files"));
+        state.approvals[0].detail = Some(
+            String::from("Claude Code · WebSearch · Public search")
+                .try_into()
+                .unwrap(),
+        );
+        let mut review = Review::open(&state, Kind::Approve).unwrap();
+        frame.rows.clear();
+        assert!(review.render(&mut frame, &state));
+        let text = frame.rows.join("\n");
+        assert!(text.contains("external service"));
+        assert!(!text.contains("run tools or change files"));
     }
 
     #[test]

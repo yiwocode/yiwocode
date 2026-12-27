@@ -1,7 +1,7 @@
 //! Select only the exact host-owned history for this workspace and UUID.
 use super::super::tools::Receipt;
 use super::{Error, Result};
-use crate::domain::native::GROK_MODEL;
+use crate::infrastructure::models;
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
@@ -171,7 +171,8 @@ impl History {
         } else {
             &bytes
         };
-        verify_tools(added, prompt, reply, calls, refused)?;
+        let model = models::grok().ok_or(Error::Model)?;
+        verify_tools(added, prompt, reply, calls, refused, model)?;
         Ok(hash(&bytes))
     }
 }
@@ -182,7 +183,7 @@ fn hash(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 fn verify(added: &[u8], prompt: &str, reply: &str) -> Result<()> {
-    verify_tools(added, prompt, reply, &[], false)
+    verify_tools(added, prompt, reply, &[], false, "example/vendor:1")
 }
 
 fn verify_tools(
@@ -191,6 +192,7 @@ fn verify_tools(
     reply: &str,
     mut calls: &[Receipt],
     refused: bool,
+    model: &str,
 ) -> Result<()> {
     let mut offset = 0;
     let mut pending = std::collections::BTreeMap::new();
@@ -217,7 +219,7 @@ fn verify_tools(
             Some("user") if sent && pending.is_empty() && reminder(&v) => (),
             Some("reasoning") if sent && !answered && pending.is_empty() => (),
             Some("assistant")
-                if sent && !answered && pending.is_empty() && v["model_id"] == GROK_MODEL =>
+                if sent && !answered && pending.is_empty() && v["model_id"] == model =>
             {
                 let text = v["content"].as_str().ok_or(Error::Identity)?;
                 if !reply[offset..].starts_with(text) {
@@ -309,9 +311,10 @@ fn grok_history_checks_exact_visible_prompt_reply_and_model() {
     );
     let turn=br#"{"type":"user","content":[{"type":"text","text":"<user_query>\nhello\n</user_query>"}],"prompt_index":0}
 {"type":"reasoning","summary":"private"}
-{"type":"assistant","content":"world","model_id":"grok-4.7"}
+{"type":"assistant","content":"world","model_id":"example/vendor:1"}
 "#;
     assert!(verify(turn, "hello", "world").is_ok());
+    assert!(verify_tools(turn, "hello", "world", &[], false, "different").is_err());
     let reminder=br#"{"type":"user","synthetic_reason":"system_reminder","content":[{"type":"text","text":"<system-reminder>\nExample\n</system-reminder>"}]}"#;
     assert!(verify(&[turn.as_slice(), reminder].concat(), "hello", "world").is_ok());
     for invalid in [
@@ -375,13 +378,25 @@ fn grok_history_requires_the_exact_call_batch_results_and_answer() {
         result: Some(Sha256::digest(id).into()),
     });
     let receipt = r#"{"type":"user","content":[{"type":"text","text":"<user_query>\nhello\n</user_query>"}],"prompt_index":0}
-{"type":"assistant","content":"one","model_id":"grok-4.7","tool_calls":[{"id":"a","name":"read_file","arguments":"{\"target_file\":\"src.py\"}"},{"id":"b","name":"read_file","arguments":"{\"target_file\":\"src.py\"}"}]}
+{"type":"assistant","content":"one","model_id":"example/vendor:1","tool_calls":[{"id":"a","name":"read_file","arguments":"{\"target_file\":\"src.py\"}"},{"id":"b","name":"read_file","arguments":"{\"target_file\":\"src.py\"}"}]}
 {"type":"tool_result","tool_call_id":"b","content":"b"}
 {"type":"tool_result","tool_call_id":"a","content":"a"}
 "#;
-    let turn = format!(r#"{receipt}{{"type":"assistant","content":"two","model_id":"grok-4.7"}}"#);
-    let valid = |s: &str| verify_tools(s.as_bytes(), "hello", "onetwo", &calls, false).is_ok();
+    let turn =
+        format!(r#"{receipt}{{"type":"assistant","content":"two","model_id":"example/vendor:1"}}"#);
+    let valid = |s: &str| {
+        verify_tools(
+            s.as_bytes(),
+            "hello",
+            "onetwo",
+            &calls,
+            false,
+            "example/vendor:1",
+        )
+        .is_ok()
+    };
     assert!(valid(&turn));
+    assert!(!valid(&turn.replacen("example/vendor:1", "other", 1)));
     for blank in ["", "  "] {
         assert!(
             verify_tools(
@@ -389,7 +404,8 @@ fn grok_history_requires_the_exact_call_batch_results_and_answer() {
                 "hello",
                 &format!("one{blank}"),
                 &calls,
-                false
+                false,
+                "example/vendor:1"
             )
             .is_err()
         );

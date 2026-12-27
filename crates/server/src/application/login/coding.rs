@@ -8,7 +8,15 @@ use super::{
 };
 use crate::domain::native::{rpi_target, valid_effort, valid_model};
 
+pub(crate) struct Origin {
+    pub clear: bool,
+    pub session: crate::domain::authorization::SessionId,
+    pub binding: String,
+    pub revision: i64,
+}
+
 pub(crate) struct Selection {
+    pub origin: Option<Origin>,
     pub input: Create,
     pub effort: String,
 }
@@ -23,17 +31,29 @@ impl Selection {
                 .is_some_and(|r| (1..=9_007_199_254_740_991).contains(&r)),
             _ => false,
         };
+        if self.origin.as_ref().is_some_and(|source| {
+            c.profile != "claude"
+                || !(1..=9_007_199_254_740_991).contains(&source.revision)
+                || source.binding.len() != 32
+                || !source
+                    .binding
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        }) {
+            return Err(Error::Invalid);
+        }
         if !valid
             || c.overrides.is_some()
             || !c.model.as_deref().is_some_and(|model| {
                 if c.profile == "acp" {
                     self.effort == "default" && rpi_target(model, &self.effort).is_some()
-                } else if c.profile == "grok" {
-                    model == crate::domain::native::GROK_MODEL && self.effort == "default"
-                } else if c.profile == "agy" {
-                    model == crate::domain::native::AGY_MODEL && self.effort == "default"
+                } else if matches!(c.profile.as_str(), "grok" | "agy") {
+                    yiwocode_protocol::native::model_id(model) && self.effort == "default"
                 } else if c.profile == "claude" {
-                    crate::domain::native::claude_model(model).is_some() && self.effort == "default"
+                    yiwocode_protocol::native::model_id(model)
+                        && (self.effort == "default"
+                            || crate::domain::native::CLAUDE_EFFORTS
+                                .contains(&self.effort.as_str()))
                 } else if matches!(c.profile.as_str(), "rpi" | "pi") {
                     rpi_target(model, &self.effort).is_some()
                 } else {

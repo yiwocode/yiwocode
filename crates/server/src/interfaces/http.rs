@@ -620,13 +620,21 @@ where
                 {
                     let id =
                         crate::domain::authorization::SessionId::decode(key).ok_or(NotFound)?;
-                    let plan = state
+                    let mut plan = state
                         .flow
                         .capability_plan(&session, id)
                         .await
                         .map_err(projects::error)?;
                     drop(state);
-                    let reading = plan.inspect().await.map_err(projects::error)?;
+                    use yiwocode_protocol::native::listing::Lookup;
+                    let context = Lookup::decode(request.uri().query()).ok_or(InvalidArgument)?;
+                    if context != Lookup::Basic
+                        && (plan.scope.provider != crate::domain::native::Provider::Claude
+                            || plan.inspection.is_none())
+                    {
+                        return Err(InvalidArgument);
+                    }
+                    let reading = plan.inspect(context).await.map_err(projects::error)?;
                     let mut state = service.lock().await;
                     let current = state
                         .flow

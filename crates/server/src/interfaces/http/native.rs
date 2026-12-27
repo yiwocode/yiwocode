@@ -87,6 +87,9 @@ pub(super) fn capabilities(report: crate::application::login::capabilities::Repo
         "status":status,"version":report.version,"state":s.state,"literal":report.literal,
         "capabilityCatalog":report.catalog
     });
+    if let Some(session) = report.claude {
+        body["claudeSession"] = json!(session);
+    }
     if s.provider == crate::domain::native::Provider::Rpi && report.status == Status::Ready {
         body["observedMcpTools"] = json!(s.observed_mcp);
     }

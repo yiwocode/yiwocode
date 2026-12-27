@@ -244,6 +244,7 @@ impl CommandStore for Store {
                 Intent::Queue(Queue::Add { .. })
                     | Intent::TextStart(_)
                     | Intent::Subagent
+                    | Intent::Claude(_)
                     | Intent::Composed(_)
                     | Intent::NativeEffort
             ) {
@@ -286,7 +287,10 @@ impl CommandStore for Store {
             }
             let overrides = match input.intent {
                 Intent::TextStart(o) => o,
-                Intent::Composed(_) | Intent::NativeEffort | Intent::Subagent => None,
+                Intent::Composed(_)
+                | Intent::NativeEffort
+                | Intent::Subagent
+                | Intent::Claude(_) => None,
                 _ => return Err(Error::Unsupported),
             };
             let expected = input.expected_revision;
@@ -306,6 +310,9 @@ impl CommandStore for Store {
             .ok_or(Error::Unsupported)?;
             let coding = super::coding::namespace(&profile).is_some();
             let mut uploads = Vec::new();
+            if matches!(input.intent, Intent::Claude(_)) && profile != "claude" {
+                return Err(Error::Unsupported);
+            }
             if matches!(input.intent, Intent::Subagent) {
                 if profile != "pi" {
                     return Err(Error::Unsupported);
@@ -336,7 +343,13 @@ impl CommandStore for Store {
                     return Err(Error::Conflict);
                 }
                 uploads = prepared.uploads;
-            } else if coding && !matches!(input.intent, Intent::Subagent) {
+            } else if coding
+                && !matches!(
+                    input.intent,
+                    Intent::Subagent
+                        | Intent::Claude(yiwocode_protocol::native::turn::Choice::Local(_))
+                )
+            {
                 let text = super::dispatch::command_text(body)?;
                 if !admissible(&profile, &text) {
                     return Err(
@@ -348,7 +361,12 @@ impl CommandStore for Store {
                     );
                 }
             }
-            if coding && matches!(input.intent, Intent::TextStart(None) | Intent::Subagent) {
+            if coding
+                && matches!(
+                    input.intent,
+                    Intent::TextStart(None) | Intent::Subagent | Intent::Claude(_)
+                )
+            {
                 require_checked(input, &binding)?;
             }
             if profile == "rpi-probe" {

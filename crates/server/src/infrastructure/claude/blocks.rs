@@ -51,6 +51,13 @@ impl Message {
             {
                 Ok(None)
             }
+            // A provider can terminate a thinking block with an opaque signature.
+            // It has no display or tool semantics. Never store or forward it.
+            Some(Block::Thinking)
+                if delta["type"] == "signature_delta" && delta["signature"].is_string() =>
+            {
+                Ok(None)
+            }
             Some(Block::Text) if delta["type"] == "text_delta" => {
                 let part = delta["text"]
                     .as_str()
@@ -190,6 +197,9 @@ impl Claude {
                             self.waiting.push(tool);
                         }
                         let tool = Tool::new(block)?;
+                        if tool.name == "StructuredOutput" && self.output.is_none() {
+                            return Err(ClaudeError::Unsupported);
+                        }
                         if self.waiting.len() + self.settled.len() >= 64 {
                             return Err(ClaudeError::Limit);
                         }

@@ -1,7 +1,7 @@
 //! The administrator supplies one absolute executable and a pinned peer and
 //! model. Project data, client requests and peer responses never select it.
 use super::{Error, Live, Result};
-use crate::domain::native::{Model, Probe, Status, rpi_target, valid_model};
+use crate::domain::native::{Model, Probe, Status, peer_id, rpi_target};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -25,8 +25,8 @@ impl Host {
         let (name, version) = peer.split_once('@').ok_or(Error::Profile)?;
         let model = env::var("YIWOCODE_ACP_MODEL").map_err(|_| Error::Missing)?;
         if !program.is_absolute()
-            || !valid_model(name)
-            || !valid_model(version)
+            || !peer_id(name)
+            || !peer_id(version)
             || peer.len() > 96
             || rpi_target(&model, "default").is_none()
         {

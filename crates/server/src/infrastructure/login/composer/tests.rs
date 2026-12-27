@@ -20,6 +20,7 @@ impl WorkspaceReader for File {
 
 fn plan(file: File, binding: &str) -> Plan {
     Plan {
+        picker: None,
         reader: Arc::new(file),
         scope: Scope {
             provider: Provider::Codex,
@@ -209,4 +210,51 @@ async fn rpi_selection_never_decodes_a_literal_slash() {
             Err(Error::Invalid)
         ));
     }
+}
+
+#[tokio::test]
+async fn claude_suggestions_never_authorize_paths_or_replace_project_bytes() {
+    use crate::application::login::composer::{Picker, PickerResult};
+    struct Results;
+    impl Picker for Results {
+        fn suggest<'a>(&'a self, _: &'a str) -> PickerResult<'a, Vec<String>> {
+            Box::pin(async {
+                Ok(
+                    [".git/index", ".hidden", "../other", "same.txt", "same.txt"]
+                        .map(String::from)
+                        .to_vec(),
+                )
+            })
+        }
+        fn verify<'a>(&'a self, file: &'a Reference) -> PickerResult<'a, ()> {
+            Box::pin(async move {
+                if file.file.object.content() == b"original" {
+                    Ok(())
+                } else {
+                    Err(Error::Expired)
+                }
+            })
+        }
+    }
+    let mut p = plan(File("original", "id"), "binding");
+    assert!(matches!(
+        p.suggestions("file").await,
+        Err(Error::Unsupported)
+    ));
+    p.scope.provider = Provider::Claude;
+    p.picker = Some(Box::new(Results));
+    assert_eq!(p.suggestions("file").await.unwrap(), ["same.txt"]);
+    assert!(p.native_preview(".hidden".into()).await.is_err());
+    assert_eq!(
+        p.native_preview("same.txt".into()).await.unwrap()[0]
+            .file
+            .object
+            .content(),
+        b"original"
+    );
+    p.reader = Arc::new(File("changed", "id"));
+    assert!(matches!(
+        p.native_preview("same.txt".into()).await,
+        Err(Error::Expired)
+    ));
 }

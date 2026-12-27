@@ -1,16 +1,5 @@
 //! Host observations have no authority to create sessions or dispatch a turn.
-pub(crate) const GROK_MODEL: &str = "grok-4.7";
-pub(crate) const AGY_MODEL: &str = "gemini-4-neon-low";
-pub(crate) const CLAUDE_MODEL: &str = "claude-sonnet-4-6";
-pub(crate) const DEEPSEEK_MODEL: &str = "deepseek-v4.1-flash-1214";
-
-pub(crate) fn claude_model(id: &str) -> Option<&'static str> {
-    match id {
-        CLAUDE_MODEL => Some(CLAUDE_MODEL),
-        DEEPSEEK_MODEL => Some(DEEPSEEK_MODEL),
-        _ => None,
-    }
-}
+pub(crate) const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Provider {
@@ -86,7 +75,9 @@ impl Profile {
     }
 }
 
-pub(crate) fn valid_model(model: &str) -> bool {
+pub(crate) use yiwocode_protocol::native::model_id as valid_model;
+
+pub(crate) fn peer_id(model: &str) -> bool {
     !model.is_empty()
         && model.len() <= 128
         && model
@@ -97,14 +88,8 @@ pub(crate) fn valid_model(model: &str) -> bool {
 /// A text target is a single provider/model pair. Neither component
 /// nor the reasoning level may be parsed as a command-line option.
 pub(crate) fn rpi_target<'a>(model: &'a str, effort: &str) -> Option<(&'a str, &'a str)> {
-    let (provider, id) = model.split_once('/')?;
-    (model.len() <= 128
-        && [provider, id]
-            .into_iter()
-            .all(|part| valid_model(part) && !part.starts_with('-'))
-        && valid_effort(effort)
-        && !effort.starts_with('-'))
-    .then_some((provider, id))
+    let (provider, id) = yiwocode_protocol::native::provider_model(model)?;
+    (valid_effort(effort) && !effort.starts_with('-')).then_some((provider, id))
 }
 
 pub(crate) fn valid_effort(effort: &str) -> bool {

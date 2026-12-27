@@ -1,3 +1,11 @@
+import {
+  commandHint,
+  reviewUnavailable,
+  fetchUnavailable,
+} from "./commandHint";
+import { turn, choices, textOnlyCommand } from "./structured";
+import { describeCommand } from "./commandCopy";
+import { inspections } from "./claudeSession";
 import { CapabilityDetails, reason, type Availability } from "./Capabilities";
 import { delegation, resolveSlash, slashQuery, type SlashEntry } from "./slash";
 import { useTurnControl } from "./useTurnControl";
@@ -28,7 +36,7 @@ import { Modal } from "./Navigator";
 import type { SessionDraft } from "./drafts";
 import { viewers } from "./history";
 import { agentNames, type Target } from "./native";
-import type { Snapshot } from "./sessions";
+import { create, type Snapshot } from "./sessions";
 import {
   capabilities,
   addDevice,
@@ -46,9 +54,17 @@ import {
 
 const compactHint = Symbol();
 
+export type BranchPreview = {
+  generation: string;
+  name: "fork" | "clear";
+  source: "palette" | "draft";
+};
 type Props = {
   title: string;
   availability: Availability;
+  branches: BranchPreview["name"][];
+  fork: BranchPreview | undefined;
+  previewFork: (request: BranchPreview | undefined) => void;
   queueNotice: ReactNode;
   user: Identity;
   t: Copy;
@@ -67,6 +83,9 @@ type Props = {
 
 export function NativeComposer({
   availability,
+  branches,
+  fork,
+  previewFork,
   title,
   queueNotice,
   user,
@@ -127,7 +146,7 @@ export function NativeComposer({
           type: choice.type,
           payload: { turnId: choice.turnId, ...content(draft) },
         });
-  const [details, inspect] = useState(false);
+  const [details, inspect] = useState<boolean | string>(false);
   const [caret, move] = useState<number>();
   const [dismissed, dismiss] = useState<string>();
   const [selection, select] = useState<{ scope: string; index: number }>();
@@ -144,15 +163,49 @@ export function NativeComposer({
   const offered: SlashEntry[] = [
     { id: "status", source: "platform", name: "status", generation },
   ];
-  if (
+  const idle =
     ready &&
     !blocked &&
     !active &&
     !delivery &&
     !submitted &&
     !state.controls.blocksStart &&
-    !workState.busy
-  ) {
+    !workState.busy;
+  if (idle) {
+    if (availability.report?.claude)
+      for (const { name, feature } of inspections) {
+        if (
+          name === "history" || name === "records"
+            ? availability.report.claude.historyProbe
+            : availability.has(feature)
+        )
+          offered.push({ id: name, name, source: "native", generation });
+      }
+    for (const name of branches)
+      offered.push({ id: name, name, source: "native", generation });
+    if (target.provider === "claude" && availability.report?.claude)
+      for (const { name, feature, gate } of choices) {
+        if (!availability.has(feature)) continue;
+        const info = availability.report.claude;
+        const visible =
+          gate === "available" ||
+          (gate === "title" && availability.has("session.metadata.update")) ||
+          ((gate === "tagged" || gate === "untagged") &&
+            info.listing?.kind === "history" &&
+            info.listing.tagged === (gate === "tagged")) ||
+          (gate === "guide" && info.projectGuide) ||
+          (gate === "session" && info.sessionActions.includes(name)) ||
+          (gate === "resumed" && info.resumed);
+        if (visible)
+          offered.push({ id: name, name, generation, source: "native" });
+      }
+    if (target.provider === "claude" && availability.has("reasoning"))
+      offered.push({
+        id: "effort",
+        name: "effort",
+        source: "native",
+        generation,
+      });
     if (target.provider === "pi" && availability.has("agent.delegate"))
       offered.push({
         id: "subagent",
@@ -161,7 +214,7 @@ export function NativeComposer({
         generation,
       });
     if (
-      target.provider === "codex" &&
+      (target.provider === "claude" || target.provider === "codex") &&
       availability.has("session.compact.start")
     )
       offered.push({
@@ -218,13 +271,67 @@ export function NativeComposer({
     draft.startsWith("/subagent ") &&
     !active &&
     !delivery;
-  const payload = child
-    ? { ...content(draft), overrides: { subagent: true as const } }
-    : content(draft);
+  const mode =
+    route.kind === "action" &&
+    choices.some(({ name }) => name === route.entry.id)
+      ? route.entry.id
+      : undefined;
+  const info = availability.report?.claude;
+  const mcp = info?.listing?.kind === "mcp" ? info.listing.tools : [];
+  const output = mode
+    ? turn(draft, info, availability.has("tools.shell"), mcp)
+    : undefined;
+  const unavailableFetch = fetchUnavailable(
+    draft,
+    !mode &&
+      target.provider === "claude" &&
+      idle &&
+      !availability.loading &&
+      !availability.denied &&
+      availability.report?.status === "ready" &&
+      !!info &&
+      !info.pending,
+    info?.fetchPage,
+    t,
+  );
+  const unavailableReview =
+    target.provider === "claude" &&
+    textOnlyCommand(draft) === "code-review" &&
+    !mode;
+  const unavailableName =
+    target.provider === "claude" &&
+    idle &&
+    availability.report?.status === "ready" &&
+    route.kind === "unknown"
+      ? draft.trimStart().slice(1).split(/\s/u)[0]
+      : undefined;
+  const outputBlocked =
+    !!unavailableName ||
+    !!unavailableFetch ||
+    unavailableReview ||
+    (!!mode &&
+      (!output ||
+        hasItems ||
+        !!inputs.effort ||
+        ("native" in output &&
+          output.native.name === "goal" &&
+          output.native.argument !== undefined &&
+          !availability.has(
+            output.native.argument === "clear"
+              ? "session.goal.clear"
+              : "session.goal.set",
+          ))));
+  const payload = output
+    ? "native" in output
+      ? { content: [output.native] }
+      : { ...content(output.prompt), overrides: output.choice }
+    : child
+      ? { ...content(draft), overrides: { subagent: true as const } }
+      : content(draft);
   const oversized =
     !readOnly &&
     !!draft &&
-    (child
+    (child || output
       ? !fitsCommand(state, { type: "turn.start", payload })
       : !fitsTurn(state, draft, inputs));
   const [query, choose] = useState<string>();
@@ -297,10 +404,16 @@ export function NativeComposer({
     };
   }, [user, sid, hasItems, readOnly, retry, t]);
   useLayoutEffect(() => () => work.current?.abort(), []);
-  function save(next: TurnInputs) {
+  function save(next: TurnInputs, clearEffortCommand = false) {
     const inputs =
       next.items.length || next.effort || next.invalid ? next : undefined;
-    saved.save({ composition: { ...saved.data.composition, inputs } });
+    saved.save({
+      composition: {
+        ...saved.data.composition,
+        inputs,
+        ...(clearEffortCommand && { draft: "" }),
+      },
+    });
   }
   async function run(task: (signal: AbortSignal) => Promise<void>) {
     if (work.current || readOnly) return;
@@ -395,10 +508,107 @@ export function NativeComposer({
       }
     });
   }
+  function branch() {
+    previewFork(undefined);
+    if (
+      !project ||
+      !fork ||
+      fork.generation !== generation ||
+      !offered.some((entry) => entry.name === fork.name)
+    ) {
+      warn(
+        t(
+          "Session changed. Check /status and choose again.",
+          "会话已变化。请用 /status 检查后重新选择。",
+        ),
+      );
+      return;
+    }
+    void run(async (signal) => {
+      try {
+        const next = await create(
+          user,
+          project.workspaceId,
+          {
+            id: "claude",
+            model: target.model,
+            revision: state.profileRevision,
+          },
+          {
+            effort: target.effort,
+            title:
+              (fork.name === "clear"
+                ? t("Fresh session", "新会话")
+                : t("Branch", "分支")) +
+              " · " +
+              state.sid.slice(0, 8) +
+              " · " +
+              state.revision,
+            forkFrom: {
+              ...(fork.name === "clear" ? { clear: true } : {}),
+              sessionId: state.sid,
+              bindingId: state.bindingId,
+              revision: state.revision,
+            },
+          },
+          signal,
+          project.managed ? project.id : undefined,
+        );
+        if (!signal.aborted) {
+          if (fork.source === "draft") edit("");
+          location.hash = "#session/" + next;
+        }
+      } catch (error) {
+        if (!signal.aborted)
+          warn(
+            fork.name === "clear"
+              ? t(
+                  "Reset unconfirmed. Check Sessions and /status before trying again. The original session remains available.",
+                  "无法确认清空结果。重试前请检查会话列表和 /status。原会话仍可使用。",
+                )
+              : error instanceof Failure &&
+                  [400, 403, 404, 409, 422].includes(error.status)
+                ? t(
+                    "Branch refused. Check access and /status, then choose again. Nothing sent.",
+                    "分叉被拒绝。请核对权限和 /status 后重新选择。未发送。",
+                  )
+                : t(
+                    "Branch unconfirmed. Check Sessions before trying again. Nothing sent.",
+                    "分叉结果未知。请重试前核对会话列表。未发送。",
+                  ),
+          );
+      }
+    });
+  }
   function selectCommand(entry: SlashEntry, completeOnly = false) {
     move(undefined);
     highlight(-1);
     warn("");
+    if (
+      !completeOnly &&
+      (entry.name === "fork" || entry.name === "clear") &&
+      !/\s/u.test(draft.trim())
+    ) {
+      previewFork({ generation, name: entry.name, source: "draft" });
+      return;
+    }
+    if (
+      !completeOnly &&
+      entry.name === "effort" &&
+      !draft.trim().match(/\s/u)
+    ) {
+      configure();
+      return;
+    }
+    if (
+      !completeOnly &&
+      inspections.some(({ name }) => name === entry.name) &&
+      !/\s/u.test(draft.trim())
+    ) {
+      availability.inspect(entry.name);
+      inspect(entry.name);
+      return;
+    }
     if (!completeOnly && entry.name === "status") {
       inspect(true);
       return;
@@ -423,7 +633,11 @@ export function NativeComposer({
         (entry.name === "subagent" ? "" : match[1]) +
           "/" +
           entry.name +
-          (entry.name === "subagent" && !tail.startsWith(" ") ? " " : "") +
+          ((entry.name === "subagent" ||
+            choices.some(({ name }) => name === entry.name)) &&
+          !tail.startsWith(" ")
+            ? " "
+            : "") +
           tail,
       );
     }
@@ -432,19 +646,45 @@ export function NativeComposer({
   function send() {
     if (
       route.kind === "action" &&
+      (route.entry.id === "fork" || route.entry.id === "clear") &&
+      !route.arguments.trim()
+    ) {
+      previewFork({ generation, name: route.entry.id, source: "draft" });
+      return;
+    }
+    if (
+      route.kind === "action" &&
+      inspections.some(({ name }) => name === route.entry.id) &&
+      !route.arguments.trim()
+    ) {
+      availability.inspect(route.entry.name);
+      inspect(route.entry.name);
+      return;
+    }
+    if (
+      route.kind === "action" &&
       route.entry.id === "status" &&
       !route.arguments.trim()
     ) {
       inspect(true);
       return;
     }
-    if (grokDraftOnly) return;
+    if (
+      route.kind === "action" &&
+      route.entry.id === "effort" &&
+      !route.arguments.trim()
+    ) {
+      configure();
+      return;
+    }
+    if (grokDraftOnly || outputBlocked) return;
     if (draft.trim() === "/compact" && route.kind === "action") {
       warn(compactHint);
       return;
     }
     if (
       !ordinary &&
+      !output &&
       !(child && route.kind === "action" && route.entry.id === "subagent")
     ) {
       warn(
@@ -470,7 +710,7 @@ export function NativeComposer({
       return;
     }
     if (availability.report && availability.report.status !== "ready") {
-      warn(reason(availability.report.status, t));
+      warn(reason(availability.report.status, t, agent));
       return;
     }
 
@@ -509,6 +749,10 @@ export function NativeComposer({
     <>
       {details && !readOnly && (
         <CapabilityDetails
+          initialSearch={typeof details === "string" ? details : ""}
+          filterText={
+            typeof details === "string" ? details : (unavailableName ?? "")
+          }
           availability={availability}
           agent={agent}
           model={target.model}
@@ -549,6 +793,7 @@ export function NativeComposer({
       )}
       {query !== undefined && (
         <ContextPicker
+          claude={target.provider === "claude"}
           projectOnly={target.provider !== "codex"}
           user={user}
           sid={sid}
@@ -616,6 +861,81 @@ export function NativeComposer({
           </div>
         </Modal>
       )}
+      {fork && (
+        <Modal
+          label={
+            fork.name === "clear"
+              ? t("Clear context", "清空上下文")
+              : t("New private branch", "新建私有分支")
+          }
+          cancel={() => {
+            previewFork(undefined);
+            focus();
+          }}
+        >
+          <div className="palette-content">
+            <h2>
+              {fork.name === "clear"
+                ? t("Start with empty context?", "使用空白上下文开始？")
+                : t(
+                    "Branch from the last completed turn?",
+                    "从上次完成的轮次分叉？",
+                  )}
+            </h2>
+            <p>
+              <bdi>{title}</bdi> · {agent} · {target.model} · {target.host} /{" "}
+              {target.root}
+            </p>
+            <p>
+              {fork.name === "clear"
+                ? t(
+                    "Claude Code will run /clear on a private copy of the last completed turn. Your original session and files stay available. The new session shares the worktree. No draft or files will be sent.",
+                    "Claude Code 将在上次完成轮次的私有副本中执行 /clear。原会话和文件保留，新会话共用工作树。本次不发送草稿或文件。",
+                  )
+                : t(
+                    "Claude Code will use this history in a new private session on the same worktree. Files stay shared. The first message saves the native branch. Your draft and files are not sent.",
+                    "Claude Code 将在同一工作树的新私有会话中使用此处的历史。工作文件仍共用。发送首条消息时保存原生分支。本次不发送草稿或文件。",
+                  )}
+            </p>
+            <button
+              onClick={() => {
+                previewFork(undefined);
+                focus();
+              }}
+            >
+              {t("Cancel", "取消")}
+            </button>
+            <button
+              onClick={branch}
+              disabled={
+                busy ||
+                fork.generation !== generation ||
+                !offered.some((e) => e.name === fork.name)
+              }
+            >
+              {fork.name === "clear"
+                ? t("Clear in new session", "在新会话中清空")
+                : t("Create private branch", "创建私有分支")}
+            </button>
+            {fork.generation !== generation && (
+              <p role="status">
+                {t(
+                  "Session changed. Cancel and choose again.",
+                  "会话已变化。请取消并重新选择。",
+                )}
+              </p>
+            )}
+          </div>
+        </Modal>
+      )}
+      {availability.report?.claude?.pending && (
+        <p role="status">
+          {t(
+            "Branch prepared. Send the first message to save it in Claude Code.",
+            "分支已准备。发送首条消息后 Claude Code 将保存分支。",
+          )}
+        </p>
+      )}
       {efforts && (
         <Modal
           label={t("Turn settings", "本轮参数")}
@@ -636,13 +956,21 @@ export function NativeComposer({
                   aria-pressed={e === inputs.effort}
                   data-selected={e === inputs.effort}
                   onClick={() => {
-                    save({ ...inputs, effort: e });
+                    save(
+                      { ...inputs, effort: e },
+                      target.provider === "claude" &&
+                        draft.trim() === "/effort",
+                    );
                     options(undefined);
                     focus();
                   }}
                 >
-                  {e ||
-                    t("Session default", "会话默认值") + " · " + target.effort}
+                  {e === "default" && target.provider === "claude"
+                    ? t("Claude Code default", "Claude Code 默认值")
+                    : e ||
+                      t("Session default", "会话默认值") +
+                        " · " +
+                        target.effort}
                   {e === inputs.effort ? " ✓" : ""}
                 </button>
               ))}
@@ -813,6 +1141,52 @@ export function NativeComposer({
             })}
           </div>
         )}
+        {!readOnly &&
+          !details &&
+          typed === undefined &&
+          unavailableName &&
+          !unavailableFetch &&
+          !unavailableReview && (
+            <button type="button" onClick={() => inspect(true)}>
+              {t(
+                "Unavailable here. Check capabilities or type / to choose a command.",
+                "本会话不可用。查看能力或输入 / 选择可用命令。",
+              )}
+            </button>
+          )}
+        {!readOnly && unavailableFetch && (
+          <div role="status">{unavailableFetch}</div>
+        )}
+        {!readOnly && unavailableReview && (
+          <div role="status">
+            {reviewUnavailable(
+              info?.resumed,
+              idle &&
+                !availability.loading &&
+                !availability.denied &&
+                availability.report?.status === "ready" &&
+                !info?.pending,
+              t,
+            )}
+          </div>
+        )}
+        {!readOnly && mode && info && (
+          <div role="status">
+            {hasItems || inputs.effort
+              ? t(
+                  "Remove project inputs and turn settings for this command.",
+                  "请先移除项目输入和本轮设置。",
+                )
+              : commandHint(
+                  mode,
+                  info,
+                  output,
+                  availability.has("tools.shell"),
+                  t,
+                  draft,
+                )}
+          </div>
+        )}
         {!readOnly && child && hasItems && (
           <div role="alert">
             {t(
@@ -914,15 +1288,7 @@ export function NativeComposer({
                 onClick={() => selectCommand(entry)}
               >
                 <b>/{entry.name}</b>
-                <span>
-                  {entry.name === "status"
-                    ? t("Check capabilities", "查看会话能力")
-                    : entry.name === "subagent"
-                      ? t("Delegate · task required", "委派 · 需输入任务")
-                      : draft.trim() === "/compact"
-                        ? t("Run compaction", "执行压缩")
-                        : t("Compact context", "压缩上下文")}
-                </span>
+                <span>{describeCommand(entry.name, draft, t)}</span>
                 <small>
                   {entry.source === "platform" ? "YiwoCode" : agent}
                 </small>
@@ -933,7 +1299,23 @@ export function NativeComposer({
             ) : (
               !visible.length && (
                 <button type="button" onClick={() => inspect(true)}>
-                  {t("Unavailable · Check capabilities", "不可用 · 查看能力")}
+                  {(["/history", "/records"].includes(draft.trim()) ||
+                    (draft.trim().split(/\s/u)[0] === "/cron" &&
+                      !availability.report?.claude?.resumed)) &&
+                  availability.report?.claude
+                    ? availability.report.claude.resumed
+                      ? t(
+                          "Ask the host operator to check the Claude history SDK.",
+                          "请主机管理员核对 Claude 历史 SDK。",
+                        )
+                      : t(
+                          "Finish your first message, then try again.",
+                          "首条消息完成后重试。",
+                        )
+                    : t(
+                        "Unavailable · Check capabilities",
+                        "不可用 · 查看能力",
+                      )}
                 </button>
               )
             )}
@@ -1048,7 +1430,11 @@ export function NativeComposer({
               event.data?.includes("@")
             ) {
               const token = /(?:^|\s)@([^\s@]*)$/u.exec(text.slice(0, caret));
-              if (token && projectFiles) {
+              if (
+                token &&
+                projectFiles &&
+                !(target.provider === "claude" && textOnlyCommand(text))
+              ) {
                 const start = caret - token[1]!.length - 1;
                 input.value = text.slice(0, start) + text.slice(caret);
                 input.setSelectionRange(start, start);
@@ -1139,7 +1525,10 @@ export function NativeComposer({
               )}
           </div>
           <small>
-            {target.provider === "codex" && !readOnly ? (
+            {(target.provider === "codex" ||
+              (target.provider === "claude" &&
+                availability.has("reasoning"))) &&
+            !readOnly ? (
               <button
                 className="turn-effort"
                 aria-label={t("Turn settings", "本轮参数")}
@@ -1217,6 +1606,7 @@ export function NativeComposer({
                 busy ||
                 inputs.invalid ||
                 oversized ||
+                outputBlocked ||
                 missing ||
                 (hasItems && !audience) ||
                 !draft.trim() ||

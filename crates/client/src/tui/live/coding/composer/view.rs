@@ -192,7 +192,9 @@ impl Panel {
                 }
             }
             Self::Pick(p) => {
-                let source = if p.device {
+                let source = if p.native {
+                    "@ Claude Code"
+                } else if p.device {
                     tr("Device path", "设备路径")
                 } else {
                     tr("@ Project files", "@ 项目文件")
@@ -218,8 +220,8 @@ impl Panel {
                 if p.paths.is_empty() {
                     rows.push(
                         tr(
-                            "  No matches · Enter exact path",
-                            "  无匹配 · 可输入完整路径",
+                            "  No matches · Check path or access",
+                            "  无匹配 · 请核对路径和权限",
                         )
                         .into(),
                     )
@@ -228,7 +230,12 @@ impl Panel {
                     wrap(&mut rows, &summary(item), w);
                     rows.push(format!("   {}", item.sample));
                 }
-                if super::super::project_only(state) {
+                if super::super::claude(state) {
+                    tr(
+                        " Tab find with Claude Code  ↑↓ select  Enter add  Esc cancel",
+                        " Tab 用 Claude Code 查找  ↑↓ 选择  Enter 添加  Esc 取消",
+                    )
+                } else if super::super::project_only(state) {
                     tr(
                         " ↑↓ select  Space toggle  Enter add to draft  Esc cancel",
                         " ↑↓ 选择  空格勾选  Enter 放入草稿  Esc 取消",
@@ -324,7 +331,12 @@ impl Panel {
                     .take(n)
                 {
                     let mark = if i == *index { ">" } else { " " };
-                    rows.push(format!("{mark} {choice}"));
+                    let label = if choice == "default" && b.profile_id.as_str() == "claude" {
+                        tr("Claude Code default", "Claude Code 默认值")
+                    } else {
+                        choice
+                    };
+                    rows.push(format!("{mark} {label}"));
                 }
                 tr(
                     " ↑↓ reasoning   Enter apply   Esc cancel",

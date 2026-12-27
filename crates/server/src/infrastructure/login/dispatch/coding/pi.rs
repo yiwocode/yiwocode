@@ -123,6 +123,8 @@ pub(super) async fn finish(
 #[test]
 fn persisted_delegation_requires_a_bounded_nonblank_task() {
     let target = Target {
+        compact: false,
+        output: None,
         subagent: true,
         profile_revision: 1,
         storage: 1.into(),

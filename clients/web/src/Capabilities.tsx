@@ -4,9 +4,16 @@ import { check, type Snapshot } from "./sessions";
 import type { Copy } from "./Access";
 import { Modal } from "./Navigator";
 import "./capabilities.css";
+import {
+  claudeSession,
+  claudeRows,
+  inspections,
+  lookupQuery,
+} from "./claudeSession";
 
 type Feature = { reported: string; integration: string; effective: string };
 type Report = {
+  claude?: ReturnType<typeof claudeSession> | undefined;
   observed?: string[] | undefined;
   status: string;
   version: string;
@@ -62,6 +69,13 @@ export function parseReport(
     );
     features.set(name, { reported, integration, effective });
   }
+  if (data.claudeSession !== undefined)
+    check(
+      state.native.provider === "claude" &&
+        data.state === "idle" &&
+        data.status === "ready" &&
+        data.version === "2.1.353",
+    );
   const observed = data.observedMcpTools;
   if (observed !== undefined)
     check(
@@ -76,6 +90,10 @@ export function parseReport(
         ),
     );
   return {
+    claude:
+      data.claudeSession === undefined
+        ? undefined
+        : claudeSession(data.claudeSession),
     observed: observed as string[] | undefined,
     status: text(data.status),
     version: data.version === null ? "" : text(data.version),
@@ -91,31 +109,41 @@ export function useCapabilities(
   connected: boolean,
 ) {
   const [attempt, setAttempt] = useState(0);
+  const [requested, lookup] = useState<{ scope: string; query: string }>();
   const [answer, setAnswer] = useState<{
     scope: string;
     report?: Report;
     denied?: boolean;
   }>();
-  const scope = JSON.stringify([
-    user.serverId,
-    user.username,
-    user.deviceId,
-    state.epoch,
-    state.sid,
-    state.bindingId,
-    state.profile,
-    state.native?.model,
-    state.native?.effort,
-    state.profileRevision,
-    state.revision,
-    state.active?.state,
-    attempt,
-  ]);
+  const scopeFor = (id: number) =>
+    JSON.stringify([
+      user.serverId,
+      user.username,
+      user.deviceId,
+      state.epoch,
+      state.sid,
+      state.bindingId,
+      state.profile,
+      state.native?.model,
+      state.native?.effort,
+      state.profileRevision,
+      state.revision,
+      state.active?.state,
+      id,
+    ]);
+  const scope = scopeFor(attempt);
+  const query =
+    requested?.scope === scope &&
+    state.native?.provider === "claude" &&
+    !state.active
+      ? requested.query
+      : "";
   const live = connected && !state.shared && !state.archived;
   const latest = useRef({ user, state });
   latest.current = { user, state };
   useEffect(() => {
     if (!live) {
+      lookup(undefined);
       setAnswer(undefined);
       return;
     }
@@ -123,7 +151,7 @@ export function useCapabilities(
     const controller = new AbortController();
     const timer = setTimeout(() => {
       request(
-        "sessions/" + state.sid + "/capabilities",
+        "sessions/" + state.sid + "/capabilities" + query,
         user,
         undefined,
         undefined,
@@ -146,13 +174,22 @@ export function useCapabilities(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [live, scope]);
+  }, [live, scope, query]);
   const current = live && answer?.scope === scope ? answer : undefined;
   const report = current?.report;
   return {
     report,
     denied: current?.denied,
     loading: live && !current,
+    inspect: (name: string) => {
+      const query = lookupQuery(name);
+      if (!query) return;
+      lookup({
+        scope: scopeFor(attempt + 1),
+        query,
+      });
+      setAttempt(attempt + 1);
+    },
     refresh: () => setAttempt((n) => n + 1),
     has: (name: string) =>
       report?.features.get(name)?.effective === "available",
@@ -160,7 +197,60 @@ export function useCapabilities(
 }
 export type Availability = ReturnType<typeof useCapabilities>;
 
-export function reason(status: string | undefined, t: Copy) {
+export function recheckInspection(
+  agent: string,
+  current: string,
+  mayInspectHistory: boolean,
+) {
+  if (
+    agent === "Claude Code" &&
+    !mayInspectHistory &&
+    (current === "history" || current === "records")
+  )
+    return "";
+  return current;
+}
+
+export function historyTarget(
+  agent: string,
+  current: string,
+  search: string,
+  available: boolean,
+) {
+  if (!available) return;
+  const basic =
+    !current ||
+    inspections.some((item) => item.name === current && !item.query);
+  if (
+    agent !== "Claude Code" ||
+    (!basic && current !== "history" && current !== "records")
+  )
+    return;
+  const name = search.trim().toLowerCase();
+  if ((name === "records" || name === "history") && current !== name)
+    return name;
+}
+
+export function reason(
+  status: string | undefined,
+  t: Copy,
+  agent?: string,
+  inspection?: string,
+) {
+  if (
+    status === "unavailable" &&
+    agent === "Claude Code" &&
+    (inspection === "history" || inspection === "records")
+  )
+    return t(
+      "Could not verify history. Check the native files, SDK and connection on the host, then retry.",
+      "无法核实历史。请在主机检查原生历史文件、SDK 和连接后重试。",
+    );
+  if (status === "unavailable" && agent === "Claude Code" && inspection === "")
+    return t(
+      "Check the host connection and any existing native history, then retry.",
+      "请检查主机连接和已有的原生历史后重试。",
+    );
   switch (status) {
     case "denied":
       return t(
@@ -176,6 +266,11 @@ export function reason(status: string | undefined, t: Copy) {
       );
     case "signedOut":
     case "unsupportedLogin":
+      if (agent === "Claude Code")
+        return t(
+          "Have the host operator check claude auth status and the service token or API key, then recheck. Never paste the key.",
+          "请主机管理员核对 claude auth status 和服务令牌或 API 密钥后重新检查。请勿粘贴密钥。",
+        );
       return t(
         "Sign in on the server host, then check again.",
         "请在服务主机上登录后重新检查。",
@@ -196,27 +291,56 @@ export function reason(status: string | undefined, t: Copy) {
 }
 
 export function CapabilityDetails({
+  initialSearch,
+  filterText = initialSearch,
   availability,
   agent,
   model,
   t,
   cancel,
 }: {
+  initialSearch: string;
+  filterText?: string;
   availability: Availability;
   agent: string;
   model: string;
   t: Copy;
   cancel: () => void;
 }) {
-  const [search, filter] = useState("");
+  const [search, filter] = useState(filterText);
+  const [pinned, pin] = useState(initialSearch);
   const { loading, report } = availability;
+  const mayInspectHistory =
+    report?.status !== "ready" || report.claude?.historyProbe === true;
+  const inspection = recheckInspection(agent, pinned, mayInspectHistory);
+  const target = historyTarget(
+    agent,
+    pinned,
+    search,
+    report?.claude?.historyProbe === true,
+  );
+  const blockedHistory =
+    agent === "Claude Code" &&
+    !mayInspectHistory &&
+    (["history", "records"].includes(search.trim().toLowerCase()) ||
+      pinned !== inspection);
+  const details = report?.claude
+    ? claudeRows(report.claude, model, t, search)
+    : [];
   const policy =
     (agent === "AGY" || agent === "Grok") && report?.status === "ready";
   const hostTools =
     policy && report.features.get("toolEvents")?.effective === "available";
+  const kind = report?.claude?.listing?.kind;
+  const history =
+    (search.trim().toLowerCase() === "history" &&
+      (kind === "history" || kind === "historyUnavailable")) ||
+    (search.trim().toLowerCase() === "records" &&
+      (kind === "records" || kind === "recordsUnavailable"));
   const rows = Array.from(report?.features ?? [])
-    .filter(([name]) =>
-      name.toLowerCase().includes(search.trim().toLowerCase()),
+    .filter(
+      ([name]) =>
+        !history && name.toLowerCase().includes(search.trim().toLowerCase()),
     )
     .sort(
       ([a, x], [b, y]) =>
@@ -240,9 +364,22 @@ export function CapabilityDetails({
         <div role="status">
           {loading
             ? t("Checking…", "检查中…")
-            : reason(availability.denied ? "denied" : report?.status, t)}
+            : reason(
+                availability.denied ? "denied" : report?.status,
+                t,
+                agent,
+                inspection,
+              )}
         </div>
-        <button disabled={loading} onClick={availability.refresh}>
+        <button
+          aria-disabled={loading}
+          onClick={() => {
+            if (loading) return;
+            if (inspection && lookupQuery(inspection)) {
+              availability.inspect(inspection);
+            } else availability.refresh();
+          }}
+        >
           {t("Check again", "重新检查")}
         </button>
         <input
@@ -252,28 +389,76 @@ export function CapabilityDetails({
           value={search}
           onChange={(e) => filter(e.target.value)}
         />
+        {target && (
+          <button
+            disabled={loading}
+            onClick={() => {
+              pin(target);
+              availability.inspect(target);
+            }}
+          >
+            {t("Open /", "打开 /") + target}
+          </button>
+        )}
         <small>
-          {policy && !hostTools
-            ? t(
-                `This server supports ${agent} text only. Tools are disabled.`,
-                `此服务器仅支持 ${agent} 文本对话，工具已停用。`,
-              )
-            : hostTools && agent === "Grok"
+          {blockedHistory
+            ? report?.claude?.resumed !== false
               ? t(
-                  "Ask Grok in a message. Host permissions apply. Operations needing approval stop.",
-                  "可在消息中向 Grok 提出请求。按主机权限执行，需要审批时操作会停止。",
+                  "Ask the host operator to check the Claude history SDK.",
+                  "请主机管理员核对 Claude 历史 SDK。",
                 )
-              : hostTools
+              : t(
+                  "Finish your first message, then try again.",
+                  "首条消息完成后重试。",
+                )
+            : history
+              ? t(
+                  "Current session · Native records can include tool activity and multiple records per reply.",
+                  "当前会话 · 原生记录可能包含工具活动，一次回复可能包含多条记录。",
+                )
+              : policy && !hostTools
                 ? t(
-                    "AGY lists tools only during a live turn. Ask in a message. Host permissions apply and requests for approval are denied.",
-                    "AGY 仅在轮次运行时报告工具。可在消息中提出请求。按主机权限执行，需审批的操作会被拒绝。",
+                    `This server supports ${agent} text only. Tools are disabled.`,
+                    `此服务器仅支持 ${agent} 文本对话，工具已停用。`,
                   )
-                : t(
-                    "Only available actions can run. Unverified items need a host check. Missing integration requires a YiwoCode update.",
-                    "仅可用操作能执行。未核实的项目需复查主机，尚未接入的项目需更新 YiwoCode。",
-                  )}
+                : hostTools && agent === "Grok"
+                  ? t(
+                      "Ask Grok in a message. Host permissions apply. Operations needing approval stop.",
+                      "可在消息中向 Grok 提出请求。按主机权限执行，需要审批时操作会停止。",
+                    )
+                  : hostTools
+                    ? t(
+                        "AGY lists tools only during a live turn. Ask in a message. Host permissions apply and requests for approval are denied.",
+                        "AGY 仅在轮次运行时报告工具。可在消息中提出请求。按主机权限执行，需审批的操作会被拒绝。",
+                      )
+                    : t(
+                        "Only available actions can run. Unverified items need a host check. Missing integration requires a YiwoCode update.",
+                        "仅可用操作能执行。未核实的项目需复查主机，尚未接入的项目需更新 YiwoCode。",
+                      )}
         </small>
         <ul tabIndex={0}>
+          {report?.claude &&
+            report.status === "ready" &&
+            !loading &&
+            search.trim() &&
+            !details.length &&
+            !rows.length &&
+            !target &&
+            !blockedHistory && (
+              <li>
+                {t(
+                  "No matching capability. Clear the filter or close and type / to choose an available command.",
+                  "没有匹配的能力。请清空筛选，或关闭后输入 / 选择可用命令。",
+                )}
+              </li>
+            )}
+          {report?.claude &&
+            details.map(([name, value]) => (
+              <li key={name + value}>
+                <code>/{name}</code>
+                <span>{value}</span>
+              </li>
+            ))}
           {report?.observed?.length === 0 && (
             <li>
               {t(

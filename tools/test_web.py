@@ -45,10 +45,10 @@ class WebBuild(unittest.TestCase):
             for path in ("tools", "clients/web"):
                 shutil.copytree(boot.ROOT / path, root / path)
 
-            # Vitest reads the protocol's shared adapter snapshots during a clean build.
-            fixture = Path("crates/protocol/tests/fixtures/adapter-views-v1.json")
-            (root / fixture).parent.mkdir(parents=True)
-            shutil.copyfile(boot.ROOT / fixture, root / fixture)
+            for fixture in (Path("crates/protocol/tests/fixtures/adapter-views-v1.json"),
+                            Path("crates/protocol/src/native/shortcuts.json")):
+                (root / fixture).parent.mkdir(parents=True)
+                shutil.copyfile(boot.ROOT / fixture, root / fixture)
 
             def git(*args):
                 return subprocess.check_output(["git", *args], cwd=root, env=env, timeout=30)

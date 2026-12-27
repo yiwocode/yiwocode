@@ -77,10 +77,10 @@ fn valid_acp_target(model: &str, effort: &str) -> bool {
 }
 
 fn valid_grok_target(model: &str, effort: &str) -> bool {
-    model == "grok-4.7" && effort == "default"
+    yiwocode_protocol::native::model_id(model) && effort == "default"
 }
 fn valid_agy_target(model: &str, effort: &str) -> bool {
-    model == "gemini-4-neon-low" && effort == "default"
+    yiwocode_protocol::native::model_id(model) && effort == "default"
 }
 use crate::sessions::{valid_claude_target, valid_rpi_target};
 

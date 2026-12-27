@@ -107,6 +107,49 @@ impl OpenFile<'_> {
     }
 }
 
+/// Hold the original handle until the adapter checks the native acknowledgement.
+pub(crate) struct Subdirectory(Node);
+
+impl Workspace {
+    /// Compare the opened file, contents and timestamp through the same handle.
+    pub(crate) fn read_stamp(&self, path: &str, identity: &str, bytes: &[u8]) -> io::Result<u64> {
+        self.verify_managed()?;
+        let file = self.open(path)?;
+        let modified = file.file.metadata()?.modified()?;
+        let current = file.read_input()?;
+        if current.identity != identity || current.object.content() != bytes {
+            return Err(invalid());
+        }
+        let second = self.open(path)?;
+        if second.identity != identity || second.file.metadata()?.modified()? != modified {
+            return Err(invalid());
+        }
+        self.verify_managed()?;
+        modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| invalid())?
+            .as_nanos()
+            .try_into()
+            .map_err(|_| invalid())
+    }
+
+    pub(crate) fn subdirectory(
+        &self,
+        name: &str,
+        prior: Option<&Subdirectory>,
+    ) -> io::Result<Subdirectory> {
+        if !valid_path(name) || name.is_empty() || !self.visible(name) {
+            return Err(invalid());
+        }
+        self.verify_checkout()?;
+        let node = self.open_node(name, true)?;
+        if prior.is_some_and(|expected| expected.0.identity != node.identity) {
+            return Err(invalid());
+        }
+        Ok(Subdirectory(node))
+    }
+}
+
 struct Node {
     file: File,
     identity: String,
@@ -346,6 +389,25 @@ mod tests {
                 identity,
             },
         )
+    }
+
+    #[test]
+    fn claude_registration_requires_the_same_strict_project_directory() {
+        let (_fixture, workspace) = setup("root-check");
+        let first = workspace.subdirectory("sub", None).unwrap();
+        workspace.subdirectory("sub", Some(&first)).unwrap();
+        for path in ["", "..", "/sub", "sub/file"] {
+            assert!(workspace.subdirectory(path, None).is_err());
+        }
+        #[cfg(unix)]
+        {
+            let project = _fixture.0.join("allowed/project");
+            std::os::unix::fs::symlink("sub", project.join("alias")).unwrap();
+            assert!(workspace.subdirectory("alias", None).is_err());
+            std::fs::rename(project.join("sub"), project.join("other")).unwrap();
+            std::fs::create_dir(project.join("sub")).unwrap();
+            assert!(workspace.subdirectory("sub", Some(&first)).is_err());
+        }
     }
 
     #[cfg(unix)]

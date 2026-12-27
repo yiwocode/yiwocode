@@ -1,7 +1,7 @@
 //! Native executable and login checks never take a client-supplied path or command.
 use super::{Error, Result};
 use crate::{
-    domain::native::{AGY_MODEL, Model, Probe, Status},
+    domain::native::{Model, Probe, Status},
     infrastructure::supervisor::{Owned, Permit},
 };
 use std::{
@@ -144,13 +144,19 @@ pub(crate) async fn probe() -> Probe {
             _ => Status::Unavailable,
         },
     };
+    let model = crate::infrastructure::models::agy();
+    let status = if model.is_none() && status == Status::Ready {
+        Status::Unsupported
+    } else {
+        status
+    };
     Probe {
         profile_revision: None,
         status,
         version: matches!(status, Status::Ready | Status::SignedOut).then(|| VERSION.to_owned()),
         models: if status == Status::Ready {
             vec![Model {
-                id: AGY_MODEL.into(),
+                id: model.unwrap_or_default().into(),
                 inputs: vec!["text"],
                 efforts: vec!["default".into()],
                 default_effort: "default".into(),

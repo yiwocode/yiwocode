@@ -135,7 +135,14 @@ impl Running {
                 // Keep the detail and its boundary in the same authorized
                 // transaction. Parallel native items have distinct platform IDs.
                 let id = format!("{}-tool-{ordinal}", self.target.turn);
-                if let ToolStage::Started(name) | ToolStage::Snapshot(name) = stage {
+                let name = match stage {
+                    ToolStage::Started(name)
+                    | ToolStage::Snapshot(name)
+                    | ToolStage::FailedSnapshot(name) => Some(name),
+                    ToolStage::ModelRetry => Some("Claude Code"),
+                    _ => None,
+                };
+                if let Some(name) = name {
                     cx.append(tx, "tool.started", Some(&id), json!({"name":name}), false)
                         .await?;
                 }
@@ -151,10 +158,11 @@ impl Running {
                     ToolStage::Completed(Some(code)) => {
                         ("tool.completed", json!({"exitCode":code}))
                     }
+                    ToolStage::ModelRetry => ("tool.completed", json!({"notice":"modelRetry"})),
                     ToolStage::Completed(None) | ToolStage::Snapshot(_) => {
                         ("tool.completed", json!({}))
                     }
-                    ToolStage::Failed => ("tool.failed", json!({})),
+                    ToolStage::Failed | ToolStage::FailedSnapshot(_) => ("tool.failed", json!({})),
                     ToolStage::Started(_) | ToolStage::Output => return Ok(Some(false)),
                 };
                 cx.append(tx, kind, Some(&id), payload, false).await?;
@@ -276,6 +284,19 @@ impl Running {
                     return Ok(None);
                 }
                 if self.stopping.is_none() {
+                    if let super::Live::Claude(peer) = &self.process
+                        && let Some(uuid) = &peer.checkpoint
+                    {
+                        sqlx::query(
+                            "INSERT INTO claude_checkpoints(command_id,message_uuid,file_restore,verified_read) VALUES(?,?,?,?)",
+                        )
+                        .bind(command)
+                        .bind(uuid)
+                        .bind(peer.restore_point())
+                        .bind(peer.verified_read.as_deref())
+                        .execute(&mut **tx)
+                        .await?;
+                    }
                     cx.native_usage = totals;
                 }
                 StreamEvent::TurnCompleted
