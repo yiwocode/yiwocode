@@ -431,19 +431,13 @@ fn append_layers(rows: &mut Vec<String>, layers: &yiwocode_protocol::native::lis
     use yiwocode_protocol::native::listing::FileLayers;
     let FileLayers::Read {
         groups,
+        not_returned,
         effective,
         filtered,
         denied,
         warnings,
     } = layers
     else {
-        rows.push(
-            tr(
-                "/config  File check unavailable · Check files and SDK on host, Ctrl+R to retry",
-                "/config  文件检查不可用 · 请在主机检查文件和 SDK，按 Ctrl+R 重试",
-            )
-            .into(),
-        );
         return;
     };
     rows.push(
@@ -485,6 +479,18 @@ fn append_layers(rows: &mut Vec<String>, layers: &yiwocode_protocol::native::lis
         "/config  Model check warnings · {warnings}",
         "/config  模型检查警告 · {warnings}"
     ));
+    if not_returned
+        .as_ref()
+        .is_some_and(|rows| rows.iter().any(|row| !row.is_empty()))
+    {
+        rows.push(
+            tr(
+                "/config  Check aliases and source restrictions on host. Ctrl+R to recheck.",
+                "/config  请在主机核对别名和来源限制，按 Ctrl+R 复查。",
+            )
+            .into(),
+        );
+    }
     let labels = [
         tr("User", "用户"),
         tr("Project", "项目"),
@@ -492,9 +498,10 @@ fn append_layers(rows: &mut Vec<String>, layers: &yiwocode_protocol::native::lis
         tr("Managed", "托管"),
         tr("Merged", "合并"),
     ];
-    for (source, group) in labels
+    for (index, (source, group)) in labels
         .into_iter()
         .zip(groups.iter().map(Option::as_ref).chain([Some(effective)]))
+        .enumerate()
     {
         if let Some(group) = group {
             let count = group.fields.len();
@@ -509,6 +516,14 @@ fn append_layers(rows: &mut Vec<String>, layers: &yiwocode_protocol::native::lis
                     .iter()
                     .map(|field| format!("/config  SDK {source} · {field}")),
             );
+            if let Some(fields) = not_returned.as_ref().and_then(|rows| rows.get(index)) {
+                rows.extend(fields.iter().map(|field| {
+                    ui_format!(
+                        "/config  SDK {source} · Not returned under this name · {field}",
+                        "/config  SDK {source} · 未按此名称返回 · {field}"
+                    )
+                }));
+            }
         } else {
             rows.push(ui_format!(
                 "/config  SDK {source} · File absent",

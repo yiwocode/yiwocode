@@ -237,10 +237,23 @@ export function claudeRows(
       ),
     ],
   ] as const;
-  return rows.filter(
+  const shown = rows.filter(
     ([name, value]) =>
       name.includes(search) || value.toLowerCase().includes(search),
   );
+  if (
+    data.listing?.kind === "config" &&
+    data.listing.layers?.state === "unavailable"
+  ) {
+    shown.unshift([
+      "config",
+      t(
+        "File check unavailable · Check the files and SDK on the host, then retry.",
+        "文件检查不可用 · 请在主机检查文件和 SDK 后重试。",
+      ),
+    ]);
+  }
+  return shown;
 }
 
 export function lookupQuery(name: string) {
@@ -300,20 +313,36 @@ function listing(value: unknown) {
       }
       check(
         layer.state === "read" &&
-          Object.keys(layer).length === 6 &&
+          Object.keys(layer).length === ("notReturned" in layer ? 7 : 6) &&
           Array.isArray(layer.groups) &&
           layer.groups.length === 4 &&
           typeof layer.filtered === "boolean" &&
           typeof layer.denied === "boolean",
       );
+      const sources = layer.groups.map((v: unknown) =>
+        v === null ? null : projectGroup(v),
+      );
+      let notReturned: string[][] | undefined;
+      if ("notReturned" in layer) {
+        check(
+          Array.isArray(layer.notReturned) && layer.notReturned.length === 4,
+        );
+        notReturned = layer.notReturned.map((value: unknown, i: number) => {
+          const { fields } = projectGroup({ fields: value, hidden: 0 });
+          const source = sources[i];
+          check(
+            fields.every((name) => source && !source.fields.includes(name)),
+          );
+          return fields;
+        });
+      }
       return {
         kind,
         groups,
         layers: {
           state: "read",
-          groups: layer.groups.map((v: unknown) =>
-            v === null ? null : projectGroup(v),
-          ),
+          groups: sources,
+          notReturned,
           effective: projectGroup(layer.effective),
           filtered: layer.filtered,
           denied: layer.denied,
@@ -506,14 +535,7 @@ function listingRows(
         );
         for (const field of fields) add(source + " · " + field);
       });
-      if (data.layers?.state === "unavailable") {
-        add(
-          t(
-            "File check unavailable · Check the files and SDK on the host, then retry.",
-            "文件检查不可用 · 请在主机检查文件和 SDK 后重试。",
-          ),
-        );
-      } else if (data.layers) {
+      if (data.layers?.state === "read") {
         const layers = data.layers;
         add(
           t(
@@ -562,7 +584,23 @@ function listingRows(
               group.hidden,
           );
           for (const field of group.fields) add(source + " · " + field);
+          for (const field of layers.notReturned?.[i] ?? [])
+            add(
+              source +
+                t(
+                  " · Not returned under this name · ",
+                  " · 未按此名称返回 · ",
+                ) +
+                field,
+            );
         });
+        if (layers.notReturned?.some((fields) => fields.length))
+          add(
+            t(
+              "Check aliases and source restrictions on the host. Recheck after changes.",
+              "请在主机核对别名和来源限制，更改后复查。",
+            ),
+          );
       }
       break;
     case "records":

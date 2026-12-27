@@ -569,6 +569,9 @@ test("Config ties public fields to their reported sources without values", () =>
   const read = (groups: unknown[]) =>
     claudeSession({ ...sample, listing: { kind: "config", groups } });
   expect(read([group, group]).listing?.kind).toBe("config");
+  expect(read([{ fields: ["$schema"], hidden: 0 }, group]).listing?.kind).toBe(
+    "config",
+  );
   const withLayers = (layers: unknown) =>
     claudeSession({
       ...sample,
@@ -583,9 +586,29 @@ test("Config ties public fields to their reported sources without values", () =>
     warnings: 0,
   };
   expect(withLayers(valid).listing).toMatchObject({ layers: valid });
+  const notReturned = [["deniedModels"], [], [], []];
+  const report = withLayers({ ...valid, notReturned });
+  expect(report.listing).toMatchObject({ layers: { notReturned } });
+  expect(
+    claudeRows(report, "model", (en) => en, "deniedmodels").map(
+      ([, row]) => row,
+    ),
+  ).toContain("SDK User · Not returned under this name · deniedModels");
   expect(withLayers({ state: "unavailable" }).listing).toMatchObject({
     layers: { state: "unavailable" },
   });
+  for (const query of ["sdk local", "config", ""]) {
+    const rows = claudeRows(
+      withLayers({ state: "unavailable" }),
+      "model",
+      (en) => en,
+      query,
+    );
+    expect(
+      rows.filter(([, s]) => s.includes("File check unavailable")),
+    ).toHaveLength(1);
+    expect(rows[0]?.[1]).toContain("File check unavailable");
+  }
   for (const bad of [
     null,
     { ...valid, state: "unavailable" },
@@ -593,6 +616,15 @@ test("Config ties public fields to their reported sources without values", () =>
     { ...valid, groups: [group, null] },
     { ...valid, effective: { fields: ["private"], hidden: 0 } },
     { ...valid, denied: 1 },
+    ...[
+      null,
+      [[]],
+      [["env"], [], [], []],
+      [[], ["model"], [], []],
+      [["private"], [], [], []],
+      [["model", "model"], [], [], []],
+      [["model", "agent"], [], [], []],
+    ].map((notReturned) => ({ ...valid, notReturned })),
     { ...valid, warnings: 1025 },
   ])
     expect(() => withLayers(bad)).toThrow();

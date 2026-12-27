@@ -448,7 +448,7 @@ impl Menu {
                 if claude {
                     let filter = Lookup::shortcut(self.filter.trim());
                     self.lookup = match self.inspection {
-                        scope @ (Lookup::Host | Lookup::Plugins) => scope,
+                        scope @ (Lookup::Host | Lookup::Plugins | Lookup::Config) => scope,
                         scope @ (Lookup::Records | Lookup::History)
                             if !matches!(filter, Lookup::History | Lookup::Records) =>
                         {
@@ -516,6 +516,26 @@ impl Menu {
             return;
         };
         frame.rows.push(report.message.into());
+        if let Some(yiwocode_protocol::native::listing::Listing::Config {
+            layers: Some(layers),
+            ..
+        }) = report
+            .claude
+            .as_ref()
+            .and_then(|info| info.listing.as_ref())
+            && matches!(
+                layers.as_ref(),
+                yiwocode_protocol::native::listing::FileLayers::Unavailable { .. }
+            )
+        {
+            frame.rows.push(
+                tr(
+                    "/config  File check unavailable · Check host files and SDK, then Ctrl+R",
+                    "/config  文件检查不可用 · 请在主机检查文件和 SDK，按 Ctrl+R 重试",
+                )
+                .into(),
+            );
+        }
         let history = matches!(self.filter.as_str(), "history" | "records")
             && report.claude.as_ref().is_some_and(|c| {
                 matches!(
@@ -1692,11 +1712,12 @@ fn claude_host_search_preserves_spaces_and_inspection_on_retry() {
     for (filter, scope) in [
         ("host", Lookup::Host),
         ("plugins", Lookup::Plugins),
+        ("config", Lookup::Config),
         ("records", Lookup::Records),
         ("history", Lookup::History),
     ] {
         menu.open();
-        for query in [filter, "auth status", "mcp"] {
+        for query in [filter, "sdk local", "sdk project", "auth status", "mcp"] {
             menu.filter = query.into();
             menu.detail_key(
                 &Event::Key(KeyEvent::new(Key::Char('r'), KeyModifiers::CONTROL)),

@@ -1,6 +1,7 @@
 // Public top-level field names in the pinned Claude Code 2.1.353 schema.
 export const settings = new Set(
-  `additionalMarketplaces
+  `$schema
+additionalMarketplaces
 advisorModel
 agent
 agentPushNotifEnabled

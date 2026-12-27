@@ -500,6 +500,14 @@ pub enum FileLayers {
     Read {
         /// User, project, project-local and managed files in order. None means absent.
         groups: [Option<SettingsGroup>; 4],
+        /// Known keys in each supplied file that the SDK did not return under that name.
+        #[serde(
+            rename = "notReturned",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[serde(deserialize_with = "crate::value::present")]
+        not_returned: Option<Box<[Vec<String>; 4]>>,
         /// SDK merge after filtering escalating project defaults.
         effective: SettingsGroup,
         /// Whether the filter changed the proposed default permission mode.
@@ -526,11 +534,22 @@ impl FileLayers {
                 groups,
                 effective,
                 warnings,
+                not_returned,
                 ..
             } => {
                 *warnings <= 1024
                     && effective.valid()
                     && groups.iter().flatten().all(SettingsGroup::valid)
+                    && not_returned.as_ref().is_none_or(|rows| {
+                        rows.iter().zip(groups).all(|(fields, group)| {
+                            SettingsGroup::valid_names(fields)
+                                && fields.iter().all(|field| {
+                                    group
+                                        .as_ref()
+                                        .is_some_and(|g| g.fields.binary_search(field).is_err())
+                                })
+                        })
+                    })
             }
         }
     }
@@ -554,9 +573,12 @@ impl SettingsGroup {
         Self::FIELDS.lines().any(|name| name == field)
     }
     fn valid(&self) -> bool {
-        self.fields.len() <= 188
-            && self.fields.windows(2).all(|w| w[0] < w[1])
-            && self.fields.iter().all(|field| Self::public(field))
+        Self::valid_names(&self.fields)
+    }
+    fn valid_names(fields: &[String]) -> bool {
+        fields.len() <= 189
+            && fields.windows(2).all(|w| w[0] < w[1])
+            && fields.iter().all(|field| Self::public(field))
     }
 }
 
@@ -593,6 +615,9 @@ fn claude_history_only_accepts_a_bound_lookup_and_bounded_counts() {
 
 #[test]
 fn claude_settings_layers_bind_exact_scopes_and_public_names() {
+    assert!(SettingsGroup::public("$schema"));
+    assert!(!SettingsGroup::public("$unknown"));
+    assert_eq!(SettingsGroup::FIELDS.lines().count(), 189);
     use serde_json::{Value, json};
     let group = json!({"fields":["env"],"hidden":0});
     let valid = json!({"state":"read","groups":[group,null,group,group],"effective":group,"filtered":true,"denied":false,"warnings":0});
@@ -602,6 +627,21 @@ fn claude_settings_layers_bind_exact_scopes_and_public_names() {
     };
     assert!(accepts(valid.clone()));
     assert!(accepts(json!({"state":"unavailable"})));
+    let mut sample = valid.clone();
+    sample["notReturned"] = json!([["deniedModels"], [], [], []]);
+    assert!(accepts(sample.clone()));
+    for invalid in [
+        Value::Null,
+        json!([[]]),
+        json!([["env"], [], [], []]),
+        json!([[], ["model"], [], []]),
+        json!([["private"], [], [], []]),
+        json!([["model", "model"], [], [], []]),
+        json!([["model", "agent"], [], [], []]),
+    ] {
+        sample["notReturned"] = invalid;
+        assert!(!accepts(sample.clone()));
+    }
     assert!(!accepts(Value::Null));
     for (key, value) in [
         ("value", json!("private")),

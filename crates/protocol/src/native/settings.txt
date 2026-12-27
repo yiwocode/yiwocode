@@ -1,3 +1,4 @@
+$schema
 additionalMarketplaces
 advisorModel
 agent

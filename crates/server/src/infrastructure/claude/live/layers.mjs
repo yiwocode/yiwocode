@@ -27,7 +27,7 @@ const files = paths.map(path => {
   const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   requireState(value && typeof value === "object" && !Array.isArray(value));
   writeFileSync(path, bytes, {flag:"wx",mode:0o600});
-  return Object.keys(value).length===0 ? "empty" : true;
+  return Object.keys(value);
 });
 requireState(pos === data.length);
 const sdk = await import("./sdk.mjs");
@@ -44,12 +44,17 @@ function group(settings) {
 const rows = new Map(result.sources.map(s => [s.source, s.settings]));
 requireState(rows.size === result.sources.length && [...rows.keys()].every(x=>sources.includes(x)));
 const groups = sources.map((source,i) => {
-  if (files[i] === "empty" && !rows.has(source)) return group({});
+  if (files[i]?.length === 0 && !rows.has(source)) return group({});
   requireState(rows.has(source) === Boolean(files[i]));
   return files[i] ? group(rows.get(source)) : null;
 });
+// Aliases can normalize to another key. Absence here does not establish
+// that the corresponding value was rejected or that policy changed.
+const notReturned = files.map((names,i) => names
+  ? names.filter(name => known.has(name) && !groups[i].fields.includes(name)).sort()
+  : []);
 process.stdout.write(JSON.stringify({
-  state:"read", groups, effective:group(effective),
+  state:"read", groups, notReturned, effective:group(effective),
   filtered:result.effective.permissions?.defaultMode !== effective.permissions?.defaultMode,
   denied:match.denied[0], warnings:match.warnings.length,
 }));
