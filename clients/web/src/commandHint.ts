@@ -1,0 +1,244 @@
+import type { claudeSession } from "./claudeSession";
+import type { Copy } from "./Access";
+import { agents, type turn } from "./structured";
+
+export function commandHint(
+  mode: string,
+  info: ReturnType<typeof claudeSession>,
+  output: ReturnType<typeof turn>,
+  shell: boolean,
+  t: Copy,
+) {
+  const mcp = info.listing?.kind === "mcp" ? info.listing.tools : [];
+  switch (mode) {
+    case "read-state":
+      return t(
+        "/read-state latest task · Reuse the previous verified Read · Edits still require approval",
+        "/read-state latest 任务 · 复用上轮已核实的读取 · 编辑仍需审批",
+      );
+    case "root":
+      return t(
+        "/root subdir task · Register a project directory for this turn · Read and questions only",
+        "/root 子目录 任务 · 本轮登记项目目录 · 仅读取与提问",
+      );
+    case "init":
+      return t(
+        "/init project task · Review each read and CLAUDE.md change",
+        "/init project 任务 · 逐项审批读取和 CLAUDE.md 修改",
+      );
+    case "skill":
+      return (
+        t("/skill name task · No tools · ", "/skill 名称 任务 · 无工具 · ") +
+        info.builtinSkills.join(", ")
+      );
+    case "suggest":
+      return t(
+        "/suggest off task · on after first reply may use another model call. Never sent automatically.",
+        "/suggest off 任务 · 首次回复后可选 on，可能另调模型。建议不会自动发送。",
+      );
+    case "deny-tools":
+      return t(
+        "/deny-tools Edit,Write task · Block these tools for one turn",
+        "/deny-tools Edit,Write 任务 · 仅本轮禁用指定工具",
+      );
+    case "checkpoint":
+      return t(
+        "/checkpoint on task · Save native file backups · Read, Edit and Write only",
+        "/checkpoint on 任务 · 原生文件备份 · 仅限读取、编辑与写入",
+      );
+    case "rewind":
+      return t(
+        "/rewind latest · Review the affected files before restoration",
+        "/rewind latest · 恢复前核对受影响的文件",
+      );
+    case "budget":
+      return t(
+        "/budget 1..1000000 task · USD millionths · estimate checked after response, may exceed · no tools",
+        "/budget 1..1000000 任务 · 百万分之一美元 · 回复后按估算检查，可能超额 · 无工具",
+      );
+    case "bare":
+      return t(
+        "/bare on task · Minimal startup · No tools · History and working directory may be included",
+        "/bare on 任务 · 精简启动 · 无工具 · 可能包含历史和工作目录",
+      );
+    case "dynamic":
+      return t(
+        "/dynamic off task · Exclude dynamic prompt sections · No tools · History and working directory may be included",
+        "/dynamic off 任务 · 排除动态提示段 · 无工具 · 可能包含历史和工作目录",
+      );
+    case "system":
+      return t(
+        "/system outline task · Replace instructions with outline preset · no tools",
+        "/system outline 任务 · 用提纲预设替换指令 · 无工具",
+      );
+    case "append":
+      return t(
+        "/append outline task · Add outline instructions · no tools",
+        "/append outline 任务 · 追加提纲指令 · 无工具",
+      );
+    case "prompts":
+      return t(
+        "/prompts host task · Keep tool approvals with the host",
+        "/prompts host 任务 · 工具审批交由主机处理",
+      );
+    case "delegate":
+      return t(
+        "/delegate general-purpose task · Review one background subagent. Additional model calls.",
+        "/delegate general-purpose 任务 · 审批一个后台子代理，增加模型调用。",
+      );
+    case "language":
+      return t(
+        "/language Chinese or English · task · This turn only",
+        "/language Chinese 或 English 加任务 · 只在本轮生效",
+      );
+    case "receipt":
+      return t(
+        "/receipt on task · Check the exact native input",
+        "/receipt on 任务 · 核对原生接收内容",
+      );
+    case "use-model":
+      return t(
+        "/use-model current task · Apply the authorized model for this turn",
+        "/use-model current 任务 · 本轮显式选择已授权的模型",
+      );
+    case "mode":
+      return t(
+        "/mode plan task · Plan with read requests and questions only",
+        "/mode plan 任务 · 只可申请读取和提问",
+      );
+    case "rename":
+      return t(
+        "/rename title · Up to 80 letters, digits, spaces, _ or -",
+        "/rename 名称 · 最多 80 个中英文字、数字、空格、_ 或 -",
+      );
+    case "color":
+      return "/color red | blue | green | yellow | purple | orange | pink | cyan";
+    case "recap":
+      return t("One-line recap · Calls the model", "一行会话摘要 · 调用模型");
+    case "list-agents":
+      return t(
+        "Check peers · Other sessions stay private",
+        "检查可联系代理 · 其他会话内容保密",
+      );
+    case "goal":
+      return t(
+        "/goal status | clear | run condition · Run uses up to two model turns plus evaluation. No tools or saved native history.",
+        "/goal status 查看、clear 移除、run 条件 · 最多两轮模型及评估，不使用工具，不写原生历史",
+      );
+    case "thinking":
+      return t(
+        "/thinking off task · Ask Claude Code to omit extended thinking this turn",
+        "/thinking off 任务 · 请 Claude Code 本轮关闭扩展思考",
+      );
+    case "job":
+      return t(
+        "/job shell task · One background command with approval. Claude may call the model again when it ends.",
+        "/job shell 任务 · 审批一条后台命令。结束时 Claude 可能再次调用模型。",
+      );
+    case "watch":
+      return t(
+        "/watch hooks task · Show native hook event names this turn",
+        "/watch hooks 任务 · 显示本轮原生钩子事件名称",
+      );
+    case "mcp-read":
+      return (
+        t(
+          "/mcp-read name · Display registered UI resource as text",
+          "/mcp-read 名称 · 查看登记的 UI 资源文本",
+        ) +
+        " · " +
+        mcp
+          .filter((t) => t.resource)
+          .map((t) => t.name)
+          .join(", ")
+      );
+    case "mcp-reconnect":
+      return (
+        t(
+          "/mcp-reconnect name · Reconnect service in this process",
+          "/mcp-reconnect 名称 · 本进程重连服务",
+        ) +
+        " · " +
+        mcp.map((t) => t.name).join(", ")
+      );
+    case "mcp-call":
+      return (
+        t(
+          "/mcp-call name {} · Review JSON and call directly without a model",
+          "/mcp-call 名称 {} · 核对 JSON，直接调用，不经过模型",
+        ) +
+        " · " +
+        mcp.map((t) => t.name).join(", ")
+      );
+    case "mcp-tool":
+      return (
+        t(
+          "Choose one tool, then enter a task · Each call requires approval",
+          "选择一个工具后输入任务 · 每次调用均需审批",
+        ) +
+        " · " +
+        mcp.map((t) => t.name).join(", ")
+      );
+    case "wake":
+      return t(
+        "One reminder · Ask for 60–480 seconds and a message · Timing is approximate · Interrupt to cancel",
+        "单次提醒 · 写明 60 至 480 秒的延迟和内容 · 时间有偏差 · 中断可取消",
+      );
+    case "report":
+      return t(
+        "Review task · Only Read and ReportFindings · Approve each request separately",
+        "审查任务 · 仅限 Read 和 ReportFindings · 逐次审批",
+      );
+    case "tools":
+      return (
+        t(
+          "This turn · none or comma-separated names, then task · approval still required",
+          "本轮 · none 或逗号分隔的工具名称，再输入任务 · 仍需审批",
+        ) +
+        " · ScheduleWakeup (60–480s) / EnterPlanMode,ExitPlanMode / Glob,Grep,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,ToolSearch (+ Task*),Read,Edit,Write,AskUserQuestion" +
+        (shell ? ",Bash" : "")
+      );
+    case "agent":
+      return (
+        t(
+          "Main role for this turn · choose a name then enter the task",
+          "本轮主代理 · 输入名称和任务",
+        ) +
+        " · " +
+        info.agents.filter((v) => agents.includes(v)).join(", ") +
+        t(" · Explore and Plan are read-only", " · Explore 和 Plan 只读")
+      );
+    case "style":
+      return (
+        t(
+          "Style for this turn · choose a name then enter the task",
+          "本轮风格 · 输入名称和任务",
+        ) +
+        " · " +
+        info.styles.join(", ")
+      );
+    case "autocompact":
+      return (
+        t(
+          "Auto-compact window for this turn · tokens then task",
+          "本轮自动压缩窗口 · 输入令牌数和任务",
+        ) +
+        " · 100000–" +
+        Math.min(1000000, info.limit)
+      );
+    case "json":
+      return output && "choice" in output && "outputFields" in output.choice
+        ? t(
+            "Claude Code · Required JSON fields for this turn",
+            "Claude Code · 本轮必填 JSON 字段",
+          ) +
+            " · " +
+            Object.keys(output.choice.outputFields).join(", ")
+        : t(
+            "Use /json count:integer,ok:boolean followed by your task. Types include string, integer, number and boolean.",
+            "输入 /json count:integer,ok:boolean 后加空格和任务。类型可选 string、integer、number、boolean。",
+          );
+    default:
+      return "/" + mode;
+  }
+}

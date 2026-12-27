@@ -54,6 +54,15 @@ impl Guard {
         successful((&mut self.worker).await??)
     }
 
+    /// For protocols that explicitly acknowledge a nonzero termination.
+    pub(crate) async fn join_code(&mut self, expected: i32) -> Result<Permit, Error> {
+        let (permit, status) = (&mut self.worker).await??;
+        if status.code() != Some(expected) {
+            return Err(Error::Rejected);
+        }
+        Ok(permit)
+    }
+
     pub(crate) async fn wait(self) -> Result<Permit, Error> {
         successful(self.worker.await??)
     }

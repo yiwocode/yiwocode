@@ -128,34 +128,47 @@ function Decision({
           {printable(user.username)} · {client}
           <small>{actor}</small>
         </div>
-        <pre>{printable(detail)}</pre>
         <div>
           {target.host} / {target.root} ·{" "}
           {canAllow
-            ? target.provider === "rpi" && detail.includes("\nHost access · ")
+            ? target.provider === "claude" &&
+              detail.startsWith("Claude Code · ReportFindings · ")
               ? t(
-                  "Runs on the host. May access other files and the network.",
-                  "在主机上运行，可能访问其他文件和网络。",
+                  "Shares this report with the current model.",
+                  "将这份报告发送给当前模型。",
                 )
-              : (target.provider === "claude" &&
-                    detail.startsWith("Claude Code · Read\n")) ||
-                  (target.provider === "rpi" &&
-                    detail.startsWith("RPi · read\n")) ||
-                  (target.provider === "pi" &&
-                    detail.split("\n")[1]?.startsWith("Read "))
+              : target.provider === "claude" &&
+                  detail.startsWith("Claude Code · ScheduleWakeup · ")
                 ? t(
-                    "Shares the requested file content with this model.",
-                    "会向当前模型发送请求的文件内容。",
+                    "Schedules one follow-up in this turn. Additional model usage applies.",
+                    "本轮安排一次后续请求，将增加模型用量。",
                   )
-                : t(
-                    "This operation may run code or change files.",
-                    "该操作可能执行代码或修改文件。",
-                  )
+                : target.provider === "rpi" &&
+                    detail.includes("\nHost access · ")
+                  ? t(
+                      "Runs on the host. May access other files and the network.",
+                      "在主机上运行，可能访问其他文件和网络。",
+                    )
+                  : (target.provider === "claude" &&
+                        detail.startsWith("Claude Code · Read\n")) ||
+                      (target.provider === "rpi" &&
+                        detail.startsWith("RPi · read\n")) ||
+                      (target.provider === "pi" &&
+                        detail.split("\n")[1]?.startsWith("Read "))
+                    ? t(
+                        "Shares the requested file content with this model.",
+                        "会向当前模型发送请求的文件内容。",
+                      )
+                    : t(
+                        "This operation may run code or change files.",
+                        "该操作可能执行代码或修改文件。",
+                      )
             : t(
                 "This operation cannot be authorized here.",
                 "无法在此授权该操作。",
               )}
         </div>
+        <pre>{printable(detail)}</pre>
       </div>
       <footer>
         <button
@@ -280,20 +293,25 @@ function Question({
             )}
           </label>
           <small>
-            {choices
+            {choices && state.native?.provider === "claude"
               ? t(
-                  "This answers the extension only. Workspace permissions are separate.",
-                  "仅回复扩展，工作区操作需另行审批。",
+                  "Your choice goes to the MCP service. Check the result recipient above.",
+                  "选择将发送给 MCP 服务。请核对上方说明的结果接收方。",
                 )
-              : format?.kind === "editor"
+              : choices
                 ? t(
-                    "Multiple lines allowed, 4096 bytes total. Do not enter credentials.",
-                    "允许多行，合计最多 4096 字节。请勿输入凭证。",
+                    "This answers the extension only. Workspace permissions are separate.",
+                    "仅回复扩展，工作区操作需另行审批。",
                   )
-                : t(
-                    `One nonblank line per question (${input.questionCount}), 4096 bytes total. Do not enter credentials.`,
-                    `每题一行非空回答（共 ${input.questionCount} 题），合计最多 4096 字节。请勿输入凭证。`,
-                  )}
+                : format?.kind === "editor"
+                  ? t(
+                      "Multiple lines allowed, 4096 bytes total. Do not enter credentials.",
+                      "允许多行，合计最多 4096 字节。请勿输入凭证。",
+                    )
+                  : t(
+                      `One nonblank line per question (${input.questionCount}), 4096 bytes total. Do not enter credentials.`,
+                      `每题一行非空回答（共 ${input.questionCount} 题），合计最多 4096 字节。请勿输入凭证。`,
+                    )}
           </small>
           <footer>
             <button onClick={later}>{t("Answer later", "稍后回答")}</button>
@@ -780,7 +798,7 @@ export function NativeSession(props: Props) {
             !props.blocked &&
             !state.controls.blocksStart &&
             !active &&
-            target.provider === "codex" &&
+            (target.provider === "claude" || target.provider === "codex") &&
             availability.has("session.compact.start")
               ? () => {
                   props.submit({
@@ -1048,13 +1066,11 @@ export function NativeSession(props: Props) {
                 </details>
               </div>
             ))}
-          {connected && props.display?.thinking && (
-            <Thinking
-              key={props.display.thinking.turnId}
-              value={props.display.thinking}
-              t={t}
-            />
-          )}
+          <Thinking
+            key={JSON.stringify([sid, state.bindingId])}
+            value={connected ? props.display?.thinking : undefined}
+            t={t}
+          />
           {props.display && (
             <DisplayPanel
               active={active?.turnId ?? null}

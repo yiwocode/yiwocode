@@ -1,0 +1,330 @@
+//! Explicit Claude Code lookups. Endpoint requests accept no free-form selector.
+use serde::{Deserialize, Serialize};
+
+/// Only the requested native control runs on the additional connection.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Lookup {
+    /// Start a host-enrolled service only on explicit inspection.
+    Mcp,
+    /// Background discovery without token counting or extension refresh.
+    #[default]
+    Basic,
+    /// Project public field names from each native settings scope.
+    Config,
+    /// Request the token count.
+    Context,
+    /// Read hook events and configured counts.
+    Hooks,
+    /// Refresh the restricted plugin inventory in the inspection process.
+    Plugins,
+    /// Refresh the restricted skill list in the inspection process.
+    Skills,
+    /// Read aggregated native permission rules.
+    Permissions,
+    /// Request numeric native usage, keeping account metadata private.
+    Usage,
+    /// Refresh output styles in the inspection process.
+    Styles,
+    /// Inspect model aliases and resolved public IDs.
+    Models,
+    /// Read built-in command names on a command-enabled peer.
+    Commands,
+    /// Session estimate via the dedicated native control.
+    Cost,
+    /// Verify the login source, launcher and restricted native control version.
+    Host,
+    /// Check the binary via its native control response.
+    Version,
+}
+
+impl Lookup {
+    /// Parse the entire query so duplicates and extra values cannot pass.
+    pub fn decode(query: Option<&str>) -> Option<Self> {
+        Some(match query {
+            None => Self::Basic,
+            Some("context=1") => Self::Context,
+            Some("inspect=config") => Self::Config,
+            Some("inspect=hooks") => Self::Hooks,
+            Some("inspect=plugins") => Self::Plugins,
+            Some("inspect=skills") => Self::Skills,
+            Some("inspect=permissions") => Self::Permissions,
+            Some("inspect=usage") => Self::Usage,
+            Some("inspect=styles") => Self::Styles,
+            Some("inspect=mcp") => Self::Mcp,
+            Some("inspect=models") => Self::Models,
+            Some("inspect=commands") => Self::Commands,
+            Some("inspect=cost") => Self::Cost,
+            Some("inspect=host") => Self::Host,
+            Some("inspect=version") => Self::Version,
+            _ => return None,
+        })
+    }
+    /// Link a typed slash shortcut to one lookup.
+    pub fn shortcut(name: &str) -> Self {
+        match name {
+            "context" => Self::Context,
+            "config" => Self::Config,
+            "hooks" => Self::Hooks,
+            "plugins" => Self::Plugins,
+            "skills" => Self::Skills,
+            "permissions" => Self::Permissions,
+            "usage" => Self::Usage,
+            "styles" => Self::Styles,
+            "mcp" => Self::Mcp,
+            "models" => Self::Models,
+            "commands" => Self::Commands,
+            "cost" => Self::Cost,
+            "host" => Self::Host,
+            "version" => Self::Version,
+            _ => Self::Basic,
+        }
+    }
+    /// Canonical v1 query suffix.
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Basic => "",
+            Self::Context => "?context=1",
+            Self::Config => "?inspect=config",
+            Self::Hooks => "?inspect=hooks",
+            Self::Plugins => "?inspect=plugins",
+            Self::Skills => "?inspect=skills",
+            Self::Permissions => "?inspect=permissions",
+            Self::Usage => "?inspect=usage",
+            Self::Styles => "?inspect=styles",
+            Self::Mcp => "?inspect=mcp",
+            Self::Models => "?inspect=models",
+            Self::Commands => "?inspect=commands",
+            Self::Cost => "?inspect=cost",
+            Self::Host => "?inspect=host",
+            Self::Version => "?inspect=version",
+        }
+    }
+}
+
+/// A projection of a single inspection. No paths, executable definitions,
+/// account fields, free-form rule text or command strings.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Listing {
+    /// First the effective view, then one group per reported source in order.
+    Config {
+        /// Public field presence without values or user-defined keys.
+        groups: Vec<SettingsGroup>,
+    },
+    /// Native estimate with the pricing warning kept separate.
+    Cost {
+        /// The native peer lacks pricing for at least one model.
+        uncertain: bool,
+        /// Native session estimate as displayed by this peer, in USD.
+        usd: String,
+    },
+    /// Restricted server process. No inference request or account identifier.
+    Host {
+        /// Pinned executable checked via both interfaces.
+        version: String,
+        /// Public credential source category, never a value.
+        login: String,
+        /// Restricted startup required.
+        restricted: bool,
+    },
+    /// Validated binary version only.
+    Version {
+        /// Corresponds to the pinned CLI and control version.
+        version: String,
+    },
+    /// A separate inspection never grants invocation rights.
+    Commands {
+        /// Built-ins available to the restricted command process.
+        names: Vec<String>,
+        /// Non-public and non-built-in entries omitted.
+        hidden: u32,
+    },
+    /// Disabled in native host settings. Only the operator can enable it.
+    McpDisabled,
+    /// Connected host-enrolled tools. No host invocation data.
+    Mcp {
+        /// The selections are valid only on this binding and server generation.
+        tools: Vec<McpTool>,
+    },
+    /// Registered alias and resolved ID pairs, distinct from the active binding.
+    Models {
+        /// Public alias:resolved ID strings.
+        names: Vec<String>,
+    },
+    /// Public output style names.
+    Styles {
+        /// Names after an isolated reload.
+        names: Vec<String>,
+    },
+    /// Numeric session fields returned by the current control connection.
+    Usage {
+        /// Native estimate in USD with bounded decimal precision.
+        usd: String,
+        /// API duration reported by this process.
+        #[serde(rename = "apiMs")]
+        api_ms: u32,
+        /// Added lines.
+        added: u32,
+        /// Removed lines.
+        removed: u32,
+        /// Rate limit availability only, without account information.
+        limits: bool,
+    },
+    /// Hook event catalog and number of configured hooks.
+    Hooks {
+        /// Public event names.
+        events: Vec<String>,
+        /// Active entries reported by the peer.
+        configured: u32,
+        /// Native all-disabled flag.
+        disabled: bool,
+    },
+    /// Restricted inspection result. A held reload did not apply.
+    Plugins {
+        /// Public names only.
+        names: Vec<String>,
+        /// Whether Claude Code declined to refresh due to cache impact.
+        held: bool,
+        /// Errors reported without private diagnostics.
+        errors: u32,
+    },
+    /// Names reported by the isolated skill reload.
+    Skills {
+        /// Public names only.
+        names: Vec<String>,
+    },
+    /// Rule counts alone never authorize execution.
+    Permissions {
+        /// Ask rules.
+        ask: u32,
+        /// Allow rules.
+        allow: u32,
+        /// Deny rules.
+        deny: u32,
+        /// Managed-only policy.
+        managed: bool,
+    },
+}
+
+impl Listing {
+    /// Check projected names and collection sizes before display.
+    pub fn valid(&self) -> bool {
+        let names = match self {
+            Self::Config { groups } => {
+                return (1..=6).contains(&groups.len()) && groups.iter().all(SettingsGroup::valid);
+            }
+            Self::Hooks { events, .. } => events,
+            Self::Plugins { names, .. } | Self::Skills { names } => names,
+            Self::McpDisabled => return true,
+            Self::Mcp { tools } => {
+                return tools.len() <= 32
+                    && tools.iter().enumerate().all(|(i, item)| {
+                        item.valid() && !tools[..i].iter().any(|t| t.name == item.name)
+                    });
+            }
+            Self::Host {
+                version,
+                login,
+                restricted,
+            } => return *restricted && login == "environmentKey" && version == "2.1.353",
+            Self::Version { version } => return version == "2.1.353",
+            Self::Commands { names, hidden } => {
+                if *hidden > 2048 {
+                    return false;
+                }
+                names
+            }
+            Self::Models { names } | Self::Styles { names } => names,
+            Self::Cost { usd, .. } | Self::Usage { usd, .. } => {
+                let (whole, frac) = usd.split_once('.').unwrap_or((usd, "0"));
+                return (1..=12).contains(&whole.len())
+                    && (whole == "0" || !whole.starts_with('0'))
+                    && (1..=12).contains(&frac.len())
+                    && whole
+                        .bytes()
+                        .chain(frac.bytes())
+                        .all(|b| b.is_ascii_digit());
+            }
+            Self::Permissions { .. } => return true,
+        };
+        names.len() <= 256
+            && names.iter().enumerate().all(|(i, n)| {
+                (1..=96).contains(&n.len())
+                    && n.as_bytes()[0].is_ascii_alphanumeric()
+                    && n.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
+                    && !names[..i].contains(n)
+            })
+    }
+}
+
+/// An observed MCP name and opaque version. This never grants tool access.
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct McpTool {
+    /// Fully qualified Claude tool identifier.
+    pub name: String,
+    /// Bound to the workspace, session, host configuration and executable.
+    pub generation: String,
+    /// Public resource declared by this tool and explicitly listed on the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+}
+impl McpTool {
+    /// Validate a fully qualified tool name without interpreting it as a path.
+    pub fn parts(name: &str) -> Option<(&str, &str)> {
+        let (host, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
+        let id = |s: &str, len: usize, special: &[u8]| {
+            s.len() <= len
+                && s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || special.contains(&c))
+        };
+        (id(host, 32, b"-") && id(tool, 64, b"_-")).then_some((host, tool))
+    }
+    /// Reject malformed identifiers before any server lookup.
+    pub fn valid(&self) -> bool {
+        Self::parts(&self.name).is_some_and(|(host, _)| {
+            self.resource.as_ref().is_none_or(|uri| {
+                uri.len() <= 192
+                    && uri
+                        .strip_prefix(&format!("ui://{host}/"))
+                        .is_some_and(|path| {
+                            path.split('/').all(|s| {
+                                !s.is_empty()
+                                    && s.bytes().all(|b| {
+                                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+                                    })
+                            })
+                        })
+            })
+        }) && self.generation.len() == 64
+            && self
+                .generation
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }
+}
+
+/// One native settings projection. Unknown field names may contain private data.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsGroup {
+    /// Sorted names in the pinned public schema.
+    pub fields: Vec<String>,
+    /// Number of omitted fields.
+    pub hidden: u32,
+}
+impl SettingsGroup {
+    /// Known top-level Claude Code 2.1.353 settings only.
+    pub fn public(field: &str) -> bool {
+        include_str!("settings.txt")
+            .lines()
+            .any(|name| name == field)
+    }
+    fn valid(&self) -> bool {
+        self.fields.len() <= 188
+            && self.fields.windows(2).all(|w| w[0] < w[1])
+            && self.fields.iter().all(|field| Self::public(field))
+    }
+}

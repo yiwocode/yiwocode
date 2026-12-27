@@ -125,6 +125,13 @@ struct Paths {
     paths: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "claude", rename_all = "camelCase", deny_unknown_fields)]
+enum Native {
+    Suggest { query: String },
+    Read { path: String },
+}
+
 pub(super) async fn context<S: crate::application::login::commands::CommandStore>(
     service: &tokio::sync::Mutex<super::State<'_, S>>,
     actor: &crate::application::login::PasswordSession,
@@ -143,6 +150,7 @@ pub(super) async fn context<S: crate::application::login::commands::CommandStore
         .and_then(|p| p.strip_suffix(suffix))
         .and_then(SessionId::decode)
         .ok_or(NotFound)?;
+    let mut native = None;
     let paths = if review {
         let raw = query
             .and_then(|q| q.strip_prefix("path="))
@@ -150,10 +158,19 @@ pub(super) async fn context<S: crate::application::login::commands::CommandStore
             .ok_or(InvalidArgument)?;
         vec![super::workspace::form(raw)?]
     } else {
-        let Paths { paths } = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
-        paths
+        if let Ok(Paths { paths }) = http::decode(http::VERSION, data) {
+            paths
+        } else {
+            let body: serde_json::Value =
+                http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
+            if !body["claude"].is_string() {
+                return Err(InvalidArgument);
+            }
+            native = Some(serde_json::from_value::<Native>(body).map_err(|_| InvalidArgument)?);
+            Vec::new()
+        }
     };
-    if paths.is_empty() {
+    if paths.is_empty() && native.is_none() {
         return Err(InvalidArgument);
     }
     let plan = service
@@ -163,7 +180,15 @@ pub(super) async fn context<S: crate::application::login::commands::CommandStore
         .context_plan(actor, session)
         .await
         .map_err(super::projects::error)?;
-    let result = plan.inspect(paths).await;
+    let mut suggestions = None;
+    let result = match native {
+        Some(Native::Suggest { query }) => {
+            suggestions = Some(plan.suggestions(&query).await);
+            Ok(Vec::new())
+        }
+        Some(Native::Read { path }) => plan.native_preview(path).await,
+        None => plan.inspect(paths).await,
+    };
     let current = service
         .lock()
         .await
@@ -173,6 +198,12 @@ pub(super) async fn context<S: crate::application::login::commands::CommandStore
         .map_err(super::projects::error)?;
     if plan.scope != current.scope {
         return Err(PreviewExpired);
+    }
+    if let Some(paths) = suggestions {
+        return Ok(Reply::new(
+            json!({"sessionId":session.encode(),"paths":paths.map_err(super::projects::error)?})
+                .to_string(),
+        ));
     }
     let mut items = Vec::new();
     for reference in result.map_err(super::projects::error)? {

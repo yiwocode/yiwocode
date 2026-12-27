@@ -731,6 +731,7 @@ pub fn family(feature: &str) -> Option<Family> {
         | "tools.read"
         | "tools.search"
         | "tools.shell"
+        | "tools.shell.background"
         | "tools.test"
         | "tools.webFetch"
         | "tools.webSearch"

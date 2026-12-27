@@ -190,6 +190,9 @@ impl Claude {
                             self.waiting.push(tool);
                         }
                         let tool = Tool::new(block)?;
+                        if tool.name == "StructuredOutput" && self.output.is_none() {
+                            return Err(ClaudeError::Unsupported);
+                        }
                         if self.waiting.len() + self.settled.len() >= 64 {
                             return Err(ClaudeError::Limit);
                         }

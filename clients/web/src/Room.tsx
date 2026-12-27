@@ -417,7 +417,8 @@ function BoundRoom({
     if (nativeDraft) {
       const compact =
         action.type === "turn.start" &&
-        action.payload.content[0]?.type === "native_command";
+        action.payload.content[0]?.type === "native_command" &&
+        action.payload.content[0].name === "compact";
       const { inputs } = saved.data.composition;
       compose({
         ...(!compact && { draft: "", inputs: undefined, delivery: undefined }),

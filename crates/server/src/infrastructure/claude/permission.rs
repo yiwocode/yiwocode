@@ -8,6 +8,7 @@ fn fingerprint(input: &Value) -> [u8; 32] {
     Sha256::digest(serialized.as_bytes()).into()
 }
 
+const WAKE_LIMIT: &str = "Only one approved wake-up per turn";
 const DENIAL: &str = "Denied by user";
 
 /// Opaque handle. Even matching wire IDs cannot cross process instances.
@@ -23,6 +24,7 @@ impl Eq for ClaudePermission {}
 enum Decision {
     Pending,
     AllowSent,
+    BlockedWake,
     Written,
     Denied,
     Refused,
@@ -38,9 +40,45 @@ pub(super) struct Tool {
 }
 
 impl Tool {
+    pub(super) fn direct(id: &Value, name: &str, input: &Value) -> Result<Self> {
+        if yiwocode_protocol::native::listing::McpTool::parts(name).is_none() || !input.is_object()
+        {
+            return Err(ClaudeError::Unsupported);
+        }
+        Ok(Self {
+            name: name.into(),
+            id: identifier(id)?.into(),
+            input: Some(fingerprint(input)),
+            expected: None,
+            ticket: None,
+            decision: Decision::Pending,
+        })
+    }
     pub(super) fn new(block: &Value) -> Result<Self> {
         let name = identifier(&block["name"])?;
-        if !matches!(name, "Read" | "Write" | "Edit" | "Bash" | "AskUserQuestion")
+        if (yiwocode_protocol::native::listing::McpTool::parts(name).is_none()
+            && !matches!(
+                name,
+                "Read"
+                    | "EnterPlanMode"
+                    | "ExitPlanMode"
+                    | "Glob"
+                    | "Grep"
+                    | "TaskCreate"
+                    | "TaskList"
+                    | "TaskGet"
+                    | "TaskUpdate"
+                    | "ListAgents"
+                    | "ReportFindings"
+                    | "ScheduleWakeup"
+                    | "ToolSearch"
+                    | "Write"
+                    | "Edit"
+                    | "Bash"
+                    | "Agent"
+                    | "AskUserQuestion"
+                    | "StructuredOutput"
+            ))
             || !block["input"].as_object().is_some_and(|v| v.is_empty())
         {
             return Err(ClaudeError::Unsupported);
@@ -72,11 +110,47 @@ impl Tool {
         {
             return Err(ClaudeError::Protocol);
         }
-        self.input = Some(fingerprint(&parsed));
+        self.input = Some(self.input_digest(&parsed));
         Ok(())
+    }
+    fn input_digest(&self, input: &Value) -> [u8; 32] {
+        // 2.1.353 fills this documented default at the permission boundary.
+        if self.name == "ToolSearch" && input.is_object() && input.get("max_results").is_none() {
+            let mut normalized = input.clone();
+            normalized["max_results"] = json!(5);
+            return fingerprint(&normalized);
+        }
+        fingerprint(input)
     }
     fn verifies(&self, result: &Value) -> bool {
         let expected = match self.name.as_str() {
+            "ToolSearch"
+                if result["matches"].is_array() && result["total_deferred_tools"].is_u64() =>
+            {
+                result["query"].clone()
+            }
+            "EnterPlanMode" => {
+                return result["message"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("Entered plan mode"));
+            }
+            "ExitPlanMode" => {
+                return result.get("plan") == Some(&Value::Null)
+                    && result["isAgent"] == false
+                    && result["allowedPrompts"].is_null()
+                    && result["awaitingLeaderApproval"].is_null();
+            }
+            "Glob" | "Grep" => {
+                return result["filenames"].is_array() && result["numFiles"].is_u64();
+            }
+            "TaskCreate" | "TaskGet" => return result.get("task").is_some(),
+            "TaskUpdate" => return result["success"].is_boolean() && result["taskId"].is_string(),
+            "ScheduleWakeup" => {
+                return result["scheduledFor"].is_u64() && result["wasClamped"] == false;
+            }
+            "ReportFindings" => return result["findings"].is_array() && result["count"].is_u64(),
+            "TaskList" => return result["tasks"].is_array(),
+            "ListAgents" => return result["sections"].is_array() && result["listing"].is_string(),
             "Read" if result["type"] == "text" && result["file"]["content"].is_string() => {
                 result["file"]["filePath"].clone()
             }
@@ -95,6 +169,21 @@ impl Tool {
                 json!([result["filePath"], result["content"]])
             }
             "AskUserQuestion" => json!([result["questions"], result["answers"]]),
+            "Agent"
+                if result["isAsync"] == true
+                    && result["status"] == "async_launched"
+                    && identifier(&result["agentId"]).is_ok() =>
+            {
+                json!([result["description"], result["prompt"]])
+            }
+            "Bash" if self.expected == Some(fingerprint(&Value::Bool(true))) => {
+                return result["stdout"] == ""
+                    && result["stderr"] == ""
+                    && result["interrupted"] == false
+                    && result["isImage"] == false
+                    && identifier(&result["backgroundTaskId"]).is_ok()
+                    && result["backgroundOutputPath"].is_string();
+            }
             "Bash" => {
                 return result["stdout"].is_string()
                     && result["stderr"].is_string()
@@ -114,14 +203,35 @@ impl Tool {
                         })
                     });
             }
+            name if name.starts_with("mcp__") => {
+                return result.as_array().is_some_and(|parts| {
+                    !parts.is_empty()
+                        && parts
+                            .iter()
+                            .all(|part| part["type"] == "text" && part["text"].is_string())
+                });
+            }
             _ => return false,
         };
         self.expected == Some(fingerprint(&expected))
     }
+    pub(super) fn confirms_output(&self, value: &Value) -> bool {
+        self.name == "StructuredOutput"
+            && self.decision == Decision::Written
+            && self.input == Some(fingerprint(value))
+    }
+    // 2.1.353 uses the legacy Task label in the final denial list only.
+    pub(super) fn denial_matches(&self, v: &Value) -> bool {
+        self.matches(v, &v["tool_input"])
+            || self.name == "Agent"
+                && v["tool_name"] == "Task"
+                && v["tool_use_id"] == self.id
+                && self.input == Some(fingerprint(&v["tool_input"]))
+    }
     pub(super) fn matches(&self, v: &Value, input: &Value) -> bool {
         v["tool_use_id"] == self.id
             && v["tool_name"] == self.name
-            && self.input == Some(fingerprint(input))
+            && self.input == Some(self.input_digest(input))
     }
     pub(super) fn unconfirmed(&self) -> bool {
         self.decision == Decision::AllowSent
@@ -168,6 +278,7 @@ impl Claude {
         self.select(&req["tool_use_id"])?;
         let tool = self.tool.as_mut().ok_or(ClaudeError::Protocol)?;
         if self.phase != Phase::Permission
+            || tool.name == "StructuredOutput"
             || req["subtype"] != "can_use_tool"
             || !tool.matches(req, &req["input"])
         {
@@ -185,7 +296,14 @@ impl Claude {
     /// Encode a denial once after fresh host authorization. Write it only to
     /// the originating peer. Disconnect on timeout, cancellation or loss.
     pub fn deny(&mut self, ticket: &ClaudePermission) -> Result<Zeroizing<Vec<u8>>> {
-        self.decide(ticket, None)
+        self.decide(ticket, None, false)
+    }
+
+    pub(super) fn block_extra_wake(
+        &mut self,
+        ticket: &ClaudePermission,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        self.decide(ticket, None, true)
     }
 
     pub(super) fn allow(
@@ -193,13 +311,14 @@ impl Claude {
         ticket: &ClaudePermission,
         input: &Value,
     ) -> Result<Zeroizing<Vec<u8>>> {
-        self.decide(ticket, Some(input))
+        self.decide(ticket, Some(input), false)
     }
 
     fn decide(
         &mut self,
         ticket: &ClaudePermission,
         input: Option<&Value>,
+        extra_wake: bool,
     ) -> Result<Zeroizing<Vec<u8>>> {
         let tool = self.tool.as_mut().ok_or(ClaudeError::State)?;
         if self.phase != Phase::Pending
@@ -236,10 +355,15 @@ impl Claude {
             } else {
                 input
             };
-            if tool.input != Some(fingerprint(source)) {
+            if tool.input != Some(tool.input_digest(source)) {
                 return Err(ClaudeError::State);
             }
             tool.expected = match tool.name.as_str() {
+                "Agent" => Some(fingerprint(&json!([input["description"], input["prompt"]]))),
+                "Bash" if input["run_in_background"] == true => {
+                    Some(fingerprint(&Value::Bool(true)))
+                }
+                "ToolSearch" => Some(fingerprint(&input["query"])),
                 "Read" => Some(fingerprint(&input["file_path"])),
                 "Edit" => Some(fingerprint(&json!([
                     input["file_path"],
@@ -255,6 +379,12 @@ impl Claude {
             };
             tool.decision = Decision::AllowSent;
             json!({"behavior":"allow","updatedInput":input,"toolUseID":tool.id})
+        } else if extra_wake {
+            if tool.name != "ScheduleWakeup" {
+                return Err(ClaudeError::State);
+            }
+            tool.decision = Decision::BlockedWake;
+            json!({"behavior":"deny","message":WAKE_LIMIT,"toolUseID":tool.id})
         } else {
             json!({"behavior":"deny","message":DENIAL,"toolUseID":tool.id})
         };
@@ -285,6 +415,19 @@ impl Claude {
         {
             return Err(ClaudeError::Protocol);
         }
+        if self.phase == Phase::Permission && tool.name == "StructuredOutput" {
+            if self.output.is_none()
+                || !self.waiting.is_empty()
+                || block.get("is_error").is_some_and(|v| v != false)
+                || block["content"] != "Structured output provided successfully"
+                || frame["tool_use_result"] != block["content"]
+            {
+                return Err(ClaudeError::Protocol);
+            }
+            tool.decision = Decision::Written;
+            self.phase = Phase::Result;
+            return Ok(None);
+        }
         if self.phase == Phase::Permission {
             if block["is_error"] != true
                 || frame["tool_result_meta"]
@@ -307,14 +450,22 @@ impl Claude {
                 self.advance();
                 return Ok(Some(ClaudeEvent::Failed(ClaudePermission(id))));
             }
-            if block.get("is_error").is_some_and(|v| v != false) || !tool.verifies(result) {
+            if block.get("is_error").is_some_and(|v| v != false)
+                || !tool.verifies(result)
+                || (tool.name.starts_with("mcp__") && block["content"] != *result)
+            {
                 return Err(ClaudeError::Protocol);
             }
             tool.decision = Decision::Written;
             self.advance();
             return Ok(Some(ClaudeEvent::Written(ClaudePermission(id))));
         }
-        if block["is_error"] != true || block["content"] != DENIAL {
+        let reason = if tool.decision == Decision::BlockedWake {
+            WAKE_LIMIT
+        } else {
+            DENIAL
+        };
+        if block["is_error"] != true || block["content"] != reason {
             return Err(ClaudeError::Protocol);
         }
         tool.decision = Decision::Denied;
@@ -330,4 +481,19 @@ fn shell_success_needs_an_unambiguous_result() {
     assert!(tool.verifies(&result));
     result["exitCode"] = json!(2);
     assert!(!tool.verifies(&result));
+}
+
+#[test]
+fn claude_agent_alias_is_only_valid_in_the_final_denial() {
+    let mut t = Tool::new(&json!({"id":"call","name":"Agent","input":{}})).unwrap();
+    let input = json!({"prompt":"tag","description":"test","subagent_type":"general-purpose"});
+    t.input = Some(fingerprint(&input));
+    let mut receipt = json!({"tool_name":"Task","tool_use_id":"call","tool_input":input});
+    assert!(!t.matches(&receipt, &input));
+    assert!(t.denial_matches(&receipt));
+    receipt["tool_input"]["prompt"] = json!("other");
+    assert!(!t.denial_matches(&receipt));
+    receipt["tool_input"] = input;
+    receipt["tool_use_id"] = json!("other");
+    assert!(!t.denial_matches(&receipt));
 }

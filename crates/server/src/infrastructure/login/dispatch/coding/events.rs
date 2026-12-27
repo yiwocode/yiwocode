@@ -276,6 +276,19 @@ impl Running {
                     return Ok(None);
                 }
                 if self.stopping.is_none() {
+                    if let super::Live::Claude(peer) = &self.process
+                        && let Some(uuid) = &peer.checkpoint
+                    {
+                        sqlx::query(
+                            "INSERT INTO claude_checkpoints(command_id,message_uuid,file_restore,verified_read) VALUES(?,?,?,?)",
+                        )
+                        .bind(command)
+                        .bind(uuid)
+                        .bind(peer.restore_point())
+                        .bind(peer.verified_read.as_deref())
+                        .execute(&mut **tx)
+                        .await?;
+                    }
                     cx.native_usage = totals;
                 }
                 StreamEvent::TurnCompleted

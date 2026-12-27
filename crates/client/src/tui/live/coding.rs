@@ -143,6 +143,7 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
 enum Focus {
     #[default]
     Draft,
+    Fork(u64, bool),
     Menu,
     Composer(composer::Panel),
     Review(Review),
@@ -154,6 +155,7 @@ enum Focus {
 
 #[derive(Default)]
 pub(super) struct Editor {
+    pub(super) branch: Option<String>,
     capabilities: capabilities::Menu,
     thinking: thinking::Viewport,
     focus: Focus,
@@ -174,6 +176,8 @@ enum Command {
     Back,
     Send,
     Reviewed,
+    PreviewFork(bool),
+    Fork(bool),
     Compact,
     Transfer,
     Open(char),
@@ -390,6 +394,19 @@ impl Room {
         }
         match &mut editor.focus {
             Focus::Composer(_) | Focus::Work(_) => return Command::Stay,
+            Focus::Fork(revision, clear) => match key.code {
+                Key::Esc => return Command::Back,
+                Key::Char('y')
+                    if confirmed
+                        && state.revision == *revision
+                        && state.active_turn.is_none()
+                        && editor.capabilities.has("session.fork")
+                        && (!*clear || editor.capabilities.has("display.clear")) =>
+                {
+                    return Command::Fork(*clear);
+                }
+                _ => return Command::Stay,
+            },
             Focus::Review(r) => return r.input(key.code, confirmed, state),
             Focus::Copy(s) => return s.input(key.code, confirmed),
             Focus::Tool(reader) => return reader.input(key.code, &self.activity.history),
@@ -610,6 +627,13 @@ impl Room {
                 }
                 return Ok(());
             }
+            Command::PreviewFork(clear) => {
+                self.coding.focus = Focus::Fork(state.revision, *clear);
+                return Ok(());
+            }
+            Command::Fork(clear) => {
+                return self.create_fork(wire, token, prompts, *clear).await;
+            }
             Command::ReviewStop => {
                 self.coding.review(self.replay.snapshot(), Kind::Interrupt);
                 return Ok(());
@@ -726,7 +750,27 @@ impl Room {
             .into();
             return Ok(());
         }
-        let submission = if child {
+        let output = if matches!(action, Command::Send) && claude(state) {
+            self.coding.capabilities.choice(&self.draft)
+        } else {
+            None
+        };
+        let submission = if let Some((choice, prompt)) = output {
+            let payload = match &choice {
+                yiwocode_protocol::native::turn::Choice::Local(op) => op.payload(),
+                _ => {
+                    serde_json::json!({"content":[{"type":"text","text":prompt}],"overrides":choice})
+                }
+            };
+            match lookup.command(revision, Intent::Composed(&payload)) {
+                Err(Error::ScriptUsage) => {
+                    self.notice =
+                        tr("Shorten the task. Nothing sent.", "请缩短任务。未发送。").into();
+                    return Ok(());
+                }
+                other => other?,
+            }
+        } else if child {
             let payload = serde_json::json!({"content":[{"type":"text","text":self.draft}],"overrides":{"subagent":true}});
             match lookup.command(revision, Intent::Composed(&payload)) {
                 Err(Error::ScriptUsage) => {
@@ -862,7 +906,7 @@ impl Room {
                     self.position.caret = None;
                 }
                 self.notice = tr(
-                    "Service accepted /compact. Check the Codex result.",
+                    "Service accepted /compact. Check the native result.",
                     "服务已受理 /compact 请求。请核对结果。",
                 )
                 .into()

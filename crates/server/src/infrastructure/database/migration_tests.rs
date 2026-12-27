@@ -1414,6 +1414,8 @@ async fn rpi_inputs_upgrade_preserves_prior_database_and_rejects_altered_views()
         (57, true),
         (58, false),
         (58, true),
+        (59, false),
+        (59, true),
     ] {
         let fixture = Fixture::new(if drift {
             "pi-inputs-drift"
@@ -1448,5 +1450,32 @@ async fn rpi_inputs_upgrade_preserves_prior_database_and_rejects_altered_views()
         assert!(before == fs::read(data.join(format!("yiwocode.v{prior}.recovery"))).unwrap());
         db.close().await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_fork_upgrade_never_invents_history_and_checks_immutable_objects() -> sqlx::Result<()>
+{
+    let fixture = Fixture::new("claude-forks");
+    fixture.run(&super::PLAN[..59]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let data = fixture.0.join("data");
+    let _lock = data::lock(&data).unwrap();
+    assert!(before == fs::read(data.join("yiwocode.v59.recovery")).unwrap());
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+        (SELECT count(*) FROM claude_checkpoints),
+        (SELECT count(*) FROM claude_forks),
+        (SELECT count(*) FROM claude_fork_sources)",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert_eq!(counts, (0, 0, 0));
+    db.execute("DROP TRIGGER claude_fork_no_replace").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await?;
     Ok(())
 }

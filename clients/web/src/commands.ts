@@ -1,3 +1,9 @@
+import {
+  validLocal,
+  type LocalPart,
+  validChoice,
+  type Choice,
+} from "./structured";
 import { resolveSlash } from "./slash";
 import { current, Failure, record, request, text, type Identity } from "./api";
 import {
@@ -22,6 +28,7 @@ export type TurnPart =
       startLine: number;
       endLine: number;
     }
+  | LocalPart
   | { type: "native_command"; name: "compact" };
 export type Action =
   | {
@@ -36,7 +43,7 @@ export type Action =
       type: "turn.start";
       payload: {
         content: TurnPart[];
-        overrides?: TurnOptions | { subagent: true };
+        overrides?: TurnOptions | { subagent: true } | Choice;
       };
     }
   | { type: "turn.interrupt"; payload: { turnId: string } }
@@ -164,14 +171,34 @@ export async function sendCommand(
     check(!state.shared && !state.archived && fitsCommand(state, action));
     if (state.native.provider !== "codex")
       check(
-        (state.native.provider === "pi" &&
-          (action.type === "turn.steer" || action.type === "turn.follow_up")) ||
+        (state.native.provider === "claude" &&
+          action.type === "turn.start" &&
+          !state.active &&
+          !action.payload.overrides &&
+          action.payload.content.length === 1 &&
+          action.payload.content[0]?.type === "native_command" &&
+          (action.payload.content[0].name === "compact" ||
+            validLocal(action.payload.content[0]))) ||
+          (state.native.provider === "pi" &&
+            (action.type === "turn.steer" ||
+              action.type === "turn.follow_up")) ||
           ((state.native.provider === "claude" ||
             state.native.provider === "pi" ||
             state.native.provider === "rpi") &&
             (action.type === "input.respond" ||
               (action.type === "turn.start" &&
-                !action.payload.overrides &&
+                (!action.payload.overrides ||
+                  (state.native.provider === "claude" &&
+                    "reasoning" in action.payload.overrides &&
+                    Object.keys(action.payload.overrides).length === 1 &&
+                    [
+                      "default",
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                    ].includes(action.payload.overrides.reasoning ?? ""))) &&
                 action.payload.content[0]?.type === "text" &&
                 action.payload.content
                   .slice(1)
@@ -186,6 +213,8 @@ export async function sendCommand(
           action.type === "turn.interrupt" ||
           (action.type === "turn.start" &&
             (!action.payload.overrides ||
+              (state.native.provider === "claude" &&
+                validChoice(action.payload.overrides)) ||
               (state.native.provider === "pi" &&
                 "subagent" in action.payload.overrides &&
                 action.payload.overrides.subagent === true)) &&

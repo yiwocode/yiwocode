@@ -4,9 +4,11 @@ import { check, type Snapshot } from "./sessions";
 import type { Copy } from "./Access";
 import { Modal } from "./Navigator";
 import "./capabilities.css";
+import { claudeSession, claudeRows, lookupQuery } from "./claudeSession";
 
 type Feature = { reported: string; integration: string; effective: string };
 type Report = {
+  claude?: ReturnType<typeof claudeSession> | undefined;
   observed?: string[] | undefined;
   status: string;
   version: string;
@@ -62,6 +64,13 @@ export function parseReport(
     );
     features.set(name, { reported, integration, effective });
   }
+  if (data.claudeSession !== undefined)
+    check(
+      state.native.provider === "claude" &&
+        data.state === "idle" &&
+        data.status === "ready" &&
+        data.version === "2.1.353",
+    );
   const observed = data.observedMcpTools;
   if (observed !== undefined)
     check(
@@ -76,6 +85,10 @@ export function parseReport(
         ),
     );
   return {
+    claude:
+      data.claudeSession === undefined
+        ? undefined
+        : claudeSession(data.claudeSession),
     observed: observed as string[] | undefined,
     status: text(data.status),
     version: data.version === null ? "" : text(data.version),
@@ -91,31 +104,41 @@ export function useCapabilities(
   connected: boolean,
 ) {
   const [attempt, setAttempt] = useState(0);
+  const [requested, lookup] = useState<{ scope: string; query: string }>();
   const [answer, setAnswer] = useState<{
     scope: string;
     report?: Report;
     denied?: boolean;
   }>();
-  const scope = JSON.stringify([
-    user.serverId,
-    user.username,
-    user.deviceId,
-    state.epoch,
-    state.sid,
-    state.bindingId,
-    state.profile,
-    state.native?.model,
-    state.native?.effort,
-    state.profileRevision,
-    state.revision,
-    state.active?.state,
-    attempt,
-  ]);
+  const scopeFor = (id: number) =>
+    JSON.stringify([
+      user.serverId,
+      user.username,
+      user.deviceId,
+      state.epoch,
+      state.sid,
+      state.bindingId,
+      state.profile,
+      state.native?.model,
+      state.native?.effort,
+      state.profileRevision,
+      state.revision,
+      state.active?.state,
+      id,
+    ]);
+  const scope = scopeFor(attempt);
+  const query =
+    requested?.scope === scope &&
+    state.native?.provider === "claude" &&
+    !state.active
+      ? requested.query
+      : "";
   const live = connected && !state.shared && !state.archived;
   const latest = useRef({ user, state });
   latest.current = { user, state };
   useEffect(() => {
     if (!live) {
+      lookup(undefined);
       setAnswer(undefined);
       return;
     }
@@ -123,7 +146,7 @@ export function useCapabilities(
     const controller = new AbortController();
     const timer = setTimeout(() => {
       request(
-        "sessions/" + state.sid + "/capabilities",
+        "sessions/" + state.sid + "/capabilities" + query,
         user,
         undefined,
         undefined,
@@ -146,13 +169,22 @@ export function useCapabilities(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [live, scope]);
+  }, [live, scope, query]);
   const current = live && answer?.scope === scope ? answer : undefined;
   const report = current?.report;
   return {
     report,
     denied: current?.denied,
     loading: live && !current,
+    inspect: (name: string) => {
+      const query = lookupQuery(name);
+      if (!query) return;
+      lookup({
+        scope: scopeFor(attempt + 1),
+        query,
+      });
+      setAttempt(attempt + 1);
+    },
     refresh: () => setAttempt((n) => n + 1),
     has: (name: string) =>
       report?.features.get(name)?.effective === "available",
@@ -160,7 +192,7 @@ export function useCapabilities(
 }
 export type Availability = ReturnType<typeof useCapabilities>;
 
-export function reason(status: string | undefined, t: Copy) {
+export function reason(status: string | undefined, t: Copy, agent?: string) {
   switch (status) {
     case "denied":
       return t(
@@ -176,6 +208,11 @@ export function reason(status: string | undefined, t: Copy) {
       );
     case "signedOut":
     case "unsupportedLogin":
+      if (agent === "Claude Code")
+        return t(
+          "Have the host operator check claude auth status and the service API key, then recheck. Never paste the key.",
+          "请主机管理员核对 claude auth status 和服务 API 密钥后重新检查。请勿粘贴密钥。",
+        );
       return t(
         "Sign in on the server host, then check again.",
         "请在服务主机上登录后重新检查。",
@@ -196,19 +233,21 @@ export function reason(status: string | undefined, t: Copy) {
 }
 
 export function CapabilityDetails({
+  initialSearch,
   availability,
   agent,
   model,
   t,
   cancel,
 }: {
+  initialSearch: string;
   availability: Availability;
   agent: string;
   model: string;
   t: Copy;
   cancel: () => void;
 }) {
-  const [search, filter] = useState("");
+  const [search, filter] = useState(initialSearch);
   const { loading, report } = availability;
   const policy =
     (agent === "AGY" || agent === "Grok") && report?.status === "ready";
@@ -240,9 +279,16 @@ export function CapabilityDetails({
         <div role="status">
           {loading
             ? t("Checking…", "检查中…")
-            : reason(availability.denied ? "denied" : report?.status, t)}
+            : reason(availability.denied ? "denied" : report?.status, t, agent)}
         </div>
-        <button disabled={loading} onClick={availability.refresh}>
+        <button
+          disabled={loading}
+          onClick={
+            initialSearch && lookupQuery(initialSearch)
+              ? () => availability.inspect(initialSearch)
+              : availability.refresh
+          }
+        >
           {t("Check again", "重新检查")}
         </button>
         <input
@@ -274,6 +320,15 @@ export function CapabilityDetails({
                   )}
         </small>
         <ul tabIndex={0}>
+          {report?.claude &&
+            claudeRows(report.claude, model, t)
+              .filter(([name]) => name.includes(search.trim().toLowerCase()))
+              .map(([name, value]) => (
+                <li key={name + value}>
+                  <code>/{name}</code>
+                  <span>{value}</span>
+                </li>
+              ))}
           {report?.observed?.length === 0 && (
             <li>
               {t(

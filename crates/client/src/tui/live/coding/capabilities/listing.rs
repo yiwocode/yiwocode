@@ -1,0 +1,274 @@
+//! Human-readable summaries of explicit native inspections.
+use super::tr;
+use yiwocode_protocol::native::listing::Listing;
+
+pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String]) {
+    let (name, items) = match result {
+        Listing::Config { groups } => {
+            rows.push(
+                tr(
+                    "/config  Inspection only · Values hidden",
+                    "/config  本次检查 · 已隐藏设置值",
+                )
+                .into(),
+            );
+            for (source, group) in std::iter::once(tr("Effective", "生效"))
+                .chain(sources.iter().map(String::as_str))
+                .zip(groups)
+            {
+                let hidden = group.hidden;
+                rows.push(ui_format!(
+                    "/config  {source} · Fields {0} · Omitted {hidden}",
+                    "/config  {source} · {} 项 · 已省略 {hidden} 项",
+                    group.fields.len()
+                ));
+                rows.extend(
+                    group
+                        .fields
+                        .iter()
+                        .map(|key| format!("/config  {source} · {key}")),
+                );
+            }
+            ("config", &[][..])
+        }
+        Listing::McpDisabled => {
+            rows.push(tr("/mcp  Disabled by Claude Code. Ask the host operator to enable the service and check /mcp again.","/mcp  Claude Code 已停用服务。请主机管理员启用后用 /mcp 复查。").into());
+            ("mcp", &[][..])
+        }
+        Listing::Mcp { tools } => {
+            rows.push(
+                if tools.is_empty() {
+                    tr(
+                        "/mcp  No tools. Ask the server operator to check YIWOCODE_CLAUDE_MCP.",
+                        "/mcp  无工具。请服务管理员核对 YIWOCODE_CLAUDE_MCP。",
+                    )
+                } else {
+                    tr(
+                        "/mcp  /mcp-tool name task · /mcp-call name {} after chat · Each call requires approval",
+                        "/mcp  /mcp-tool 名称 任务 · 对话后可用 /mcp-call 名称 {} · 每次调用均需审批",
+                    )
+                }
+                .into(),
+            );
+            rows.extend(tools.iter().map(|t| format!("/mcp  {}", t.name)));
+            for t in tools {
+                if let Some(uri) = &t.resource {
+                    rows.push(format!("/mcp-read  {} · {uri}", t.name));
+                }
+            }
+            ("mcp", &[][..])
+        }
+        Listing::Cost { usd, uncertain } => {
+            rows.push(ui_format!(
+                "/cost  Native estimate USD {usd} · May exclude earlier processes",
+                "/cost  原生估算 USD {usd} · 可能不含先前进程"
+            ));
+            if *uncertain {
+                rows.push(
+                    tr(
+                        "/cost  Unknown model pricing · Estimate may be inaccurate",
+                        "/cost  模型定价未知 · 估算可能不准",
+                    )
+                    .into(),
+                );
+            }
+            ("cost", &[][..])
+        }
+        Listing::Host { version, .. } => {
+            rows.push(format!("/host  Claude Code {version}"));
+            for tip in [
+                tr(
+                    "Restricted · Environment key detected. Model access untested.",
+                    "受限模式 · 已检测到环境密钥，未测试模型访问。",
+                ),
+                tr(
+                    "On the server host, check claude auth status and claude --version.",
+                    "在服务主机检查 claude auth status 和 claude --version。",
+                ),
+                tr(
+                    "Keep credentials on the host. After a service restart, start a new session.",
+                    "凭据留在主机。服务重启后请新建会话。",
+                ),
+                tr(
+                    "Installation and program trust need host approval. See claude install --help.",
+                    "安装与程序信任需要主机授权。请查看 claude install --help。",
+                ),
+                tr(
+                    "For settings, check /config, /permissions and /hooks. Host policy applies.",
+                    "通过 /config、/permissions、/hooks 核对设置。主机策略始终生效。",
+                ),
+                tr(
+                    "Use claude plugin list on the host. /plugins checks this restricted process only.",
+                    "在主机运行 claude plugin list。/plugins 只检查受限进程。",
+                ),
+                tr(
+                    "Use claude mcp --help on the host. Only enrolled services appear in /mcp.",
+                    "在主机查看 claude mcp --help。/mcp 仅检查已登记服务。",
+                ),
+                tr(
+                    "Host background sessions and logs stay separate. See claude agents --help.",
+                    "主机后台会话及日志独立管理。请查看 claude agents --help。",
+                ),
+                tr(
+                    "Check /host again for version and sign-in. Verify host-only changes there.",
+                    "再次用 /host 核对版本与登录。主机专属变更请在主机复核。",
+                ),
+            ] {
+                rows.push(format!("/host  {tip}"));
+            }
+            ("host", &[][..])
+        }
+        Listing::Version { version } => {
+            rows.push(ui_format!(
+                "/version  Claude Code {version} · Native control verified",
+                "/version  Claude Code {version} · 原生控制接口已核实"
+            ));
+            ("version", &[][..])
+        }
+        Listing::Commands { names, hidden } => {
+            rows.push(ui_format!(
+                "/commands  Built-ins · {} · Hidden {hidden}",
+                "/commands  内置命令 · {} · 隐藏 {hidden}",
+                names.len()
+            ));
+            rows.push(
+                tr(
+                    "/commands  Inspection only. Use the composer menu for integrated actions.",
+                    "/commands  仅供查看。已接入的操作见输入菜单。",
+                )
+                .into(),
+            );
+            ("commands", names.as_slice())
+        }
+        Listing::Models { names } => {
+            rows.push(
+                tr(
+                    "/models  Native aliases · /model shows the authorized binding",
+                    "/models  原生别名 · 用 /model 查看已授权的绑定",
+                )
+                .into(),
+            );
+            ("models", names.as_slice())
+        }
+        Listing::Styles { names } => {
+            rows.push(
+                tr(
+                    "/styles  Restricted refresh · /style selects for one turn",
+                    "/styles  受限刷新 · 用 /style 选择本轮风格",
+                )
+                .into(),
+            );
+            ("styles", names.as_slice())
+        }
+        Listing::Usage {
+            usd,
+            api_ms,
+            added,
+            removed,
+            limits,
+        } => {
+            rows.push(
+                tr(
+                    "/usage  Native check · May exclude earlier processes",
+                    "/usage  原生检查 · 可能不含先前进程",
+                )
+                .into(),
+            );
+            rows.push(ui_format!(
+                "/usage  Estimate USD {usd} · API {api_ms} ms · Lines +{added} −{removed}",
+                "/usage  估算 USD {usd} · API {api_ms} 毫秒 · 行数 +{added} −{removed}"
+            ));
+            rows.push(
+                if *limits {
+                    tr("/usage  Check limits on host", "/usage  请在主机查看限额")
+                } else {
+                    tr("/usage  Rate limits unavailable", "/usage  限额不可用")
+                }
+                .into(),
+            );
+            ("usage", &[][..])
+        }
+        Listing::Hooks {
+            configured,
+            events,
+            disabled,
+        } => {
+            rows.push(ui_format!(
+                "/hooks  Configured · {configured} · Known events · {}",
+                "/hooks  已配置 · {configured} · 已知事件 · {}",
+                events.len()
+            ));
+            if *disabled {
+                rows.push(tr("/hooks  All hooks disabled", "/hooks  钩子全部禁用").into());
+            }
+            ("hooks", events.as_slice())
+        }
+        Listing::Permissions {
+            allow,
+            ask,
+            deny,
+            managed,
+        } => {
+            rows.push(ui_format!(
+                "/permissions  Ask {ask} · Deny {deny} · Allow {allow}",
+                "/permissions  询问 {ask} · 拒绝 {deny} · 允许 {allow}"
+            ));
+            if *managed {
+                rows.push(
+                    tr(
+                        "/permissions  Managed rules only",
+                        "/permissions  仅托管规则",
+                    )
+                    .into(),
+                );
+            }
+            rows.push(
+                tr(
+                    "/permissions  Each tool still needs permission.",
+                    "/permissions  每次工具调用仍需授权。",
+                )
+                .into(),
+            );
+            ("permissions", &[][..])
+        }
+        Listing::Plugins {
+            names,
+            held,
+            errors,
+        } => {
+            rows.push(ui_format!(
+                "/plugins  Reported · {} · Errors {errors}",
+                "/plugins  报告的插件 · {} · 错误 {errors}",
+                names.len()
+            ));
+            rows.push(
+                if *held {
+                    tr(
+                        "/plugins  Refresh held to protect the prompt cache",
+                        "/plugins  为保护提示缓存暂缓刷新",
+                    )
+                } else {
+                    tr(
+                        "/plugins  Restricted check only · no session change",
+                        "/plugins  仅限受限检查 · 会话未改变",
+                    )
+                }
+                .into(),
+            );
+            ("plugins", names.as_slice())
+        }
+        Listing::Skills { names } => {
+            rows.push(ui_format!(
+                "/skills  Skills in this restricted check · {}",
+                "/skills  本次受限检查中的技能 · {}",
+                names.len()
+            ));
+            ("skills", names.as_slice())
+        }
+    };
+    rows.push(ui_format!(
+        "/{name}  Check host settings and policy, then Ctrl+R",
+        "/{name}  请在主机核对设置和策略后按 Ctrl+R"
+    ));
+    rows.extend(items.iter().map(|item| format!("/{name}  {item}")));
+}

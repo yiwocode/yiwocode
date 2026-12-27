@@ -698,7 +698,11 @@ export function NativeSetup({
               </>
             ) : (
               profile &&
-              (profile.slot === 0 && !fixed ? (
+              (profile.slot === 0 &&
+              (!fixed ||
+                (provider === "claude" &&
+                  selectedModel &&
+                  selectedModel.efforts.length > 1)) ? (
                 <Models
                   native={native}
                   profile={profile}

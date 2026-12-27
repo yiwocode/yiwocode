@@ -1,0 +1,109 @@
+import type { Copy } from "./Access";
+import { inspections } from "./claudeSession";
+
+const labels = new Map<string, readonly [string, string]>([
+  ["host", ["Host status and setup", "主机状态与设置"]],
+  ["status", ["Check capabilities", "查看会话能力"]],
+  ["mcp", ["Connect configured MCP service", "连接已配置的 MCP 服务"]],
+  ["plugins", ["Refresh plugins in an isolated check", "在独立检查中刷新插件"]],
+  ["skills", ["Refresh skills in an isolated check", "在独立检查中刷新技能"]],
+  [
+    "clear",
+    ["Clear context in a new private session", "清空上下文并新建私有会话"],
+  ],
+  ["fork", ["New private branch", "新建私有分支"]],
+  ["effort", ["Set effort for this turn", "设置本轮推理强度"]],
+  [
+    "read-state",
+    ["Reuse verified Read for editing", "复用已核实的读取进行编辑"],
+  ],
+  ["root", ["Register project directory for this turn", "本轮登记项目子目录"]],
+  ["recap", ["Recap · Calls the model", "会话摘要 · 调用模型"]],
+  ["list-agents", ["Check peer status", "查看可联系代理状态"]],
+  ["init", ["Create or update CLAUDE.md", "创建或更新 CLAUDE.md"]],
+  ["skill", ["Built-in skill · name and task", "内置技能 · 名称和任务"]],
+  ["suggest", ["Next prompt suggestions · on or off", "输入建议 · on 或 off"]],
+  ["deny-tools", ["Disallow tools · names and task", "禁用工具 · 名称和任务"]],
+  ["checkpoint", ["Back up files · on task", "备份文件 · on 任务"]],
+  ["rewind", ["Preview file restore · latest", "预览文件恢复 · latest"]],
+  [
+    "budget",
+    [
+      "USD millionths · estimate checked after response, may exceed · no tools",
+      "百万分之一美元 · 回复后按估算检查，可能超额 · 无工具",
+    ],
+  ],
+  ["bare", ["Minimal startup for this turn", "本轮精简启动"]],
+  ["dynamic", ["Exclude dynamic prompt sections", "排除动态提示段"]],
+  [
+    "system",
+    [
+      "Replace instructions with outline preset · no tools",
+      "用提纲预设替换指令 · 无工具",
+    ],
+  ],
+  ["append", ["Add outline instructions · no tools", "追加提纲指令 · 无工具"]],
+  ["prompts", ["Keep tool approvals with the host", "工具审批交由主机处理"]],
+  [
+    "delegate",
+    [
+      "Background subagent · general-purpose task",
+      "后台子代理 · general-purpose 任务",
+    ],
+  ],
+  [
+    "language",
+    ["Reply language · Chinese or English", "回复语言 · Chinese 或 English"],
+  ],
+  ["receipt", ["Verify native input · on task", "核对原生输入 · on 任务"]],
+  [
+    "use-model",
+    [
+      "Select authorized model · current task",
+      "选择已授权的模型 · current 任务",
+    ],
+  ],
+  ["mode", ["Read-only planning · plan task", "只读规划 · plan 任务"]],
+  ["rename", ["Session title", "会话名称"]],
+  ["color", ["Session color", "会话颜色"]],
+  ["goal", ["Goal · status, clear or run", "查看、清除或运行目标"]],
+  ["thinking", ["Thinking budget · off task", "思考预算 · off 任务"]],
+  ["job", ["Background command · shell task", "后台命令 · shell 任务"]],
+  ["watch", ["Hook events · hooks task", "钩子事件 · hooks 任务"]],
+  ["mcp-read", ["Read UI resource · name", "读取 UI 资源 · 名称"]],
+  ["mcp-reconnect", ["Reconnect service · name", "重连服务 · 名称"]],
+  [
+    "mcp-call",
+    ["Direct MCP call · name and JSON", "MCP 直接调用 · 名称和 JSON"],
+  ],
+  ["mcp-tool", ["Select MCP tool · task", "选择 MCP 工具 · 任务"]],
+  [
+    "report",
+    [
+      "Review code · Read and ReportFindings",
+      "代码审查 · Read 和 ReportFindings",
+    ],
+  ],
+  [
+    "wake",
+    ["One reminder in this turn · 60–480s", "本轮单次提醒 · 60 至 480 秒"],
+  ],
+  ["tools", ["Select tools · names and task", "选择工具 · 名称和任务"]],
+  ["style", ["Style · task", "风格 · 任务"]],
+  ["autocompact", ["Context window · task", "上下文窗口 · 任务"]],
+  ["agent", ["Main role · task", "主代理 · 任务"]],
+  ["json", ["JSON fields · task", "JSON 字段 · 任务"]],
+  ["subagent", ["Delegate · task required", "委派 · 需输入任务"]],
+]);
+
+export function describeCommand(name: string, draft: string, t: Copy) {
+  const label = labels.get(name);
+  if (label) return t(...label);
+  if (inspections.some(([n]) => n === name))
+    return t("Inspect session", "查看会话设置");
+  if (name === "compact")
+    return draft.trim() === "/compact"
+      ? t("Run compaction", "执行压缩")
+      : t("Compact context", "压缩上下文");
+  return name;
+}

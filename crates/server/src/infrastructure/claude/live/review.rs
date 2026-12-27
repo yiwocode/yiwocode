@@ -1,7 +1,5 @@
 //! Single-use permission or question bound to the originating native call.
-use super::{
-    ClaudePermission, Duration, Error, Event, Path, Result, Value, files::File, json, timeout,
-};
+use super::{ClaudePermission, Duration, Error, Event, Path, Result, Value, files::File, json};
 use crate::{
     domain::native::safe_label,
     infrastructure::{coding::valid_answers, roots::inputs::Workspace},
@@ -45,11 +43,7 @@ impl Ticket {
                 return Err(Error::Identity);
             }
             if let Some(file) = file {
-                timeout(
-                    Duration::from_secs(1),
-                    tokio::task::spawn_blocking(move || file.recheck(&reader)),
-                )
-                .await???;
+                super::checks::read(move || file.recheck(&reader)).await?;
             }
             Ok(())
         }
@@ -92,7 +86,7 @@ fn questions(input: &Value) -> Option<(String, u8)> {
     (detail.len() <= 16384).then_some((detail, qs.len() as u8))
 }
 
-fn command(input: &Value) -> Option<String> {
+fn command(input: &Value, background: bool) -> Option<String> {
     if input.as_object()?.keys().any(|k| {
         !matches!(
             k.as_str(),
@@ -102,7 +96,9 @@ fn command(input: &Value) -> Option<String> {
                 | "run_in_background"
                 | "dangerouslyDisableSandbox"
         )
-    }) || input.get("run_in_background").is_some_and(|v| v != false)
+    }) || input
+        .get("run_in_background")
+        .map_or(background, |v| v != background)
         || input
             .get("dangerouslyDisableSandbox")
             .is_some_and(|v| v != false)
@@ -119,7 +115,62 @@ fn command(input: &Value) -> Option<String> {
     if let Some(t) = input.get("timeout") {
         detail.push_str(&format!("\nTimeout {} ms", t.as_u64()?));
     }
+    if background {
+        detail.insert_str(0,"Background command. Claude may call the model again when it ends. Stop interrupts the entire turn.\n");
+    }
     Some(detail)
+}
+
+fn delegation(input: &Value, root: &Path) -> Option<String> {
+    if input["subagent_type"] != "general-purpose"
+        || input.get("run_in_background").is_some_and(|v| v != true)
+        || input.as_object()?.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "subagent_type" | "description" | "prompt" | "run_in_background"
+            )
+        })
+    {
+        return None;
+    }
+    let description = label(&input["description"])?;
+    let prompt = input["prompt"].as_str()?;
+    let safe = |value: &str| {
+        !value.contains(root.to_str().unwrap_or_default())
+            && !value.contains(['\r', '\t'])
+            && value.lines().all(safe_label)
+    };
+    if description.len() > 256
+        || !safe(description)
+        || !safe(prompt)
+        || prompt.trim().is_empty()
+        || prompt.len() > 4000
+    {
+        return None;
+    }
+    Some(format!(
+        "Claude Code · general-purpose · One background subagent on this host. Additional model calls. Stop interrupts the turn.\nDescription · {description}\nPrompt\n{prompt}"
+    ))
+}
+
+pub(super) fn recipient(choice: Option<&super::Choice>) -> &'static str {
+    if matches!(choice, Some(super::Choice::McpCall(_))) {
+        "Direct call. The result returns to this session without a model request."
+    } else {
+        "Tool results are sent to this model."
+    }
+}
+
+#[test]
+fn claude_mcp_review_identifies_the_result_recipient() {
+    use super::Choice;
+    let item = yiwocode_protocol::native::listing::McpTool {
+        name: "mcp__demo__pick".into(),
+        generation: "a".repeat(64),
+        resource: None,
+    };
+    assert!(recipient(Some(&Choice::McpCall(item.clone()))).contains("without a model request"));
+    assert!(recipient(Some(&Choice::McpTool(item))).contains("sent to this model"));
 }
 
 pub(super) fn inspect(
@@ -129,7 +180,14 @@ pub(super) fn inspect(
     workspace: &Path,
     name: String,
     input: Value,
+    (choice, planning): (Option<&super::Choice>, bool),
 ) -> Inspection {
+    let background = matches!(
+        choice,
+        Some(super::Choice::BackgroundShell(true) | super::Choice::Delegate(_))
+    );
+    let destination = recipient(choice);
+    let guide = matches!(choice, Some(super::Choice::ProjectGuide(true)));
     let root = workspace.to_owned();
     Box::pin(async move {
         let mut ticket = Ticket {
@@ -158,24 +216,45 @@ pub(super) fn inspect(
                 },
             ));
         }
-        let preview = if ticket.name == "Bash" {
-            command(&input)
+        let preview = if ticket.name.starts_with("mcp__") {
+            let body = input.to_string();
+            (input.is_object()
+                && safe_label(&body)
+                && !body.contains(root.to_string_lossy().as_ref()))
+            .then(|| {
+                format!(
+                    "Claude Code · {} · Host MCP service. May affect external systems.\n{body}",
+                    ticket.name
+                )
+            })
+        } else if ticket.name == "ScheduleWakeup" {
+            super::wake::preview(&input, &root, key)
+        } else if ticket.name == "ReportFindings" {
+            super::findings::preview(&input, &root)
+        } else if super::planning::supported(&ticket.name) {
+            super::planning::preview(&ticket.name, &input, planning)
+        } else if super::tasks::supported(&ticket.name) {
+            super::tasks::preview(&ticket.name, &input, &root)
+        } else if super::search::supported(&ticket.name) {
+            super::search::preview(&ticket.name, &input, &root)
+        } else if ticket.name == "Agent" && background {
+            delegation(&input, &root)
+        } else if ticket.name == "Bash" {
+            command(&input, background)
         } else {
             let source = input.clone();
             let name = ticket.name.clone();
-            timeout(
-                Duration::from_secs(1),
-                tokio::task::spawn_blocking(move || File::prepare(&reader, &root, &name, &source)),
-            )
-            .await??
-            .map(|(file, detail)| {
-                ticket.file = Some(Arc::new(file));
-                detail
-            })
+            super::checks::read(move || Ok(File::prepare(&reader, &root, &name, &source)))
+                .await?
+                .filter(|(file, _)| !guide || ticket.name == "Read" || file.path == "CLAUDE.md")
+                .map(|(file, detail)| {
+                    ticket.file = Some(Arc::new(file));
+                    detail
+                })
         };
         let detail = if let Some(preview) = preview.filter(|s| s.len() <= 16000) {
             ticket.input = Some(input);
-            format!("{preview}\nTool results are sent to this model.")
+            format!("{preview}\n{destination}")
         } else {
             format!(
                 "Claude Code · {} · Cannot verify this operation in the selected workspace. Deny the request.",
@@ -189,9 +268,34 @@ pub(super) fn inspect(
 
 #[test]
 fn native_decisions_do_not_expand_authority() {
-    assert!(command(&json!({"command":"python3 check.py"})).is_some());
+    let root = Path::new("testroot");
+    let sample =
+        json!({"description":"Review","prompt":"Test task","subagent_type":"general-purpose"});
+    assert!(delegation(&sample, root).unwrap().contains("Test task"));
+    for (k, v) in [
+        ("mode", json!("other")),
+        ("isolation", json!("other")),
+        ("subagent_type", json!("other")),
+        ("prompt", json!("testroot/private")),
+        ("model", json!("other")),
+        ("run_in_background", json!(false)),
+    ] {
+        let mut wrong = sample.clone();
+        wrong[k] = v;
+        assert!(delegation(&wrong, root).is_none());
+    }
+    assert!(command(&json!({"command":"python3 check.py"}), false).is_some());
+    assert!(command(&json!({"command":"sleep 2","run_in_background":true}), true).is_some());
+    assert!(command(&json!({"command":"test"}), true).is_none());
+    assert!(
+        command(
+            &json!({"command":"test","run_in_background":true,"dangerouslyDisableSandbox":true}),
+            true
+        )
+        .is_none()
+    );
     for option in ["run_in_background", "dangerouslyDisableSandbox", "unknown"] {
-        assert!(command(&json!({"command":"test",(option):true})).is_none());
+        assert!(command(&json!({"command":"test",(option):true}), false).is_none());
     }
     let q = json!({"header":"Test","question":"Mode?","multiSelect":false,"options":[{"label":"Fast","description":"Unit tests"}]});
     assert_eq!(questions(&json!({"questions":[q]})).unwrap().1, 1);

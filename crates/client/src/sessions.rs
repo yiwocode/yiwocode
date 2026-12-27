@@ -10,7 +10,11 @@ use serde_json::{Value, json};
 use std::{ffi::OsString, io::Write};
 
 pub(crate) fn valid_claude_target(model: &str, effort: &str) -> bool {
-    matches!(model, "claude-sonnet-4-6" | "deepseek-v4.1-flash-1214") && effort == "default"
+    matches!(model, "claude-sonnet-4-6" | "deepseek-v4.1-flash-1214")
+        && matches!(
+            effort,
+            "default" | "low" | "medium" | "high" | "xhigh" | "max"
+        )
 }
 
 pub(crate) fn valid_rpi_target(model: &str, effort: &str) -> bool {
@@ -138,6 +142,7 @@ struct Page {
 }
 
 pub(crate) struct Selection<'a> {
+    pub fork: Option<(&'a yiwocode_protocol::events::snapshot::Snapshot, bool)>,
     pub model: &'a str,
     pub revision: u64,
     pub effort: Option<&'a str>,
@@ -255,6 +260,12 @@ impl Wire {
             body["title"] = json!(value);
         }
         if let Some(selection) = &selected {
+            if let Some((source, clear)) = selection.fork {
+                body["forkFrom"] = json!({"sessionId":source.session_id,"bindingId":source.binding.binding_id,"revision":source.revision});
+                if clear {
+                    body["forkFrom"]["clear"] = json!(true);
+                }
+            }
             body["model"] = json!(selection.model);
             body["profileRevision"] = json!(selection.revision);
             if let Some(effort) = selection.effort {

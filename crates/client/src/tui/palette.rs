@@ -271,8 +271,8 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
             Editor('c'),
             "",
             tr(
-                "Codex command  /compact · Compress context",
-                "Codex 原生命令  /compact · 压缩上下文",
+                "Native command  /compact · Compress context",
+                "原生命令  /compact · 压缩上下文",
             ),
         );
     }

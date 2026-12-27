@@ -193,7 +193,16 @@ export async function create(
   user: Identity,
   workspaceId: string,
   selected: Pick<ReturnType<typeof profile>, "id" | "model" | "revision">,
-  native?: { effort: string; title: string },
+  native?: {
+    effort: string;
+    title: string;
+    forkFrom?: {
+      clear?: boolean;
+      sessionId: string;
+      bindingId: string;
+      revision: number;
+    };
+  },
   signal?: AbortSignal,
   managedProject?: string,
 ) {
@@ -531,7 +540,7 @@ export function checkAgyTarget(model: string, effort: string) {
 export function checkClaudeTarget(model: string, effort: string) {
   check(
     (model === "claude-sonnet-4-6" || model === "deepseek-v4.1-flash-1214") &&
-      effort === "default",
+      ["default", "low", "medium", "high", "xhigh", "max"].includes(effort),
   );
 }
 

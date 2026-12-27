@@ -22,7 +22,9 @@ pub(super) async fn plan(
     let mut tx = store.0.begin().await?;
     let server = writers::authorize(&mut tx, actor, session, clock, exposure, store.3).await?;
     let row=sqlx::query(
-        "SELECT s.workspace_id,s.revision,b.native_id,b.binding_id,b.profile_id,b.profile_revision,b.model,b.namespace,x.effort,
+        "SELECT s.workspace_id,s.revision,b.native_id,b.binding_id,
+        b.since_revision>1 OR EXISTS(SELECT 1 FROM claude_forks f WHERE f.session_id=s.session_id AND f.cleared=1) OR EXISTS(SELECT 1 FROM commands prior JOIN dispatch_attempts a USING(command_id)
+          WHERE prior.binding_id=b.binding_id AND prior.operation IN ('turn.start','queue.add','queue.update')) AS resume,b.profile_id,b.profile_revision,b.model,b.namespace,x.effort,
         b.since_revision=1 AND EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported, coalesce(t.state,'idle') AS state,coalesce(n.generation,0) AS lease,
         (EXISTS(SELECT 1 FROM handoff_holds h WHERE h.session_id=s.session_id) OR EXISTS(SELECT 1 FROM unresolved_handoffs h WHERE h.session_id=s.session_id)
          OR (b.namespace='grok-native' AND t.state IS NULL AND n.generation IS NOT NULL AND NOT EXISTS(
@@ -48,7 +50,7 @@ pub(super) async fn plan(
         .bind(session.encode()).fetch_optional(&mut *tx).await?.ok_or(Error::Conflict)?;
     let location = locations::resolve(&mut tx, parent, row.try_get("workspace_id")?).await?;
     location.verify_checkout().map_err(Error::Worktree)?;
-    parent
+    let directory = parent
         .coding_path(&location.root, &location.identity)
         .map_err(Error::Worktree)?;
     let provider = match row.try_get::<&str, _>("namespace")? {
@@ -150,7 +152,31 @@ pub(super) async fn plan(
     } else {
         None
     };
+    let resume = row.try_get("resume")?;
+    let fork = if provider == Provider::Claude {
+        super::super::coding::forks::pending(&mut tx, session, resume).await?
+    } else {
+        None
+    };
+    let forkable = provider == Provider::Claude
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM claude_fork_sources WHERE session_id=?)",
+        )
+        .bind(session.encode())
+        .fetch_one(&mut *tx)
+        .await?;
+    let read_state = provider == Provider::Claude
+        && super::super::coding::forks::verified_read(&mut tx, session)
+            .await?
+            .is_some();
+    let rewind = provider == Provider::Claude
+        && super::super::coding::forks::restore(&mut tx, session)
+            .await?
+            .is_some();
     let scope = Scope {
+        read_state,
+        rewind,
+        forkable,
         agy_tools,
         pending_codex,
         imported: row.try_get("imported")?,
@@ -184,7 +210,21 @@ pub(super) async fn plan(
     tx.commit()
         .await
         .map_err(|e| Failure::Commit(Box::new(e)))?;
+    let inspection = if provider == Provider::Claude && scope.state == "idle" && !scope.held {
+        let native = row.try_get("native_id")?;
+        let effort = scope.effort.clone();
+        Some(Box::new(
+            move |context| -> crate::application::login::capabilities::Inspection {
+                Box::pin(crate::infrastructure::claude::live::probe_session(
+                    directory, native, effort, resume, fork, context,
+                ))
+            },
+        ) as _)
+    } else {
+        None
+    };
     Ok(Plan {
+        inspection,
         scope,
         host: Arc::new(SetupHost(parent.clone())),
     })

@@ -33,7 +33,48 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
             content,
             overrides: settings,
         } => {
-            if settings
+            if let [Part::NativeCommand { name, argument }] = content.as_slice()
+                && name.as_str() != "compact"
+            {
+                use yiwocode_protocol::native::{local::Local, turn::Choice};
+                let op = Local::parse(name.as_str(), argument.as_ref().map(|t| t.as_str()))
+                    .ok_or(InvalidArgument)?;
+                Intent::Claude(Choice::Local(op))
+            } else if let Some(fields) = settings.as_ref().filter(|o| {
+                o.keys()
+                    .any(|k| yiwocode_protocol::native::turn::Choice::field(k))
+            }) {
+                let choice: yiwocode_protocol::native::turn::Choice =
+                    serde_json::from_value(Value::Object(fields.clone()))
+                        .map_err(|_| InvalidArgument)?;
+                if let yiwocode_protocol::native::turn::Choice::McpRead(item)
+                | yiwocode_protocol::native::turn::Choice::McpReconnect(item) = &choice
+                    && !matches!(content.as_slice(),[Part::Text{text}] if text.as_str()==item.name)
+                {
+                    return Err(InvalidArgument);
+                }
+                if matches!(
+                    choice,
+                    yiwocode_protocol::native::turn::Choice::RewindFiles(_)
+                ) && !matches!(content.as_slice(),[Part::Text{text}] if text.as_str()=="latest")
+                {
+                    return Err(InvalidArgument);
+                }
+                if choice.prompt_command().is_some()
+                    && !matches!(content.as_slice(),[Part::Text{text}] if yiwocode_protocol::native::turn::skill_text(text.as_str()))
+                {
+                    return Err(InvalidArgument);
+                }
+                if matches!(choice, yiwocode_protocol::native::turn::Choice::McpCall(_))
+                    && !matches!(content.as_slice(),[Part::Text{text}] if yiwocode_protocol::native::turn::Choice::arguments(text.as_str()).is_some())
+                {
+                    return Err(InvalidArgument);
+                }
+                if !choice.valid() || !matches!(content.as_slice(), [Part::Text { .. }]) {
+                    return Err(InvalidArgument);
+                }
+                Intent::Claude(choice)
+            } else if settings
                 .as_ref()
                 .is_some_and(|o| o.contains_key("subagent"))
             {
@@ -198,6 +239,34 @@ mod tests {
             serde_json::json!({"subagent":true,"model":"another"}),
         ] {
             assert!(decode_start(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn claude_local_commands_are_not_overrides() {
+        let session = "00000000000000000000000000000003";
+        for route in [
+            Route::WebSocket {
+                negotiated_version: 1,
+            },
+            Route::Http {
+                version: 1,
+                session_id: session,
+                idempotency_key: Some("req"),
+            },
+        ] {
+            let mut body = serde_json::json!({"sessionId":session,"version":1,"kind":"command","type":"turn.start","id":"req","expectedRevision":1,"payload":{"content":[{"type":"native_command","name":"goal"}]}});
+            assert!(matches!(
+                decode(route, body.to_string().as_bytes()).unwrap().intent,
+                Intent::Claude(yiwocode_protocol::native::turn::Choice::Local(
+                    yiwocode_protocol::native::local::Local::Goal
+                ))
+            ));
+            body["payload"] = serde_json::json!({"content":[{"type":"text","text":"test"}],"overrides":{"local":"goal"}});
+            assert!(matches!(
+                decode(route, body.to_string().as_bytes()),
+                Err(InvalidArgument)
+            ));
         }
     }
 

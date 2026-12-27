@@ -91,7 +91,12 @@ impl Room {
             .into();
             return Ok(());
         }
-        if super::project_only(access.state) && !matches!(key, '@' | 'm') {
+        if super::project_only(access.state)
+            && !matches!(key, '@' | 'm')
+            && !(key == 'h'
+                && super::claude(access.state)
+                && self.coding.capabilities.has("reasoning"))
+        {
             self.notice = tr("Use @ to include project text.", "使用 @ 发送项目文本。").into();
             return Ok(());
         }
@@ -103,7 +108,12 @@ impl Room {
             },
             'h' => {
                 let ws = workspace(&access).await?;
-                let model = capabilities(&access, &ws, prompts).await?;
+                let mut model = capabilities(&access, &ws, prompts).await?;
+                if super::claude(access.state) {
+                    model.efforts.retain(|v| {
+                        Some(v.as_str()) != access.state.binding.effort.as_ref().map(|s| s.as_str())
+                    });
+                }
                 let index = model
                     .efforts
                     .iter()
@@ -184,6 +194,10 @@ impl Room {
                 Key::Up => *index = index.saturating_sub(1),
                 Key::Down => *index = (*index + 1).min(choices.len()),
                 Key::Enter => {
+                    if super::claude(self.replay.snapshot()) && self.draft.trim() == "/effort" {
+                        self.draft.clear();
+                        self.position.caret = None;
+                    }
                     ctx.reasoning = index.checked_sub(1).and_then(|i| choices.get(i).cloned());
                     return Ok(Command::Back);
                 }

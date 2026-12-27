@@ -176,6 +176,12 @@ fn claude_catalog_binds_the_displayed_text_model() {
     };
     assert!(decode(&data).is_ok());
     data["models"][0]["id"] = serde_json::json!("deepseek-v4.1-flash-1214");
+    data["models"][0]["efforts"] =
+        serde_json::json!(["default", "low", "medium", "high", "xhigh", "max"]);
+    assert!(decode(&data).is_ok());
+    data["models"][0]["efforts"] = serde_json::json!(["default", "unknown"]);
+    assert!(decode(&data).is_err());
+    data["models"][0]["efforts"] = serde_json::json!(["default"]);
     assert!(decode(&data).is_ok());
     data["models"][0]["id"] = serde_json::json!("other");
     assert!(decode(&data).is_err());

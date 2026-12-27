@@ -30,7 +30,18 @@ pub(crate) struct Scope {
     pub effort: String,
 }
 
+pub(crate) type PickerResult<'a, T> =
+    std::pin::Pin<Box<dyn Future<Output = ProjectResult<T>> + Send + 'a>>;
+
+/// A native suggestion is only a candidate. Only the authorized workspace
+/// reader can supply a reference. The native viewer must agree byte for byte.
+pub(crate) trait Picker: Send + Sync {
+    fn suggest<'a>(&'a self, query: &'a str) -> PickerResult<'a, Vec<String>>;
+    fn verify<'a>(&'a self, file: &'a Reference) -> PickerResult<'a, ()>;
+}
+
 pub(crate) struct Plan {
+    pub picker: Option<Box<dyn Picker>>,
     pub scope: Scope,
     pub reader: Arc<dyn WorkspaceReader>,
 }
@@ -52,7 +63,65 @@ impl<S: CommandStore> LoginFlow<S> {
     }
 }
 
+fn visible(path: &str) -> bool {
+    valid_path(path)
+        && crate::domain::native::safe_label(path)
+        && path
+            .split('/')
+            .all(|part| !part.starts_with('.') && part.trim() == part)
+}
+
 impl Plan {
+    pub(crate) async fn suggestions(&self, query: &str) -> ProjectResult<Vec<String>> {
+        if query.trim().is_empty()
+            || query.chars().count() > 128
+            || !crate::domain::native::safe_label(query)
+        {
+            return Err(Error::Invalid);
+        }
+        let candidates = self
+            .picker
+            .as_ref()
+            .ok_or(Error::Unsupported)?
+            .suggest(query)
+            .await?;
+        let mut paths = Vec::new();
+        for path in candidates.into_iter().take(32) {
+            if !visible(&path) || paths.contains(&path) {
+                continue;
+            }
+            match self.inspect(vec![path.clone()]).await {
+                Ok(_) => paths.push(path),
+                Err(Error::Directory(_) | Error::Unsupported | Error::Invalid) => continue,
+                Err(e) => return Err(e),
+            }
+            if paths.len() == 8 {
+                break;
+            }
+        }
+        Ok(paths)
+    }
+    pub(crate) async fn native_preview(&self, path: String) -> ProjectResult<Vec<Reference>> {
+        let picker = self.picker.as_ref().ok_or(Error::Unsupported)?;
+        if !visible(&path) {
+            return Err(Error::Invalid);
+        }
+        let selected = self
+            .inspect(vec![path.clone()])
+            .await?
+            .pop()
+            .ok_or(Error::Expired)?;
+        picker.verify(&selected).await?;
+        let current = self.inspect(vec![path]).await?;
+        if current
+            .first()
+            .is_none_or(|item| item.version != selected.version)
+        {
+            return Err(Error::Expired);
+        }
+        Ok(current)
+    }
+
     pub(crate) async fn inspect(&self, paths: Vec<String>) -> ProjectResult<Vec<Reference>> {
         if paths.len() > 8
             || paths.iter().enumerate().any(|(i, p)| {

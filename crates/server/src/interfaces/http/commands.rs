@@ -123,6 +123,7 @@ pub(super) async fn submit<S: CommandStore>(
             command.intent,
             Intent::TextStart(None)
                 | Intent::Subagent
+                | Intent::Claude(_)
                 | Intent::Queue(Queue::Add { .. } | Queue::Update { .. })
         )
     {
@@ -133,7 +134,26 @@ pub(super) async fn submit<S: CommandStore>(
             .capability_plan(actor, command.session)
             .await;
         let inspection = match plan {
-            Ok(plan) => plan.inspect().await.map(|reading| (plan, reading)),
+            Ok(mut plan) => plan
+                .inspect(
+                    if matches!(
+                        command.intent,
+                        Intent::Claude(yiwocode_protocol::native::turn::Choice::AutoCompactTokens(
+                            _
+                        ))
+                    ) {
+                        yiwocode_protocol::native::listing::Lookup::Context
+                    } else if matches!(
+                        command.intent,
+                        Intent::Claude(ref choice) if choice.mcp().is_some()
+                    ) {
+                        yiwocode_protocol::native::listing::Lookup::Mcp
+                    } else {
+                        Default::default()
+                    },
+                )
+                .await
+                .map(|reading| (plan, reading)),
             Err(e) => Err(e),
         };
         let mut state = service.lock().await;

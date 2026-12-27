@@ -117,8 +117,11 @@ fn partial_blocks_resume_at_exact_prefix_only() {
 }
 
 fn write_request(c: &mut Claude) {
+    tool_request(c, "Write");
+}
+fn tool_request(c: &mut Claude, name: &str) {
     begin(c, "tool").unwrap();
-    let block = json!({"type":"tool_use","name":"Write","id":"call","input":{}});
+    let block = json!({"type":"tool_use","name":name,"id":"call","input":{}});
     open(c, 0, block.clone());
     event(c,json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}})).unwrap();
     finalize(c, "tool", 0, block);
@@ -155,6 +158,34 @@ fn permission_is_one_shot_and_invalid_after_loss() {
     end["permission_denials"] = json!([{"tool_name":"Write","tool_use_id":"call","tool_input":{}}]);
     send(&mut c, end).unwrap();
     assert!(c.completed());
+}
+
+#[test]
+fn claude_second_result_must_not_reuse_the_first_denial() {
+    let mut c = started();
+    tool_request(&mut c, "ScheduleWakeup");
+    let Some(ClaudeEvent::Permission(ticket)) = send(&mut c,json!({"type":"control_request","request_id":"repeat","request":{"subtype":"can_use_tool","tool_name":"ScheduleWakeup","tool_use_id":"call","input":{}}})).unwrap() else { panic!("missing repeated request") };
+    let wire = c.block_extra_wake(&ticket).unwrap();
+    assert!(c.block_extra_wake(&ticket).is_err());
+    let response: Value = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(response["response"]["request_id"], "repeat");
+    assert_eq!(response["response"]["response"]["behavior"], "deny");
+    send(&mut c, json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","is_error":true,"content":"Only one approved wake-up per turn"}]}})).unwrap();
+    let mut first = result("ok");
+    first["permission_denials"] =
+        json!([{"tool_name":"ScheduleWakeup","tool_use_id":"call","tool_input":{}}]);
+    for (id, receipt) in [("first", first), ("woken", result("ok"))] {
+        begin(&mut c, id).unwrap();
+        start_text(&mut c, 0);
+        text(&mut c, 0, "ok").unwrap();
+        confirm_text(&mut c, id, 0, "ok");
+        stop(&mut c, "end_turn");
+        send(&mut c, receipt).unwrap();
+        assert!(c.completed());
+        assert_eq!(c.settled.len(), 1);
+        c.phase = Phase::Init;
+        init(&mut c);
+    }
 }
 
 #[test]
@@ -530,4 +561,43 @@ fn reject_a_misbound_batch_before_offering_the_first_decision() {
     let mut end =
         json!({"type":"stream_event","session_id":SESSION,"event":{"type":"message_stop"}});
     assert!(live::ordered(&mut c, &mut held, &mut end).is_err());
+}
+
+#[test]
+fn structured_output_requires_the_requested_shape_and_correlated_receipts() {
+    for n in 0..5 {
+        let mut c = started();
+        c.output = Some(serde_json::from_value(json!({"count":"integer"})).unwrap());
+        begin(&mut c, "structured").unwrap();
+        let mut block = json!({"type":"tool_use","name":"StructuredOutput","id":"call","input":{}});
+        open(&mut c, 0, block.clone());
+        block["input"] = if n == 4 {
+            json!({"count":true})
+        } else {
+            json!({"count":2})
+        };
+        let raw = block["input"].to_string();
+        event(&mut c,json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":raw}})).unwrap();
+        finalize(&mut c, "structured", 0, block.clone());
+        stop(&mut c, "tool_use");
+        let ack = "Structured output provided successfully";
+        let receipt = send(
+            &mut c,
+            json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","content":ack}]},"tool_use_result":if n==3 {"other"} else {ack}}),
+        );
+        if n == 3 {
+            assert!(receipt.is_err());
+            continue;
+        }
+        assert!(receipt.unwrap().is_none());
+        let mut frame = result(if n == 1 { "{}" } else { &raw });
+        frame["stop_reason"] = json!("tool_use");
+        frame["structured_output"] = if n == 2 {
+            json!({"count":3})
+        } else {
+            block["input"].take()
+        };
+        assert_eq!(send(&mut c, frame).is_ok(), n == 0);
+        assert_eq!(c.structured.is_some(), n == 0);
+    }
 }

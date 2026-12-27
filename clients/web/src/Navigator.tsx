@@ -382,6 +382,12 @@ function Palette({
             label: t("@ Choose context and attachments", "@ 选择上下文与附件"),
             action: () => activate("open-context"),
           },
+        ]
+      : []),
+    ...(!state.archived &&
+    (state.native?.provider === "codex" ||
+      (state.native?.provider === "claude" && compact))
+      ? [
           {
             id: "compact",
             label: t(
@@ -662,7 +668,9 @@ function Palette({
                   <small>
                     {item.id === "compact"
                       ? compact
-                        ? t("Codex command", "Codex 命令")
+                        ? state.native?.provider === "claude"
+                          ? t("Claude Code command", "Claude Code 命令")
+                          : t("Codex command", "Codex 命令")
                         : t("Codex · Check /status", "Codex · 请查看 /status")
                       : item.id === "subagent"
                         ? t("Pi command", "Pi 命令")

@@ -176,3 +176,49 @@ impl From<File> for Image {
         }
     }
 }
+
+impl File {
+    pub(super) fn matches_read(&self, root: &Path, result: &Value) -> bool {
+        let Some(before) = self.before.as_ref() else {
+            return false;
+        };
+        let f = &result["file"];
+        result["type"] == "text"
+            && self.after.is_none()
+            && f["startLine"] == 1
+            && f["numLines"]
+                .as_u64()
+                .is_some_and(|n| n > 0 && f["totalLines"] == n)
+            && f["filePath"].as_str() == root.join(&self.path).to_str()
+            && f["content"].as_str() == Some(before.as_str())
+    }
+
+    pub(super) fn verified_read(&self, reader: &Workspace) -> Option<String> {
+        let bytes = self.before.as_ref()?.as_bytes();
+        let modified = reader.read_stamp(&self.path, &self.identity, bytes).ok()?;
+        super::read_state::record(&self.path, &self.identity, bytes, modified)
+    }
+}
+
+#[test]
+fn claude_read_reuse_requires_every_byte_and_a_full_range() {
+    let root = Path::new("atlas");
+    let file = File {
+        path: "x".into(),
+        identity: "fixture".into(),
+        before: Some(Zeroizing::new("one\ntwo".into())),
+        after: None,
+    };
+    let good = serde_json::json!({"type":"text","file":{"filePath":root.join("x"),"startLine":1,"numLines":2,"totalLines":2,"content":"one\ntwo"}});
+    assert!(file.matches_read(root, &good));
+    for (key, v) in [
+        ("filePath", serde_json::json!("other")),
+        ("startLine", 2.into()),
+        ("totalLines", 3.into()),
+        ("content", "one".into()),
+    ] {
+        let mut changed = good.clone();
+        changed["file"][key] = v;
+        assert!(!file.matches_read(root, &changed));
+    }
+}

@@ -1251,6 +1251,11 @@ impl Desk {
             room.save(&mut session);
         }
         match result {
+            Ok(_) if room.coding.branch.is_some() => {
+                let sid = room.coding.branch.take().ok_or(Error::Protocol)?;
+                self.switch_to(&sid).await?;
+                Ok(true)
+            }
             Ok(redraw) => Ok(redraw),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => Err(e.into()),
             Err(error @ (Error::Denied | Error::Missing | Error::Status(403 | 404))) => {

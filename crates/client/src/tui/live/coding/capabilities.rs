@@ -5,6 +5,8 @@ use super::{
     wrap,
 };
 use serde_json::Value;
+use yiwocode_protocol::native::listing::Lookup;
+mod listing;
 use tokio::{sync::oneshot, task::JoinHandle};
 use yiwocode_protocol::{
     capabilities::FEATURES,
@@ -14,6 +16,7 @@ use zeroize::Zeroizing;
 
 #[derive(Default)]
 pub(super) struct Menu {
+    lookup: Lookup,
     scoped: Option<(String, u64, String, Option<String>)>,
     pending: Option<Pending>,
     report: Option<Report>,
@@ -33,7 +36,28 @@ impl Drop for Pending {
         self.task.abort()
     }
 }
+const INSPECTIONS: [(&str, &str); 16] = [
+    ("model", "model.list"),
+    ("context", "context.used"),
+    ("config", "config.read"),
+    ("mcp", "mcp.status"),
+    ("agents", "agent.list"),
+    ("commands", "nativeCommands.list"),
+    ("cost", "cost.total"),
+    ("host", "command.version"),
+    ("version", "command.version"),
+    ("models", "model.list"),
+    ("styles", "config.read"),
+    ("usage", "command.usage"),
+    ("hooks", "hooks.list"),
+    ("plugins", "plugin.list"),
+    ("permissions", "permission.rules"),
+    ("skills", "skills.list"),
+];
+
 struct Report {
+    claude: Option<yiwocode_protocol::native::inspection::ClaudeSession>,
+    details: Vec<String>,
     observed: Vec<String>,
     ready: bool,
     message: &'static str,
@@ -127,6 +151,10 @@ fn decode(data: Value, state: &Snapshot) -> Option<Report> {
             "Install on the server host, then recheck.",
             "请在服务主机上安装后重新检查。",
         ),
+        "signedOut" | "unsupportedLogin" if super::claude(state) => tr(
+            "Have the host operator check claude auth status and the service API key, then recheck. Never paste the key.",
+            "请主机管理员核对 claude auth status 和服务 API 密钥后重新检查。请勿粘贴密钥。",
+        ),
         "signedOut" | "unsupportedLogin" => tr(
             "Sign in on the host, then recheck.",
             "请在主机上登录后重新检查。",
@@ -157,7 +185,109 @@ fn decode(data: Value, state: &Snapshot) -> Option<Report> {
             observed.push(name.to_owned());
         }
     }
+    let mut details = Vec::new();
+    let mut claude = None;
+    if let Some(value) = data.get("claudeSession") {
+        let info: yiwocode_protocol::native::inspection::ClaudeSession =
+            serde_json::from_value(value.clone()).ok()?;
+        if !super::claude(state)
+            || data["version"] != "2.1.353"
+            || data["status"] != "ready"
+            || data["state"] != "idle"
+            || !info.valid()
+        {
+            return None;
+        }
+
+        let label = if info.fork_pending {
+            tr("Branch prepared", "分支已准备")
+        } else if info.resumed {
+            tr("Resumed", "已恢复")
+        } else {
+            tr("New session", "新会话")
+        };
+        details.push(ui_format!(
+            "/model  {} · Session effort {}",
+            "/model  {} · 会话推理强度 {}",
+            b.model.as_ref()?.as_str(),
+            info.applied_effort
+        ));
+        if let Some(context) = &info.context {
+            let auto = if context.auto_compact {
+                tr("On", "开")
+            } else {
+                tr("Off", "关")
+            };
+            details.push(format!(
+                "/context  {label} · {} / {} tokens",
+                context.used, context.limit
+            ));
+            details.push(ui_format!(
+                "/context  Auto-compact · {auto}",
+                "/context  自动压缩 · {auto}"
+            ));
+        } else {
+            details.push(ui_format!(
+                "/context  {label} · Use /context for token counts",
+                "/context  {label} · 输入 /context 查看令牌数"
+            ));
+        }
+        details.push(ui_format!(
+            "/agents  Reported · {}",
+            "/agents  原生报告 · {}",
+            info.agents.join(", ")
+        ));
+        details.push(ui_format!(
+            "/mcp  Servers in this connection · {}",
+            "/mcp  当前连接的服务数 · {}",
+            info.mcp_servers
+        ));
+        details.push(ui_format!(
+            "/config  Sources · {}",
+            "/config  来源 · {}",
+            info.settings.join(", ")
+        ));
+        for (name, en, zh) in [
+            ("policySettings", "Managed policy", "托管策略"),
+            ("flagSettings", "Launch", "本次启动"),
+            ("localSettings", "Project local", "项目本地"),
+            ("projectSettings", "Project", "项目"),
+            ("userSettings", "User", "用户"),
+        ] {
+            let state = if info.settings.iter().any(|v| v == name) {
+                tr("reported", "已报告")
+            } else {
+                tr("not reported", "未报告")
+            };
+            details.push(format!("/config  {} · {state}", tr(en, zh)));
+        }
+        details.push(tr("/config  /language and /style apply once. Manage persistent settings on the host. Restricted mode can ignore them.","/config  /language 和 /style 只作用于本轮。持久设置由主机管理，受限模式可能忽略。").into());
+        details.push(ui_format!(
+            "/config  Native text commands · {}",
+            "/config  原生文本命令 · {}",
+            info.commands
+        ));
+        details.push(
+            tr(
+                "/config  Restricted mode · Check host login and model, then Ctrl+R",
+                "/config  受限模式 · 在主机核对登录与模型后按 Ctrl+R",
+            )
+            .into(),
+        );
+        details.push(ui_format!(
+            "/config  Style · {} · {}",
+            "/config  风格 · {} · {}",
+            info.style,
+            info.styles.join(", ")
+        ));
+        if let Some(result) = &info.listing {
+            listing::append(&mut details, result, &info.settings);
+        }
+        claude = Some(info);
+    }
     Some(Report {
+        claude,
+        details,
         observed,
         ready: data["status"] == "ready",
         message,
@@ -170,12 +300,72 @@ impl Menu {
     #[cfg(test)]
     pub(super) fn enable(&mut self, feature: &'static str) {
         self.report = Some(Report {
+            claude: None,
             ready: true,
+            details: vec![],
             observed: vec![],
             message: "Ready",
             literal: true,
             entries: vec![(feature, State::Available)],
         });
+    }
+    fn claude(&self) -> Option<&yiwocode_protocol::native::inspection::ClaudeSession> {
+        self.report.as_ref()?.claude.as_ref()
+    }
+    pub(super) fn choice<'a>(
+        &self,
+        text: &'a str,
+    ) -> Option<(yiwocode_protocol::native::turn::Choice, &'a str)> {
+        use yiwocode_protocol::native::{listing::Listing, turn};
+        if matches!(text.trim(), "/recap" | "/list-agents") {
+            return yiwocode_protocol::native::local::Local::parse(&text.trim()[1..], None)
+                .map(|op| (turn::Choice::Local(op), ""));
+        }
+        if let Some((command, arg)) = text.trim_start().split_once(' ')
+            && matches!(command, "/rename" | "/color" | "/goal")
+        {
+            let arg_value = if command == "/goal" && arg == "status" {
+                None
+            } else {
+                Some(arg)
+            };
+            return yiwocode_protocol::native::local::Local::parse(&command[1..], arg_value)
+                .map(|op| (turn::Choice::Local(op), arg));
+        }
+        if let Some((cmd, rest)) = text.trim_start().split_once(' ')
+            && matches!(
+                cmd,
+                "/mcp-tool" | "/mcp-call" | "/mcp-read" | "/mcp-reconnect"
+            )
+        {
+            let Some(Listing::Mcp { tools }) = &self.claude()?.listing else {
+                return None;
+            };
+            if matches!(cmd, "/mcp-read" | "/mcp-reconnect") && self.claude()?.resumed {
+                let tool = tools.iter().find(|t| t.name == rest)?.clone();
+                let option = if cmd == "/mcp-read" {
+                    turn::Choice::McpRead(tool)
+                } else {
+                    turn::Choice::McpReconnect(tool)
+                };
+                return option.valid().then_some((option, rest));
+            }
+            let (name, prompt) = rest.split_once(char::is_whitespace)?;
+            let tool = tools.iter().find(|t| t.name == name)?;
+            if cmd == "/mcp-call" {
+                turn::Choice::arguments(prompt)?;
+                return self
+                    .claude()?
+                    .resumed
+                    .then(|| (turn::Choice::McpCall(tool.clone()), prompt));
+            }
+            return (!prompt.trim().is_empty())
+                .then(|| (turn::Choice::McpTool(tool.clone()), prompt));
+        }
+        turn::parse(text)
+    }
+    pub(super) fn branch_pending(&self) -> bool {
+        self.claude().is_some_and(|s| s.fork_pending)
     }
     pub(super) fn has(&self, name: &str) -> bool {
         self.report
@@ -200,7 +390,15 @@ impl Menu {
         self.filter.clear();
         self.cursor = None;
     }
-    fn detail_key(&mut self, event: &Event) {
+    fn inspect(&mut self, name: &str) {
+        self.open();
+        self.filter = name.into();
+        self.lookup = Lookup::shortcut(name);
+        if self.lookup != Lookup::Basic {
+            self.invalidate();
+        }
+    }
+    fn detail_key(&mut self, event: &Event, claude: bool) {
         let Event::Key(k) = event else { return };
         if k.kind == KeyEventKind::Release {
             return;
@@ -210,7 +408,12 @@ impl Menu {
                 self.details = false;
                 self.closed = true;
             }
-            Key::Char('r') if k.modifiers == KeyModifiers::CONTROL => self.scoped = None,
+            Key::Char('r') if k.modifiers == KeyModifiers::CONTROL => {
+                if claude {
+                    self.lookup = Lookup::shortcut(&self.filter);
+                }
+                self.scoped = None;
+            }
             Key::Up => self.start = self.start.saturating_sub(1),
             Key::Down => self.start = self.start.saturating_add(1),
             Key::PageUp => self.start = self.start.saturating_sub(8),
@@ -259,8 +462,9 @@ impl Menu {
         };
         frame.rows.push(report.message.into());
         let shown: Vec<_> = report
-            .observed
+            .details
             .iter()
+            .chain(report.observed.iter())
             .map(|name| (name.as_str(), None))
             .chain(report.entries.iter().map(|(key, kind)| (*key, Some(kind))))
             .filter(|(key, _)| key.to_ascii_lowercase().contains(&self.filter))
@@ -338,6 +542,8 @@ impl Menu {
                     kind.label()
                 };
                 frame.rows.push(format!("{label} · {key}"));
+            } else if key.starts_with('/') {
+                wrap(&mut frame.rows, key, frame.width.max(1));
             } else {
                 wrap(
                     &mut frame.rows,
@@ -373,7 +579,8 @@ impl Room {
         if self.coding.capabilities.scoped.as_ref() == Some(&scope) {
             return;
         }
-        let path = format!("sessions/{}/capabilities", self.id());
+        let lookup = std::mem::take(&mut self.coding.capabilities.lookup);
+        let path = format!("sessions/{}/capabilities{}", self.id(), lookup.suffix());
         let token = Zeroizing::new(token.to_owned());
         let wire = wire.clone();
         let (tx, rx) = oneshot::channel();
@@ -400,12 +607,14 @@ impl Room {
             Err(oneshot::error::TryRecvError::Empty) => return false,
             Ok(Ok(data)) => decode(data, self.replay.snapshot()),
             Ok(Err(Error::Denied | Error::Status(403))) => Some(Report {
+                claude: None,
                 message: tr(
                     "Access denied. Check project access.",
                     "权限不足。请核对项目权限。",
                 ),
                 ready: false,
                 literal: false,
+                details: vec![],
                 observed: vec![],
                 entries: Vec::new(),
             }),
@@ -434,10 +643,90 @@ impl Room {
             && self.position.uncertain.is_none()
             && self.snapshot().active_turn.is_none()
         {
+            if super::claude(self.snapshot()) && self.coding.capabilities.has("reasoning") {
+                items.push("effort");
+            }
+            if self
+                .coding
+                .capabilities
+                .report
+                .as_ref()
+                .is_some_and(|r| !r.details.is_empty())
+            {
+                for (name, feature) in INSPECTIONS {
+                    if self.coding.capabilities.has(feature) {
+                        items.push(name);
+                    }
+                }
+            }
+            if super::claude(self.snapshot()) && self.coding.capabilities.has("model.set") {
+                items.push("use-model");
+            }
+            if self.coding.capabilities.has("mcp.call")
+                && self.coding.capabilities.claude().is_some_and(|i| i.resumed)
+            {
+                items.push("mcp-call");
+                items.push("mcp-reconnect");
+                if self.coding.capabilities.has("mcpServer.resource.read") {
+                    items.push("mcp-read");
+                }
+            }
+            if self.coding.capabilities.has("agent.delegate") {
+                items.push(if super::claude(self.snapshot()) {
+                    "delegate"
+                } else {
+                    "subagent"
+                });
+            }
             for (feature, name) in [
-                ("agent.delegate", "subagent"),
+                ("config.session", "language"),
+                ("session.readState.update", "read-state"),
+                ("workspace.addRoot", "root"),
+                ("nativeCommands.invoke", "init"),
+                ("nativeCommands.invoke", "recap"),
+                ("agent.list", "list-agents"),
+                ("skills.invoke", "skill"),
+                ("option.promptSuggestions", "suggest"),
+                ("tools.deny", "deny-tools"),
+                ("session.checkpoint", "checkpoint"),
+                ("session.rewind", "rewind"),
+                ("cost.budget", "budget"),
+                ("option.bare", "bare"),
+                ("option.excludeDynamicSystemPromptSections", "dynamic"),
+                ("prompt.system", "system"),
+                ("prompt.append", "append"),
+                ("option.permissionPrompts", "prompts"),
+                ("option.replayUserMessages", "receipt"),
+                ("session.name.set", "rename"),
+                ("display.theme", "color"),
+                ("session.goal.get", "goal"),
+                ("permission.mode", "mode"),
+                ("thinking.level.set", "thinking"),
+                ("tools.shell.background", "job"),
+                ("hooks.events", "watch"),
+                ("mcp.call", "mcp-tool"),
+                ("tools.select", "wake"),
+                ("tools.select", "report"),
+                ("tools.select", "tools"),
+                ("output.structured", "json"),
+                ("agent.select", "agent"),
+                ("config.session", "style"),
+                ("option.autocompact", "autocompact"),
+                ("session.fork", "fork"),
+                ("display.clear", "clear"),
                 ("session.compact.start", "compact"),
             ] {
+                if matches!(name, "init" | "recap" | "list-agents" | "clear")
+                    && !self.coding.capabilities.claude().is_some_and(|info| {
+                        if name == "init" {
+                            info.project_guide
+                        } else {
+                            info.session_actions.iter().any(|n| n == name)
+                        }
+                    })
+                {
+                    continue;
+                }
                 if self.coding.capabilities.has(feature) {
                     items.push(name);
                 }
@@ -448,6 +737,116 @@ impl Room {
     }
 
     pub(super) fn slash_hint(&self) -> Option<String> {
+        if self.editor_active()
+            && let Some(info) = self.coding.capabilities.claude()
+            && let Some((name, arg)) = self.draft.trim_start().split_once(' ')
+        {
+            use yiwocode_protocol::native::turn::AGENTS;
+            let task = tr("then task", "然后输入任务");
+            match name {
+                "/agent" => {
+                    let list = info
+                        .agents
+                        .iter()
+                        .filter(|v| AGENTS.contains(&v.as_str()))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let policy =
+                        if matches!(arg.split_whitespace().next(), Some("Plan" | "Explore")) {
+                            tr(" · Read only", " · 只读")
+                        } else {
+                            ""
+                        };
+                    return Some(format!("Claude · {list} · {task}{policy}"));
+                }
+                "/style" => return Some(format!("Claude · {} · {task}", info.styles.join(", "))),
+                "/rename"=>return Some(tr("Claude · /rename title · 1–80 letters, digits, spaces, _ or -","Claude · /rename 名称 · 1–80 个中英文字、数字、空格、_ 或 -").into()),
+                "/color"=>return Some("Claude · /color red | blue | green | yellow | purple | orange | pink | cyan".into()),
+                "/recap"=>return Some(tr("Claude · One-line recap · Calls the model","Claude · 一行会话摘要 · 调用模型").into()),
+                "/list-agents"=>return Some(tr("Claude · Check peers · Other sessions stay private","Claude · 检查可联系代理 · 其他会话内容保密").into()),
+                "/goal"=>return Some(tr("Claude · /goal status | clear | run condition · Up to two turns + evaluation. No tools or saved native history.","Claude · /goal status 查看、clear 清除、run 条件 · 最多两轮模型及评估，无工具，不写原生历史").into()),
+                "/read-state"=>return Some(tr("/read-state latest task · Reuse the previous verified Read · Edits still require approval","/read-state latest 任务 · 复用上轮已核实的读取 · 编辑仍需审批").into()),
+                "/root"=>return Some(tr("/root subdir task · Registers a project directory for this turn · Read and questions only","/root 子目录 任务 · 本轮登记项目目录 · 仅读取与提问").into()),
+                "/init"=>return Some(tr("/init project task · Review each read and CLAUDE.md change","/init project 任务 · 逐项审批读取和 CLAUDE.md 修改").into()),
+                "/skill"=>return Some(format!("Claude · {} · {}",info.builtin_skills.join(", "),tr("task · no tools","任务 · 无工具"))),
+                "/suggest"=>return Some(tr("Claude · /suggest off task · on after first reply may call the model again. No auto-send.","Claude · /suggest off 任务 · 首次回复后可选 on，可能另调模型。不会自动发送。").into()),
+                "/deny-tools"=>return Some(tr("Claude · /deny-tools Edit,Write task · Block for this turn","Claude · /deny-tools Edit,Write 任务 · 仅本轮禁用").into()),
+                "/checkpoint"=>return Some(tr("Claude · /checkpoint on task · Save native file backups · Read, Edit and Write only","Claude · /checkpoint on 任务 · 原生文件备份 · 仅限读取、编辑与写入").into()),
+                "/rewind"=>return Some(tr("Claude · /rewind latest · Preview restoring files before approval","Claude · /rewind latest · 先预览再审批文件恢复").into()),
+                "/budget"=>return Some(tr("Claude · /budget 1..1000000 task · USD millionths · estimate checked after response, may exceed · no tools","Claude · /budget 1..1000000 任务 · 百万分之一美元 · 回复后按估算检查，可能超额 · 无工具").into()),
+                "/bare"=>return Some(tr("/bare on task · Minimal startup · No tools · Keeps history and may include working directory","/bare on 任务 · 精简启动 · 无工具 · 保留历史，可能包含工作目录").into()),
+                "/dynamic"=>return Some(tr("/dynamic off task · Exclude dynamic prompt sections · No tools · May include working directory","/dynamic off 任务 · 排除动态提示段 · 无工具 · 可能包含工作目录").into()),
+                "/system"=>return Some(tr("Claude · /system outline task · Replace instructions with outline preset · no tools","Claude · /system outline 任务 · 用提纲预设替换指令 · 无工具").into()),
+                "/append"=>return Some(tr("Claude · /append outline task · Add outline instructions · no tools","Claude · /append outline 任务 · 追加提纲指令 · 无工具").into()),
+                "/prompts"=>return Some(tr("Claude · /prompts host task · Keep tool approvals with the host","Claude · /prompts host 任务 · 工具审批交由主机处理").into()),
+                "/receipt"=>return Some(tr("Claude · /receipt on task · Check the exact native input","Claude · /receipt on 任务 · 核对原生接收内容").into()),
+                "/delegate"=>return Some(tr("Claude · /delegate general-purpose task · Review one background subagent. Additional model calls.","Claude · /delegate general-purpose 任务 · 审批一个后台子代理，增加模型调用。").into()),
+                "/language"=>return Some(tr("Claude · /language Chinese or English · task · This turn only","Claude · /language Chinese 或 English 加任务 · 只在本轮生效").into()),
+                "/use-model"=>return Some(tr("Claude · /use-model current task · Apply the authorized model for this turn","Claude · /use-model current 任务 · 本轮显式选择已授权的模型").into()),
+                "/mode"=>return Some(tr("Claude · /mode plan task · Read requests and questions only","Claude · /mode plan 任务 · 只可申请读取和提问").into()),
+                "/thinking"=>return Some(tr("Claude · /thinking off task · Ask to omit extended thinking","Claude · /thinking off 任务 · 请求关闭本轮扩展思考").into()),
+                "/job"=>return Some(tr("Claude · /job shell task · Approve one background command. May call model again.","Claude · /job shell 任务 · 审批一条后台命令。可能再次调用模型。").into()),
+                "/watch" => {
+                    return Some(
+                        tr(
+                            "Claude · /watch hooks task · Show event names this turn",
+                            "Claude · /watch hooks 任务 · 显示本轮事件名称",
+                        )
+                        .into(),
+                    );
+                }
+                "/mcp-read"=>return Some(tr("Claude · /mcp-read name · Read registered UI resource as text","Claude · /mcp-read 名称 · 读取登记的 UI 资源文本").into()),
+                "/mcp-reconnect"=>return Some(tr("Claude · /mcp-reconnect name · Restart the service for this process","Claude · /mcp-reconnect 名称 · 本进程重新连接服务").into()),
+                "/mcp-call"=>return Some(tr("Claude · /mcp-call name {} · Review JSON and call directly without a model","Claude · /mcp-call 名称 {} · 审核 JSON，直接调用，不经过模型").into()),
+                "/mcp-tool" => {
+                    if let Some(yiwocode_protocol::native::listing::Listing::Mcp { tools }) =
+                        &info.listing
+                    {
+                        let list = tools
+                            .iter()
+                            .map(|t| t.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        return Some(format!("Claude · {list} · {task}"));
+                    }
+                    return Some(tr("Choose /mcp to inspect tools", "用 /mcp 查看工具").into());
+                }
+                "/wake"=>return Some(tr("One reminder · Ask for 60–480 seconds and a message · Timing is approximate · Interrupt to cancel","单次提醒 · 写明 60 至 480 秒的延迟和内容 · 时间有偏差 · 中断可取消").into()),
+                "/report"=>return Some(tr("Review task · Only Read and ReportFindings · Approve each request separately", "审查任务 · 仅限 Read 和 ReportFindings · 逐次审批").into()),
+                "/tools" => {
+                    let bash = if self.coding.capabilities.has("tools.shell") {
+                        ",Bash"
+                    } else {
+                        ""
+                    };
+                    return Some(format!(
+                        "Claude · none / ScheduleWakeup (60–480s) / EnterPlanMode,ExitPlanMode / Glob,Grep,ListAgents,ReportFindings,TaskCreate,TaskGet,TaskList,TaskUpdate,ToolSearch (+ Task*),Read,Edit,Write,AskUserQuestion{bash} · {task}"
+                    ));
+                }
+                "/autocompact" => {
+                    return Some(format!(
+                        "Claude · 100000–{} tokens · {task}",
+                        info.context
+                            .as_ref()
+                            .map_or(1000000, |c| c.limit.min(1000000))
+                    ));
+                }
+                _ => (),
+            }
+        }
+        if super::claude(self.snapshot())
+            && self.draft.trim_start().starts_with("/json ")
+            && self.editor_active()
+        {
+            return Some(
+                tr(
+                    "Claude · /json count:integer,ok:boolean task · string integer number boolean",
+                    "Claude · /json count:integer,ok:boolean 任务 · string integer number boolean",
+                )
+                .into(),
+            );
+        }
         if !self.slash_open() {
             return None;
         }
@@ -456,10 +855,54 @@ impl Room {
         let choices = items
             .iter()
             .enumerate()
+            .skip(cursor.unwrap_or_default())
+            .take(3)
             .map(|(i, n)| {
                 let description = match *n {
                     "status" => tr("YiwoCode · capabilities", "YiwoCode · 能力"),
+                    "plugins" | "skills" | "styles" => {
+                        tr("Claude · restricted refresh", "Claude · 受限刷新")
+                    }
+                    "mcp" => tr(
+                        "Claude · connect configured service",
+                        "Claude · 连接已配置服务",
+                    ),
+                    "host" => tr("Claude · host status and setup", "Claude · 主机状态与设置"),
+                    "commands" | "version" | "cost" | "models" | "usage" | "model" | "context"
+                    | "config" | "agents" | "permissions" | "hooks" => {
+                        tr("Claude · inspect", "Claude · 查看")
+                    }
+                    "rename" => tr("Claude · session title", "Claude · 会话名称"),
+                    "color" => tr("Claude · session color", "Claude · 会话颜色"),
+                    "recap" => tr("Claude · recap · calls model", "Claude · 摘要 · 调用模型"),
+                    "list-agents" => tr("Claude · peer status", "Claude · 代理状态"),
+                    "goal" => tr(
+                        "Claude · status, clear or run",
+                        "Claude · 查看、清除或运行目标",
+                    ),
+                    "wake" => tr(
+                        "Claude · one reminder in this turn · 60–480s",
+                        "Claude · 本轮单次提醒 · 60 至 480 秒",
+                    ),
+                    "report" => tr(
+                        "Claude · review code · Read and ReportFindings",
+                        "Claude · 代码审查 · Read 和 ReportFindings",
+                    ),
+                    "agent" | "style" | "autocompact" | "tools" | "mcp-read" | "mcp-reconnect"
+                    | "mcp-call" | "mcp-tool" | "watch" | "job" | "read-state" | "root"
+                    | "init" | "skill" | "suggest" | "deny-tools" | "checkpoint" | "rewind"
+                    | "budget" | "bare" | "dynamic" | "system" | "append" | "prompts"
+                    | "delegate" | "receipt" | "language" | "use-model" | "mode" | "thinking" => {
+                        tr("Claude · option and task", "Claude · 选项和任务")
+                    }
+                    "json" => tr("Claude · fields and task", "Claude · 字段和任务"),
+                    "clear" => tr("Claude · empty private context", "Claude · 空白私有会话"),
+                    "fork" => tr("Claude · private branch", "Claude · 私有分支"),
+                    "effort" => tr("Claude · this turn", "Claude · 仅本轮"),
                     "subagent" => tr("Pi · task", "Pi · 任务"),
+                    "compact" if super::claude(self.snapshot()) => {
+                        tr("Claude · compress context", "Claude · 压缩上下文")
+                    }
                     _ => tr("Codex · compress context", "Codex · 压缩上下文"),
                 };
                 format!(
@@ -476,12 +919,21 @@ impl Room {
         } else {
             tr("↑↓ · Tab · Esc", "↑↓ · Tab · Esc")
         };
-        Some(format!("{choices}  {hint}"))
+        if items.len() > 3 {
+            Some(format!(
+                "{}/{}  {choices}  {hint}",
+                cursor.unwrap_or_default() + 1,
+                items.len()
+            ))
+        } else {
+            Some(format!("{choices}  {hint}"))
+        }
     }
 
     pub(super) fn slash_key(&mut self, event: &Event) -> Option<Command> {
         if self.coding.capabilities.details {
-            self.coding.capabilities.detail_key(event);
+            let claude = super::claude(self.snapshot());
+            self.coding.capabilities.detail_key(event, claude);
             return Some(Command::Stay);
         }
         if self.coding.capabilities.refusal
@@ -525,9 +977,27 @@ impl Room {
                     let Some(&name) = items.get(menu.cursor.unwrap_or_default()) else {
                         return Some(Command::Stay);
                     };
+                    if k.code == Key::Enter
+                        && INSPECTIONS.iter().any(|(n, _)| *n == name)
+                        && !self.draft.trim().contains(char::is_whitespace)
+                    {
+                        menu.inspect(name);
+                        return Some(Command::Stay);
+                    }
                     if k.code == Key::Enter && name == "status" {
                         menu.open();
                         return Some(Command::Stay);
+                    }
+                    if k.code == Key::Enter
+                        && matches!(name, "fork" | "clear")
+                        && !self.draft.trim().contains(char::is_whitespace)
+                    {
+                        menu.cursor = None;
+                        return Some(Command::PreviewFork(name == "clear"));
+                    }
+                    if k.code == Key::Enter && name == "effort" && self.draft.trim() == "/effort" {
+                        menu.cursor = None;
+                        return Some(Command::Open('h'));
                     }
                     if k.code == Key::Enter && name == "compact" && self.draft.trim() == "/compact"
                     {
@@ -542,7 +1012,47 @@ impl Room {
                     } else {
                         &self.draft[..self.draft.len() - token.len()]
                     };
-                    let separator = if name == "subagent" && !suffix.starts_with(' ') {
+                    let separator = if matches!(
+                        name,
+                        "subagent"
+                            | "json"
+                            | "agent"
+                            | "style"
+                            | "autocompact"
+                            | "wake"
+                            | "report"
+                            | "tools"
+                            | "mcp-read"
+                            | "mcp-reconnect"
+                            | "mcp-call"
+                            | "mcp-tool"
+                            | "watch"
+                            | "job"
+                            | "read-state"
+                            | "root"
+                            | "init"
+                            | "skill"
+                            | "suggest"
+                            | "deny-tools"
+                            | "checkpoint"
+                            | "rewind"
+                            | "budget"
+                            | "bare"
+                            | "dynamic"
+                            | "system"
+                            | "append"
+                            | "prompts"
+                            | "delegate"
+                            | "receipt"
+                            | "language"
+                            | "use-model"
+                            | "mode"
+                            | "thinking"
+                            | "rename"
+                            | "color"
+                            | "goal"
+                    ) && !suffix.starts_with(' ')
+                    {
                         " "
                     } else {
                         ""
@@ -587,12 +1097,104 @@ impl Room {
             )
         })
     }
+    pub(super) async fn create_fork(
+        &mut self,
+        wire: &Wire,
+        token: &str,
+        prompts: &mut super::Prompts,
+        clear: bool,
+    ) -> Result<(), Error> {
+        prompts.check().await?;
+        let state = self.snapshot();
+        if !super::claude(state)
+            || state.shared
+            || state.active_turn.is_some()
+            || !self.coding.capabilities.has("session.fork")
+            || (clear && !self.coding.capabilities.has("display.clear"))
+        {
+            return Err(Error::Conflict);
+        }
+        let source = wire.session_summary(token, self.id()).await?;
+        let binding = &state.binding;
+        let selected = crate::sessions::Selection {
+            fork: Some((state, clear)),
+            model: binding.model.as_ref().ok_or(Error::Protocol)?.as_str(),
+            revision: binding.profile_revision,
+            effort: Some(binding.effort.as_ref().ok_or(Error::Protocol)?.as_str()),
+        };
+        let title = format!(
+            "{} · {:.8} · {}",
+            if clear {
+                tr("Fresh session", "新会话")
+            } else {
+                tr("Branch", "分支")
+            },
+            self.id(),
+            state.revision
+        );
+        let key = super::command_id()?;
+        let result = wire
+            .create(
+                token,
+                &source.workspace_id,
+                "claude",
+                Some(selected),
+                Some(&title),
+                &key,
+            )
+            .await;
+        match result {
+            Ok(item) => {
+                self.coding.branch = Some(item["id"].as_str().ok_or(Error::Protocol)?.to_owned());
+                self.draft.clear();
+                self.position.caret = None;
+            }
+            Err(e @ (Error::Denied | Error::Missing | Error::Status(403 | 404))) => return Err(e),
+            Err(_) if clear => {
+                self.coding.capabilities.invalidate();
+                self.notice=tr("Reset unconfirmed. Check Sessions and /status before trying again. The original session remains available.","无法确认清空结果。重试前请检查会话列表和 /status。原会话仍可使用。").into();
+            }
+            Err(Error::Conflict | Error::Status(400 | 422)) => {
+                self.coding.capabilities.invalidate();
+                self.notice = tr(
+                    "Branch refused. Check access and /status, then choose again. Nothing sent.",
+                    "分叉被拒绝。请核对权限和 /status 后重新选择。未发送。",
+                )
+                .into();
+            }
+            Err(_) => {
+                self.notice = tr(
+                    "Branch unconfirmed. Check Sessions before retrying. Nothing sent.",
+                    "分叉结果未知。请重试前核对会话列表。未发送。",
+                )
+                .into()
+            }
+        }
+        Ok(())
+    }
     pub(super) fn slash_submit(&mut self, action: Command) -> Command {
         if !matches!(action, Command::Send) {
             return action;
         }
         if self.grok_draft_only().is_some() && self.draft.trim() != "/status" {
             return Command::Stay;
+        }
+        if let Some(name) = self.draft.trim().strip_prefix('/')
+            && INSPECTIONS.iter().any(|(n, _)| *n == name)
+            && self.slash_items().contains(&name)
+        {
+            let menu = &mut self.coding.capabilities;
+            menu.inspect(name);
+            return Command::Stay;
+        }
+        if self.draft.trim() == "/fork" && self.slash_items().contains(&"fork") {
+            return Command::PreviewFork(false);
+        }
+        if self.draft.trim() == "/clear" && self.slash_items().contains(&"clear") {
+            return Command::PreviewFork(true);
+        }
+        if self.draft.trim() == "/effort" && self.slash_items().contains(&"effort") {
+            return Command::Open('h');
         }
         let menu = &mut self.coding.capabilities;
         let draft = self.draft.trim();
@@ -612,6 +1214,68 @@ impl Room {
             self.notice = tr(
                 "Choose /compact with ↓ Enter or Tab actions. Nothing sent.",
                 "请按 ↓ Enter 选择 /compact 或用 Tab 操作。未发送。",
+            )
+            .into();
+            return Command::Stay;
+        }
+        if let Some(name) = action_name(&self.draft)
+            && matches!(
+                name,
+                "/json"
+                    | "/style"
+                    | "/agent"
+                    | "/autocompact"
+                    | "/wake"
+                    | "/report"
+                    | "/tools"
+                    | "/mcp-read"
+                    | "/mcp-reconnect"
+                    | "/mcp-call"
+                    | "/mcp-tool"
+                    | "/watch"
+                    | "/job"
+                    | "/read-state"
+                    | "/root"
+                    | "/init"
+                    | "/skill"
+                    | "/suggest"
+                    | "/deny-tools"
+                    | "/checkpoint"
+                    | "/rewind"
+                    | "/budget"
+                    | "/bare"
+                    | "/dynamic"
+                    | "/system"
+                    | "/append"
+                    | "/prompts"
+                    | "/delegate"
+                    | "/receipt"
+                    | "/language"
+                    | "/use-model"
+                    | "/mode"
+                    | "/thinking"
+                    | "/rename"
+                    | "/color"
+                    | "/recap"
+                    | "/list-agents"
+                    | "/goal"
+            )
+            && super::claude(self.replay.snapshot())
+            && self.position.delivery.is_none()
+            && self.replay.snapshot().active_turn.is_none()
+        {
+            if !self.position.context.active()
+                && let Some((choice, _)) = menu.choice(&self.draft)
+                && menu.has(choice.feature())
+                && (!choice.requires_shell() || menu.has("tools.shell"))
+                && menu.claude().is_some_and(|info| choice.available(info))
+            {
+                return action;
+            }
+            menu.refusal = true;
+            self.notice = tr(
+                "Check option and task. Remove project inputs and turn settings. Nothing sent.",
+                "请核对选项和任务，移除项目输入和本轮设置。未发送。",
             )
             .into();
             return Command::Stay;
@@ -660,6 +1324,13 @@ impl Room {
     }
 }
 
+fn action_name(text: &str) -> Option<&str> {
+    match text.trim() {
+        name @ ("/recap" | "/list-agents") => Some(name),
+        _ => text.trim_start().split_once(' ').map(|(name, _)| name),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -668,6 +1339,17 @@ mod tests {
     fn key(code: Key) -> Event {
         Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
     }
+    #[test]
+    fn claude_no_argument_actions_submit_without_a_separator() {
+        let menu = Menu::default();
+        for text in ["/recap", "/list-agents"] {
+            assert_eq!(action_name(text), Some(text));
+            assert_eq!(action_name(&format!(" {text} ")), Some(text));
+            assert!(menu.choice(text).is_some());
+            assert!(menu.choice(&format!("{text} extra")).is_none());
+        }
+    }
+
     #[test]
     fn opening_status_rechecks_a_failed_background_lookup_once() {
         let scope = (

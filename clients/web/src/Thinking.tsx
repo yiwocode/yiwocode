@@ -7,23 +7,41 @@ export function Thinking({
   value,
   t,
 }: {
-  value: NonNullable<Display["thinking"]>;
+  value: Display["thinking"] | undefined;
   t: Copy;
 }) {
   const mode = useContext(ThinkingPreference);
-  return <Content key={mode} mode={mode} value={value} t={t} />;
+  // Keep only a turn ID during snapshot catch-up. Never retain the
+  // previous text or render it without a current authorized display.
+  const [expandedTurn, expand] = useState<string>();
+  if (!value) return null;
+  return (
+    <Content
+      key={JSON.stringify([mode, value.turnId])}
+      mode={mode}
+      value={value}
+      t={t}
+      expanded={expandedTurn === value.turnId}
+      toggle={() =>
+        expand(expandedTurn === value.turnId ? undefined : value.turnId)
+      }
+    />
+  );
 }
 
 function Content({
+  expanded,
+  toggle,
   mode,
   value,
   t,
 }: {
+  expanded: boolean;
+  toggle: () => void;
   mode: import("./Preferences").ThinkingMode;
   value: NonNullable<Display["thinking"]>;
   t: Copy;
 }) {
-  const [expanded, expand] = useState(false);
   const [paused, pause] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLSpanElement>(null);
@@ -71,7 +89,7 @@ function Content({
                 : t("Expand thinking", "展开思考")
             }
             onClick={() => {
-              expand(!expanded);
+              toggle();
               pause(false);
             }}
           >

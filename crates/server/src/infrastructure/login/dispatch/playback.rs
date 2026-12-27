@@ -481,6 +481,12 @@ pub(in crate::infrastructure::login) fn command_text(
 ) -> ProjectResult<Zeroizing<String>> {
     let value: Value =
         serde_json::from_slice(raw).map_err(|error| Failure::Storage(Box::new(error)))?;
+    if let Some(op) = yiwocode_protocol::native::local::Local::part(&value["payload"]["content"][0])
+        && value["type"] == "turn.start"
+        && value["payload"] == op.payload()
+    {
+        return Ok(Zeroizing::new(op.line()));
+    }
     let mut text = Zeroizing::new(String::new());
     for part in value["payload"]["content"]
         .as_array()

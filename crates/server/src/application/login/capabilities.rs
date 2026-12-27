@@ -13,9 +13,13 @@ use crate::domain::{
 };
 use std::sync::Arc;
 use yiwocode_protocol::capabilities::{Catalog, FEATURES, Offer, Origin, Sources};
+use yiwocode_protocol::native::listing::Lookup;
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct Scope {
+    pub read_state: bool,
+    pub rewind: bool,
+    pub forkable: bool,
     pub session: SessionId,
     pub binding: String,
     pub profile: String,
@@ -40,17 +44,24 @@ pub(crate) struct Scope {
     pub agy_tools: Option<Vec<&'static str>>,
 }
 
+use yiwocode_protocol::native::inspection::ClaudeSession;
+pub(crate) type Inspection =
+    std::pin::Pin<Box<dyn std::future::Future<Output = (Probe, Option<ClaudeSession>)> + Send>>;
+
 pub(crate) struct Plan {
+    pub inspection: Option<Box<dyn FnOnce(Lookup) -> Inspection + Send>>,
     pub scope: Scope,
     pub host: Arc<dyn Host>,
 }
 
 pub(crate) struct Reading {
+    claude: Option<ClaudeSession>,
     probe: Probe,
     workspace_tools: bool,
 }
 
 pub(crate) struct Report {
+    pub claude: Option<ClaudeSession>,
     pub scope: Scope,
     pub status: Status,
     pub version: Option<String>,
@@ -74,6 +85,20 @@ impl Report {
         }
         let name = match command.intent {
             Intent::Subagent => "agent.delegate",
+            Intent::Claude(ref choice)
+                if self.claude.as_ref().is_some_and(|v| choice.available(v)) =>
+            {
+                if choice.requires_shell()
+                    && !self
+                        .catalog
+                        .features
+                        .get("tools.shell")
+                        .is_some_and(|row| row.effective == Decision::Available)
+                {
+                    return Err(Error::Unsupported);
+                }
+                choice.feature()
+            }
             Intent::TextStart(None) => "turn.start",
             // Platform queue admission checks text transport now and checks
             // the actual native receiver again before sending after the turn.
@@ -102,10 +127,13 @@ impl<S: SessionStore> LoginFlow<S> {
 }
 
 impl Plan {
-    pub(crate) async fn inspect(&self) -> ProjectResult<Reading> {
+    pub(crate) async fn inspect(&mut self, context: Lookup) -> ProjectResult<Reading> {
         static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
         let _permit = PROBES.try_acquire().map_err(|_| super::Failure::Busy)?;
-        let probe = self.host.probe(self.scope.provider).await;
+        let (probe, claude) = match self.inspection.take() {
+            Some(inspect) => inspect(context).await,
+            None => (self.host.probe(self.scope.provider).await, None),
+        };
         let workspace_tools = probe.status == Status::Ready
             && match self.scope.provider {
                 Provider::Rpi if self.scope.imported => false,
@@ -116,6 +144,7 @@ impl Plan {
                 _ => false,
             };
         Ok(Reading {
+            claude,
             probe,
             workspace_tools,
         })
@@ -131,6 +160,7 @@ impl Plan {
 impl Scope {
     fn report(mut self, reading: Reading) -> Report {
         let Reading {
+            claude,
             probe,
             workspace_tools,
         } = reading;
@@ -169,6 +199,9 @@ impl Scope {
             stamp.update(name.as_bytes());
         }
         stamp.update([
+            self.read_state as u8,
+            self.rewind as u8,
+            self.forkable as u8,
             self.imported as u8,
             self.pending_mcp as u8,
             status as u8,
@@ -183,6 +216,51 @@ impl Scope {
             selected.is_some_and(|m| m.inputs.contains(&"image")) as u8,
             selected.is_some_and(|m| m.inputs.contains(&"audio")) as u8,
         ]);
+        if self.provider == Provider::Claude
+            && let Some(model) = selected
+        {
+            if let Some(info) = &claude {
+                stamp.update([
+                    info.project_guide as u8,
+                    info.fork_pending as u8,
+                    info.resumed as u8,
+                    info.context.is_some() as u8,
+                ]);
+                if let Some(c) = &info.context {
+                    stamp.update([c.auto_compact as u8]);
+                    stamp.update(c.used.to_be_bytes());
+                    stamp.update(c.limit.to_be_bytes());
+                }
+                for number in [info.commands, info.mcp_servers] {
+                    stamp.update(number.to_be_bytes());
+                }
+                if let Some(list) = &info.listing
+                    && let Ok(bytes) = serde_json::to_vec(list)
+                {
+                    stamp.update((bytes.len() as u64).to_be_bytes());
+                    stamp.update(bytes);
+                }
+                stamp.update(info.style.as_bytes());
+                for names in [
+                    &info.agents,
+                    &info.settings,
+                    &info.styles,
+                    &info.session_actions,
+                    &info.builtin_skills,
+                ] {
+                    stamp.update([names.len() as u8]);
+                    for name in names {
+                        stamp.update([name.len() as u8]);
+                        stamp.update(name.as_bytes());
+                    }
+                }
+                stamp.update(info.applied_effort.as_bytes());
+            }
+            for level in &model.efforts {
+                stamp.update((level.len() as u64).to_be_bytes());
+                stamp.update(level.as_bytes());
+            }
+        }
         if self.provider == Provider::Grok {
             stamp.update([u8::from(cfg!(any(target_os = "linux", windows)))]);
         }
@@ -298,6 +376,114 @@ impl Scope {
             }
         }
         if self.provider == Provider::Claude {
+            if claude.as_ref().is_some_and(|item| item.resumed) && idle && ready && self.forkable {
+                observations.extend(["session.fork", "session.compact.start"]);
+                if claude
+                    .as_ref()
+                    .is_some_and(|info| info.session_actions.iter().any(|op| op == "clear"))
+                {
+                    observations.push("display.clear");
+                }
+            }
+            if claude.as_ref().is_some_and(|info| {
+                info.context
+                    .as_ref()
+                    .is_none_or(|c| c.auto_compact && c.limit >= 100000)
+            }) && idle
+                && ready
+            {
+                observations.push("option.autocompact");
+            }
+            if claude.is_some() && idle && ready {
+                if let Some(info) = &claude {
+                    for name in &info.session_actions {
+                        match name.as_str() {
+                            "rename" => observations.push("session.name.set"),
+                            "color" => observations.push("display.theme"),
+                            "goal" => observations.extend([
+                                "session.goal.get",
+                                "session.goal.clear",
+                                "session.goal.set",
+                            ]),
+                            _ => (),
+                        }
+                    }
+                }
+                if self.model == crate::domain::native::DEEPSEEK_MODEL {
+                    observations.push("model.set");
+                }
+                if claude
+                    .as_ref()
+                    .is_some_and(|info| info.agents.iter().any(|s| s == "general-purpose"))
+                {
+                    observations.push("agent.delegate");
+                }
+                if claude
+                    .as_ref()
+                    .is_some_and(|c| !c.builtin_skills.is_empty())
+                {
+                    observations.push("skills.invoke");
+                }
+                if claude.as_ref().is_some_and(|info| {
+                    info.project_guide || info.session_actions.iter().any(|s| s == "recap")
+                }) {
+                    observations.push("nativeCommands.invoke");
+                }
+                observations.push("workspace.addRoot");
+                observations.push("session.checkpoint");
+                if self.read_state && claude.as_ref().is_some_and(|c| c.resumed) {
+                    observations.push("session.readState.update");
+                }
+                if self.rewind && claude.as_ref().is_some_and(|c| c.resumed) {
+                    observations.push("session.rewind");
+                }
+                observations.push("permission.mode");
+                if claude.as_ref().is_some_and(|c| c.thinking_off) {
+                    observations.push("thinking.level.set");
+                }
+                if workspace_tools {
+                    observations.push("tools.shell.background");
+                }
+                if matches!(claude.as_ref().and_then(|s|s.listing.as_ref()),Some(yiwocode_protocol::native::listing::Listing::Mcp{tools}) if !tools.is_empty())
+                {
+                    observations.extend(["mcp.tools", "mcp.call"]);
+                    if matches!(claude.as_ref(),Some(v) if v.resumed && matches!(&v.listing,Some(yiwocode_protocol::native::listing::Listing::Mcp{tools}) if tools.iter().any(|t|t.resource.is_some())))
+                    {
+                        observations.push("mcpServer.resource.read");
+                    }
+                }
+                observations.extend([
+                    "nativeCommands.list",
+                    "command.version",
+                    "command.usage",
+                    "cost.total",
+                    "hooks.list",
+                    "hooks.events",
+                    "skills.list",
+                    "plugin.list",
+                    "permission.rules",
+                    "cost.budget",
+                    "option.bare",
+                    "option.excludeDynamicSystemPromptSections",
+                    "prompt.system",
+                    "prompt.append",
+                    "option.permissionPrompts",
+                    "option.replayUserMessages",
+                    "config.session",
+                    "option.promptSuggestions",
+                    "tools.deny",
+                    "tools.select",
+                    "agent.select",
+                    "output.schema",
+                    "output.structured",
+                    "config.read",
+                    "model.list",
+                    "agent.list",
+                    "mcp.status",
+                    "context.used",
+                    "context.limit",
+                ]);
+            }
             let mut tools = vec![
                 "tools.read",
                 "tools.write",
@@ -305,6 +491,9 @@ impl Scope {
                 "input.projectFile",
                 "input.lines",
             ];
+            if selected.is_some_and(|model| model.efforts.len() > 1) {
+                tools.push("reasoning");
+            }
             if !workspace_tools {
                 implemented.push("tools.shell");
             }
@@ -323,6 +512,13 @@ impl Scope {
         ) {
             supplied.extend(["input", "input.answer"]);
             implemented.extend(["input", "input.answer"]);
+            if self.provider == Provider::Claude {
+                implemented.push("mcp.elicitation");
+                if self.state == "waiting_input" && self.question.as_deref() == Some("select") {
+                    supplied.push("mcp.elicitation");
+                    enabled.push("mcp.elicitation");
+                }
+            }
             if self.state == "waiting_input" && self.question.is_some() {
                 enabled.extend(["input", "input.answer"]);
             }
@@ -462,6 +658,7 @@ impl Scope {
         ) && ready
             && text;
         Report {
+            claude: if ready && idle { claude } else { None },
             scope: self,
             status,
             version: probe.version,
@@ -479,6 +676,9 @@ mod tests {
 
     fn scope(provider: Provider) -> Scope {
         Scope {
+            read_state: false,
+            rewind: false,
+            forkable: false,
             session: 1.into(),
             binding: "one".into(),
             profile: "test".into(),
@@ -504,6 +704,7 @@ mod tests {
     }
     fn reading(status: Status) -> Reading {
         Reading {
+            claude: None,
             workspace_tools: true,
             probe: Probe {
                 version: Some("1".into()),

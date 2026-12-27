@@ -95,9 +95,17 @@ impl Launch {
         }
         let (live, id) = if self.claude {
             let id = claude::binding().map_err(native_error)?;
-            let live = claude::Live::open(self.path, &id, claude::Purpose::Transfer, &model, None)
-                .await
-                .map_err(native_error)?;
+            let live = claude::Live::open(
+                self.path,
+                &id,
+                claude::Purpose::Transfer,
+                Default::default(),
+                &model,
+                "default",
+                None,
+            )
+            .await
+            .map_err(native_error)?;
             (Live::Claude(Box::new(live)), id)
         } else {
             let live = rpi::Live::open(&self.path, &self.sessions, &model, &effort, None, None)

@@ -33,6 +33,7 @@ pub(crate) enum Intent {
     /// against the authorized native binding before admitting it.
     NativeEffort,
     Subagent,
+    Claude(yiwocode_protocol::native::turn::Choice),
     TextStart(Option<crate::domain::profiles::Overrides>),
     Interrupt {
         turn: String,

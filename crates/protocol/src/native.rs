@@ -1,7 +1,13 @@
 //! Typed operations for a single authorized catalog generation.
 //! This module never executes commands or grants access to resources.
 
+pub mod inspection;
+pub mod listing;
+/// Explicit built-in command selections.
+pub mod local;
+pub mod output;
 pub mod slash;
+pub mod turn;
 
 mod family;
 pub use family::family;
@@ -141,6 +147,7 @@ impl Proof {
             Some(Family::Tool) => match feature {
                 "tools.test"
                 | "tools.shell"
+                | "tools.shell.background"
                 | "tools.process"
                 | "command.exec"
                 | "process.spawn"

@@ -1,0 +1,608 @@
+import { settings } from "./claudeSettings";
+import { skills, styles, validMcp } from "./structured";
+import { record, text } from "./api";
+import { check } from "./sessions";
+import type { Copy } from "./Access";
+
+function count(value: unknown, maximum: number) {
+  check(
+    typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= 0 &&
+      value <= maximum,
+  );
+  return value;
+}
+function names(value: unknown, max: number, valid: (s: string) => boolean) {
+  check(
+    Array.isArray(value) &&
+      value.length <= max &&
+      value.every((v) => typeof v === "string" && valid(v)) &&
+      new Set(value).size === value.length,
+  );
+  return value as string[];
+}
+
+export function claudeSession(value: unknown) {
+  const data = record(value);
+  const ctx = data.context === undefined ? undefined : record(data.context);
+  if (ctx)
+    check(
+      Object.keys(ctx).length === 3 && typeof ctx.autoCompact === "boolean",
+    );
+  check(
+    (data.projectGuide === undefined ||
+      typeof data.projectGuide === "boolean") &&
+      (data.thinkingOff === undefined ||
+        typeof data.thinkingOff === "boolean") &&
+      !(ctx && data.listing !== undefined) &&
+      Object.keys(data).length ===
+        (ctx || data.listing !== undefined ? 10 : 9) +
+          (data.thinkingOff === undefined ? 0 : 1) +
+          (data.projectGuide === undefined ? 0 : 1) +
+          (data.sessionActions === undefined ? 0 : 1) +
+          (data.builtinSkills === undefined ? 0 : 1) &&
+      typeof data.forkPending === "boolean" &&
+      !(data.resumed && data.forkPending) &&
+      typeof data.resumed === "boolean",
+  );
+  const style = text(data.style);
+  const available = names(data.styles, 5, (s) => styles.includes(s));
+  check(available.includes(style));
+  const level = text(data.appliedEffort);
+  check(["low", "medium", "high", "xhigh", "max"].includes(level));
+  const limit = ctx ? count(ctx.limit, 4294967295) : 1000000;
+  check(limit > 0);
+  const result = data.listing === undefined ? undefined : listing(data.listing);
+  if (result?.kind === "config")
+    check(
+      Array.isArray(data.settings) &&
+        result.groups.length === data.settings.length + 1,
+    );
+  return {
+    listing: result,
+    style,
+    styles: available,
+    projectGuide: data.projectGuide === true,
+    builtinSkills:
+      data.builtinSkills === undefined
+        ? []
+        : names(data.builtinSkills, skills.length, (s) => skills.includes(s)),
+    sessionActions:
+      data.sessionActions === undefined
+        ? []
+        : names(data.sessionActions, data.resumed ? 6 : 0, (s) =>
+            [
+              "rename",
+              "goal",
+              "color",
+              "recap",
+              "list-agents",
+              "clear",
+            ].includes(s),
+          ),
+    thinkingOff: data.thinkingOff === true,
+    level,
+    limit,
+    resumed: data.resumed,
+    pending: data.forkPending,
+    auto: ctx ? ctx.autoCompact === true : true,
+    used: ctx ? count(ctx.used, 4294967295) : undefined,
+    agents: names(data.agents, 64, (s) =>
+      /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(s),
+    ),
+    sources: names(data.settings, 5, (s) =>
+      [
+        "userSettings",
+        "projectSettings",
+        "localSettings",
+        "policySettings",
+        "flagSettings",
+      ].includes(s),
+    ),
+    servers: count(data.mcpServers, 256),
+    commands: count(data.commands, 2048),
+  };
+}
+
+export const inspections = [
+  ["commands", "nativeCommands.list"],
+  ["cost", "cost.total"],
+  ["host", "command.version"],
+  ["version", "command.version"],
+  ["models", "model.list"],
+  ["styles", "config.read"],
+  ["usage", "command.usage"],
+  ["hooks", "hooks.list"],
+  ["skills", "skills.list"],
+  ["plugins", "plugin.list"],
+  ["permissions", "permission.rules"],
+  ["model", "model.list"],
+  ["context", "context.used"],
+  ["agents", "agent.list"],
+  ["mcp", "mcp.status"],
+  ["config", "config.read"],
+] as const;
+
+export function claudeRows(
+  data: ReturnType<typeof claudeSession>,
+  model: string,
+  t: Copy,
+) {
+  return [
+    ...listingRows(data.listing, t, data.sources),
+    [
+      "model",
+      model + " · " + t("Session effort", "会话推理强度") + " " + data.level,
+    ],
+    [
+      "context",
+      (data.pending
+        ? t("Branch prepared · send to save", "分支已准备 · 发送后保存")
+        : data.resumed
+          ? t("Resumed", "已恢复")
+          : t("New session", "新会话")) +
+        " · " +
+        (data.used === undefined
+          ? t("Use /context for token counts", "输入 /context 查看令牌数")
+          : data.used + " / " + data.limit + " tokens"),
+    ],
+    [
+      "context",
+      data.used === undefined
+        ? t(
+            "Claude Code counts tokens at the configured endpoint.",
+            "Claude Code 通过已配置的节点统计令牌。",
+          )
+        : t("Auto-compact", "自动压缩") +
+          " · " +
+          (data.auto ? t("On", "开") : t("Off", "关")),
+    ],
+    [
+      "agents",
+      t("Reported by Claude Code", "Claude Code 报告") +
+        " · " +
+        (data.agents.join(", ") || "0"),
+    ],
+    [
+      "mcp",
+      t("Servers in this connection", "当前连接的服务数") +
+        " · " +
+        data.servers,
+    ],
+    [
+      "config",
+      t("Style", "风格") + " · " + data.style + " · " + data.styles.join(", "),
+    ],
+    ...(
+      [
+        ["policySettings", t("Managed policy", "托管策略")],
+        ["flagSettings", t("Launch", "本次启动")],
+        ["localSettings", t("Project local", "项目本地")],
+        ["projectSettings", t("Project", "项目")],
+        ["userSettings", t("User", "用户")],
+      ] as const
+    ).map(
+      ([name, title]) =>
+        [
+          "config",
+          title +
+            " · " +
+            name +
+            " · " +
+            (data.sources.includes(name)
+              ? t("reported", "已报告")
+              : t("not reported", "未报告")),
+        ] as const,
+    ),
+    [
+      "config",
+      t(
+        "/language and /style apply once. Manage persistent settings on the host. Restricted mode can ignore them.",
+        "/language 和 /style 只作用于本轮。持久设置由主机管理，受限模式可能忽略。",
+      ),
+    ],
+    [
+      "config",
+      t("Native text commands", "原生文本命令") + " · " + data.commands,
+    ],
+    [
+      "config",
+      t(
+        "Restricted mode. Check model and sign-in on the host, then check again here.",
+        "受限模式。请在主机核对模型与登录后在此重新检查。",
+      ),
+    ],
+  ] as const;
+}
+
+export function lookupQuery(name: string) {
+  if (name === "context") return "?context=1";
+  return [
+    "config",
+    "hooks",
+    "plugins",
+    "skills",
+    "permissions",
+    "styles",
+    "models",
+    "commands",
+    "cost",
+    "host",
+    "version",
+    "usage",
+    "mcp",
+  ].includes(name)
+    ? "?inspect=" + name
+    : "";
+}
+
+function listing(value: unknown) {
+  const row = record(value);
+  const kind = text(row.kind);
+  const size = Object.keys(row).length;
+  const list = (v: unknown) =>
+    names(v, 256, (s) => /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(s));
+  const n = (v: unknown) => count(v, 4294967295);
+  switch (kind) {
+    case "config": {
+      check(
+        size === 2 &&
+          Array.isArray(row.groups) &&
+          row.groups.length >= 1 &&
+          row.groups.length <= 6,
+      );
+      const groups = row.groups.map((v: unknown) => {
+        const group = record(v);
+        check(Object.keys(group).length === 2);
+        const fields = names(group.fields, settings.size, (key) =>
+          settings.has(key),
+        );
+        check(fields.every((key, i) => !i || key > (fields[i - 1] ?? "")));
+        return { fields, hidden: n(group.hidden) };
+      });
+      return { kind, groups } as const;
+    }
+    case "permissions":
+      check(size === 5 && typeof row.managed === "boolean");
+      return {
+        kind,
+        ask: n(row.ask),
+        deny: n(row.deny),
+        allow: n(row.allow),
+        managed: row.managed,
+      } as const;
+    case "hooks":
+      check(size === 4 && typeof row.disabled === "boolean");
+      return {
+        kind,
+        events: list(row.events),
+        disabled: row.disabled,
+        configured: n(row.configured),
+      } as const;
+    case "plugins":
+      check(size === 4 && typeof row.held === "boolean");
+      return {
+        kind,
+        names: list(row.names),
+        held: row.held,
+        errors: n(row.errors),
+      } as const;
+    case "mcpDisabled":
+      check(size === 1);
+      return { kind } as const;
+    case "mcp": {
+      const tools = row.tools;
+      check(
+        size === 2 &&
+          Array.isArray(tools) &&
+          tools.length <= 32 &&
+          tools.every(validMcp) &&
+          new Set(tools.map((t) => t.name)).size === tools.length,
+      );
+      return { kind, tools } as const;
+    }
+    case "usage": {
+      const usd = text(row.usd);
+      check(
+        size === 6 &&
+          typeof row.limits === "boolean" &&
+          /^(0|[1-9][0-9]{0,11})([.][0-9]{1,12})?$/.test(usd),
+      );
+      return {
+        kind,
+        usd,
+        apiMs: n(row.apiMs),
+        added: n(row.added),
+        removed: n(row.removed),
+        limits: row.limits,
+      } as const;
+    }
+    case "cost": {
+      const usd = text(row.usd);
+      check(
+        size === 3 &&
+          typeof row.uncertain === "boolean" &&
+          /^(0|[1-9][0-9]{0,11})([.][0-9]{1,12})?$/.test(usd),
+      );
+      return { kind, usd, uncertain: row.uncertain } as const;
+    }
+    case "host":
+      check(
+        size === 4 &&
+          row.login === "environmentKey" &&
+          row.restricted === true &&
+          row.version === "2.1.353",
+      );
+      return { kind, version: row.version } as const;
+    case "version":
+      check(size === 2 && row.version === "2.1.353");
+      return { kind, version: row.version } as const;
+    case "commands":
+      check(size === 3);
+      return {
+        kind,
+        names: list(row.names),
+        hidden: count(row.hidden, 2048),
+      } as const;
+    case "models":
+    case "styles":
+    case "skills":
+      check(size === 2);
+      return { kind, names: list(row.names) } as const;
+    default:
+      throw new Error("Unexpected inspection");
+  }
+}
+
+function listingRows(
+  data: ReturnType<typeof listing> | undefined,
+  t: Copy,
+  sources: string[],
+) {
+  const rows: [string, string][] = [];
+  if (!data) return rows;
+  const add = (s: string) => rows.push([data.kind, s]);
+  switch (data.kind) {
+    case "config":
+      add(t("Inspection only · Values hidden", "本次检查 · 已隐藏设置值"));
+      data.groups.forEach(({ fields, hidden }, i) => {
+        const source = i ? sources[i - 1] : t("Effective", "生效");
+        add(
+          source +
+            t(" · Fields ", " · 字段数 ") +
+            fields.length +
+            t(" · Omitted ", " · 已省略 ") +
+            hidden,
+        );
+        for (const field of fields) add(source + " · " + field);
+      });
+      break;
+    case "cost":
+      add(
+        t("Native estimate USD ", "原生估算 USD ") +
+          data.usd +
+          t(" · May exclude earlier processes", " · 可能不含先前进程"),
+      );
+      if (data.uncertain)
+        add(
+          t(
+            "Unknown model pricing · Estimate may be inaccurate",
+            "模型定价未知 · 估算可能不准",
+          ),
+        );
+      break;
+    case "host":
+      add("Claude Code " + data.version);
+      add(
+        t(
+          "Restricted · Environment key detected. Model access untested.",
+          "受限模式 · 已检测到环境密钥，未测试模型访问。",
+        ),
+      );
+      add(
+        t(
+          "On the server host, check claude auth status and claude --version.",
+          "在服务主机检查 claude auth status 和 claude --version。",
+        ),
+      );
+      add(
+        t(
+          "Keep credentials on the host. After a service restart, start a new session.",
+          "凭据留在主机。服务重启后请新建会话。",
+        ),
+      );
+      add(
+        t(
+          "Installation and program trust need host approval. See claude install --help.",
+          "安装与程序信任需要主机授权。请查看 claude install --help。",
+        ),
+      );
+      add(
+        t(
+          "For settings, check /config, /permissions and /hooks. Host policy applies.",
+          "通过 /config、/permissions、/hooks 核对设置。主机策略始终生效。",
+        ),
+      );
+      add(
+        t(
+          "Use claude plugin list on the host. /plugins checks this restricted process only.",
+          "在主机运行 claude plugin list。/plugins 只检查受限进程。",
+        ),
+      );
+      add(
+        t(
+          "Use claude mcp --help on the host. Only enrolled services appear in /mcp.",
+          "在主机查看 claude mcp --help。/mcp 仅检查已登记服务。",
+        ),
+      );
+      add(
+        t(
+          "Host background sessions and logs stay separate. See claude agents --help.",
+          "主机后台会话及日志独立管理。请查看 claude agents --help。",
+        ),
+      );
+      add(
+        t(
+          "Check /host again for version and sign-in. Verify host-only changes there.",
+          "再次用 /host 核对版本与登录。主机专属变更请在主机复核。",
+        ),
+      );
+      break;
+    case "version":
+      add(
+        "Claude Code " +
+          data.version +
+          t(" · Native control verified", " · 原生控制接口已核实"),
+      );
+      break;
+    case "commands":
+      add(
+        t("Built-ins", "内置命令") +
+          " · " +
+          data.names.length +
+          t(" · Hidden ", " · 隐藏 ") +
+          data.hidden,
+      );
+      add(
+        t(
+          "Inspection only. Use the composer menu for integrated actions.",
+          "仅供查看。已接入的操作见输入菜单。",
+        ),
+      );
+      for (const name of data.names) add(name);
+      break;
+    case "mcpDisabled":
+      add(
+        t(
+          "Disabled by Claude Code. Ask the host operator to enable the service and check /mcp again.",
+          "Claude Code 已停用服务。请主机管理员启用后用 /mcp 复查。",
+        ),
+      );
+      break;
+    case "mcp":
+      add(
+        data.tools.length
+          ? t(
+              "/mcp-tool name task · /mcp-call name {} after chat · Each call requires approval",
+              "/mcp-tool 名称 任务 · 对话后可用 /mcp-call 名称 {} · 每次调用均需审批",
+            )
+          : t(
+              "No tools. Ask the server operator to check YIWOCODE_CLAUDE_MCP.",
+              "无工具。请服务管理员核对 YIWOCODE_CLAUDE_MCP。",
+            ),
+      );
+      for (const tool of data.tools) {
+        add(tool.name);
+        if (tool.resource)
+          add("/mcp-read " + tool.name + " · " + tool.resource);
+      }
+      break;
+    case "usage":
+      add(
+        t(
+          "Native check · May exclude earlier processes",
+          "原生检查 · 可能不含先前进程",
+        ),
+      );
+      add(
+        t("Estimate USD ", "估算 USD ") +
+          data.usd +
+          " · API " +
+          data.apiMs +
+          " ms · " +
+          t("Lines", "行数") +
+          " +" +
+          data.added +
+          " −" +
+          data.removed,
+      );
+      add(
+        data.limits
+          ? t("Check limits on host", "请在主机查看限额")
+          : t("Rate limits unavailable", "限额不可用"),
+      );
+      break;
+    case "models":
+    case "styles":
+      add(
+        data.kind === "models"
+          ? t(
+              "Native aliases · /model shows the authorized binding",
+              "原生别名 · 用 /model 查看已授权的绑定",
+            )
+          : t(
+              "Restricted refresh · /style selects for one turn",
+              "受限刷新 · 用 /style 选择本轮风格",
+            ),
+      );
+      for (const name of data.names) add(name);
+      break;
+    case "permissions":
+      add(
+        t("Ask", "询问") +
+          " " +
+          data.ask +
+          " · " +
+          t("Deny", "拒绝") +
+          " " +
+          data.deny +
+          " · " +
+          t("Allow", "允许") +
+          " " +
+          data.allow,
+      );
+      if (data.managed) add(t("Managed rules only", "仅托管规则"));
+      add(
+        t(
+          "Counts describe host rules. Each tool still needs permission.",
+          "以上为主机规则数量。每次工具调用仍需授权。",
+        ),
+      );
+      break;
+    case "hooks":
+      add(t("Configured hooks", "已配置钩子") + " · " + data.configured);
+      if (data.disabled) add(t("All hooks disabled", "钩子全部禁用"));
+      add(t("Known events", "已知事件") + " · " + data.events.length);
+      for (const event of data.events) add(event);
+      break;
+    case "plugins":
+      add(
+        data.held
+          ? t(
+              "Refresh held to protect the prompt cache",
+              "为保护提示缓存暂缓刷新",
+            )
+          : t(
+              "Restricted check only · no session change",
+              "仅限受限检查 · 会话未改变",
+            ),
+      );
+      add(
+        t("Reported plugins", "报告的插件") +
+          " · " +
+          data.names.length +
+          " · " +
+          t("Errors", "错误") +
+          " " +
+          data.errors,
+      );
+      for (const name of data.names) add(name);
+      break;
+    case "skills":
+      add(
+        t("Skills in this restricted check", "本次受限检查中的技能") +
+          " · " +
+          data.names.length,
+      );
+      for (const name of data.names) add(name);
+  }
+  rows.unshift([
+    data.kind,
+    t(
+      "Check settings and policy in Claude Code on the host, then check again here.",
+      "请在主机上的 Claude Code 核对设置和策略，然后在此复查。",
+    ),
+  ]);
+  return rows;
+}

@@ -117,6 +117,17 @@ test("Claude Code binds just the verified text model and supports login recovery
     parseNative(data, workspaceId, "claude");
   expect(decode(claude).provider).toBe("claude");
   const local = { ...target, id: "deepseek-v4.1-flash-1214" };
+  const selected = {
+    ...local,
+    efforts: ["default", "low", "medium", "high", "xhigh", "max"],
+  };
+  expect(decode({ ...claude, models: [selected] }).models).toEqual([selected]);
+  expect(() =>
+    decode({
+      ...claude,
+      models: [{ ...local, efforts: ["default", "unknown"] }],
+    }),
+  ).toThrow();
   expect(decode({ ...claude, models: [local] }).models).toEqual([local]);
   expect(decode({ ...claude, status: "signedOut", models: [] }).models).toEqual(
     [],
@@ -258,4 +269,325 @@ test("Pi SDK accepts one pinned text target and no extension inputs", () => {
       parseNative({ ...target, ...change }, workspaceId, "pi"),
     ).toThrow();
   }
+});
+
+import { claudeSession } from "./claudeSession";
+
+test("Claude controls project only bounded public metadata", () => {
+  const sample = {
+    resumed: false,
+    forkPending: true,
+    style: "default",
+    styles: ["default"],
+    appliedEffort: "low",
+    agents: ["Plan", "Explore"],
+    commands: 0,
+    mcpServers: 0,
+    settings: ["flagSettings"],
+    context: { used: 24, limit: 1000, autoCompact: true },
+  };
+  expect(claudeSession(sample).pending).toBe(true);
+  for (const delta of [
+    { resumed: true },
+    { agents: ["/path"] },
+    { agents: ["Plan", "Plan"] },
+    { account: {} },
+    { settings: ["unknown"] },
+    { used: 1.5 },
+    { limit: 0 },
+  ])
+    expect(() => claudeSession({ ...sample, ...delta })).toThrow();
+});
+
+import { structured, turn } from "./structured";
+test("structured output preserves task spacing and rejects ambiguous fields", () => {
+  expect(structured(" /json n:integer,ok:boolean  结果\n  β")).toEqual({
+    fields: { n: "integer", ok: "boolean" },
+    prompt: " 结果\n  β",
+  });
+  for (const command of [
+    "/json n:string,n:boolean x",
+    "/json n:string:integer x",
+    "/json n:string ",
+    "/json ../name:string x",
+    "/json n:array x",
+  ])
+    expect(structured(command)).toBeUndefined();
+});
+test("selected tools can narrow a turn without enabling shell access", () => {
+  const scope = { agents: [], styles: [], limit: 0, auto: false };
+  expect(
+    turn("/tools Glob,Grep,ListAgents,ToolSearch,TaskList task", scope)?.choice,
+  ).toEqual({
+    toolSet: ["Glob", "Grep", "ListAgents", "ToolSearch", "TaskList"],
+  });
+  expect(turn("/tools Read,ReportFindings task", scope)?.choice).toEqual({
+    toolSet: ["Read", "ReportFindings"],
+  });
+  expect(turn("/deny-tools ReportFindings task", scope)).toBeUndefined();
+  expect(turn("/report  check \n line 2", scope)).toEqual({
+    prompt: " check \n line 2",
+    choice: { toolSet: ["Read", "ReportFindings"] },
+  });
+  expect(turn("/wake  ask again", scope)).toEqual({
+    prompt: " ask again",
+    choice: { toolSet: ["ScheduleWakeup"] },
+  });
+  expect(turn("/wake ", scope)).toBeUndefined();
+  expect(turn("/report ", scope)).toBeUndefined();
+  expect(turn("/tools ScheduleWakeup task", scope)?.choice).toEqual({
+    toolSet: ["ScheduleWakeup"],
+  });
+  expect(turn("/tools EnterPlanMode,ExitPlanMode task", scope)?.choice).toEqual(
+    {
+      toolSet: ["EnterPlanMode", "ExitPlanMode"],
+    },
+  );
+  expect(turn("/deny-tools Glob task", scope)).toBeUndefined();
+  expect(turn("/tools none task", scope)?.choice).toEqual({ toolSet: [] });
+  expect(turn("/tools Bash task", scope)).toBeUndefined();
+  expect(turn("/tools Write,Bash task", scope, true)?.choice).toEqual({
+    toolSet: ["Write", "Bash"],
+  });
+  for (const tools of [
+    "ToolSearch",
+    "Read,ToolSearch",
+    "EnterPlanMode",
+    "ExitPlanMode",
+    "ScheduleWakeup,Read",
+    "ScheduleWakeup,ScheduleWakeup",
+    "EnterPlanMode,ExitPlanMode,Write",
+    "none,Read",
+    "Read,Read",
+    "read",
+    "Read,",
+    "Unknown",
+  ])
+    expect(turn("/tools " + tools + " task", scope, true)).toBeUndefined();
+});
+test("local actions need an explicit resumed selection and cannot become text", () => {
+  const scope = {
+    agents: [],
+    styles: [],
+    limit: 1,
+    auto: false,
+    resumed: true,
+    sessionActions: ["color", "goal", "rename", "recap", "list-agents"],
+  };
+  for (const [draft, part] of [
+    ["/recap", { name: "recap" }],
+    ["/list-agents", { name: "list-agents" }],
+    ["/goal status", { name: "goal" }],
+    ["/goal run Reply OK", { name: "goal", argument: "run Reply OK" }],
+    ["/goal clear", { name: "goal", argument: "clear" }],
+    ["/rename Atlas 1", { name: "rename", argument: "Atlas 1" }],
+    ["/color pink", { name: "color", argument: "pink" }],
+  ] as const) {
+    expect(turn(draft, scope)).toEqual({
+      native: { type: "native_command", ...part },
+    });
+    expect(turn(draft, { ...scope, resumed: false })).toBeUndefined();
+    expect(turn(draft, { ...scope, sessionActions: [] })).toBeUndefined();
+  }
+  for (const draft of [
+    "/recap extra",
+    "/list-agents extra",
+    "/goal",
+    "/goal run",
+    "/goal run CLEAR",
+    "/goal run /clear",
+    "/goal run  test",
+    "/rename ",
+    "/rename /edit",
+    "/color white",
+    "/color red\nextra",
+  ])
+    expect(turn(draft, scope)).toBeUndefined();
+});
+test("Claude launch options preserve the task and validate scope and units", () => {
+  const scope = {
+    agents: ["general-purpose"],
+    styles: [],
+    limit: 0,
+    auto: false,
+  };
+  for (const [command, choice] of [
+    ["/system outline", { systemPreset: "outline" }],
+    ["/append outline", { appendPreset: "outline" }],
+    ["/bare on", { bare: true }],
+    ["/dynamic off", { excludeDynamic: true }],
+    ["/budget 1", { budgetMicros: 1 }],
+    ["/budget 1000000", { budgetMicros: 1000000 }],
+    ["/prompts host", { permissionPrompts: "host" }],
+    ["/receipt on", { replayUser: true }],
+    ["/language Chinese", { language: "Chinese" }],
+    ["/delegate general-purpose", { delegate: "general-purpose" }],
+  ] as const)
+    expect(turn(command + "  a\nb", scope)).toEqual({
+      prompt: " a\nb",
+      choice,
+    });
+  expect(
+    turn("/delegate general-purpose task", { ...scope, agents: [] }),
+  ).toBeUndefined();
+  for (const cmd of [
+    "/bare off",
+    "/dynamic on",
+    "/budget 01",
+    "/budget 1.2",
+    "/budget +1",
+    "/budget 0",
+    "/budget 1000001",
+    "/system raw",
+    "/append raw",
+    "/receipt off",
+    "/prompts none",
+    "/delegate Plan",
+  ])
+    expect(turn(cmd + " task", scope)).toBeUndefined();
+});
+
+test("file restores and direct MCP controls require a specific live selection", () => {
+  const scope = {
+    agents: [],
+    styles: [],
+    limit: 1,
+    auto: false,
+    resumed: true,
+  };
+  const item = {
+    name: "mcp__atlas__ping",
+    generation: "1".repeat(64),
+    resource: "ui://atlas/receipt",
+  };
+  expect(turn("/read-state latest task more", scope)).toEqual({
+    prompt: "task more",
+    choice: { readState: "latest" },
+  });
+  expect(
+    turn("/read-state latest task", { ...scope, resumed: false }),
+  ).toBeUndefined();
+  expect(turn("/read-state file task", scope)).toBeUndefined();
+  expect(turn("/checkpoint on write", scope)?.choice).toEqual({
+    fileCheckpoint: true,
+  });
+  for (const [draft, choice] of [
+    ["/rewind latest", { rewindFiles: "latest" }],
+    ["/mcp-read " + item.name, { mcpRead: item }],
+    ["/mcp-reconnect " + item.name, { mcpReconnect: item }],
+    ["/mcp-call " + item.name + " {}", { mcpCall: item }],
+  ] as const) {
+    expect(turn(draft, scope, false, [item])?.choice).toEqual(choice);
+    expect(
+      turn(draft, { ...scope, resumed: false }, false, [item]),
+    ).toBeUndefined();
+    expect(turn(draft + " more", scope, false, [item])).toBeUndefined();
+  }
+  expect(
+    turn("/mcp-read " + item.name, scope, false, [
+      { ...item, resource: "ui://other/receipt" },
+    ]),
+  ).toBeUndefined();
+});
+
+test("skills require a live built-in and preserve unambiguous arguments", () => {
+  const scope = {
+    agents: [],
+    styles: [],
+    limit: 1,
+    auto: false,
+    resumed: true,
+    builtinSkills: ["dataviz", "custom"],
+  };
+  expect(turn("/root libs/src task", scope)?.choice).toEqual({
+    repoRoot: "libs/src",
+  });
+  for (const path of [
+    "/src",
+    "../src",
+    "a//b",
+    ".git",
+    "a/./b",
+    "a.".repeat(150),
+  ])
+    expect(turn("/root " + path + " task", scope)).toBeUndefined();
+  expect(turn("/init project task", scope)).toBeUndefined();
+  expect(turn("/init project task", { ...scope, projectGuide: true })).toEqual({
+    prompt: "task",
+    choice: { projectGuide: true },
+  });
+  const prefix = "/skill dataviz ";
+  const prompt = 'A  "line"\nsecond';
+  expect(turn(prefix + prompt, scope)).toEqual({
+    prompt,
+    choice: { skill: "dataviz" },
+  });
+  expect(
+    turn(prefix + prompt, { ...scope, builtinSkills: [] }),
+  ).toBeUndefined();
+  expect(turn("/skill custom task", scope)).toBeUndefined();
+  for (const bad of [
+    " x",
+    "x ",
+    "/x",
+    "x\0y",
+    "x\ry",
+    "x</command-name>",
+    "字".repeat(5500),
+  ])
+    expect(turn(prefix + bad, scope)).toBeUndefined();
+});
+
+test("Config ties public fields to their reported sources without values", () => {
+  const sample = {
+    resumed: false,
+    forkPending: false,
+    style: "default",
+    styles: ["default"],
+    appliedEffort: "low",
+    agents: [],
+    commands: 0,
+    mcpServers: 0,
+    settings: ["flagSettings"],
+  };
+  const group = { fields: ["env", "permissions"], hidden: 1 };
+  const read = (groups: unknown[]) =>
+    claudeSession({ ...sample, listing: { kind: "config", groups } });
+  expect(read([group, group]).listing?.kind).toBe("config");
+  for (const bad of [
+    [group],
+    [group, { ...group, value: "secret" }],
+    [group, { ...group, fields: ["private"] }],
+    [group, { ...group, fields: ["model", "model"] }],
+  ])
+    expect(() => read(bad)).toThrow();
+});
+test("Host inspection cannot forward credentials or assert unrestricted access", () => {
+  const sample = {
+    resumed: false,
+    forkPending: false,
+    style: "default",
+    styles: ["default"],
+    appliedEffort: "low",
+    agents: [],
+    commands: 0,
+    mcpServers: 0,
+    settings: [],
+  };
+  const listing = {
+    kind: "host",
+    login: "environmentKey",
+    restricted: true,
+    version: "2.1.353",
+  };
+  expect(claudeSession({ ...sample, listing }).listing?.kind).toBe("host");
+  for (const patch of [
+    { account: "private" },
+    { restricted: false },
+    { version: "2.1.354" },
+    { login: "other" },
+  ])
+    expect(() =>
+      claudeSession({ ...sample, listing: { ...listing, ...patch } }),
+    ).toThrow();
 });

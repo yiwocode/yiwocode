@@ -8,6 +8,7 @@ import {
   deviceBytes,
   addDevice,
   contextFiles,
+  claudeSuggestions,
   limits,
   type Pick,
 } from "./turnInputs";
@@ -19,6 +20,7 @@ function selectable(path: string) {
 }
 type Props = {
   projectOnly?: boolean;
+  claude?: boolean;
   t: Copy;
   user: Identity;
   sid: string;
@@ -119,6 +121,7 @@ function DevicePreview({
 
 export function ContextPicker({
   projectOnly,
+  claude,
   t,
   user,
   sid,
@@ -128,6 +131,7 @@ export function ContextPicker({
   term,
   close,
 }: Props) {
+  const [native, selectNative] = useState(false);
   const [picks, set] = useState(items);
   const [query, search] = useState(term);
   const [matches, show] = useState<Match[]>();
@@ -144,6 +148,7 @@ export function ContextPicker({
     return () => work.current?.abort();
   }, []);
   useEffect(() => {
+    if (native) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void candidates(user, sid, query, controller.signal).then(
@@ -159,12 +164,13 @@ export function ContextPicker({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [user, sid, query]);
+  }, [user, sid, query, native]);
   const files =
     matches?.filter(
       (f) => !picks.some((p) => "path" in p && p.path === f.path),
     ) ?? [];
   function change(term: string) {
+    selectNative(false);
     show(undefined);
     select(0);
     search(term);
@@ -214,7 +220,7 @@ export function ContextPicker({
       return;
     }
     void run(async (signal) => {
-      const [item] = await contextFiles(user, sid, [file.path], signal);
+      const [item] = await contextFiles(user, sid, [file.path], signal, native);
       check(item);
       const next = [...picks, item];
       limits(next);
@@ -282,6 +288,7 @@ export function ContextPicker({
           {t("Find files", "查找文件")}
           <input
             autoComplete="off"
+            readOnly={pending}
             value={query}
             ref={input}
             placeholder={t("Relative path or content", "相对路径或内容")}
@@ -317,6 +324,37 @@ export function ContextPicker({
             }}
           />
         </label>
+        {claude && (
+          <button
+            type="button"
+            disabled={
+              pending || !query.trim() || Array.from(query).length > 128
+            }
+            onClick={() => {
+              selectNative(true);
+              show(undefined);
+              void run(async (signal) => {
+                try {
+                  const list = await claudeSuggestions(
+                    user,
+                    sid,
+                    query,
+                    signal,
+                  );
+                  signal.throwIfAborted();
+                  show(list);
+                } catch (e) {
+                  if (!signal.aborted) show([]);
+                  throw e;
+                }
+              });
+            }}
+          >
+            {native
+              ? t("Recheck with Claude Code", "用 Claude Code 复查")
+              : t("Find with Claude Code", "用 Claude Code 查找")}
+          </button>
+        )}
         <div id="palette-results">
           {!matches ? (
             <p role="status">{t("Searching…", "正在查找…")}</p>
@@ -349,7 +387,7 @@ export function ContextPicker({
                 {file.path}
                 {file.directory ? "/" : ""}
               </bdi>
-              <span>{t("Project", "远程项目")}</span>
+              <span>{native ? "Claude Code" : t("Project", "远程项目")}</span>
             </button>
           ))}
           {picks.map((p, i) => {

@@ -133,7 +133,10 @@ export function parseNative(
     );
     const model = models[0];
     if (model) {
-      check(model.inputs.length === 1 && model.efforts.length === 1);
+      check(
+        model.inputs.length === 1 &&
+          (provider === "claude" || model.efforts.length === 1),
+      );
       if (provider === "rpi") checkRpiTarget(model.id, model.defaultEffort);
       else if (provider === "pi") {
         check(data.version === "1.11.0");
@@ -153,7 +156,8 @@ export function parseNative(
         checkAgyTarget(model.id, model.defaultEffort);
       } else {
         check(data.version === "2.1.353");
-        checkClaudeTarget(model.id, model.defaultEffort);
+        check(model.defaultEffort === "default");
+        for (const level of model.efforts) checkClaudeTarget(model.id, level);
       }
     }
   }

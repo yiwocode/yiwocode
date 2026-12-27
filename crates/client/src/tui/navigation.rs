@@ -613,6 +613,7 @@ impl Wire {
                         &choice.project.workspace_id,
                         &choice.profile,
                         Some(crate::sessions::Selection {
+                            fork: None,
                             model: &choice.model,
                             revision: choice.revision,
                             effort: None,

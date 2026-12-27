@@ -2,6 +2,25 @@
 //! independently verified native file change can populate the diff pane.
 use super::*;
 
+fn mcp_source(actual: &Value, host: &str, app: bool) -> bool {
+    let mut expected = json!({"name":host,"source":"dynamic"});
+    if app {
+        expected["opens_mcp_app"] = json!(true);
+    }
+    actual == &expected
+}
+
+#[test]
+fn claude_mcp_app_flag_requires_a_registered_and_discovered_resource() {
+    let plain = json!({"name":"atlas","source":"dynamic"});
+    let app = json!({"name":"atlas","source":"dynamic","opens_mcp_app":true});
+    assert!(mcp_source(&plain, "atlas", false));
+    assert!(mcp_source(&app, "atlas", true));
+    assert!(!mcp_source(&app, "other", true));
+    assert!(!mcp_source(&app, "atlas", false));
+    assert!(!mcp_source(&plain, "atlas", true));
+}
+
 impl Live {
     fn ordinal(&mut self) -> Result<u16> {
         self.ordinal = self
@@ -32,16 +51,58 @@ impl Live {
             ClaudeEvent::Permission(id) => {
                 let ordinal = self.ordinal()?;
                 let name = self.rpc.tool.as_ref().ok_or(Error::Identity)?.name.clone();
-                if name == "Bash" && !self.shell {
+                if !process::tools(self.purpose, self.shell, self.choice.as_ref())
+                    .contains(&name.as_str())
+                {
+                    return Err(Error::Identity);
+                }
+                let background = matches!(
+                    self.choice,
+                    Some(Choice::BackgroundShell(true) | Choice::Delegate(_))
+                );
+                if background && (ordinal != 1 || !self.rpc.waiting.is_empty()) {
                     return Err(Error::Identity);
                 }
                 let stage = match name.as_str() {
                     "Read" => "Read",
+                    "ReportFindings" => "Review",
+                    "ScheduleWakeup" => "Wake-up",
+                    n if super::planning::supported(n) => "Plan mode",
+                    n if super::tasks::supported(n) => "Task",
+                    n if super::search::supported(n) => "Search",
                     "Edit" | "Write" => "File change",
+                    "Agent" if background => "Subagent",
+                    "Bash" if background => "Background command",
                     "Bash" => "Command",
+                    _ if name.starts_with("mcp__") => {
+                        let (host, _) = yiwocode_protocol::native::listing::McpTool::parts(&name)
+                            .ok_or(Error::Identity)?;
+                        let selected = self
+                            .choice
+                            .as_ref()
+                            .and_then(Choice::mcp)
+                            .filter(|item| item.name == name)
+                            .ok_or(Error::Identity)?;
+                        if !mcp_source(
+                            &frame["request"]["mcp_server"],
+                            host,
+                            selected.resource.is_some(),
+                        ) {
+                            return Err(Error::Identity);
+                        }
+                        "MCP"
+                    }
                     "AskUserQuestion" => "Question",
                     _ => return Err(Error::Identity),
                 };
+                if name == "ScheduleWakeup" && ordinal > 1 {
+                    self.blocked_wake = Some(wake::Refusal::new(&mut self.rpc, id)?);
+                    return Ok(Event::Tool {
+                        ordinal,
+                        stage: ToolStage::Started(stage),
+                        text: "Repeated wake-up request\n".into(),
+                    });
+                }
                 let text = format!("{name} requested\n");
                 self.inspection = Some(review::inspect(
                     id,
@@ -50,6 +111,7 @@ impl Live {
                     &self.workspace,
                     name,
                     frame["request"]["input"].take(),
+                    (self.choice.as_ref(), self.planning.active()),
                 ));
                 Ok(Event::Tool {
                     ordinal,
@@ -58,6 +120,16 @@ impl Live {
                 })
             }
             ClaudeEvent::Written(id) | ClaudeEvent::Denied(id) | ClaudeEvent::Failed(id) => {
+                if let Some(blocked) = self.blocked_wake.take() {
+                    if !denied || blocked.writing() || blocked.id != id {
+                        return Err(Error::Identity);
+                    }
+                    return Ok(Event::Tool {
+                        ordinal: self.ordinal,
+                        stage: ToolStage::Failed,
+                        text: "Additional wake-up blocked · One request per turn".into(),
+                    });
+                }
                 let ticket = self
                     .ticket
                     .take()
@@ -65,19 +137,83 @@ impl Live {
                     .ok_or(Error::Identity)?;
                 let key = ticket.key;
                 let result = &frame["tool_use_result"];
+                if let Some(job) = &mut self.job {
+                    if !success {
+                        return Err(Error::Identity);
+                    }
+                    job.launched(result)?;
+                    self.pending.push_back(Event::Tool {
+                        ordinal: self.ordinal,
+                        stage: ToolStage::Output,
+                        text: "Running in the background. Stop interrupts this turn.\n".into(),
+                    });
+                    return Ok(Event::Resolved(key));
+                }
+                let transition = self.planning.finish(&ticket.name, success)?;
                 let (stage, text) = if success {
                     if let Some(file) = ticket.file {
                         let reader = self.reader.clone().ok_or(Error::Identity)?;
                         let text = format!("{} completed · {}", ticket.name, file.path);
+                        let full_read =
+                            ticket.name == "Read" && file.matches_read(&self.workspace, result);
                         let mut report = std::mem::take(&mut self.changes);
                         self.proof = Some(tokio::task::spawn_blocking(move || {
                             let file =
                                 std::sync::Arc::try_unwrap(file).map_err(|_| Error::Identity)?;
                             file.verify(&reader)?;
+                            let read = if full_read {
+                                file.verified_read(&reader)
+                            } else {
+                                None
+                            };
                             let patch = report.record(file.into());
-                            Ok((report, patch))
+                            Ok((report, patch, read))
                         }));
                         (ToolStage::Completed(None), text)
+                    } else if let Some(mode) = transition {
+                        (ToolStage::Completed(None), mode.into())
+                    } else if ticket.name == "ScheduleWakeup" {
+                        self.wake
+                            .schedule(ticket.input.as_ref().ok_or(Error::Identity)?, result)?;
+                        (
+                            ToolStage::Completed(None),
+                            "Wake-up scheduled · Waiting in this turn · Interrupt to cancel".into(),
+                        )
+                    } else if ticket.name == "ReportFindings" {
+                        let text = findings::summary(
+                            ticket.input.as_ref().ok_or(Error::Identity)?,
+                            result,
+                        )
+                        .ok_or(Error::Identity)?;
+                        (ToolStage::Completed(None), visible(&text, &self.workspace))
+                    } else if super::tasks::supported(&ticket.name) {
+                        let text = super::tasks::summary(
+                            &ticket.name,
+                            ticket.input.as_ref().ok_or(Error::Identity)?,
+                            result,
+                        )
+                        .ok_or(Error::Identity)?;
+                        (ToolStage::Completed(None), visible(&text, &self.workspace))
+                    } else if super::search::supported(&ticket.name) {
+                        let text =
+                            super::search::summary(&ticket.name, result).ok_or(Error::Identity)?;
+                        (ToolStage::Completed(None), visible(&text, &self.workspace))
+                    } else if ticket.name.starts_with("mcp__") {
+                        let text = result
+                            .as_array()
+                            .ok_or(Error::Identity)?
+                            .iter()
+                            .filter_map(|v| v["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        (
+                            ToolStage::Completed(None),
+                            format!(
+                                "{} completed\n{}",
+                                ticket.name,
+                                visible(&text, &self.workspace)
+                            ),
+                        )
                     } else if ticket.name == "Bash" {
                         let output = format!(
                             "{}\n{}",
@@ -128,7 +264,7 @@ impl Live {
     }
 }
 
-fn visible(output: &str, root: &Path) -> String {
+pub(super) fn visible(output: &str, root: &Path) -> String {
     let redacted = output.replace(root.to_string_lossy().as_ref(), ".");
     let mut text = String::new();
     for ch in redacted.trim_end().chars() {

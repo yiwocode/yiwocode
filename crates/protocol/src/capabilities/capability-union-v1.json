@@ -726,6 +726,7 @@
   "tools.search",
   "tools.select",
   "tools.shell",
+  "tools.shell.background",
   "tools.test",
   "tools.webFetch",
   "tools.webSearch",

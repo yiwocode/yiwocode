@@ -14,6 +14,10 @@ pub(crate) struct Report {
 }
 
 impl Report {
+    /// A discontinuous or incomplete edit history cannot authorize restoration.
+    pub(crate) fn continuous(&self) -> Option<&[Image]> {
+        (!self.partial && !self.files.is_empty()).then_some(self.files.as_slice())
+    }
     // Keep a single original and latest verified image per path. Do not
     // attribute an intervening external write to the native tool.
     pub(crate) fn record(&mut self, mut file: Image) -> Option<String> {

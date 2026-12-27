@@ -174,7 +174,8 @@ fn operation(name: String, payload: Value) -> Result<Operation, DecodeError> {
                 || (part["type"] == "native_command"
                     && (name != "turn.start"
                         || parts.len() != 1
-                        || part["name"] != "compact"
+                        || !(part["name"] == "compact" && part.get("argument").is_none()
+                            || crate::native::local::Local::part(part).is_some())
                         || payload.get("overrides").is_some()))
                 || part["version"].as_str().is_some_and(|v| {
                     v.len() != 64

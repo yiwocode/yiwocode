@@ -120,6 +120,9 @@ impl Live {
     ) -> Result<(), Error> {
         match self {
             Self::Codex(live) => live.deliver(delivery, effort).await?,
+            Self::Claude(live) if matches!(delivery, Delivery::Compact) => {
+                live.compact(turn).await?
+            }
             Self::Acp(_)
             | Self::Pi(_)
             | Self::Grok(_)

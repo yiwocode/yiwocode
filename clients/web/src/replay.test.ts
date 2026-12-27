@@ -1037,7 +1037,25 @@ test("Claude accepts an explicit project quote but never a device file or model 
       }),
     ).rejects.toThrow();
     await sendCommand(user, state, requestId, { type: "turn.start", payload });
-    expect(sent).toEqual([payload]);
+    const once = { ...payload, overrides: { reasoning: "low" } };
+    await sendCommand(user, state, requestId, {
+      type: "turn.start",
+      payload: once,
+    });
+    const compact = {
+      content: [{ type: "native_command" as const, name: "compact" as const }],
+    };
+    await sendCommand(user, state, requestId, {
+      type: "turn.start",
+      payload: compact,
+    });
+    await expect(
+      sendCommand(user, state, requestId, {
+        type: "turn.start",
+        payload: { ...compact, overrides: { reasoning: "low" } },
+      }),
+    ).rejects.toThrow();
+    expect(sent).toEqual([payload, once, compact]);
   } finally {
     vi.unstubAllGlobals();
   }
