@@ -430,6 +430,22 @@ impl Menu {
             self.invalidate();
         }
     }
+    fn history_target(&self) -> Option<Lookup> {
+        if !matches!(
+            self.inspection,
+            Lookup::Basic | Lookup::History | Lookup::Records
+        ) || self.pending.is_some()
+            || !self.claude()?.history_probe
+        {
+            return None;
+        }
+        let target = match self.filter.trim() {
+            "history" => Lookup::History,
+            "records" => Lookup::Records,
+            _ => return None,
+        };
+        (target != self.inspection).then_some(target)
+    }
     fn detail_key(&mut self, event: &Event, claude: bool) {
         let Event::Key(k) = event else { return };
         if k.kind == KeyEventKind::Release {
@@ -440,42 +456,30 @@ impl Menu {
                 self.details = false;
                 self.closed = true;
             }
-            Key::Char('r') if k.modifiers == KeyModifiers::CONTROL => {
-                if claude {
-                    let filter = Lookup::shortcut(self.filter.trim());
-                    self.lookup = match self.inspection {
-                        scope @ (Lookup::Mcp
-                        | Lookup::Cli
-                        | Lookup::Builtins
-                        | Lookup::Sdk
-                        | Lookup::Host
-                        | Lookup::Plugins
-                        | Lookup::Config) => scope,
-                        scope @ (Lookup::Records | Lookup::History)
-                            if !matches!(filter, Lookup::History | Lookup::Records) =>
-                        {
-                            scope
-                        }
-                        _ => filter,
-                    };
-                    if matches!(self.lookup, Lookup::History | Lookup::Records) {
-                        if self.pending.is_some() {
-                            self.lookup = Lookup::Basic;
-                            return;
-                        }
-                        if self.history_unavailable() {
-                            self.lookup = Lookup::Basic;
-                        }
-                    }
-                    if matches!(
-                        self.lookup,
-                        Lookup::Mcp | Lookup::Cli | Lookup::Builtins | Lookup::Sdk
-                    ) {
-                        self.start = 0;
-                    }
-                    self.inspection = self.lookup;
+            Key::Enter if claude && k.modifiers.is_empty() => {
+                if let Some(target) = self.history_target() {
+                    self.inspection = target;
+                    self.lookup = target;
+                    self.start = 0;
+                    self.invalidate();
                 }
-                self.scoped = None;
+            }
+            Key::Char('r') if k.modifiers == KeyModifiers::CONTROL => {
+                if self.pending.is_some() {
+                    return;
+                }
+                if claude {
+                    // Only the selected operation may be repeated. A filter can
+                    // match a service name without authorizing a new connection.
+                    self.lookup = match self.inspection {
+                        Lookup::Records | Lookup::History if self.history_unavailable() => {
+                            Lookup::Basic
+                        }
+                        scope => scope,
+                    };
+                    self.start = 0;
+                }
+                self.invalidate();
             }
             Key::Up => self.start = self.start.saturating_sub(1),
             Key::Down => self.start = self.start.saturating_add(1),
@@ -597,6 +601,28 @@ impl Menu {
                         "请主机管理员核对 Claude 历史 SDK。",
                     )
                 }
+            } else if super::claude(state) && self.history_target().is_some() {
+                if self.history_target() == Some(Lookup::Records) {
+                    tr(
+                        "Enter opens /records. Ctrl+R repeats the current check.",
+                        "按 Enter 打开 /records。Ctrl+R 复查当前操作。",
+                    )
+                } else {
+                    tr(
+                        "Enter opens /history. Ctrl+R repeats the current check.",
+                        "按 Enter 打开 /history。Ctrl+R 复查当前操作。",
+                    )
+                }
+            } else if super::claude(state)
+                && report.ready
+                && self.pending.is_none()
+                && !self.filter.trim().is_empty()
+                && shown.is_empty()
+            {
+                tr(
+                    "No matching capability. Clear the filter or press Esc and type / to choose an available command.",
+                    "没有匹配的能力。请清空筛选，或按 Esc 后输入 / 选择可用命令。",
+                )
             } else if history {
                 tr(
                     "Current session · A reply can have multiple records. Ctrl+R to recheck.",
@@ -779,6 +805,13 @@ impl Room {
         let Some(prefix) = slash::query(&self.draft, self.caret()) else {
             return vec![];
         };
+        self.offered_commands()
+            .into_iter()
+            .filter(|name| name.starts_with(prefix))
+            .collect()
+    }
+
+    fn offered_commands(&self) -> Vec<&'static str> {
         let mut items = vec!["status"];
         if self.position.delivery.is_none()
             && self.position.uncertain.is_none()
@@ -830,7 +863,6 @@ impl Room {
                 }
             }
         }
-        items.retain(|name| name.starts_with(prefix));
         items
     }
 
@@ -972,6 +1004,28 @@ impl Room {
             );
         }
         if !self.slash_open() {
+            if self.editor_active()
+                && super::claude(self.snapshot())
+                && self.coding.capabilities.pending.is_none()
+                && self
+                    .coding
+                    .capabilities
+                    .report
+                    .as_ref()
+                    .is_some_and(|r| r.ready)
+                && let Some((name, _)) = self.draft.trim_start().split_once(char::is_whitespace)
+                && let Some(command) = name.strip_prefix('/')
+                && !self.offered_commands().contains(&command)
+                && matches!(slash::resolve(&self.draft, &[], None), Route::Unknown)
+            {
+                return Some(
+                    tr(
+                        "Unavailable here. Type / to choose an available command.",
+                        "本会话不可用。输入 / 选择可用命令。",
+                    )
+                    .into(),
+                );
+            }
             return None;
         }
         let items = self.slash_items();
@@ -1735,7 +1789,8 @@ fn claude_host_search_preserves_spaces_and_inspection_on_retry() {
         ("records", Lookup::Records),
         ("history", Lookup::History),
     ] {
-        menu.open();
+        menu.inspect(filter);
+        assert!(std::mem::take(&mut menu.lookup) == scope);
         for query in [
             filter,
             "sdk local",
@@ -1781,21 +1836,68 @@ fn claude_host_search_keeps_ready_chat_without_history_probe() {
 }
 
 #[test]
-fn claude_host_search_can_switch_between_history_and_records_only() {
+fn claude_refresh_never_retargets_from_a_filter() {
+    use crossterm::event::KeyEvent;
+    let mut menu = Menu::default();
+    for name in std::iter::once("").chain(shortcuts::inspections().iter().map(|i| i.name)) {
+        menu.inspect(name);
+        let original = std::mem::take(&mut menu.lookup);
+        for other in shortcuts::inspections() {
+            menu.filter = other.name.into();
+            menu.detail_key(
+                &Event::Key(KeyEvent::new(Key::Char('r'), KeyModifiers::CONTROL)),
+                true,
+            );
+            assert!(
+                std::mem::take(&mut menu.lookup) == original,
+                "{name} -> {}",
+                other.name
+            );
+            assert!(menu.inspection == original);
+            assert_eq!(menu.filter, other.name);
+        }
+    }
+}
+
+#[test]
+fn claude_history_requires_an_explicit_selection() {
     use crossterm::event::KeyEvent;
     let mut menu = Menu::default();
     menu.open();
+    menu.filter = "records".into();
+    assert!(menu.history_target().is_none());
+    menu.enable("input.text");
+    let report = menu.report.as_mut().unwrap();
+    report.ready = false;
+    assert!(menu.history_target().is_none());
+    let report = menu.report.as_mut().unwrap();
+    report.ready = true;
+    report.claude = Some(
+        serde_json::from_value(serde_json::json!({
+            "resumed":true, "historyProbe":true, "forkPending":false,
+            "style":"default","styles":["default"],"appliedEffort":"default",
+            "agents":["claude"], "mcpServers":0, "commands":0, "settings":[]
+        }))
+        .unwrap(),
+    );
     for (name, expected) in [
         ("history", Lookup::History),
         ("records", Lookup::Records),
-        ("mcp", Lookup::Records),
         ("history", Lookup::History),
     ] {
         menu.filter = name.into();
         menu.detail_key(
-            &Event::Key(KeyEvent::new(Key::Char('r'), KeyModifiers::CONTROL)),
+            &Event::Key(KeyEvent::new(Key::Enter, KeyModifiers::NONE)),
             true,
         );
         assert!(std::mem::take(&mut menu.lookup) == expected);
+        assert!(menu.inspection == expected);
     }
+    menu.filter = "mcp".into();
+    menu.detail_key(
+        &Event::Key(KeyEvent::new(Key::Enter, KeyModifiers::NONE)),
+        true,
+    );
+    assert!(std::mem::take(&mut menu.lookup) == Lookup::Basic);
+    assert!(menu.inspection == Lookup::History);
 }

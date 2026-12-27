@@ -1126,7 +1126,7 @@ test("native history edits require an explicit writable observation", () => {
     expect(turn(draft, writable)).toBeUndefined();
 });
 
-import { reason, recheckInspection } from "./Capabilities";
+import { historyTarget, reason, recheckInspection } from "./Capabilities";
 test("shows history recheck guidance without hiding an authorization failure", () => {
   for (const entry of ["records", "history"]) {
     expect(reason("unavailable", (en) => en, "Claude Code", entry)).toContain(
@@ -1141,25 +1141,32 @@ test("shows history recheck guidance without hiding an authorization failure", (
   ).not.toContain("history");
 });
 
-test("Claude status can recheck history without activating services from a filter", () => {
+test("Claude checks keep the selected operation regardless of the filter", () => {
   expect(reason("unavailable", (en) => en, "Claude Code", "")).toContain(
     "history",
   );
-  for (const name of ["history", "records"]) {
-    expect(recheckInspection("Claude Code", "", name.toUpperCase())).toBe(name);
-    expect(recheckInspection("Claude Code", "", name, false)).toBe("");
-    expect(recheckInspection("Claude Code", name, "mcp", false)).toBe("");
-    expect(recheckInspection("Claude Code", "host", name)).toBe("host");
-    expect(recheckInspection("Claude Code", name, "mcp")).toBe(name);
-    expect(recheckInspection("Codex", "", name)).toBe("");
+  for (const current of ["", ...inspections.map((item) => item.name)]) {
+    expect(recheckInspection("Claude Code", current, true)).toBe(current);
+    expect(historyTarget("Claude Code", current, "mcp", true)).toBeUndefined();
   }
-  expect(recheckInspection("Claude Code", "history", "records")).toBe(
+  for (const name of ["history", "records"]) {
+    expect(recheckInspection("Claude Code", name, false)).toBe("");
+    expect(historyTarget("Claude Code", "", name, false)).toBeUndefined();
+    expect(historyTarget("Claude Code", "", name.toUpperCase(), true)).toBe(
+      name,
+    );
+    expect(historyTarget("Claude Code", "version", name, true)).toBeUndefined();
+    for (const item of inspections.filter(({ query }) => !query)) {
+      expect(historyTarget("Claude Code", item.name, name, true)).toBe(name);
+    }
+    expect(historyTarget("Codex", "", name, true)).toBeUndefined();
+  }
+  expect(historyTarget("Claude Code", "history", "records", true)).toBe(
     "records",
   );
-  expect(recheckInspection("Claude Code", "records", "history")).toBe(
+  expect(historyTarget("Claude Code", "records", "history", true)).toBe(
     "history",
   );
-  expect(recheckInspection("Claude Code", "", "mcp")).toBe("");
 });
 
 import { choices } from "./structured";

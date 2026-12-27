@@ -4,7 +4,12 @@ import { check, type Snapshot } from "./sessions";
 import type { Copy } from "./Access";
 import { Modal } from "./Navigator";
 import "./capabilities.css";
-import { claudeSession, claudeRows, lookupQuery } from "./claudeSession";
+import {
+  claudeSession,
+  claudeRows,
+  inspections,
+  lookupQuery,
+} from "./claudeSession";
 
 type Feature = { reported: string; integration: string; effective: string };
 type Report = {
@@ -195,17 +200,35 @@ export type Availability = ReturnType<typeof useCapabilities>;
 export function recheckInspection(
   agent: string,
   current: string,
-  search: string,
-  mayInspectHistory = true,
+  mayInspectHistory: boolean,
 ) {
   if (
-    agent !== "Claude Code" ||
-    (current && current !== "history" && current !== "records")
+    agent === "Claude Code" &&
+    !mayInspectHistory &&
+    (current === "history" || current === "records")
   )
-    return current;
-  if (!mayInspectHistory) return "";
+    return "";
+  return current;
+}
+
+export function historyTarget(
+  agent: string,
+  current: string,
+  search: string,
+  available: boolean,
+) {
+  if (!available) return;
+  const basic =
+    !current ||
+    inspections.some((item) => item.name === current && !item.query);
+  if (
+    agent !== "Claude Code" ||
+    (!basic && current !== "history" && current !== "records")
+  )
+    return;
   const name = search.trim().toLowerCase();
-  return name === "records" || name === "history" ? name : current;
+  if ((name === "records" || name === "history") && current !== name)
+    return name;
 }
 
 export function reason(
@@ -269,6 +292,7 @@ export function reason(
 
 export function CapabilityDetails({
   initialSearch,
+  filterText = initialSearch,
   availability,
   agent,
   model,
@@ -276,27 +300,33 @@ export function CapabilityDetails({
   cancel,
 }: {
   initialSearch: string;
+  filterText?: string;
   availability: Availability;
   agent: string;
   model: string;
   t: Copy;
   cancel: () => void;
 }) {
-  const [search, filter] = useState(initialSearch);
+  const [search, filter] = useState(filterText);
   const [pinned, pin] = useState(initialSearch);
   const { loading, report } = availability;
   const mayInspectHistory =
     report?.status !== "ready" || report.claude?.historyProbe === true;
-  const inspection = recheckInspection(
+  const inspection = recheckInspection(agent, pinned, mayInspectHistory);
+  const target = historyTarget(
     agent,
     pinned,
     search,
-    mayInspectHistory,
+    report?.claude?.historyProbe === true,
   );
   const blockedHistory =
+    agent === "Claude Code" &&
     !mayInspectHistory &&
-    !inspection &&
-    !!recheckInspection(agent, pinned, search);
+    (["history", "records"].includes(search.trim().toLowerCase()) ||
+      pinned !== inspection);
+  const details = report?.claude
+    ? claudeRows(report.claude, model, t, search)
+    : [];
   const policy =
     (agent === "AGY" || agent === "Grok") && report?.status === "ready";
   const hostTools =
@@ -346,7 +376,6 @@ export function CapabilityDetails({
           onClick={() => {
             if (loading) return;
             if (inspection && lookupQuery(inspection)) {
-              pin(inspection);
               availability.inspect(inspection);
             } else availability.refresh();
           }}
@@ -360,6 +389,17 @@ export function CapabilityDetails({
           value={search}
           onChange={(e) => filter(e.target.value)}
         />
+        {target && (
+          <button
+            disabled={loading}
+            onClick={() => {
+              pin(target);
+              availability.inspect(target);
+            }}
+          >
+            {t("Open /", "打开 /") + target}
+          </button>
+        )}
         <small>
           {blockedHistory
             ? report?.claude?.resumed !== false
@@ -398,7 +438,22 @@ export function CapabilityDetails({
         </small>
         <ul tabIndex={0}>
           {report?.claude &&
-            claudeRows(report.claude, model, t, search).map(([name, value]) => (
+            report.status === "ready" &&
+            !loading &&
+            search.trim() &&
+            !details.length &&
+            !rows.length &&
+            !target &&
+            !blockedHistory && (
+              <li>
+                {t(
+                  "No matching capability. Clear the filter or close and type / to choose an available command.",
+                  "没有匹配的能力。请清空筛选，或关闭后输入 / 选择可用命令。",
+                )}
+              </li>
+            )}
+          {report?.claude &&
+            details.map(([name, value]) => (
               <li key={name + value}>
                 <code>/{name}</code>
                 <span>{value}</span>

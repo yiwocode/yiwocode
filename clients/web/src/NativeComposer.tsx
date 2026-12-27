@@ -298,7 +298,15 @@ export function NativeComposer({
     target.provider === "claude" &&
     textOnlyCommand(draft) === "code-review" &&
     !mode;
+  const unavailableName =
+    target.provider === "claude" &&
+    idle &&
+    availability.report?.status === "ready" &&
+    route.kind === "unknown"
+      ? draft.trimStart().slice(1).split(/\s/u)[0]
+      : undefined;
   const outputBlocked =
+    !!unavailableName ||
     !!unavailableFetch ||
     unavailableReview ||
     (!!mode &&
@@ -742,6 +750,9 @@ export function NativeComposer({
       {details && !readOnly && (
         <CapabilityDetails
           initialSearch={typeof details === "string" ? details : ""}
+          filterText={
+            typeof details === "string" ? details : (unavailableName ?? "")
+          }
           availability={availability}
           agent={agent}
           model={target.model}
@@ -1130,6 +1141,19 @@ export function NativeComposer({
             })}
           </div>
         )}
+        {!readOnly &&
+          !details &&
+          typed === undefined &&
+          unavailableName &&
+          !unavailableFetch &&
+          !unavailableReview && (
+            <button type="button" onClick={() => inspect(true)}>
+              {t(
+                "Unavailable here. Check capabilities or type / to choose a command.",
+                "本会话不可用。查看能力或输入 / 选择可用命令。",
+              )}
+            </button>
+          )}
         {!readOnly && unavailableFetch && (
           <div role="status">{unavailableFetch}</div>
         )}

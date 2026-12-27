@@ -596,6 +596,12 @@ test("RPi recovery creates only the displayed text target and resumes it", async
     await expect(status).toContainText("Not integrated");
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(status.getByRole("searchbox")).toBeInViewport({ ratio: 1 });
+    for (const query of ["history", "records"]) {
+      await status.getByRole("searchbox").fill(query);
+      await expect(status).not.toContainText("Claude history SDK");
+      await expect(status.getByText("Open /" + query)).toHaveCount(0);
+    }
+    await status.getByRole("searchbox").clear();
     await expect(status.getByText("Not integrated")).toBeInViewport({
       ratio: 1,
     });
