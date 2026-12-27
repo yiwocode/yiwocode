@@ -83,7 +83,7 @@ impl ClaudeSession {
             && self
                 .listing
                 .as_ref()
-                .is_none_or(|v| self.context.is_none() && v.valid() && !matches!(v, super::listing::Listing::Config{groups} if groups.len()!=self.settings.len()+1))
+                .is_none_or(|v| self.context.is_none() && v.valid() && !matches!(v, super::listing::Listing::Config{groups,..} if groups.len()!=self.settings.len()+1))
             && self.commands <= 2048
             && self.context.as_ref().is_none_or(|c| c.limit > 0)
             && self.styles.contains(&self.style)

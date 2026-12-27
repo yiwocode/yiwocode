@@ -18,6 +18,8 @@ mod history;
 mod hooks;
 mod identity;
 mod job;
+#[cfg(target_os = "linux")]
+mod layers;
 mod listing;
 mod mcp;
 mod prediction;
@@ -79,6 +81,9 @@ pub(crate) enum Error {
     Busy,
     #[error("Claude Code protocol failed")]
     Protocol(#[from] ClaudeError),
+    #[cfg(target_os = "linux")]
+    #[error("invalid Claude Code settings reply")]
+    SettingsReply(#[source] serde_json::Error),
     #[error("Claude Code transport failed")]
     Io(#[from] io::Error),
     #[error("Claude Code operation timed out")]

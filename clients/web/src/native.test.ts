@@ -563,6 +563,33 @@ test("Config ties public fields to their reported sources without values", () =>
   const read = (groups: unknown[]) =>
     claudeSession({ ...sample, listing: { kind: "config", groups } });
   expect(read([group, group]).listing?.kind).toBe("config");
+  const withLayers = (layers: unknown) =>
+    claudeSession({
+      ...sample,
+      listing: { kind: "config", groups: [group, group], layers },
+    });
+  const valid = {
+    state: "read",
+    groups: [group, null, group, group],
+    effective: group,
+    filtered: true,
+    denied: false,
+    warnings: 0,
+  };
+  expect(withLayers(valid).listing).toMatchObject({ layers: valid });
+  expect(withLayers({ state: "unavailable" }).listing).toMatchObject({
+    layers: { state: "unavailable" },
+  });
+  for (const bad of [
+    null,
+    { ...valid, state: "unavailable" },
+    { ...valid, value: "private" },
+    { ...valid, groups: [group, null] },
+    { ...valid, effective: { fields: ["private"], hidden: 0 } },
+    { ...valid, denied: 1 },
+    { ...valid, warnings: 1025 },
+  ])
+    expect(() => withLayers(bad)).toThrow();
   for (const bad of [
     [group],
     [group, { ...group, value: "secret" }],

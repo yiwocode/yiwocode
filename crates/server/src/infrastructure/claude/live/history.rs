@@ -21,9 +21,9 @@ enum Mode {
 }
 
 pub(super) struct Runtime {
-    node: PathBuf,
-    sdk: PathBuf,
-    config: PathBuf,
+    pub(super) node: PathBuf,
+    pub(super) sdk: PathBuf,
+    pub(super) config: PathBuf,
 }
 
 impl Runtime {

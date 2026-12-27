@@ -341,21 +341,26 @@ async fn discovery(request: Discovery) -> (Probe, Option<ClaudeSession>) {
             return Err(Error::Identity);
         }
         let permit = child.guard.wait().await?;
-        if let (Some(t), Some(info)) = (target, levels.1.as_mut())
-            && t.resume
-            && t.fork.is_none()
-            && info.resumed
-        {
+        if let (Some(t), Some(info)) = (target, levels.1.as_mut()) {
             let runtime = super::history::Runtime::configured();
-            info.history_probe = runtime.is_some();
+            let resumed = t.resume && t.fork.is_none() && info.resumed;
+            info.history_probe = resumed && runtime.is_some();
             if matches!(t.context, Lookup::History | Lookup::Records) {
-                let runtime = runtime.ok_or(Error::Identity)?;
+                let runtime = runtime.filter(|_| resumed).ok_or(Error::Identity)?;
                 let id = session(&t.binding)?;
                 info.listing = Some(
                     runtime
                         .inspect(&t.directory, id, permit, t.context == Lookup::Records)
                         .await,
                 );
+            } else if t.context == Lookup::Config {
+                #[cfg(target_os = "linux")]
+                if let Some(yiwocode_protocol::native::listing::Listing::Config {
+                    layers, ..
+                }) = info.listing.as_mut()
+                {
+                    *layers = super::layers::inspect(&t.directory, model, permit).await;
+                }
             }
         } else if target.is_some_and(|t| matches!(t.context, Lookup::History | Lookup::Records)) {
             return Err(Error::Identity);

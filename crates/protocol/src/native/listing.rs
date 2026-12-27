@@ -120,6 +120,13 @@ pub enum Listing {
     Config {
         /// Public field presence without values or user-defined keys.
         groups: Vec<SettingsGroup>,
+        /// Optional, separately scoped SDK file inspection.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_layers"
+        )]
+        layers: Option<Box<FileLayers>>,
     },
     /// Aggregate SDK records. Counts include native tool messages.
     History {
@@ -250,8 +257,10 @@ impl Listing {
     /// Check projected names and collection sizes before display.
     pub fn valid(&self) -> bool {
         let names = match self {
-            Self::Config { groups } => {
-                return (1..=6).contains(&groups.len()) && groups.iter().all(SettingsGroup::valid);
+            Self::Config { groups, layers } => {
+                return (1..=6).contains(&groups.len())
+                    && groups.iter().all(SettingsGroup::valid)
+                    && layers.as_ref().is_none_or(|v| v.valid());
             }
             Self::Hooks { events, .. } => events,
             Self::Plugins { names, .. } | Self::Skills { names } => names,
@@ -372,6 +381,52 @@ impl McpTool {
     }
 }
 
+/// A file-only SDK snapshot. Never substitute it for active process policy.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "camelCase", deny_unknown_fields)]
+pub enum FileLayers {
+    /// Failed, changed or unsupported source. No partial disclosure.
+    Unavailable {},
+    /// Sources read by one isolated SDK process.
+    Read {
+        /// User, project, project-local and managed files in order. None means absent.
+        groups: [Option<SettingsGroup>; 4],
+        /// SDK merge after filtering escalating project defaults.
+        effective: SettingsGroup,
+        /// Whether the filter changed the proposed default permission mode.
+        filtered: bool,
+        /// A positive model name match only. A negative never grants permission.
+        denied: bool,
+        /// Count only. Native warnings can include sensitive pattern values.
+        warnings: u16,
+    },
+}
+
+fn present_layers<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Box<FileLayers>>, D::Error> {
+    Box::<FileLayers>::deserialize(d).map(Some)
+}
+
+impl FileLayers {
+    /// Require the same field allowlist as the active settings check.
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Unavailable {} => true,
+            Self::Read {
+                groups,
+                effective,
+                warnings,
+                ..
+            } => {
+                *warnings <= 1024
+                    && effective.valid()
+                    && groups.iter().flatten().all(SettingsGroup::valid)
+            }
+        }
+    }
+}
+
 /// One native settings projection. Unknown field names may contain private data.
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -382,11 +437,12 @@ pub struct SettingsGroup {
     pub hidden: u32,
 }
 impl SettingsGroup {
+    /// Public field vocabulary shared with the isolated host reader.
+    pub const FIELDS: &'static str = include_str!("settings.txt");
+
     /// Known top-level Claude Code 2.1.353 settings only.
     pub fn public(field: &str) -> bool {
-        include_str!("settings.txt")
-            .lines()
-            .any(|name| name == field)
+        Self::FIELDS.lines().any(|name| name == field)
     }
     fn valid(&self) -> bool {
         self.fields.len() <= 188
@@ -424,4 +480,30 @@ fn claude_history_only_accepts_a_bound_lookup_and_bounded_counts() {
     assert!(!valid(
         r#"{"kind":"history","users":1,"assistants":1,"agents":0,"archived":false,"summary":"private"}"#
     ));
+}
+
+#[test]
+fn claude_settings_layers_bind_exact_scopes_and_public_names() {
+    use serde_json::{Value, json};
+    let group = json!({"fields":["env"],"hidden":0});
+    let valid = json!({"state":"read","groups":[group,null,group,group],"effective":group,"filtered":true,"denied":false,"warnings":0});
+    let accepts = |layers: Value| {
+        serde_json::from_value::<Listing>(json!({"kind":"config","groups":[group],"layers":layers}))
+            .is_ok_and(|r| r.valid())
+    };
+    assert!(accepts(valid.clone()));
+    assert!(accepts(json!({"state":"unavailable"})));
+    assert!(!accepts(Value::Null));
+    for (key, value) in [
+        ("value", json!("private")),
+        ("effective", json!({"fields":["private"],"hidden":0})),
+        ("groups", json!([group])),
+        ("warnings", json!(1025)),
+        ("denied", json!(1)),
+        ("state", json!("unavailable")),
+    ] {
+        let mut bad = valid.clone();
+        bad[key] = value;
+        assert!(!accepts(bad));
+    }
 }

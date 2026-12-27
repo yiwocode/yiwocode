@@ -4,7 +4,7 @@ use yiwocode_protocol::native::listing::Listing;
 
 pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String]) {
     let (name, items) = match result {
-        Listing::Config { groups } => {
+        Listing::Config { groups, layers } => {
             rows.push(
                 tr(
                     "/config  Inspection only · Values hidden",
@@ -28,6 +28,9 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
                         .iter()
                         .map(|key| format!("/config  {source} · {key}")),
                 );
+            }
+            if let Some(layers) = layers {
+                append_layers(rows, layers);
             }
             ("config", &[][..])
         }
@@ -377,4 +380,95 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
         "/{name}  请在主机核对设置和策略后按 Ctrl+R"
     ));
     rows.extend(items.iter().map(|item| format!("/{name}  {item}")));
+}
+
+fn append_layers(rows: &mut Vec<String>, layers: &yiwocode_protocol::native::listing::FileLayers) {
+    use yiwocode_protocol::native::listing::FileLayers;
+    let FileLayers::Read {
+        groups,
+        effective,
+        filtered,
+        denied,
+        warnings,
+    } = layers
+    else {
+        rows.push(
+            tr(
+                "/config  File check unavailable · Check files and SDK on host, Ctrl+R to retry",
+                "/config  文件检查不可用 · 请在主机检查文件和 SDK，按 Ctrl+R 重试",
+            )
+            .into(),
+        );
+        return;
+    };
+    rows.push(
+        tr(
+            "/config  SDK file preview · Separate from active CLI permissions",
+            "/config  SDK 文件预览 · 与运行中的 CLI 权限分开显示",
+        )
+        .into(),
+    );
+    rows.push(
+        if *filtered {
+            tr(
+                "/config  Escalating default mode filtered",
+                "/config  已过滤会放宽权限的默认模式",
+            )
+        } else {
+            tr(
+                "/config  No default mode filtered",
+                "/config  默认模式未被过滤",
+            )
+        }
+        .into(),
+    );
+    rows.push(
+        if *denied {
+            tr(
+                "/config  Model name matches a denial · Check host policy",
+                "/config  模型名匹配禁止规则 · 请核对主机策略",
+            )
+        } else {
+            tr(
+                "/config  No model name match · Access unconfirmed",
+                "/config  模型名未匹配禁止规则 · 未确认访问权限",
+            )
+        }
+        .into(),
+    );
+    rows.push(ui_format!(
+        "/config  Model check warnings · {warnings}",
+        "/config  模型检查警告 · {warnings}"
+    ));
+    let labels = [
+        tr("User", "用户"),
+        tr("Project", "项目"),
+        tr("Local", "项目本地"),
+        tr("Managed", "托管"),
+        tr("Merged", "合并"),
+    ];
+    for (source, group) in labels
+        .into_iter()
+        .zip(groups.iter().map(Option::as_ref).chain([Some(effective)]))
+    {
+        if let Some(group) = group {
+            let count = group.fields.len();
+            let omitted = group.hidden;
+            rows.push(ui_format!(
+                "/config  SDK {source} · Fields {count} · Omitted {omitted}",
+                "/config  SDK {source} · {count} 项 · 已省略 {omitted} 项"
+            ));
+            rows.extend(
+                group
+                    .fields
+                    .iter()
+                    .map(|field| format!("/config  SDK {source} · {field}")),
+            );
+        } else {
+            rows.push(ui_format!(
+                "/config  SDK {source} · File absent",
+                "/config  SDK {source} · 文件不存在"
+            ));
+        }
+    }
 }

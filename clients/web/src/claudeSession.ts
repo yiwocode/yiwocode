@@ -262,12 +262,12 @@ function listing(value: unknown) {
   switch (kind) {
     case "config": {
       check(
-        size === 2 &&
+        size === (row.layers === undefined ? 2 : 3) &&
           Array.isArray(row.groups) &&
           row.groups.length >= 1 &&
           row.groups.length <= 6,
       );
-      const groups = row.groups.map((v: unknown) => {
+      const projectGroup = (v: unknown) => {
         const group = record(v);
         check(Object.keys(group).length === 2);
         const fields = names(group.fields, settings.size, (key) =>
@@ -275,8 +275,37 @@ function listing(value: unknown) {
         );
         check(fields.every((key, i) => !i || key > (fields[i - 1] ?? "")));
         return { fields, hidden: n(group.hidden) };
-      });
-      return { kind, groups } as const;
+      };
+      const groups = row.groups.map(projectGroup);
+      if (row.layers === undefined)
+        return { kind, groups, layers: undefined } as const;
+      const layer = record(row.layers);
+      if (layer.state === "unavailable") {
+        check(Object.keys(layer).length === 1);
+        return { kind, groups, layers: { state: "unavailable" } } as const;
+      }
+      check(
+        layer.state === "read" &&
+          Object.keys(layer).length === 6 &&
+          Array.isArray(layer.groups) &&
+          layer.groups.length === 4 &&
+          typeof layer.filtered === "boolean" &&
+          typeof layer.denied === "boolean",
+      );
+      return {
+        kind,
+        groups,
+        layers: {
+          state: "read",
+          groups: layer.groups.map((v: unknown) =>
+            v === null ? null : projectGroup(v),
+          ),
+          effective: projectGroup(layer.effective),
+          filtered: layer.filtered,
+          denied: layer.denied,
+          warnings: count(layer.warnings, 1024),
+        },
+      } as const;
     }
     case "permissions":
       check(size === 5 && typeof row.managed === "boolean");
@@ -431,6 +460,64 @@ function listingRows(
         );
         for (const field of fields) add(source + " · " + field);
       });
+      if (data.layers?.state === "unavailable") {
+        add(
+          t(
+            "File check unavailable · Check the files and SDK on the host, then retry.",
+            "文件检查不可用 · 请在主机检查文件和 SDK 后重试。",
+          ),
+        );
+      } else if (data.layers) {
+        const layers = data.layers;
+        add(
+          t(
+            "SDK file preview · Separate from active CLI permissions",
+            "SDK 文件预览 · 与运行中的 CLI 权限分开显示",
+          ),
+        );
+        add(
+          layers.filtered
+            ? t(
+                "Escalating default mode filtered",
+                "已过滤会放宽权限的默认模式",
+              )
+            : t("No default mode filtered", "默认模式未被过滤"),
+        );
+        add(
+          layers.denied
+            ? t(
+                "Model name matches a denial · Check host policy",
+                "模型名匹配禁止规则 · 请核对主机策略",
+              )
+            : t(
+                "No model name match · Access unconfirmed",
+                "模型名未匹配禁止规则 · 未确认访问权限",
+              ),
+        );
+        add(t("Model check warnings · ", "模型检查警告 · ") + layers.warnings);
+        const labels = [
+          t("User", "用户"),
+          t("Project", "项目"),
+          t("Local", "项目本地"),
+          t("Managed", "托管"),
+          t("Merged", "合并"),
+        ];
+        [...layers.groups, layers.effective].forEach((group, i) => {
+          const source = "SDK " + labels[i];
+          if (group === null) {
+            add(source + t(" · File absent", " · 文件不存在"));
+            return;
+          }
+          add(
+            source +
+              t(" · Fields ", " · 字段数 ") +
+              group.fields.length +
+              t(" · Omitted ", " · 已省略 ") +
+              group.hidden,
+          );
+          for (const field of group.fields) add(source + " · " + field);
+        });
+      }
       break;
     case "records":
       add(

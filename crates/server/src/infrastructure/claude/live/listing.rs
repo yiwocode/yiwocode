@@ -34,7 +34,10 @@ pub(super) fn project(method: &str, data: &Value) -> Result<Listing> {
                     Ok(SettingsGroup { fields, hidden })
                 })
                 .collect::<Result<_>>()?;
-            Listing::Config { groups }
+            Listing::Config {
+                groups,
+                layers: None,
+            }
         }
         "commands" => {
             let entries = list("commands")?;
