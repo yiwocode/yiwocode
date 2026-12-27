@@ -28,6 +28,7 @@ mod layers;
 mod listing;
 mod mcp;
 mod prediction;
+pub(crate) use prediction::WriteLoss;
 mod results;
 mod retry;
 mod search;
@@ -93,6 +94,8 @@ pub(crate) enum Error {
     Identity,
     #[error("Claude Code capacity exhausted")]
     Busy,
+    #[error("Claude Code could not save session data")]
+    WriteLoss(WriteLoss),
     #[error("Claude Code protocol failed")]
     Protocol(#[from] ClaudeError),
     #[cfg(target_os = "linux")]
@@ -196,6 +199,7 @@ pub(crate) struct Live {
     model: &'static str,
     turn: String,
     suggestion: Option<String>,
+    write_loss: Option<WriteLoss>,
     partial: Zeroizing<Vec<u8>>,
     early: VecDeque<Value>,
     shell: bool,
@@ -333,6 +337,7 @@ impl Live {
             model,
             turn: String::new(),
             suggestion: None,
+            write_loss: None,
             partial: Zeroizing::default(),
             early: VecDeque::new(),
             shell,
@@ -636,12 +641,17 @@ impl Live {
 
     async fn verify_eof(&mut self) -> Result<()> {
         self.input.take();
-        if matches!(self.choice, Some(Choice::PromptSuggestions(true))) && self.suggestion.is_none()
-        {
-            self.read_prediction().await?;
+        // The scheduler may drop a read between ticks, including after EOF
+        // while waiting for the process. Retain both partial and parsed data.
+        while !self.partial.is_empty() || !self.output.fill_buf().await?.is_empty() {
+            if self.write_loss.is_some() || self.exhausted {
+                return Err(ClaudeError::Protocol.into());
+            }
+            self.read_trailer().await?;
         }
-        if !self.output.fill_buf().await?.is_empty() {
-            return Err(ClaudeError::Protocol.into());
+        if let Some(loss) = self.write_loss {
+            drop(self.owner.join().await?);
+            return Err(Error::WriteLoss(loss));
         }
         Ok(())
     }

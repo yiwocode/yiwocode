@@ -1132,6 +1132,29 @@ impl Running {
             tx.rollback().await?;
             return Ok((false, false));
         };
+        // Keep a verified storage warning and the unknown outcome atomic.
+        // Never expose new detail on stop, revoked access or an unbound turn.
+        if !stop
+            && self.stopping.is_none()
+            && self.native.is_some()
+            && let Err(crate::infrastructure::coding::Error::Claude(
+                crate::infrastructure::claude::live::Error::WriteLoss(loss),
+            )) = &event
+        {
+            self.record(&mut tx, now, loss.notice()).await?;
+            self.release(&mut tx).await?;
+            transition(
+                &mut tx,
+                &self.job,
+                Step::Unknown {
+                    rate_limited: false,
+                },
+                now,
+            )
+            .await?;
+            commit(tx).await?;
+            return Ok((true, true));
+        }
         let Ok(event) = event else {
             tx.rollback().await?;
             return self.unknown(store, clock).await;

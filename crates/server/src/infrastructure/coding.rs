@@ -59,6 +59,7 @@ pub(crate) enum ToolStage {
     ModelRetry,
     // One complete observation, not completion of the activity it describes.
     Snapshot(&'static str),
+    FailedSnapshot(&'static str),
     Output,
     Completed(Option<i32>),
     Reported(String),

@@ -136,7 +136,9 @@ impl Running {
                 // transaction. Parallel native items have distinct platform IDs.
                 let id = format!("{}-tool-{ordinal}", self.target.turn);
                 let name = match stage {
-                    ToolStage::Started(name) | ToolStage::Snapshot(name) => Some(name),
+                    ToolStage::Started(name)
+                    | ToolStage::Snapshot(name)
+                    | ToolStage::FailedSnapshot(name) => Some(name),
                     ToolStage::ModelRetry => Some("Claude Code"),
                     _ => None,
                 };
@@ -160,7 +162,7 @@ impl Running {
                     ToolStage::Completed(None) | ToolStage::Snapshot(_) => {
                         ("tool.completed", json!({}))
                     }
-                    ToolStage::Failed => ("tool.failed", json!({})),
+                    ToolStage::Failed | ToolStage::FailedSnapshot(_) => ("tool.failed", json!({})),
                     ToolStage::Started(_) | ToolStage::Output => return Ok(Some(false)),
                 };
                 cx.append(tx, kind, Some(&id), payload, false).await?;

@@ -323,7 +323,7 @@ function ToolResult({
   const state = finish?.retryNotice
     ? t("Notice", "通知")
     : finish?.type === "tool.failed"
-      ? t("Tool failed", "工具执行失败")
+      ? t("Failed", "失败")
       : finish?.detail
         ? t("Exit code ", "退出码 ") + finish.detail
         : finish
