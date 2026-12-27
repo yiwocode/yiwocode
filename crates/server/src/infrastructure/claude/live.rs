@@ -84,8 +84,6 @@ pub(crate) enum Error {
     Custody(#[from] crate::infrastructure::data::DirectoryError),
     #[error("Claude Code not installed")]
     Missing,
-    #[error("unsupported Claude Code version")]
-    Version,
     #[error("Claude Code signed out")]
     SignedOut,
     #[error("unsupported Claude Code login")]

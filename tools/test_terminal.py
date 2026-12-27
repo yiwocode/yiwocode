@@ -3719,7 +3719,7 @@ class TerminalTests(unittest.TestCase):
                 if refusal:
                     self.expect("> hello", b"hello")
                     self.expect("Failed", b"\r")
-                    self.expect("Check host version and launch settings")
+                    self.expect("Check host launch settings")
                     self.expect("> hello")
                     self.assertEqual(len(posted), 2)
                     self.stop(b"\x03")

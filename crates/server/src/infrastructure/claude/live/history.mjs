@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 
 const [root, dir, id, prefix, mode] = process.argv.slice(1);
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-if (pkg.name !== "@anthropic-ai/claude-agent-sdk" || pkg.version !== "0.3.353") {
+if (pkg.name !== "@anthropic-ai/claude-agent-sdk") {
   process.exit(1);
 }
 const sdk = await import(pathToFileURL(join(root, "sdk.mjs")).href);

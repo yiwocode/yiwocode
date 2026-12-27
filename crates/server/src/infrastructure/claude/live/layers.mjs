@@ -5,7 +5,7 @@ function requireState(ok) {
   if (!ok) process.exit(1);
 }
 const pkg = JSON.parse(readFileSync("/sdk/package.json", "utf8"));
-requireState(pkg.name === "@anthropic-ai/claude-agent-sdk" && pkg.version === "0.3.353");
+requireState(pkg.name === "@anthropic-ai/claude-agent-sdk");
 const [model, names] = process.argv.slice(1);
 const known = new Set(names.trim().split("\n"));
 const paths = [

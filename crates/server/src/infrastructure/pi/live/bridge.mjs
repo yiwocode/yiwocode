@@ -16,8 +16,10 @@ const input = createInterface({ input: process.stdin, terminal: false })[
 ]();
 const read = async () => JSON.parse((await input.next()).value);
 const agentDir = process.env.PI_CODING_AGENT_DIR;
-const version = "1.11.0";
 const installation = join(agentDir, "install");
+const version = readFileSync(join(installation, "current-version"), "utf8").trim();
+// The installer selects one release directory. Never interpret it as a path.
+if (!version || version === "." || version === ".." || /[\\/:\0]/.test(version)) fail();
 const sdk = join(
   installation,
   "releases",
@@ -27,9 +29,8 @@ const sdk = join(
   "pi-coding-agent",
 );
 if (
-  readFileSync(join(installation, "current-version"), "utf8").trim() !==
-    version ||
-  JSON.parse(readFileSync(join(sdk, "package.json"))).version !== version
+  JSON.parse(readFileSync(join(sdk, "package.json"))).name !==
+    "@earendil-works/pi-coding-agent"
 )
   fail();
 const {
@@ -207,6 +208,7 @@ const context = () => {
   return { used: usage?.tokens ?? null, limit: model.contextWindow };
 };
 send("ready", {
+  version,
   id: sessionManager.getSessionId(),
   model: provider + "/" + name,
   effort,

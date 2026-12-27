@@ -14,11 +14,7 @@ function check(ok) {
   if (!ok) throw new Error("SDK check incomplete");
 }
 const read = (path) => JSON.parse(fs.readFileSync(path, "utf8"));
-const version = read("/sdk/package.json");
-check(
-  version.name === "@anthropic-ai/claude-agent-sdk" &&
-    version.version === "0.3.353",
-);
+check(read("/sdk/package.json").name === "@anthropic-ai/claude-agent-sdk");
 const base = {
   pathToClaudeCodeExecutable: "/claude",
   persistSession: false,
@@ -38,7 +34,6 @@ const prompt = {
 const verified = [];
 async function initialized(q) {
   const init = await q.initializationResult();
-  check(init.claude_code_version === "2.1.353");
   return init;
 }
 async function spare() {
@@ -331,7 +326,7 @@ function controls() {
     if (i > 0 && i !== 3) check(r.response === undefined);
     return r.response;
   }
-  check(response(0).claude_code_version === "2.1.353");
+  response(0);
   response(1);
   response(2);
   check(isDeepStrictEqual(response(3), { cancelled: false }));

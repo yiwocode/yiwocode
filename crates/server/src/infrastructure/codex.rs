@@ -21,27 +21,13 @@ type Result<T> = std::result::Result<T, CodexError>;
 const MAX_FRAME: usize = 256 * 1024;
 const MAX_TEXT: usize = 65536;
 
-#[derive(Clone, Copy)]
-struct Release(&'static str);
-
-impl Release {
-    fn verified(version: &str) -> Result<Self> {
-        const SUPPORTED: [&str; 2] = ["0.179.0", "0.180.0"];
-        SUPPORTED
-            .into_iter()
-            .find(|v| *v == version)
-            .map(Self)
-            .ok_or(CodexError::Unsupported)
-    }
-}
-
 use super::coding::valid_prompt;
 
 /// Failures omit native error payloads and user data. On transport loss
 /// the host closes the instance and reconciles any uncertain delivery.
 #[derive(thiserror::Error)]
 pub enum CodexError {
-    #[error("unsupported Codex version or request")]
+    #[error("unsupported Codex request")]
     Unsupported,
     #[error("invalid Codex operation")]
     State,
@@ -108,7 +94,6 @@ enum Phase {
 /// Stateful record adapter. The caller owns authentication, process and
 /// binding verification, deadlines, framing, and authorized dispatch.
 pub struct Codex {
-    release: Release,
     generation: NonZeroU64,
     phase: Phase,
     thread: String,
@@ -138,14 +123,13 @@ fn identifier(s: &str) -> bool {
 }
 
 impl Codex {
-    /// Require the version independently verified by the host at startup.
-    pub fn new(generation: NonZeroU64, version: &str) -> Result<Self> {
-        Ok(Self::with_release(generation, Release::verified(version)?))
+    /// Retain the version argument for callers of the public replay API.
+    pub fn new(generation: NonZeroU64, _version: &str) -> Result<Self> {
+        Ok(Self::fresh(generation))
     }
 
-    fn with_release(generation: NonZeroU64, release: Release) -> Self {
+    fn fresh(generation: NonZeroU64) -> Self {
         Self {
-            release,
             generation,
             phase: Phase::Fresh,
             thread: String::new(),
@@ -178,7 +162,7 @@ impl Codex {
         )
     }
 
-    /// Complete the handshake only after the exact peer version matched.
+    /// Complete the handshake only after a correlated initialize response.
     pub fn initialized(&mut self) -> Result<Zeroizing<Vec<u8>>> {
         if self.phase != Phase::Connected {
             return Err(CodexError::State);
@@ -304,7 +288,7 @@ impl Codex {
                     .as_str()
                     .and_then(|s| s.split_ascii_whitespace().next())
                     .and_then(|agent| agent.strip_prefix("yiwocode/"))
-                    != Some(self.release.0)
+                    .is_none()
                 {
                     return Err(CodexError::Unsupported);
                 }

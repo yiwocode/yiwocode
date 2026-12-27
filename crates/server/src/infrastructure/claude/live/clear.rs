@@ -169,7 +169,6 @@ fn receipt<'a>(
         || init["subtype"] != "init"
         || init["tools"] != json!([])
         || init["mcp_servers"] != json!([])
-        || init["claude_code_version"] != process::VERSION
         || init["model"] != model
         || init["permissionMode"] != "default"
         || init["cwd"].as_str().map(Path::new) != Some(root)
@@ -201,7 +200,7 @@ fn claude_clear_correlates_a_new_session_and_command_before_binding() {
         lifecycle("started"),
         json!({"type":"conversation_reset","trigger":"clear","new_conversation_id":conversation,"user_message_uuid":message}),
         json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
-        json!({"type":"system","subtype":"init","tools":[],"mcp_servers":[],"model":"bound","cwd":"workspace","permissionMode":"default","claude_code_version":process::VERSION}),
+        json!({"type":"system","subtype":"init","tools":[],"mcp_servers":[],"model":"bound","cwd":"workspace","permissionMode":"default","claude_code_version":"1.0"}),
         json!({"type":"result","subtype":"success","result":"","user_message_uuid":message,"local_command":"clear","num_turns":0,"duration_api_ms":0,"model_usage_since_last_result":{},"permission_denials":[],"is_error":false}),
         lifecycle("completed"),
     ];

@@ -1,4 +1,4 @@
-"""Check the real RPi 0.1.11 permission hook with synthetic loopback inference."""
+"""Check the real RPi permission hook with synthetic loopback inference."""
 
 import http.server
 import json
@@ -46,7 +46,7 @@ class Receiver(http.server.BaseHTTPRequestHandler):
 class PermissionTests(unittest.TestCase):
     def test_only_matching_confirmation_releases_native_write(self):
         program = shutil.which("rpi")
-        self.assertIsNotNone(program, "RPi 0.1.11 must be on PATH")
+        self.assertIsNotNone(program, "RPi must be on PATH")
         server = http.server.HTTPServer(("127.0.0.1", 0), Receiver)
         self.addCleanup(server.server_close)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -73,8 +73,6 @@ class PermissionTests(unittest.TestCase):
                         apiKey="fixture-only", models=[model])
         (home / "models.json").write_text(json.dumps({"providers": {"fixture": provider}}))
         env = dict(HOME=str(home), TMPDIR=str(home), PATH="/usr/bin:/bin")
-        self.assertEqual(subprocess.check_output([program, "--version"], cwd=work, env=env,
-                                                timeout=5).strip(), b"0.1.11")
         args = [program, "--mode", "rpc", "--offline", "--agent-dir", home, "--no-session",
                 "--no-extensions", "--no-mcp", "--no-approve", "--no-context-files",
                 "--tools", "write", "-e", gate]

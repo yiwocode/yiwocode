@@ -41,7 +41,7 @@ pub enum Lookup {
     Builtins,
     /// Run the explicitly enabled offline SDK checks.
     Sdk,
-    /// Verify the login source, launcher and restricted native control version.
+    /// Verify the login source and restricted native startup.
     Host,
     /// Check the binary via its native control response.
     Version,
@@ -178,7 +178,7 @@ pub enum Listing {
     },
     /// Exact offline inventory snapshot. Does not authorize any action.
     Builtins {
-        /// Verified only for the pinned SDK, CLI and isolated startup profile.
+        /// Verified only for the observed SDK, CLI and isolated startup profile.
         state: SdkState,
     },
     /// Separate, isolated SDK checks on disposable inputs.
@@ -202,8 +202,8 @@ pub enum Listing {
     },
     /// Restricted server process. No inference request or account identifier.
     Host {
-        /// Pinned executable checked via both interfaces.
-        version: String,
+        /// Optional CLI display label, independent of login and help.
+        version: Option<String>,
         /// Public credential source category, never a value.
         login: String,
         /// Restricted startup required.
@@ -218,7 +218,7 @@ pub enum Listing {
     },
     /// Validated binary version only.
     Version {
-        /// Corresponds to the pinned CLI and control version.
+        /// Public version label from the running CLI.
         version: String,
     },
     /// A separate inspection never grants invocation rights.
@@ -339,7 +339,7 @@ impl Listing {
             } => {
                 return *restricted
                     && matches!(login.as_str(), "environmentKey" | "token")
-                    && version == "2.1.353";
+                    && version.as_deref().is_none_or(super::version_label);
             }
             Self::HistoryUnavailable {} => return true,
             Self::RecordsUnavailable {} => return true,
@@ -368,7 +368,7 @@ impl Listing {
                     .is_some_and(|n| (1..=4096).contains(&n))
                     && *agents <= 256;
             }
-            Self::Version { version } => return version == "2.1.353",
+            Self::Version { version } => return super::version_label(version),
             Self::Commands { names, hidden } => {
                 if *hidden > 2048 {
                     return false;
@@ -788,7 +788,10 @@ fn claude_host_reports_only_verified_scopes_and_outcomes() {
         ));
     }
     assert_eq!(Lookup::shortcut("sdk").suffix(), "?inspect=sdk");
-    let mut host = json!({"kind":"host","restricted":true,"login":"environmentKey","version":"2.1.353","help":"verified"});
+    let mut host = json!({"kind":"host","restricted":true,"login":"environmentKey","version":"1.0.0-dev","help":"verified"});
+    assert!(accepts(
+        json!({"kind":"host","restricted":true,"login":"token","version":null,"help":"verified"})
+    ));
     assert!(accepts(host.clone()));
     for bad in [
         json!("other"),

@@ -2147,7 +2147,7 @@ class NativeReplayTests(unittest.TestCase):
         binary.chmod(0o700)
         self.service_settings = {"PATH": str(self.root), self.home_variable: str(self.root / "home")}
         if self.provider == "acp":
-            self.service_settings.update(YIWOCODE_ACP_PROGRAM=str(binary), YIWOCODE_ACP_PEER="fixture@1",
+            self.service_settings.update(YIWOCODE_ACP_PROGRAM=str(binary), YIWOCODE_ACP_PEER="fixture@0.9",
                                          YIWOCODE_ACP_MODEL=self.model)
         if self.provider == "rpi":
             self.service_settings["YIWOCODE_RPI_HISTORY_ACCOUNT"] = "test-owner"
@@ -2249,6 +2249,7 @@ class AcpRestoreTests(NativeReplayTests):
         super().setUp()
         path = "projects/" + self.project["id"] + "/native?provider=acp"
         profile = self.request(self.address, path, 200, self.member)[0]
+        self.assertEqual(profile["version"], "fixture@1")
         self.selection.update(profileRevision=profile["profileRevision"], effort="default")
         self.create_session()
         self.submit(self.command("first"))
@@ -2342,51 +2343,22 @@ class CodexVersionTests(NativeReplayTests):
     home_variable = "CODEX_HOME"
     model = "sample"
 
-    def test_cannot_mix_supported_peers(self):
+    def test_version_is_display_only_across_discovery_creation_and_resume(self):
         native = "projects/" + self.project["id"] + "/native"
         version = self.root / "version"
-
-        def check(label, status):
+        for label, display in [("0.1.0", "0.1.0"), ("9.0.0-dev", "9.0.0-dev"),
+                               ("custom", None), ("", None)]:
             version.write_text(label)
             probe = self.request(self.address, native, 200, self.member)[0]
-            self.assertEqual(probe["version"], label)
-            self.assertEqual(probe["status"], status)
-            if status != "ready":
-                self.assertEqual(probe["models"], [])
+            self.assertEqual(probe["version"], display)
+            self.assertEqual(probe["status"], "ready")
 
-        check("0.181.0", "unsupported")
-        wrong = self.root / "wrong-peer"
-        wrong.touch()
-        for label in ("0.179.0", "0.180.0"):
-            check(label, "unsupported")
-        wrong.unlink()
-
-        live = self.root / "wrong-live"
-        live.touch()
-        for label in ("0.179.0", "0.180.0"):
-            check(label, "ready")
-            headers = {**self.member, "Idempotency-Key": "wrong-" + label}
-            self.request(self.address, "sessions", 409, headers, self.selection)
-            self.assertFalse((self.root / "received").exists())
-        live.unlink()
-        change = self.root / "change-after-probe"
-        change.touch()
-        self.request(self.address, "sessions", 409, {**self.member, "Idempotency-Key": "changed"}, self.selection)
-        self.assertFalse((self.root / "received").exists())
-        change.unlink()
-        check("0.180.0", "ready")
+        version.write_text("0.1.0")
+        (self.root / "change-after-probe").touch()
         self.create_session()
         self.assertEqual(self.received(), ["thread/start"])
-
         self.address = self.restart()
-        live.touch()
-        self.submit(self.command("hold"))
-        self.wait_for(None)
-        self.assertEqual(self.receipt("hold")["state"], "failed")
-        self.assertEqual(self.received(), ["thread/start"])
-        with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (0,))
-        live.unlink()
+        (self.root / "wrong-live").touch()
         self.submit(self.command("explicit"))
         self.wait_for("waiting_approval")
         self.assertEqual(self.received(), ["thread/start", "thread/resume", "start explicit"])
@@ -2776,6 +2748,16 @@ class RpiReplayTests(NativeReplayTests):
         self.request(self.address, self.path + "/snapshot", 403, self.member)
         self.request(self.address, f"workspaces/{ws}/git/status", 404, self.member)
         self.check_attempts(1)
+
+    def test_rpi_missing_version_does_not_block_a_turn(self):
+        (self.root / "no-version").touch()
+        native = "projects/" + self.project["id"] + "/native?provider=rpi"
+        catalog = self.request(self.address, native, 200, self.member)[0]
+        self.assertIsNone(catalog["version"])
+        self.assertEqual(catalog["status"], "ready")
+        self.create_session()
+        self.finish("first")
+        self.assertIn("prompt first", self.received())
 
     def test_selection_refuses_missing_and_changed_model(self):
         native = "projects/" + self.project["id"] + "/native?provider=rpi"

@@ -73,8 +73,7 @@ export function parseReport(
     check(
       state.native.provider === "claude" &&
         data.state === "idle" &&
-        data.status === "ready" &&
-        data.version === "2.1.353",
+        data.status === "ready",
     );
   const observed = data.observedMcpTools;
   if (observed !== undefined)
@@ -282,8 +281,8 @@ export function reason(
       );
     case "unsupported":
       return t(
-        "Check the agent version and profile on the host.",
-        "请核对主机上的版本和配置。",
+        "This action is unsupported. Check the agent settings on the host.",
+        "当前操作不受支持。请核对主机上的 Agent 配置。",
       );
     default:
       return t("Check the connection and retry.", "请检查连接后重试。");

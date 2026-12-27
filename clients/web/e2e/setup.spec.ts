@@ -564,7 +564,7 @@ test("RPi recovery creates only the displayed text target and resumes it", async
     await expect(rpi).toBeFocused();
     await expect(page.getByText(/Effective model/)).toContainText(staleModel);
     await expect(
-      page.getByText(/Chat only.*RPi 0.1.11 permission hook on Linux/),
+      page.getByText(/Chat only.*RPi permission hook on Linux/),
     ).toBeVisible();
     await expect(page.getByRole("combobox")).toHaveCount(0);
     await expect(button("Use profile")).toHaveCount(0);

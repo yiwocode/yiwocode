@@ -41,7 +41,6 @@ impl Replay {
             Self::Stopped
                 if v["type"] == "system"
                     && v["subtype"] == "init"
-                    && v["claude_code_version"] == super::process::VERSION
                     && v["model"] == model
                     && v["permissionMode"] == "default"
                     && v["apiKeySource"] == super::process::key_source()

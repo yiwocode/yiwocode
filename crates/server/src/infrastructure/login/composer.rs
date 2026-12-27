@@ -255,15 +255,9 @@ pub(super) async fn prepare(
     })
 }
 
-pub(super) async fn verify_model(
-    model: &str,
-    effort: &str,
-    image: bool,
-    version: Option<&str>,
-) -> ProjectResult<()> {
+pub(super) async fn verify_model(model: &str, effort: &str, image: bool) -> ProjectResult<()> {
     let report = probe().await;
     if report.status != Status::Ready
-        || version.is_some_and(|v| report.version.as_deref() != Some(v))
         || !report.models.iter().any(|m| {
             m.id == model
                 && m.efforts.iter().any(|e| e == effort)
@@ -277,10 +271,7 @@ pub(super) async fn verify_model(
 }
 
 impl Prepared {
-    pub(super) async fn materialize(
-        self,
-        version: Option<&str>,
-    ) -> ProjectResult<(Delivery, String)> {
+    pub(super) async fn materialize(self) -> ProjectResult<(Delivery, String)> {
         let scope = &self.plan.scope;
         let effort = match &self.action {
             Action::Message {
@@ -314,7 +305,7 @@ impl Prepared {
                 .uploads
                 .iter()
                 .any(|(_, obj)| obj.media() == "image/png");
-            verify_model(&scope.model, &effort, image, version).await?;
+            verify_model(&scope.model, &effort, image).await?;
         }
         let files = self.plan.inspect(self.action.paths()).await?;
         let delivery = assemble(namespace(scope.provider)?, self.action, files, self.uploads)?;

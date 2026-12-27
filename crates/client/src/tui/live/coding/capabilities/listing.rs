@@ -181,8 +181,8 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
         Listing::HistoryUnavailable {} => {
             rows.push(
                 tr(
-                    "/history  Check SDK 0.3.353 and the bound history on the host, then retry.",
-                    "/history  请在主机核对 SDK 0.3.353 和绑定的历史后重试。",
+                    "/history  Check SDK and the bound history on the host, then retry.",
+                    "/history  请在主机核对 SDK 和绑定的历史后重试。",
                 )
                 .into(),
             );
@@ -230,8 +230,8 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
                 SdkState::Verified => {
                     rows.push(
                         tr(
-                            "/sdk  Verified offline · SDK 0.3.353 and Claude Code 2.1.353",
-                            "/sdk  离线核对通过 · SDK 0.3.353 和 Claude Code 2.1.353",
+                            "/sdk  Verified offline · SDK and Claude Code",
+                            "/sdk  离线核对通过 · SDK 和 Claude Code",
                         )
                         .into(),
                     );
@@ -412,7 +412,10 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             help,
             ..
         } => {
-            rows.push(format!("/host  Claude Code {version}"));
+            rows.push(match version {
+                Some(v) => format!("/host  Claude Code {v}"),
+                None => "/host  Claude Code".into(),
+            });
             for tip in [
                 tr(
                     if login == "token" {
@@ -668,8 +671,8 @@ fn cli(rows: &mut Vec<String>, state: yiwocode_protocol::native::listing::SdkSta
         }
         SdkState::Verified => {
             add(tr(
-                "Claude Code 2.1.353 · Offline samples only · No host changes",
-                "Claude Code 2.1.353 · 仅检查离线样例 · 未改动主机",
+                "Claude Code · Offline samples only · No host changes",
+                "Claude Code · 仅检查离线样例 · 未改动主机",
             ));
             add(tr(
                 "auth status · Temporary account signed out · agents list empty",
@@ -730,8 +733,8 @@ fn builtins(rows: &mut Vec<String>, state: yiwocode_protocol::native::listing::S
         SdkState::Verified => {}
     }
     add(tr(
-        "Claude 2.1.353 · SDK 0.3.353 · Isolated, no account",
-        "Claude 2.1.353 · SDK 0.3.353 · 隔离环境，无账号",
+        "Claude · SDK · Isolated, no account",
+        "Claude · SDK · 隔离环境，无账号",
     ));
     add(tr(
         "Checked /list-agents · Empty · No model call or tool use",

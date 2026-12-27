@@ -1,6 +1,6 @@
 import type { Copy } from "./Access";
 
-// Pinned public spellings checked by the isolated 2.1.353 startup.
+// Pinned public spellings checked by the isolated startup.
 const snapshot = `tools + Agent
 tools - Artifact
 tools + AskUserQuestion
@@ -237,10 +237,7 @@ export function builtins(
     ["skills", t("Skill", "技能")],
   ]);
   return [
-    t(
-      "Claude 2.1.353 · SDK 0.3.353 · Isolated, no account",
-      "Claude 2.1.353 · SDK 0.3.353 · 隔离环境，无账号",
-    ),
+    t("Claude · SDK · Isolated, no account", "Claude · SDK · 隔离环境，无账号"),
     t(
       "Checked /list-agents · Empty · No model call or tool use",
       "已核对 /list-agents · 为空 · 未调用模型或工具",

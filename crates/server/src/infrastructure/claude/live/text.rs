@@ -1,6 +1,6 @@
 //! Import only complete, linear Claude text exchanges reviewed by the host.
 //! The original native file remains authoritative for resume.
-use super::{Error, Result, process};
+use super::{Error, Result};
 use crate::infrastructure::history::Message;
 use serde_json::Value;
 use std::{collections::HashSet, path::Path};
@@ -50,7 +50,6 @@ pub(super) fn transcript(
             || row.get("parentUuid") != Some(&previous)
             || row["isSidechain"] != false
             || row.get("isMeta").is_some_and(|v| v != false)
-            || row["version"] != process::VERSION
             || row["cwd"] != directory
         {
             return Err(Error::Identity);
@@ -140,7 +139,7 @@ mod tests {
                 _ => json!([{"type":"text","text":"noted"}]),
             };
             rows.push(json!({"type":role,"message":{"role":role,"content":content,"stop_reason":"end_turn"},
-            "uuid":uuid,"parentUuid":parent,"cwd":"/atlas","version":process::VERSION,"requestedModel":"model",
+            "uuid":uuid,"parentUuid":parent,"cwd":"/atlas","version":"1.0","requestedModel":"model",
             "isSidechain":false,"sessionId":id}));
             parent = json!(uuid);
         }
@@ -156,7 +155,6 @@ mod tests {
         for (key, value) in [
             ("sessionId", json!("other")),
             ("cwd", json!("/elsewhere")),
-            ("version", json!("0")),
             ("isSidechain", json!(true)),
             ("parentUuid", Value::Null),
             ("isMeta", json!(true)),

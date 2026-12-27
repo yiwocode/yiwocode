@@ -156,6 +156,9 @@ test("Claude Code binds just the verified text model and supports login recovery
   };
   const decode = (data: Record<string, unknown>) =>
     parseNative(data, workspaceId, "claude");
+  for (const version of ["1.0", "9.9.9-beta", null]) {
+    expect(decode({ ...claude, version }).models).toEqual([target]);
+  }
   expect(decode(claude).provider).toBe("claude");
   for (const id of ["glm-5.4", "custom/model:latest"]) {
     expect(
@@ -179,7 +182,6 @@ test("Claude Code binds just the verified text model and supports login recovery
     [],
   );
   for (const changes of [
-    { version: "other" },
     { models: [{ ...target, id: "--option" }] },
     { profiles: [profile] },
     { models: [model] },
@@ -212,9 +214,10 @@ test("Grok only accepts its host-bound text target", () => {
   expect(
     read({ models: [{ ...target, id: "next/model:1" }] }).models[0]?.id,
   ).toBe("next/model:1");
+  expect(read({ version: null }).models).toHaveLength(1);
+  expect(read({ version: "0.0.1" }).models).toHaveLength(1);
   expect(read({ status: "signedOut", models: [] }).models).toEqual([]);
   for (const changes of [
-    { version: "other" },
     { models: [{ ...target, id: "-option" }] },
     { models: [{ ...target, inputs: ["text", "image"] }] },
     { profiles: [profile] },
@@ -245,9 +248,10 @@ test("AGY only accepts its host-bound text target", () => {
   expect(
     read({ models: [{ ...target, id: "next/model:1" }] }).models[0]?.id,
   ).toBe("next/model:1");
+  expect(read({ version: null }).models).toHaveLength(1);
+  expect(read({ version: "0.0.1" }).models).toHaveLength(1);
   expect(read({ status: "signedOut", models: [] }).models).toEqual([]);
   for (const changes of [
-    { version: "other" },
     { models: [{ ...target, id: "-option" }] },
     { models: [{ ...target, inputs: ["text", "image"] }] },
     { profiles: [profile] },
@@ -285,11 +289,12 @@ test("ACP only accepts its host-bound text target", () => {
       revision: 17,
     }),
   ).toBe(false);
+  expect(read({ version: null }).models).toHaveLength(1);
+  expect(read({ version: "0.0.1" }).models).toHaveLength(1);
   expect(read({ status: "signedOut", models: [] }).models).toEqual([]);
   for (const changes of [
     { profileRevision: 0 },
     { profileRevision: undefined },
-    { version: "other" },
     { models: [{ ...target, id: "other" }] },
     { models: [{ ...target, inputs: ["text", "image"] }] },
     { profiles: [profile] },
@@ -311,12 +316,11 @@ test("Pi SDK accepts one pinned text target and no extension inputs", () => {
       },
     ],
   };
+  expect(
+    parseNative({ ...target, version: "1.10.0" }, workspaceId, "pi").models,
+  ).toEqual(target.models);
   expect(parseNative(target, workspaceId, "pi").provider).toBe("pi");
-  for (const change of [
-    { version: "1.10.0" },
-    { models: [model] },
-    { profiles: [profile] },
-  ]) {
+  for (const change of [{ models: [model] }, { profiles: [profile] }]) {
     expect(() =>
       parseNative({ ...target, ...change }, workspaceId, "pi"),
     ).toThrow();
@@ -994,6 +998,15 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
   expect(check(aliases)).toEqual(aliases);
   expect(() => check({ kind: "models", names: ["missing"] })).toThrow();
   expect(() => check({ kind: "styles", names: aliases.names })).toThrow();
+  const withoutVersion = { ...listing, version: null, help: "verified" };
+  expect(check(withoutVersion)).toMatchObject({
+    version: null,
+    help: "verified",
+    login: "environmentKey",
+  });
+  expect(check({ ...listing, version: "2.1.354" })).toMatchObject({
+    version: "2.1.354",
+  });
   expect(check({ ...listing, login: "token" })).toMatchObject({
     kind: "host",
     login: "token",
@@ -1001,7 +1014,7 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
   for (const patch of [
     { account: "private" },
     { restricted: false },
-    { version: "2.1.354" },
+    { version: "2.1.354\nprivate" },
     { login: "other" },
   ])
     expect(() =>

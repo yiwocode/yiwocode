@@ -59,6 +59,7 @@ fn access<'a>(scope: &'a str, session: Option<&'a str>) -> AcpAccess<'a> {
 }
 pub(crate) struct Live {
     host: Host,
+    version: Option<String>,
     reservation: supervisor::Reservation,
     rpc: Acp,
     scope: String,
@@ -95,7 +96,7 @@ impl Live {
                 .ok_or(Error::Profile)?,
             environment: "host-v1",
         };
-        let scope = format!("{}@{}", host.name, host.version);
+        let scope = host.name.clone();
         let grant = access(&scope, None);
         let mut rpc = Acp::new(NonZeroU64::MIN, spec, spec, POLICY, grant)?;
         let init = rpc.initialize(grant)?;
@@ -103,6 +104,7 @@ impl Live {
         let child = Owned::launch_reserved(host.command()?, permit, reservation.clone()).await?;
         let mut live = Self {
             host,
+            version: None,
             reservation,
             rpc,
             scope,
@@ -128,9 +130,12 @@ impl Live {
         }
         let info = &serde_json::from_slice::<serde_json::Value>(&line).map_err(AcpError::from)?["result"]
             ["agentInfo"];
-        if info["name"] != live.host.name || info["version"] != live.host.version {
+        if info["name"] != live.host.name {
             return Err(Error::Profile);
         }
+        live.version = info["version"]
+            .as_str()
+            .and_then(crate::infrastructure::agent_version::label);
         Ok(live)
     }
     pub(crate) fn exited(&self) -> bool {

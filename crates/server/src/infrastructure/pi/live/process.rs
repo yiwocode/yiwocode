@@ -43,9 +43,6 @@ fn command(directory: Option<&Path>) -> Result<Command> {
     if !root.join("install/current-version").try_exists()? {
         return Err(Error::Missing);
     }
-    if std::fs::read_to_string(root.join("install/current-version"))?.trim() != super::VERSION {
-        return Err(Error::Unsupported);
-    }
     let paths = env::var_os("PATH").unwrap_or_default();
     let node = env::split_paths(&paths)
         .filter(|p| p.is_absolute())

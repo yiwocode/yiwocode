@@ -150,10 +150,7 @@ impl Stage {
                 }
             }
             Self::Reviewed { task, prompt }
-                if review
-                    && f["type"] == "system"
-                    && f["subtype"] == "init"
-                    && f["claude_code_version"] == super::process::VERSION =>
+                if review && f["type"] == "system" && f["subtype"] == "init" =>
             {
                 Self::Replay {
                     task: task.clone(),
@@ -180,8 +177,7 @@ impl Stage {
                 if !review
                     && rename == matches!(self, Self::Titled)
                     && f["type"] == "system"
-                    && f["subtype"] == "init"
-                    && f["claude_code_version"] == super::process::VERSION =>
+                    && f["subtype"] == "init" =>
             {
                 Self::Started
             }
@@ -301,7 +297,7 @@ fn review_checks_one_foreground_agent_and_matching_receipts() {
     let frames = [
         json!({"type":"system","subtype":"task_started","task_id":"a123","run_id":"run-1","task_type":"local_agent","subagent_type":"general-purpose","prompt":prompt,"is_backgrounded":false,"description":"/code-review","ambient":true,"skip_transcript":true}),
         json!({"type":"system","subtype":"task_notification","task_id":"a123","run_id":"run-1","status":"completed","summary":"/code-review","ambient":true,"skip_transcript":true}),
-        json!({"type":"system","subtype":"init","claude_code_version":super::process::VERSION}),
+        json!({"type":"system","subtype":"init","claude_code_version":"1.0"}),
         json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":prompt}]},"parent_tool_use_id":"forked-command-code-review","agent_id":"a123","subagent_type":"general-purpose"}),
         json!({"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"Review note"}]},"local_command_source":"<local-command-stdout>Review note</local-command-stdout>","parent_tool_use_id":null}),
         json!({"type":"result","subtype":"success","local_command":"code_review","result":"Review note","num_turns":0,"duration_api_ms":0,"is_error":false,"permission_denials":[],"model_usage_since_last_result":{"local":{"inputTokens":3,"outputTokens":2}},"modelUsage":{"local":{"canonicalModel":"local","provider":"firstParty"}}}),
@@ -320,7 +316,7 @@ fn review_checks_one_foreground_agent_and_matching_receipts() {
                 ("run_id", json!("other")),
                 ("status", json!("failed")),
             ],
-            2 => vec![("claude_code_version", json!("other"))],
+            2 => vec![("subtype", json!("other"))],
             3 => vec![
                 ("agent_id", json!("other")),
                 (

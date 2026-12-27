@@ -161,7 +161,10 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
             "请检查 ACP 主机。断开后需恢复原会话。",
         ),
         "missingModel" => tr("Restore this model on the host.", "请在主机上恢复此模型。"),
-        "unsupported" => tr("Check host version and profile.", "请检查主机版本和配置。"),
+        "unsupported" => tr(
+            "Unsupported action. Check agent settings.",
+            "当前操作不受支持。请检查 Agent 配置。",
+        ),
         _ => tr("Check the connection, then retry.", "请检查连接后重试。"),
     };
     let mut observed = Vec::new();
@@ -189,7 +192,6 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         let info: yiwocode_protocol::native::inspection::ClaudeSession =
             serde_json::from_value(value.clone()).ok()?;
         if !super::claude(state)
-            || data["version"] != "2.1.353"
             || data["status"] != "ready"
             || data["state"] != "idle"
             || !info.valid()

@@ -535,7 +535,7 @@ async fn schedule(
         (
             Box::pin(async {
                 Ok((
-                    Live::Codex(Box::new(Codex::prepare(None).await.map_err(native_error)?)),
+                    Live::Codex(Box::new(Codex::prepare().await.map_err(native_error)?)),
                     None,
                 ))
             }),
@@ -694,12 +694,11 @@ impl Preparing {
                     .await?;
             tx.rollback().await?;
             self.pending = Pending::Receiver(Box::pin(async move {
-                Ok((live, Some(input.materialize(None).await?)))
+                Ok((live, Some(input.materialize().await?)))
             }));
             store.4.pending = Some(self);
             return Ok(false);
-        } else if let Live::Codex(peer) = &live {
-            let version = peer.version();
+        } else if matches!(live, Live::Codex(_)) {
             // Reassemble after receiver startup. A refusal before the claim
             // can restore the draft. Check the grant again on the next poll.
             let input = if extended {
@@ -715,10 +714,9 @@ impl Preparing {
             let effort = self.target.effort.clone();
             self.pending = Pending::Receiver(Box::pin(async move {
                 let checked = if let Some(input) = input {
-                    input.materialize(Some(version)).await?
+                    input.materialize().await?
                 } else {
-                    super::super::composer::verify_model(&model, &effort, false, Some(version))
-                        .await?;
+                    super::super::composer::verify_model(&model, &effort, false).await?;
                     let text = playback::command_text(&raw)?;
                     let literal = super::super::commands::ordinary("codex-native", &text)
                         .ok_or(Error::Unsupported)?;

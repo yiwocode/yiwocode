@@ -4,7 +4,7 @@ pub(super) mod process;
 #[cfg(test)]
 mod tests;
 
-use super::{Codex, CodexError, MAX_FRAME, Release, line};
+use super::{Codex, CodexError, MAX_FRAME, line};
 use crate::domain::native::{Model, Probe, Status, valid_effort, valid_model};
 use serde_json::{Value, json};
 use std::{io, num::NonZeroU64, time::Duration};
@@ -62,11 +62,11 @@ pub(crate) async fn probe() -> Probe {
 }
 
 async fn inspect(
-    release: Release,
+    version: &mut Option<String>,
     read: impl AsyncRead + Unpin,
     mut write: impl AsyncWrite + Unpin,
 ) -> Result<Probe, Error> {
-    let mut adapter = Codex::with_release(NonZeroU64::MIN, release);
+    let mut adapter = Codex::fresh(NonZeroU64::MIN);
     write.write_all(&adapter.initialize()?).await?;
     let mut stream = BufReader::new(read);
     let mut connected = false;
@@ -92,6 +92,11 @@ async fn inspect(
         }
         if !connected {
             adapter.receive(1, &bytes)?;
+            *version = frame["result"]["userAgent"]
+                .as_str()
+                .and_then(|s| s.split_ascii_whitespace().next())
+                .and_then(|s| s.strip_prefix("yiwocode/"))
+                .and_then(crate::infrastructure::agent_version::label);
             write.write_all(&adapter.initialized()?).await?;
             // Both native reads can take time. Correlate by id in either order.
             write
@@ -115,7 +120,7 @@ async fn inspect(
             Some(2) if !signed_in => {
                 let status = login_status(result)?;
                 if status != Status::Ready {
-                    return Ok(blocked(status, Some(release.0.into())));
+                    return Ok(blocked(status, version.take()));
                 }
                 signed_in = true;
             }
@@ -127,7 +132,7 @@ async fn inspect(
         if signed_in && let Some(models) = catalog.take() {
             return Ok(Probe {
                 profile_revision: None,
-                version: Some(release.0.into()),
+                version: version.take(),
                 status: Status::Ready,
                 models: models?,
             });

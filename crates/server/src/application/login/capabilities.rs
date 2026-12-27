@@ -189,7 +189,6 @@ impl Scope {
             &self.state,
             self.question.as_deref().unwrap_or_default(),
             self.pending_codex.unwrap_or_default(),
-            probe.version.as_deref().unwrap_or_default(),
         ] {
             stamp.update((field.len() as u64).to_be_bytes());
             stamp.update(field.as_bytes());

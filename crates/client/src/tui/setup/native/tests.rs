@@ -46,6 +46,13 @@ fn setup(agent: Agent) -> Setup {
     }
 }
 
+#[test]
+fn pi_setup_accepts_a_missing_version() {
+    let form = setup(Agent::Pi);
+    assert!(form.data.version.is_none());
+    assert!(form.choice.is_some());
+}
+
 fn compact() -> Frame {
     Frame {
         width: 77,
@@ -165,7 +172,7 @@ fn clearing_an_explicit_title_restores_the_default() {
 #[test]
 fn claude_catalog_binds_the_displayed_text_model() {
     let mut data = serde_json::json!({"host":"host","root":"sample","workspaceId":"ws","git":true,
-        "canManage":false,"version":"2.1.353","status":"ready","profiles":[],
+        "canManage":false,"version":"1.0.0-dev","status":"ready","profiles":[],
         "models":[{"id":"claude-sonnet-4-6","inputs":["text"],"efforts":["default"],"defaultEffort":"default"}]});
     let decode = |value: &serde_json::Value| {
         super::Catalog::decode(

@@ -432,8 +432,8 @@ export function NativeSetup({
         `不支持当前的 ${name} 登录方式。`,
       ) + loginHelp,
     unsupported: t(
-      `This ${name} configuration is unsupported. Ask the host administrator to check the version and launch settings.`,
-      `此 ${name} 配置不受支持。请主机管理员检查版本和启动设置。`,
+      `This ${name} configuration is unsupported. Ask the host administrator to check the launch settings.`,
+      `此 ${name} 配置不受支持。请主机管理员检查启动设置。`,
     ),
     unavailable: rpi
       ? t(
@@ -738,8 +738,8 @@ export function NativeSetup({
             </strong>{" "}
             {provider === "rpi" && !native?.workspaceTools
               ? t(
-                  "Chat only. Check the RPi 0.1.11 permission hook on Linux and recheck the host.",
-                  "仅对话。请检查 Linux 主机的 RPi 0.1.11 审批扩展后重新检测。",
+                  "Chat only. Check the RPi permission hook on Linux and recheck the host.",
+                  "仅对话。请检查 Linux 主机的 RPi 审批扩展后重新检测。",
                 )
               : rpi && !native?.workspaceTools
                 ? t(

@@ -41,8 +41,6 @@ type Result<T> = std::result::Result<T, Error>;
 pub(crate) enum Error {
     #[error("AGY executable not found")]
     Missing,
-    #[error("AGY version unsupported")]
-    Version,
     #[error("AGY signed out")]
     SignedOut,
     #[error("AGY identity mismatch")]

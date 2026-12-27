@@ -58,6 +58,8 @@ def persist(path, messages, prompt, answer):
 
 def serve(args):
     if args == ["--version"]:
+        if (root / "no-version").exists():
+            sys.exit("Version unavailable")
         print("0.1.11")
         return
     assert args[:3] == ["--offline", "--mode", "rpc"]

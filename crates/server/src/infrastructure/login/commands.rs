@@ -81,7 +81,7 @@ impl CommandStore for Store {
         input: Self::Verification,
     ) -> ProjectResult<crate::application::login::composer::Scope> {
         let scope = input.plan.scope.clone();
-        input.materialize(None).await?;
+        input.materialize().await?;
         Ok(scope)
     }
     async fn context_plan(

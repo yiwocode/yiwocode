@@ -13,9 +13,7 @@ use std::{
 use tokio::{io::AsyncReadExt, sync::Semaphore, time::timeout};
 use zeroize::Zeroizing;
 
-const VERSION: &str = "1.0.116";
-
-pub(super) fn commands() -> Result<[Command; 3]> {
+pub(super) fn commands() -> Result<[Command; 2]> {
     let search = env::var_os("PATH").unwrap_or_default();
     let dirs: Vec<_> = env::split_paths(&search)
         .filter(|d| d.is_absolute())
@@ -62,7 +60,7 @@ pub(super) fn commands() -> Result<[Command; 3]> {
         }
         Ok(cmd)
     };
-    Ok([build()?, build()?, build()?])
+    Ok([build()?, build()?])
 }
 
 async fn inspect(cmd: Command, permit: Permit) -> Result<(Zeroizing<Vec<u8>>, Result<Permit>)> {
@@ -78,13 +76,7 @@ async fn inspect(cmd: Command, permit: Permit) -> Result<(Zeroizing<Vec<u8>>, Re
 pub(super) async fn verify() -> Result<(Command, Permit, String)> {
     static SLOTS: Semaphore = Semaphore::const_new(16);
     let permit = SLOTS.try_acquire().map_err(|_| Error::Busy)?;
-    let [mut version, mut auth, cmd] = tokio::task::spawn_blocking(commands).await??;
-    version.arg("--version");
-    let (raw, permit) = inspect(version, permit).await?;
-    let permit = permit?;
-    if raw.trim_ascii_end() != b"grok 1.0.116 (d45bc0d81417)" {
-        return Err(Error::Version);
-    }
+    let [mut auth, cmd] = tokio::task::spawn_blocking(commands).await??;
 
     let owner = tokio::task::spawn_blocking(super::history::epoch).await??;
     auth.arg("models");
@@ -103,25 +95,28 @@ pub(super) async fn verify() -> Result<(Command, Permit, String)> {
 
 pub(crate) async fn probe() -> Probe {
     static PROBES: Semaphore = Semaphore::const_new(2);
-    let status = match PROBES.try_acquire() {
-        Err(_) => Status::Unavailable,
-        Ok(_permit) => match timeout(Duration::from_secs(6), verify()).await {
-            Ok(Ok(_)) => Status::Ready,
-            Ok(Err(Error::Model)) => Status::MissingModel,
-            Ok(Err(Error::Missing)) => Status::Missing,
-            Ok(Err(Error::SignedOut)) => Status::SignedOut,
-            Ok(Err(Error::Version)) => Status::Unsupported,
-            _ => Status::Unavailable,
+    let (status, version) = tokio::join!(
+        async {
+            match PROBES.try_acquire() {
+                Err(_) => Status::Unavailable,
+                Ok(_permit) => match timeout(Duration::from_secs(6), verify()).await {
+                    Ok(Ok(_)) => Status::Ready,
+                    Ok(Err(Error::Model)) => Status::MissingModel,
+                    Ok(Err(Error::Missing)) => Status::Missing,
+                    Ok(Err(Error::SignedOut)) => Status::SignedOut,
+                    _ => Status::Unavailable,
+                },
+            }
         },
-    };
+        crate::infrastructure::agent_version::observe(|| {
+            let [cmd, _] = commands().ok()?;
+            Some(cmd)
+        })
+    );
     Probe {
         profile_revision: None,
         status,
-        version: matches!(
-            status,
-            Status::Ready | Status::SignedOut | Status::MissingModel
-        )
-        .then(|| VERSION.to_owned()),
+        version,
         models: if status == Status::Ready {
             vec![Model {
                 id: crate::infrastructure::models::grok()

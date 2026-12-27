@@ -27,7 +27,6 @@ function write(path, contents, flag = "wx") {
   fs.writeFileSync(path, contents, { mode: 0o600, flag });
 }
 function identity() {
-  check(cli("--version").trim() === "2.1.353 (Claude Code)");
   const account = JSON.parse(run(["auth", "status", "--json"], 1).stdout);
   check(!account.loggedIn && account.authMethod === "none");
   check(

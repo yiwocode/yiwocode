@@ -9,7 +9,7 @@ function requireState(value) {
   if (!value) process.exit(1);
 }
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-requireState(pkg.name === "@anthropic-ai/claude-agent-sdk" && pkg.version === "0.3.353");
+requireState(pkg.name === "@anthropic-ai/claude-agent-sdk");
 const sdk = await import(pathToFileURL(join(root, "sdk.mjs")).href);
 
 function snapshot() {

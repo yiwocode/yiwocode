@@ -35,8 +35,6 @@ type Result<T> = std::result::Result<T, Error>;
 pub(crate) enum Error {
     #[error("RPi not found")]
     Missing,
-    #[error("unsupported RPi version")]
-    Unsupported,
     #[error("RPi has no available models")]
     MissingModel,
     #[error("RPi operation failed")]

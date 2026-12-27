@@ -26,15 +26,12 @@ use serde_json::json;
 use std::{io, path::Path, time::Duration};
 use tokio::time::timeout;
 
-const VERSION: &str = "1.11.0";
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(thiserror::Error)]
 pub(crate) enum Error {
     #[error("Pi SDK or Node not installed")]
     Missing,
-    #[error("unsupported Pi SDK")]
-    Unsupported,
     #[error("Pi model unavailable")]
     Model,
     #[error("inconsistent Pi SDK observation")]
@@ -63,6 +60,7 @@ impl std::fmt::Debug for Error {
 enum Frame {
     Missing,
     Ready {
+        version: String,
         id: String,
         model: String,
         effort: String,
@@ -133,7 +131,10 @@ pub(crate) struct Prior<'a> {
     pub generation: i64,
 }
 
-async fn initialize(cwd: &Path, prior: Option<&Prior<'_>>) -> Result<(Live, Model)> {
+async fn initialize(
+    cwd: &Path,
+    prior: Option<&Prior<'_>>,
+) -> Result<(Live, Model, Option<String>)> {
     let directory = prior.map(|p| p.directory.to_owned());
     let mut pipe = process::Pipe::launch(directory.clone()).await?;
     #[cfg(target_os = "linux")]
@@ -158,6 +159,7 @@ async fn initialize(cwd: &Path, prior: Option<&Prior<'_>>) -> Result<(Live, Mode
         return Err(Error::Model);
     }
     let Frame::Ready {
+        version,
         id,
         model,
         effort,
@@ -210,6 +212,7 @@ async fn initialize(cwd: &Path, prior: Option<&Prior<'_>>) -> Result<(Live, Mode
             history: None,
         },
         target,
+        super::super::agent_version::label(&version),
     ))
 }
 
@@ -221,10 +224,9 @@ pub(crate) async fn probe() -> Probe {
     };
     let (status, version, models) =
         match timeout(Duration::from_millis(3800), initialize(root, None)).await {
-            Ok(Ok((_, model))) => (Status::Ready, Some(VERSION.into()), vec![model]),
+            Ok(Ok((_, model, version))) => (Status::Ready, version, vec![model]),
             Ok(Err(Error::Missing)) => (Status::Missing, None, vec![]),
-            Ok(Err(Error::Unsupported)) => (Status::Unsupported, None, vec![]),
-            Ok(Err(Error::Model)) => (Status::MissingModel, Some(VERSION.into()), vec![]),
+            Ok(Err(Error::Model)) => (Status::MissingModel, None, vec![]),
             _ => (Status::Unavailable, None, vec![]),
         };
     Probe {
@@ -236,7 +238,7 @@ pub(crate) async fn probe() -> Probe {
 }
 
 pub(crate) async fn create(cwd: &Path, model: &str, effort: &str) -> Result<String> {
-    let (live, target) = timeout(Duration::from_secs(5), initialize(cwd, None)).await??;
+    let (live, target, _) = timeout(Duration::from_secs(5), initialize(cwd, None)).await??;
     if target.id != model || target.default_effort != effort {
         return Err(Error::Model);
     }
@@ -273,7 +275,7 @@ impl Live {
         if !valid_id(prior.id) || prior.generation <= 0 {
             return Err(Error::Protocol);
         }
-        let (live, target) =
+        let (live, target, _) =
             timeout(Duration::from_secs(6), initialize(cwd, Some(&prior))).await??;
         if target.id != model || target.default_effort != effort {
             return Err(Error::Model);

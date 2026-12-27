@@ -7,7 +7,7 @@ function check(ok) {
 }
 const pkg = JSON.parse(fs.readFileSync("/sdk/package.json", "utf8"));
 check(
-  pkg.name === "@anthropic-ai/claude-agent-sdk" && pkg.version === "0.3.353",
+  pkg.name === "@anthropic-ai/claude-agent-sdk",
 );
 const catalog = process.argv[1]
   .trim()
@@ -59,8 +59,7 @@ const empty = "No subagents, teammates or other Claude sessions.";
 async function verify() {
   const init = await q.initializationResult();
   check(
-    init.claude_code_version === "2.1.353" &&
-      init.account.tokenSource === "none",
+    init.account.tokenSource === "none",
   );
   exact("caps", init.capabilities);
   exact(
@@ -99,7 +98,6 @@ async function verify() {
       sid = msg.session_id;
       check(
         sid &&
-          msg.claude_code_version === "2.1.353" &&
           msg.tools.includes("Task"),
       );
       exact(

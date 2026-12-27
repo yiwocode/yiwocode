@@ -1,4 +1,4 @@
-//! Version-pinned host discovery and controlled RPC launches. No client can
+//! Host discovery and controlled RPC launches. No client can
 //! supply a program, environment, extra argument or arbitrary history path.
 use super::{Error, MAX_FRAME, Result, Rpi, RpiError, Value, session};
 use crate::{
@@ -22,11 +22,10 @@ use zeroize::Zeroizing;
 pub(super) const PREAMBLE: &str =
     "Respond to the user in plain text. Tools and workspace access are disabled.";
 pub(super) const CODING: &str = "Use the provided workspace tools when asked to code. Use relative paths and request only necessary operations. Each call requires approval. After denial stop that action for this turn. If the user explicitly asks again in a later turn, request a new call and wait for fresh approval. Report actual test results.";
-const VERSION: &str = "0.1.11";
 const NO_MODELS: &[u8] =
     b"No models available. Use /login to log into a provider via OAuth or API key. See:";
 
-fn commands() -> Result<(Command, Command)> {
+fn command() -> Result<Command> {
     let search = env::var_os("PATH").unwrap_or_default();
     let dirs: Vec<_> = env::split_paths(&search)
         .filter(|d| d.is_absolute())
@@ -73,7 +72,7 @@ fn commands() -> Result<(Command, Command)> {
         }
         Ok(cmd)
     };
-    Ok((build()?, build()?))
+    build()
 }
 
 async fn bounded(stream: impl AsyncRead + Unpin, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
@@ -90,15 +89,8 @@ async fn bounded(stream: impl AsyncRead + Unpin, limit: usize) -> Result<Zeroizi
 
 async fn verified(slots: &'static Semaphore) -> Result<(Command, Permit)> {
     let permit = slots.try_acquire().map_err(|_| RpiError::Limit)?;
-    let (permit, cmd) = tokio::task::spawn_blocking(move || (permit, commands())).await?;
-    let (mut check, mut cmd) = cmd?;
-    check.arg("--version");
-    let child = Owned::launch(check, permit).await?;
-    let raw = bounded(child.output, 128).await?;
-    let permit = child.guard.wait().await?;
-    if raw.trim_ascii_end() != VERSION.as_bytes() {
-        return Err(Error::Unsupported);
-    }
+    let (permit, cmd) = tokio::task::spawn_blocking(move || (permit, command())).await?;
+    let mut cmd = cmd?;
     cmd.stdin(Stdio::piped()).args([
         "--offline",
         "--mode",
@@ -185,12 +177,15 @@ async fn discover() -> Result<Model> {
 
 /// Report only a bounded text target. This observation proves no login or grant.
 pub(crate) async fn probe() -> Probe {
-    let (status, version, models) = match timeout(Duration::from_millis(3800), discover()).await {
-        Ok(Ok(model)) => (Status::Ready, Some(VERSION.into()), vec![model]),
-        Ok(Err(Error::Missing)) => (Status::Missing, None, vec![]),
-        Ok(Err(Error::Unsupported)) => (Status::Unsupported, None, vec![]),
-        Ok(Err(Error::MissingModel)) => (Status::MissingModel, Some(VERSION.into()), vec![]),
-        _ => (Status::Unavailable, None, vec![]),
+    let (result, version) = tokio::join!(
+        timeout(Duration::from_millis(3800), discover()),
+        crate::infrastructure::agent_version::observe(|| command().ok())
+    );
+    let (status, models) = match result {
+        Ok(Ok(model)) => (Status::Ready, vec![model]),
+        Ok(Err(Error::Missing)) => (Status::Missing, vec![]),
+        Ok(Err(Error::MissingModel)) => (Status::MissingModel, vec![]),
+        _ => (Status::Unavailable, vec![]),
     };
     Probe {
         profile_revision: None,

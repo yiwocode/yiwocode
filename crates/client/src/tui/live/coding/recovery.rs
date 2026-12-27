@@ -119,8 +119,8 @@ impl Room {
             )
         } else {
             tr(
-                "Unsent. Check host version and launch settings. Tab /manage for files.",
-                "未发送。检查主机上的 Codex 版本和启动配置。Tab /manage 核对附件。",
+                "Unsent. Check host launch settings. Tab /manage for files.",
+                "未发送。检查主机上的 Codex 启动配置。Tab /manage 核对附件。",
             )
         }
         .into();

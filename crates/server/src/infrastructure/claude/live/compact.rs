@@ -41,11 +41,7 @@ impl Stage {
             {
                 Self::Confirmed
             }
-            Self::Confirmed
-                if system("init") && frame["claude_code_version"] == super::process::VERSION =>
-            {
-                Self::Initialized
-            }
+            Self::Confirmed if system("init") => Self::Initialized,
             Self::Initialized
                 if system("compact_boundary")
                     && meta["trigger"] == "manual"

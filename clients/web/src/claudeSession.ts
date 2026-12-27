@@ -258,6 +258,14 @@ export function lookupQuery(name: string) {
   return inspections.find((item) => item.name === name)?.query ?? "";
 }
 
+function versionLabel(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 64 &&
+    /^v?[0-9][0-9A-Za-z.+_-]*$/.test(value)
+  );
+}
+
 function listing(value: unknown) {
   const row = record(value);
   const kind = text(row.kind);
@@ -490,7 +498,7 @@ function listing(value: unknown) {
             (row.help === "verified" || row.help === "unavailable"))) &&
           (row.login === "environmentKey" || row.login === "token") &&
           row.restricted === true &&
-          row.version === "2.1.353",
+          (row.version === null || versionLabel(row.version)),
       );
       return {
         kind,
@@ -499,7 +507,7 @@ function listing(value: unknown) {
         login: row.login,
       } as const;
     case "version":
-      check(size === 2 && row.version === "2.1.353");
+      check(size === 2 && versionLabel(row.version));
       return { kind, version: row.version } as const;
     case "commands":
       check(size === 3);
@@ -713,8 +721,8 @@ function listingRows(
         [
           "history",
           t(
-            "Check SDK 0.3.353 and the bound history on the host, then retry.",
-            "请在主机核对 SDK 0.3.353 和绑定的历史后重试。",
+            "Check SDK and the bound history on the host, then retry.",
+            "请在主机核对 SDK 和绑定的历史后重试。",
           ),
         ],
       ];
@@ -750,8 +758,8 @@ function listingRows(
       else {
         add(
           t(
-            "Claude Code 2.1.353 · Offline samples only · No host changes",
-            "Claude Code 2.1.353 · 仅检查离线样例 · 未改动主机",
+            "Claude Code · Offline samples only · No host changes",
+            "Claude Code · 仅检查离线样例 · 未改动主机",
           ),
         );
         add(
@@ -831,8 +839,8 @@ function listingRows(
       else {
         add(
           t(
-            "Verified offline · SDK 0.3.353 and Claude Code 2.1.353",
-            "离线核对通过 · SDK 0.3.353 和 Claude Code 2.1.353",
+            "Verified offline · SDK and Claude Code",
+            "离线核对通过 · SDK 和 Claude Code",
           ),
         );
         add(
@@ -987,7 +995,7 @@ function listingRows(
       }
       return rows;
     case "host":
-      add("Claude Code " + data.version);
+      add(data.version ? "Claude Code " + data.version : "Claude Code");
       add(
         t(
           data.login === "token"

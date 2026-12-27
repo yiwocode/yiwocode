@@ -333,3 +333,15 @@ impl Definition<'_> {
 
 mod invocation;
 pub use invocation::{Invocation, Outcome, Signal};
+
+/// Limit untrusted display text. An absent label never changes agent eligibility.
+pub fn version_label(value: &str) -> bool {
+    value.len() <= 64
+        && value
+            .strip_prefix('v')
+            .unwrap_or(value)
+            .starts_with(|c: char| c.is_ascii_digit())
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".+-_".contains(&c))
+}

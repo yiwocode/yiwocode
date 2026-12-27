@@ -16,8 +16,6 @@ use yiwocode_protocol::native::inspection::ClaudeSession;
 use yiwocode_protocol::native::listing::Lookup;
 use zeroize::Zeroizing;
 
-pub(super) const VERSION: &str = "2.1.353";
-
 // Host credentials have no stable public account ID in auth status.
 // Keep their sessions within one service lifetime. Never store a key or
 // derive an identifier from one, even to continue after a restart.
@@ -56,7 +54,7 @@ pub(super) fn session(binding: &str) -> Result<&str> {
     Ok(id)
 }
 
-fn commands() -> Result<[Command; 3]> {
+fn commands() -> Result<[Command; 2]> {
     let search = env::var_os("PATH").unwrap_or_default();
     let dirs: Vec<_> = env::split_paths(&search)
         .filter(|d| d.is_absolute())
@@ -120,7 +118,7 @@ fn commands() -> Result<[Command; 3]> {
         }
         Ok(cmd)
     };
-    Ok([build()?, build()?, build()?])
+    Ok([build()?, build()?])
 }
 
 pub(super) async fn inspect(
@@ -204,13 +202,7 @@ fn claude_token_requires_positive_native_auth_and_an_unambiguous_source() {
 
 pub(super) async fn verified(slots: &'static Semaphore) -> Result<(Command, Permit)> {
     let permit = slots.try_acquire().map_err(|_| Error::Busy)?;
-    let [mut version, mut auth, cmd] = tokio::task::spawn_blocking(commands).await??;
-    version.arg("--version");
-    let (raw, permit) = inspect(version, permit).await?;
-    let permit = permit?;
-    if raw.trim_ascii_end() != b"2.1.353 (Claude Code)" {
-        return Err(Error::Version);
-    }
+    let [mut auth, cmd] = tokio::task::spawn_blocking(commands).await??;
     auth.args(["auth", "status", "--json"]);
     let (raw, permit) = inspect(auth, permit).await?;
     let status = yiwocode_protocol::checked_json(&raw).map_err(super::ClaudeError::from)?;
@@ -449,12 +441,6 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
                 }
             } else if matches!(t.context, Lookup::Cli | Lookup::Builtins | Lookup::Sdk) {
                 use yiwocode_protocol::native::listing::Listing;
-                let Some(Listing::Version { version }) = info.listing.take() else {
-                    return Err(Error::Identity);
-                };
-                if version != VERSION {
-                    return Err(Error::Version);
-                }
                 #[cfg(target_os = "linux")]
                 let state =
                     super::diagnostics::inspect(&t.directory, &program, permit, t.context).await;
@@ -475,9 +461,6 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
                 });
             } else if t.context == Lookup::Host {
                 use yiwocode_protocol::native::listing::Listing;
-                let Some(Listing::Version { version }) = info.listing.take() else {
-                    return Err(Error::Identity);
-                };
                 #[cfg(target_os = "linux")]
                 let help = if super::operator::enabled(&t.directory) {
                     Some(
@@ -492,7 +475,7 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
                 let help = None;
                 // verified() checked the native login before startup.
                 info.listing = Some(Listing::Host {
-                    version,
+                    version: None,
                     login: LOGIN.get().ok_or(Error::Login)?.label().into(),
                     restricted: true,
                     help,
@@ -511,11 +494,25 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
         }
         Ok(levels)
     };
-    let status = match timeout(Duration::from_secs(8), discovery).await {
+    let (outcome, version) = tokio::join!(
+        timeout(Duration::from_secs(8), discovery),
+        crate::infrastructure::agent_version::observe(|| {
+            let [cmd, _] = commands().ok()?;
+            Some(cmd)
+        })
+    );
+    let status = match outcome {
         Ok(Ok((levels, session))) if selected.is_some() => {
             details = session;
             if let Some(info) = &mut details {
                 info.fork_pending = target.as_ref().is_some_and(|t| t.fork.is_some());
+                if let Some(yiwocode_protocol::native::listing::Listing::Host {
+                    version: label,
+                    ..
+                }) = &mut info.listing
+                {
+                    *label = version.clone();
+                }
             }
             efforts = levels;
             Status::Ready
@@ -524,17 +521,12 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
         Ok(Err(Error::SignedOut)) => Status::SignedOut,
         Ok(Err(Error::Missing)) => Status::Missing,
         Ok(Err(Error::Login)) => Status::UnsupportedLogin,
-        Ok(Err(Error::Version)) => Status::Unsupported,
         _ => Status::Unavailable,
     };
     (
         Probe {
             profile_revision: None,
-            version: matches!(
-                status,
-                Status::Ready | Status::SignedOut | Status::UnsupportedLogin
-            )
-            .then(|| VERSION.into()),
+            version,
             models: if let Some(id) = selected.filter(|_| status == Status::Ready) {
                 vec![Model {
                     id: id.into(),

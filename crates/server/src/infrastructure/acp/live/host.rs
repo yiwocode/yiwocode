@@ -1,4 +1,4 @@
-//! The administrator supplies one absolute executable and a pinned peer and
+//! The administrator supplies one absolute executable and a named peer and
 //! model. Project data, client requests and peer responses never select it.
 use super::{Error, Live, Result};
 use crate::domain::native::{Model, Probe, Status, peer_id, rpi_target};
@@ -14,7 +14,6 @@ pub(super) struct Host {
     pub revision: i64,
     pub program: PathBuf,
     pub name: String,
-    pub version: String,
     pub model: String,
 }
 
@@ -22,12 +21,12 @@ impl Host {
     pub fn read() -> Result<Self> {
         let program = PathBuf::from(env::var_os("YIWOCODE_ACP_PROGRAM").ok_or(Error::Missing)?);
         let peer = env::var("YIWOCODE_ACP_PEER").map_err(|_| Error::Missing)?;
-        let (name, version) = peer.split_once('@').ok_or(Error::Profile)?;
+        // Accept the legacy name@release setting without pinning the remote release.
+        let name = peer.split_once('@').map_or(peer.as_str(), |(name, _)| name);
         let model = env::var("YIWOCODE_ACP_MODEL").map_err(|_| Error::Missing)?;
         if !program.is_absolute()
             || !peer_id(name)
-            || !peer_id(version)
-            || peer.len() > 96
+            || name.len() > 96
             || rpi_target(&model, "default").is_none()
         {
             return Err(Error::Profile);
@@ -46,7 +45,6 @@ impl Host {
             revision,
             program,
             name: name.into(),
-            version: version.into(),
             model,
         })
     }
@@ -94,7 +92,10 @@ pub(crate) async fn probe() -> Probe {
         Ok(Ok(live)) => {
             result.profile_revision = Some(live.host.revision);
             result.status = Status::Ready;
-            result.version = Some(format!("{}@{}", live.host.name, live.host.version));
+            result.version = Some(match live.version {
+                Some(version) => format!("{}@{version}", live.host.name),
+                None => live.host.name,
+            });
             result.models.push(Model {
                 id: live.host.model,
                 efforts: vec!["default".into()],

@@ -1,6 +1,6 @@
 //! Launch only the native binary found on the server's absolute search path.
 //! Child diagnostics are discarded and stdout is bounded before decoding.
-use super::{CodexError, Error, Probe, Release, SLOTS, Status, blocked, inspect};
+use super::{CodexError, Error, Probe, SLOTS, Status, blocked, inspect};
 pub(in crate::infrastructure::codex) use crate::infrastructure::supervisor::Guard;
 use crate::infrastructure::supervisor::{Owned, Permit};
 use std::{
@@ -74,60 +74,26 @@ impl Host {
     }
 }
 
-fn parse_version(bytes: &[u8]) -> Result<String, CodexError> {
-    let raw = std::str::from_utf8(bytes).map_err(|_| CodexError::Protocol)?;
-    let version = raw
-        .trim_end()
-        .strip_prefix("codex-cli ")
-        .ok_or(CodexError::Protocol)?;
-    if version.split('.').count() != 3
-        || !version
-            .split('.')
-            .all(|s| !s.is_empty() && s.len() <= 6 && s.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return Err(CodexError::Protocol);
-    }
-    Ok(version.to_owned())
-}
-
-async fn verified_host(
-    permit: Permit,
-    version: &mut Option<String>,
-) -> Result<Option<(Permit, Host, Release)>, Error> {
+async fn resolve(permit: Permit) -> Result<Option<(Permit, Host)>, Error> {
     let (permit, host) = tokio::task::spawn_blocking(move || {
         (permit, Host::find(env::var_os("PATH").unwrap_or_default()))
     })
     .await?;
-    let Some(host) = host? else {
-        return Ok(None);
-    };
-
-    let mut cmd = host.command()?;
-    cmd.arg("--version");
-    let child = Owned::launch(cmd, permit).await?;
-    let mut output = Vec::new();
-    child.output.take(128).read_to_end(&mut output).await?;
-    if output.len() == 128 {
-        return Err(CodexError::Limit.into());
-    }
-    let permit = child.guard.wait().await?;
-    *version = Some(parse_version(&output)?);
-    let release = Release::verified(version.as_deref().ok_or(CodexError::State)?)?;
-    Ok(Some((permit, host, release)))
+    Ok(host?.map(|host| (permit, host)))
 }
 
 pub(super) async fn discover(version: &mut Option<String>) -> Result<Probe, Error> {
     let Ok(permit) = SLOTS.try_acquire() else {
         return Ok(blocked(Status::Unavailable, None));
     };
-    let Some((permit, host, release)) = verified_host(permit, version).await? else {
+    let Some((permit, host)) = resolve(permit).await? else {
         return Ok(blocked(Status::Missing, None));
     };
     let mut cmd = host.command()?;
     cmd.args(["app-server", "--stdio"]).stdin(Stdio::piped());
     let child = Owned::launch(cmd, permit).await?;
     let mut output = child.output;
-    let probe = inspect(release, &mut output, child.input.ok_or(CodexError::State)?).await?;
+    let probe = inspect(version, &mut output, child.input.ok_or(CodexError::State)?).await?;
     if probe.status != Status::Ready {
         // An account refusal can precede the other outstanding reply. Stdin
         // is closed. Drain at most one bounded reply under the probe deadline
@@ -143,12 +109,10 @@ pub(super) async fn discover(version: &mut Option<String>) -> Result<Probe, Erro
 }
 
 pub(in crate::infrastructure::codex) async fn launch_turn()
--> Result<(ChildStdout, ChildStdin, Guard, Release), Error> {
+-> Result<(ChildStdout, ChildStdin, Guard), Error> {
     static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
     let permit = RUNNING.try_acquire().map_err(|_| CodexError::Limit)?;
-    let (permit, host, release) = verified_host(permit, &mut None)
-        .await?
-        .ok_or(CodexError::Unsupported)?;
+    let (permit, host) = resolve(permit).await?.ok_or(CodexError::Unsupported)?;
     let mut cmd = host.command()?;
     cmd.args([
         "app-server",
@@ -168,7 +132,6 @@ pub(in crate::infrastructure::codex) async fn launch_turn()
         child.output,
         child.input.ok_or(CodexError::State)?,
         child.guard,
-        release,
     ))
 }
 
@@ -177,11 +140,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ignores_relative_search_entries_and_rejects_diagnostics_as_version() {
+    fn ignores_relative_search_entries() {
         let path = env::join_paths(["", ".", "bin"]).unwrap();
         assert!(Host::find(path).unwrap().is_none());
-        assert_eq!(parse_version(b"codex-cli 0.179.0\r\n").unwrap(), "0.179.0");
-        assert!(parse_version(b"codex-cli 0.179.0\nprivate marker").is_err());
     }
 
     #[cfg(unix)]

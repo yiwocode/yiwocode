@@ -110,47 +110,20 @@ impl Catalog {
                         && model.inputs == ["text"]
                         && (model.efforts.len() == 1 || agent == Agent::Claude)
                         && match agent {
-                            Agent::Pi => {
-                                data.version.as_deref() == Some("1.11.0")
-                                    && crate::tui::valid_rpi_target(
-                                        &model.id,
-                                        &model.default_effort,
-                                    )
-                            }
-                            Agent::Rpi => {
+                            Agent::Pi | Agent::Rpi => {
                                 crate::tui::valid_rpi_target(&model.id, &model.default_effort)
                             }
                             Agent::Acp => {
-                                data.version.as_deref().is_some_and(|v| {
-                                    v.len() <= 96
-                                        && v.split_once('@').is_some_and(|(name, version)| {
-                                            [name, version].iter().all(|s| {
-                                                !s.is_empty()
-                                                    && s.bytes().all(|c| {
-                                                        c.is_ascii_alphanumeric()
-                                                            || b"._-".contains(&c)
-                                                    })
-                                            })
-                                        })
-                                }) && crate::tui::valid_acp_target(&model.id, &model.default_effort)
+                                crate::tui::valid_acp_target(&model.id, &model.default_effort)
                             }
                             Agent::Grok => {
-                                data.version.as_deref() == Some("1.0.116")
-                                    && crate::tui::valid_grok_target(
-                                        &model.id,
-                                        &model.default_effort,
-                                    )
+                                crate::tui::valid_grok_target(&model.id, &model.default_effort)
                             }
                             Agent::Agy => {
-                                data.version.as_deref() == Some("1.5.30")
-                                    && crate::tui::valid_agy_target(
-                                        &model.id,
-                                        &model.default_effort,
-                                    )
+                                crate::tui::valid_agy_target(&model.id, &model.default_effort)
                             }
                             Agent::Claude => {
-                                data.version.as_deref() == Some("2.1.353")
-                                    && model.default_effort == "default"
+                                model.default_effort == "default"
                                     && model.efforts.iter().enumerate().all(|(i, e)| {
                                         crate::tui::valid_claude_target(&model.id, e)
                                             && !model.efforts[..i].contains(e)
@@ -215,8 +188,8 @@ impl Catalog {
                     "请在主机上运行 grok login，再按 r 重新检测。",
                 ),
                 _ => tr(
-                    "Check Grok 1.0.116 on the host and press r.",
-                    "请检查主机上的 Grok 1.0.116，再按 r 重新检测。",
+                    "Check Grok on the host and press r.",
+                    "请检查主机上的 Grok，再按 r 重新检测。",
                 ),
             };
         }
@@ -228,8 +201,8 @@ impl Catalog {
                     "请在主机上运行 agy login，再按 r 重新检测。",
                 ),
                 _ => tr(
-                    "Check AGY 1.5.30 on the host and press r.",
-                    "请检查主机上的 AGY 1.5.30，再按 r 重新检测。",
+                    "Check AGY on the host and press r.",
+                    "请检查主机上的 AGY，再按 r 重新检测。",
                 ),
             };
         }
@@ -245,8 +218,8 @@ impl Catalog {
                     "请让管理员在主机上配置 Claude Code 令牌或 API 密钥，再按 r 重新检测。",
                 ),
                 _ => tr(
-                    "Check Claude Code 2.1.353 on the host and press r.",
-                    "请检查主机上的 Claude Code 2.1.353，再按 r 重新检测。",
+                    "Check Claude Code on the host and press r.",
+                    "请检查主机上的 Claude Code，再按 r 重新检测。",
                 ),
             };
         }
@@ -258,8 +231,8 @@ impl Catalog {
                     "请在主机上配置 Pi 默认模型并登录，再按 r 检测。",
                 ),
                 _ => tr(
-                    "Check Node and Pi SDK 1.11.0 on the host. Press r to recheck.",
-                    "请检查主机上的 Node 和 Pi SDK 1.11.0，按 r 重试。",
+                    "Check Node and Pi SDK on the host. Press r to recheck.",
+                    "请检查主机上的 Node 和 Pi SDK，按 r 重试。",
                 ),
             };
         }
@@ -275,8 +248,8 @@ impl Catalog {
                     "未找到 RPi。请在执行主机安装后重新检测。",
                 ),
                 Status::Unsupported => tr(
-                    "Check the host's RPi version and launch settings.",
-                    "请核对主机上的 RPi 版本和启动配置。",
+                    "Check the host's RPi launch settings.",
+                    "请核对主机上的 RPi 启动配置。",
                 ),
                 _ => tr(
                     "Detection unavailable. Check RPi on the host and retry.",
@@ -299,8 +272,8 @@ impl Catalog {
                 "未找到 Codex。请在执行主机安装后重新检测。",
             ),
             Status::Unsupported => tr(
-                "Check the host's Codex version and launch settings.",
-                "请核对主机上的 Codex 版本和启动配置。",
+                "Check the host's Codex launch settings.",
+                "请核对主机上的 Codex 启动配置。",
             ),
             Status::Unavailable | Status::MissingModel => tr(
                 "Detection unavailable. Check Codex on the host and retry.",
@@ -1070,7 +1043,7 @@ impl Setup {
                     if data.workspace_tools {
                         tr("  Review host tools · Commands and MCP may access other files and the network", "  审批主机工具 · 命令和 MCP 可访问其他文件和网络")
                     } else {
-                        tr("  Chat only · Check RPi 0.1.11 permission hook on Linux. r recheck", "  仅对话 · 请检查 Linux 主机的 RPi 0.1.11 审批扩展，按 r 重新检测")
+                        tr("  Chat only · Check RPi permission hook on Linux. r recheck", "  仅对话 · 请检查 Linux 主机的 RPi 审批扩展，按 r 重新检测")
                     }
                 } else if self.agent == Agent::Pi && !data.workspace_tools {
                     tr(

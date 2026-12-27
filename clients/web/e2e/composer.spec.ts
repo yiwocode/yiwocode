@@ -496,7 +496,7 @@ test("context stays with its draft through cancellation, stale versions, lost up
     await expect(compose).toContainText("Context accepted");
     fail!();
     await expect(
-      page.getByText(/Check the host version and launch settings/),
+      page.getByText(/Check the host launch settings/),
     ).toBeVisible();
     await expect(draft).toHaveValue("Next message");
     await expect(compose).toContainText("Uploaded to server");

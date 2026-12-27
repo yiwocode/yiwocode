@@ -21,7 +21,7 @@ pub(crate) fn run(parent: &str, conversation: &str) -> ExitCode {
     if id.is_some_and(|s| !records::uuid(s)) {
         return ExitCode::from(2);
     }
-    let Ok([mut cmd, _, _]) = commands() else {
+    let Ok([mut cmd, _]) = commands() else {
         return ExitCode::from(2);
     };
     let Some(model) = models::agy() else {

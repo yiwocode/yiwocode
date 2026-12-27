@@ -34,8 +34,9 @@ pub(crate) enum Error {
     Missing,
     #[error("Grok model unavailable")]
     Model,
-    #[error("Grok version unsupported")]
-    Version,
+    #[cfg(not(any(target_os = "linux", windows)))]
+    #[error("Grok tools unavailable on this platform")]
+    ToolsUnavailable,
     #[error("Grok signed out")]
     SignedOut,
     #[error("Grok identity mismatch")]
@@ -86,7 +87,7 @@ pub(crate) fn run(parent: &str, mode: &str, session: &str) -> std::process::Exit
     if !super::uuid(session) || !matches!(mode, "--session-id" | "--resume") {
         return ExitCode::from(2);
     }
-    let Ok([mut cmd, _, _]) = process::commands() else {
+    let Ok([mut cmd, _]) = process::commands() else {
         return ExitCode::from(2);
     };
     let Some(model) = models::grok() else {
@@ -168,7 +169,7 @@ impl Live {
                 .args(reader.args());
         } else {
             #[cfg(not(any(target_os = "linux", windows)))]
-            return Err(Error::Version);
+            return Err(Error::ToolsUnavailable);
             #[cfg(any(target_os = "linux", windows))]
             {
                 let mode = if reader.resumed {

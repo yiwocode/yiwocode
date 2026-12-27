@@ -1,4 +1,4 @@
-"""Run with Python, a local Node executable and an installed Pi 1.11.0 install directory."""
+"""Run with Python, a local Node executable and an installed Pi install directory."""
 
 import http.server
 import json

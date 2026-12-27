@@ -247,9 +247,6 @@ impl Claude {
         match kind {
             "system" => match frame["subtype"].as_str() {
                 Some("init") if self.phase == Phase::Init => {
-                    if frame["claude_code_version"] != "2.1.353" {
-                        return Err(ClaudeError::Unsupported);
-                    }
                     self.phase = Phase::Ready;
                     Ok((!self.resume).then_some(ClaudeEvent::Stream(StreamEvent::TurnStarted)))
                 }

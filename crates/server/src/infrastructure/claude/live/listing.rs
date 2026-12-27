@@ -77,8 +77,8 @@ pub(super) fn project(method: &str, data: &Value) -> Result<Listing> {
                 uncertain: amount.is_some(),
             }
         }
-        "get_binary_version" if data["version"] == super::process::VERSION => Listing::Version {
-            version: super::process::VERSION.to_owned(),
+        "get_binary_version" => Listing::Version {
+            version: data["version"].as_str().ok_or(Error::Identity)?.to_owned(),
         },
         "list_models" => Listing::Models {
             names: list("models")?
@@ -203,8 +203,8 @@ fn claude_extension_listing_never_returns_paths_or_rules() {
         ),
         (
             "get_binary_version",
-            json!({"version":"2.1.353","path":"private"}),
-            json!({"kind":"version","version":"2.1.353"}),
+            json!({"version":"1.0.0-beta","path":"private"}),
+            json!({"kind":"version","version":"1.0.0-beta"}),
         ),
         (
             "get_usage",

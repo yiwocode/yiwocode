@@ -137,25 +137,15 @@ export function parseNative(
         model.inputs.length === 1 &&
           (provider === "claude" || model.efforts.length === 1),
       );
-      if (provider === "rpi") checkRpiTarget(model.id, model.defaultEffort);
-      else if (provider === "pi") {
-        check(data.version === "1.11.0");
+      if (provider === "rpi" || provider === "pi") {
         checkRpiTarget(model.id, model.defaultEffort);
       } else if (provider === "acp") {
-        check(
-          typeof data.version === "string" &&
-            data.version.length <= 96 &&
-            /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$/.test(data.version),
-        );
         checkAcpTarget(model.id, model.defaultEffort);
       } else if (provider === "grok") {
-        check(data.version === "1.0.116");
         checkGrokTarget(model.id, model.defaultEffort);
       } else if (provider === "agy") {
-        check(data.version === "1.5.30");
         checkAgyTarget(model.id, model.defaultEffort);
       } else {
-        check(data.version === "2.1.353");
         check(model.defaultEffort === "default");
         for (const level of model.efforts) checkClaudeTarget(model.id, level);
       }

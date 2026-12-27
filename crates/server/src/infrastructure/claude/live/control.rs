@@ -98,9 +98,7 @@ pub(super) async fn inspect(
             match context {
                 Lookup::Hooks => "get_hooks_listing",
                 Lookup::Cost => "get_session_cost",
-                Lookup::Cli | Lookup::Builtins | Lookup::Sdk | Lookup::Host | Lookup::Version => {
-                    "get_binary_version"
-                }
+                Lookup::Version => "get_binary_version",
                 Lookup::Models => "list_models",
                 Lookup::Styles => "reload_output_styles",
                 Lookup::Usage => "get_usage",
@@ -469,9 +467,7 @@ fn claude_thinking_off_requires_a_single_exact_declaration() {
 }
 
 fn advertised(data: &Value, model: &str) -> Result<Vec<String>> {
-    if data["claude_code_version"] != super::process::VERSION
-        || data["current_permission_mode"] != "default"
-    {
+    if data["current_permission_mode"] != "default" {
         return Err(Error::Identity);
     }
     let mut selected = data["models"]
@@ -515,7 +511,7 @@ fn applied(data: &Value, model: &str, effort: &str, levels: &[String]) -> Result
 #[test]
 fn claude_controls_require_correlated_settings_and_an_exact_model() {
     let mut frame = json!({"type":"control_response","response":{"request_id":"1","subtype":"success","response":{
-        "claude_code_version":"2.1.353","current_permission_mode":"default",
+        "current_permission_mode":"default",
         "models":[{"value":"other","resolvedModel":"other","supportsEffort":true,"supportedEffortLevels":["medium"]},
             {"value":"local","resolvedModel":"local","supportsEffort":true,"supportedEffortLevels":["low","invented","high"]}]
     }}});

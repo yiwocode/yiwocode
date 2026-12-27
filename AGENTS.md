@@ -29,6 +29,7 @@ For Rust work, read the [Rust engineering standards](https://github.com/yiwocode
 
 - P0 ships the independent Rust server, Web client and full Rust CLI. P1 uses Rust with GPUI on desktop, Swift on Apple mobile platforms and Kotlin on Android. Never package the Web client as an app.
 - Use native adapters for RPi, Pi, Claude Code, Codex, AGY and Grok. Additional agents use negotiated ACP capabilities. Keep the client protocol independent of both.
+- Treat Agent and SDK releases as optional display and test metadata. Never gate discovery, sessions, actions or recovery on a release number or predict compatibility from it. If an Agent rejects a requested feature, explain that failure at the action and keep other work available. Preserve protocol negotiation, target identity, server authorization and required approvals.
 - Enforce authorization on the server, including subscriptions, replay and queued operations. Protect native credentials. A shared execution environment requires mutual trust.
 - Preserve the platform session across provider changes. Preview the transfer and obtain confirmation. Summary is the default. Never forward conversation data silently.
 
