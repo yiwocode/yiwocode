@@ -252,7 +252,7 @@ mod tests {
                 ? AS profile_id, ? AS current_binding, ? AS native_usage, 1 AS profile_revision,
                 'request' AS request_id, 'web' AS client, 'owner' AS user_id, 'Test' AS title,
                 '0123456789abcdef0123456789abcdef' AS session_id, '0123456789abcdef0123456789abcdef' AS workspace_id,
-                1 AS revision, 1 AS last_seq, 0 AS archived, NULL AS shared_revision, 'model' AS model",
+                1 AS revision, 1 AS last_seq, 0 AS archived, NULL AS shared_revision, 'model' AS model, NULL AS turn_model",
             ).bind(profile).bind(active).bind(raw).fetch_one(&mut db).await?;
             let mut session = super::super::super::sessions::project_row(&row, true).unwrap();
             let read = |s: &Session, opt_in| body(s, &row, None, opt_in).unwrap().unwrap().usage;

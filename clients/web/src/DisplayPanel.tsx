@@ -41,6 +41,11 @@ function slot(key: string) {
 }
 function title(key: string, t: Copy) {
   const names = new Map([
+    ["ext.rpi.status", t("RPi status", "RPi 状态")],
+    ["ext.rpi.widget", t("RPi widget", "RPi 组件")],
+    ["ext.rpi.title", t("RPi title", "RPi 标题")],
+    ["ext.rpi.notification", t("RPi notice", "RPi 通知")],
+    ["ext.rpi.editor.0", t("RPi draft suggestion", "RPi 草稿建议")],
     ["ext.pi.status", t("Pi status", "Pi 状态")],
     ["ext.pi.widget", t("Pi widget", "Pi 组件")],
     ["ext.pi.title", t("Pi title", "Pi 标题")],
@@ -68,7 +73,7 @@ function title(key: string, t: Copy) {
     ["context.part.tools", t("Context · Tools", "上下文 · 工具")],
     ["context.state", t("Context", "上下文")],
   ]);
-  const slot = /^(ext\.pi\.(?:status|widget|title|notification))\.\d+$/u.exec(
+  const slot = /^(ext\.r?pi\.(?:status|widget|title|notification))\.\d+$/u.exec(
     key,
   );
   return names.get(slot?.[1] ?? key) ?? key;
@@ -164,8 +169,10 @@ export function DisplayPanel({
   const visible = rows.filter((r) => !r.hidden);
   const hasDraft =
     !!suggestion &&
-    visible.some(
-      ({ item }) => item.kind === "widget" && item.key === "ext.pi.editor.0",
+    visible.find(
+      ({ item }) =>
+        item.kind === "widget" &&
+        (item.key === "ext.pi.editor.0" || item.key === "ext.rpi.editor.0"),
     );
   const count = active !== undefined ? 1 : 3;
   const coverage = composition(
@@ -209,7 +216,7 @@ export function DisplayPanel({
               : t("Unknown · awaiting readings", "未知 · 等待读数")}
           </span>
         )}
-        {hasDraft && <span>{t("Pi draft suggestion", "Pi 草稿建议")}</span>}
+        {hasDraft && <span>{title(hasDraft.item.key, t)}</span>}
         {!hasDraft &&
           visible.slice(0, count).map(({ item }) => (
             <span
@@ -226,7 +233,8 @@ export function DisplayPanel({
                   {title(item.key, t)} <bdi>{item.value}</bdi> ·{" "}
                   {scope(item, t, active)} · {t("Native", "原生")}
                 </>
-              ) : item.key.startsWith("ext.pi.") ? (
+              ) : item.key.startsWith("ext.pi.") ||
+                item.key.startsWith("ext.rpi.") ? (
                 <>
                   {title(item.key, t)} · <bdi>{reading(item, t)}</bdi>
                 </>
@@ -269,7 +277,8 @@ export function DisplayPanel({
                     <bdi>{reading(item, t)}</bdi>
                     {suggestion &&
                       item.kind === "widget" &&
-                      item.key === "ext.pi.editor.0" &&
+                      (item.key === "ext.pi.editor.0" ||
+                        item.key === "ext.rpi.editor.0") &&
                       item.text &&
                       (suggestion.empty ? (
                         <button
@@ -290,7 +299,8 @@ export function DisplayPanel({
                       ))}
                     <small>
                       {item.turnId && item.turnId + " · "}
-                      {item.key.startsWith("ext.pi.")
+                      {item.key.startsWith("ext.pi.") ||
+                      item.key.startsWith("ext.rpi.")
                         ? t("Native", "原生")
                         : item.kind + " · " + item.key}
                       {item.value !== undefined && item.text

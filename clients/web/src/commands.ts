@@ -179,7 +179,8 @@ export async function sendCommand(
     if (state.native.provider !== "codex")
       check(
         ((state.native.provider === "claude" ||
-          state.native.provider === "pi") &&
+          state.native.provider === "pi" ||
+          state.native.provider === "rpi") &&
           action.type === "turn.start" &&
           !state.active &&
           !action.payload.overrides &&
@@ -189,9 +190,12 @@ export async function sendCommand(
             ((state.native.provider === "claude"
               ? !piLocal(action.payload.content[0].name) ||
                 piLocal(action.payload.content[0].name)?.action === "rename"
-              : !!piLocal(action.payload.content[0].name)) &&
+              : state.native.provider === "rpi"
+                ? ["rename", "bash"].includes(action.payload.content[0].name)
+                : !!piLocal(action.payload.content[0].name)) &&
               validLocal(action.payload.content[0])))) ||
-          (state.native.provider === "pi" &&
+          ((state.native.provider === "pi" ||
+            state.native.provider === "rpi") &&
             (action.type === "turn.steer" ||
               action.type === "turn.follow_up")) ||
           ((state.native.provider === "claude" ||
@@ -200,7 +204,8 @@ export async function sendCommand(
             (action.type === "input.respond" ||
               (action.type === "turn.start" &&
                 (!action.payload.overrides ||
-                  (state.native.provider === "pi" &&
+                  ((state.native.provider === "pi" ||
+                    state.native.provider === "rpi") &&
                     "reasoning" in action.payload.overrides &&
                     ("modelForTurn" in action.payload.overrides
                       ? Object.keys(action.payload.overrides).length === 2 &&
@@ -227,7 +232,8 @@ export async function sendCommand(
                   .every(
                     (part) =>
                       part.type === "line_reference" ||
-                      (state.native?.provider === "pi" &&
+                      ((state.native?.provider === "pi" ||
+                        state.native?.provider === "rpi") &&
                         (part.type === "file" || part.type === "image")) ||
                       part.type === "file_reference",
                   )))) ||
@@ -239,7 +245,8 @@ export async function sendCommand(
             (!action.payload.overrides ||
               (state.native.provider === "claude" &&
                 validChoice(action.payload.overrides)) ||
-              (state.native.provider === "pi" &&
+              ((state.native.provider === "pi" ||
+                state.native.provider === "rpi") &&
                 "resource" in action.payload.overrides &&
                 action.payload.content[0]?.type === "text" &&
                 matchesResource(
@@ -379,7 +386,7 @@ export async function readReceipt(
   check(receipt.operation === target.type);
   const ack = accepted(record(receipt.ack), id, target);
   if (
-    state.native?.provider === "pi" &&
+    (state.native?.provider === "pi" || state.native?.provider === "rpi") &&
     (target.type === "turn.steer" || target.type === "turn.follow_up")
   ) {
     if (receipt.attempt !== undefined) {

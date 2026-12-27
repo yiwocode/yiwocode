@@ -78,6 +78,7 @@ impl MockTotals {
 }
 
 pub(crate) enum Reading {
+    Extensions(Vec<Item>),
     Window(Option<u64>),
     Step(Option<Item>),
     Context(ContextUpdate<'static>, Vec<Item>),
@@ -108,7 +109,14 @@ impl Frame {
                 .serial
                 .checked_add(u64::from(revision))
                 .filter(|s| *s <= MAX)?;
-            if let Reading::Context(update, extensions) = reading {
+            if let Reading::Extensions(items) = reading {
+                self.items.extend(
+                    items
+                        .into_iter()
+                        .filter(|item| self.kinds.contains(&item.kind())),
+                );
+                self.items = project(self.items.iter())?;
+            } else if let Reading::Context(update, extensions) = reading {
                 self.items.extend(
                     extensions
                         .into_iter()
@@ -223,17 +231,17 @@ impl Recovery {
         {
             items.extend(totals.metrics()?);
         }
-        if matches!(binding.provider, "codex" | "agy" | "pi" | "acp")
+        if matches!(binding.provider, "codex" | "agy" | "pi" | "rpi" | "acp")
             && !archived
             && !shared
             && (allowed(Kind::Metric)
-                || (binding.provider == "pi"
+                || (matches!(binding.provider, "pi" | "rpi")
                     && [Kind::Status, Kind::Badge, Kind::Widget, Kind::Notification]
                         .into_iter()
                         .any(allowed)))
             && active.as_ref().is_some_and(|a| {
                 matches!(a.state.as_str(), "running" | "waiting_approval")
-                    || (binding.provider == "pi" && a.state == "waiting_input")
+                    || (matches!(binding.provider, "pi" | "rpi") && a.state == "waiting_input")
             })
         {
             reading_command = initiator.clone();

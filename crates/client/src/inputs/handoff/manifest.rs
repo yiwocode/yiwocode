@@ -122,7 +122,7 @@ pub(super) fn validate(p: &Value, s: &Snapshot, d: &Draft) -> Result<(), Error> 
             }
         };
         check(
-            target == 1
+            target == d.target_profile_revision.unwrap_or(1)
                 && p["targetModel"] == model.as_str()
                 && p["targetEffort"].as_str() == d.target_effort.as_deref()
                 && p["sourceModel"].as_str() == binding.model.as_ref().map(|s| s.as_str())

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 #[derive(Default)]
-pub(super) struct Entries {
+pub(in crate::infrastructure) struct Entries {
     bytes: usize,
     receipts: HashMap<String, [u8; 32]>,
     keys: Vec<(Kind, String)>,
@@ -51,11 +51,11 @@ impl Pi {
 }
 
 impl Entries {
-    pub(super) fn items(&self) -> &[Item] {
+    pub(in crate::infrastructure) fn items(&self) -> &[Item] {
         &self.items
     }
 
-    pub(super) fn display(&mut self, request: &Value) -> Result<()> {
+    pub(in crate::infrastructure) fn display(&mut self, request: &Value) -> Result<()> {
         if request["type"] != "extension_ui_request" {
             return Err(PiError::Protocol);
         }

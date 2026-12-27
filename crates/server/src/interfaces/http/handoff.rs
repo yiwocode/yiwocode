@@ -33,6 +33,8 @@ struct Draft {
     #[serde(default, deserialize_with = "present")]
     target_effort: Option<String>,
     #[serde(default, deserialize_with = "present")]
+    target_profile_revision: Option<i64>,
+    #[serde(default, deserialize_with = "present")]
     mode: Option<String>,
     #[serde(default, deserialize_with = "present")]
     summary: Option<String>,
@@ -81,8 +83,12 @@ pub(super) fn decode(path: &str, body: &[u8]) -> Result<Query> {
         inputs,
         target: d.target_profile_id,
         native: match (d.target_model, d.target_effort) {
-            (Some(model), Some(effort)) => Some(Native { model, effort }),
-            (None, None) => None,
+            (Some(model), Some(effort)) => Some(Native {
+                model,
+                effort,
+                revision: d.target_profile_revision.unwrap_or(1),
+            }),
+            (None, None) if d.target_profile_revision.is_none() => None,
             _ => return Err(InvalidArgument),
         },
         mode,

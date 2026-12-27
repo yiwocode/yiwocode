@@ -1,15 +1,22 @@
 //! One supervised RPi process per authorized open or dispatch. The caller
 //! owns the durable attempt and must reconcile uncertain delivery.
+mod automatic;
+pub(crate) mod branch;
 #[cfg(target_os = "linux")]
 mod gate;
+mod maintenance;
 pub(crate) mod offers;
 mod process;
+mod queue;
 mod session;
 #[cfg(test)]
 mod tests;
 
 use super::{MAX_FRAME, Phase, Rpi, RpiError, StreamEvent, Value};
-use crate::infrastructure::{coding::Event, data, supervisor};
+use crate::infrastructure::{
+    coding::{Delivery, Event, Input},
+    data, supervisor,
+};
 #[cfg(target_os = "linux")]
 pub(crate) use process::available;
 pub(crate) use process::probe;
@@ -33,6 +40,8 @@ type Result<T> = std::result::Result<T, Error>;
 
 #[derive(thiserror::Error)]
 pub(crate) enum Error {
+    #[error("RPi export is too large")]
+    ExportSize,
     #[error("RPi not found")]
     Missing,
     #[error("RPi has no available models")]
@@ -57,14 +66,29 @@ impl std::fmt::Debug for Error {
     }
 }
 
+pub(crate) use process::resources::list as resources;
+use yiwocode_protocol::native::resource::Resource;
+pub(crate) enum Source {
+    Import(std::fs::File),
+    Prompt(Resource),
+}
+
 pub(crate) struct Live {
+    selected: Option<Resource>,
     #[cfg(target_os = "linux")]
     tools: Option<gate::Gate>,
     pub(crate) history: Option<String>,
+    automatic: automatic::State,
+    queue: queue::Queue,
+    pub(crate) denied: bool,
+    sealing: Option<String>,
+    maintenance: Option<Box<maintenance::Action>>,
     seal: bool,
     verifying: bool,
     prior: Option<String>,
     entries: usize,
+    previous: Vec<String>,
+    staged: Option<Zeroizing<Vec<u8>>>,
     prompt: Zeroizing<String>,
     rpc: Rpi,
     read: BufReader<Box<dyn AsyncRead + Send + Sync + Unpin>>,
@@ -75,10 +99,51 @@ pub(crate) struct Live {
     native: String,
     file: PathBuf,
     effort: String,
+    service: i64,
+    accepts_images: bool,
     turn: String,
     thinking: Blocks,
     terminal: Option<Event>,
     outgoing: Zeroizing<Vec<u8>>,
+}
+
+struct Content {
+    text: Zeroizing<String>,
+    images: Zeroizing<Vec<String>>,
+}
+
+impl Content {
+    fn from_delivery(delivery: &Delivery, accepts_images: bool) -> Result<Self> {
+        let Delivery::Message(parts) = delivery else {
+            return Err(RpiError::State.into());
+        };
+        let mut text = Zeroizing::new(String::new());
+        let mut images = Zeroizing::new(Vec::new());
+        for part in parts {
+            match part {
+                Input::Text(part) => text.push_str(part),
+                Input::Png(bytes) if accepts_images => {
+                    images.push(data_encoding::BASE64.encode(bytes))
+                }
+                Input::Png(_) => return Err(RpiError::Model.into()),
+            }
+        }
+        if !crate::infrastructure::coding::valid_prompt(&text) || text.contains('\0') {
+            return Err(RpiError::Limit.into());
+        }
+        Ok(Self { text, images })
+    }
+}
+
+pub(crate) fn fits(delivery: &Delivery) -> bool {
+    if matches!(delivery, Delivery::Compact) {
+        return true;
+    }
+    let Ok(content) = Content::from_delivery(delivery, true) else {
+        return false;
+    };
+    // The first prompt follows the initial state and history reads.
+    Rpi::frame("1-3", "prompt", Some(&content.text), &content.images).is_ok()
 }
 
 impl Live {
@@ -89,8 +154,9 @@ impl Live {
         sessions: &Path,
         model: &str,
         effort: &str,
+        service: i64,
         prior: Option<(&str, &[Exchange])>,
-        writer: Option<std::fs::File>,
+        source: Option<Source>,
     ) -> Result<Self> {
         timeout(Duration::from_secs(15), async {
             let mut rpc = process::target(model, effort)?;
@@ -100,13 +166,17 @@ impl Live {
             let turns = prior.map_or(&[][..], |(_, history)| history);
             #[cfg(target_os = "linux")]
             let mut tools = None;
+            let selected = match &source {
+                Some(Source::Prompt(entry)) => Some(entry.clone()),
+                _ => None,
+            };
             let (child, file) = process::launch(
                 workspace,
                 sessions,
                 model,
                 effort,
                 prior.map(|(id, history)| (id, !history.is_empty())),
-                writer,
+                source,
                 #[cfg(target_os = "linux")]
                 &mut tools,
             )
@@ -116,13 +186,21 @@ impl Live {
                 rpc.coding = tools.is_some();
             }
             let mut live = Self {
+                selected,
                 #[cfg(target_os = "linux")]
                 tools,
                 history: None,
+                denied: false,
+                automatic: Default::default(),
+                queue: Default::default(),
+                sealing: None,
+                maintenance: None,
                 seal: rpc.coding || matches!(turns.last(), Some(Exchange::Sealed(_))),
                 verifying: false,
                 prior: None,
                 entries: 0,
+                previous: vec![],
+                staged: None,
                 prompt: Zeroizing::default(),
                 rpc,
                 read: BufReader::new(Box::new(child.output)),
@@ -133,12 +211,20 @@ impl Live {
                 native: String::new(),
                 file: PathBuf::new(),
                 effort: effort.into(),
+                service,
+                accepts_images: false,
                 turn: String::new(),
                 thinking: Blocks::default(),
                 terminal: None,
                 outgoing: Zeroizing::default(),
             };
             live.initialize(sessions, file.as_deref(), turns).await?;
+            if live.selected.is_some() {
+                live.reply(serde_json::json!({"type":"get_commands","id":"selected"}))
+                    .await?;
+                let reply = live.read_frame().await?;
+                live.verify_resource(&reply)?;
+            }
             Ok(live)
         })
         .await?
@@ -171,9 +257,13 @@ impl Live {
         self.rpc.accept(&frame)?;
         let data = &frame["data"];
         self.native = self.rpc.native_id().ok_or(RpiError::Protocol)?.into();
+        self.accepts_images = data["model"]["input"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == "image"));
         self.file = PathBuf::from(data["sessionFile"].as_str().ok_or(RpiError::Protocol)?);
         session::check_path(dir, &self.native, &self.file)?;
         if expected.is_some_and(|p| p != self.file)
+            || process::revision(&data["model"]).unwrap_or(1) != self.service
             || data["thinkingLevel"] != self.effort
             || !data["model"]["input"]
                 .as_array()
@@ -191,7 +281,7 @@ impl Live {
         if !self.rpc.ready()
             || data["messageCount"] != messages.len()
             || self.rpc.history_count() != Some(messages.len())
-            || !self.history_matches(messages, turns)
+            || !self.history_matches(messages, turns).await?
         {
             return Err(RpiError::Protocol.into());
         }
@@ -200,6 +290,8 @@ impl Live {
             && let Some(gate) = &mut self.tools
         {
             for message in messages {
+                self.previous
+                    .push(message_digest(message).ok_or(RpiError::Protocol)?);
                 gate.catalog(message);
             }
         }
@@ -210,15 +302,32 @@ impl Live {
         self.seal = true;
     }
 
-    fn history_matches(&mut self, messages: &[Value], turns: &[Exchange]) -> bool {
+    async fn history_matches(&mut self, messages: &[Value], turns: &[Exchange]) -> Result<bool> {
         if turns.is_empty() {
-            return messages.is_empty();
+            return Ok(messages.is_empty());
         }
         self.prior = session::digest(messages);
         self.entries = messages.len();
         if let Some(Exchange::Sealed(digest)) = turns.last() {
-            return self.prior.as_ref() == Some(digest);
+            // Older turns sealed only the active messages. Branch operations
+            // require a new full seal including compacted entries and names.
+            if self.prior.as_ref() == Some(digest) {
+                return Ok(true);
+            }
+            self.reply(serde_json::json!({"type":"get_entries","id":"open-entries"}))
+                .await?;
+            let response = self.read_frame().await?;
+            self.initial_entries(&response)?;
+            return Ok(branch::seal(
+                &response,
+                "open-entries",
+                self.prior.as_deref().ok_or(RpiError::Protocol)?,
+            )? == *digest);
         }
+        Ok(self.legacy_matches(messages, turns))
+    }
+
+    fn legacy_matches(&self, messages: &[Value], turns: &[Exchange]) -> bool {
         let Some((system, history)) = messages.split_first() else {
             return false;
         };
@@ -249,9 +358,36 @@ impl Live {
         Ok(())
     }
 
+    pub(crate) fn reading(&self) -> Option<(u16, Vec<crate::domain::display::Item>)> {
+        #[cfg(target_os = "linux")]
+        return self.tools.as_ref()?.reading();
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
     async fn read_frame(&mut self) -> Result<Value> {
-        let limit = if self.seal && self.rpc.phase == Phase::History {
+        #[cfg(target_os = "linux")]
+        for _ in 0..128 {
+            let mut frame = self.read_wire().await?;
+            if !self
+                .tools
+                .as_mut()
+                .is_some_and(|gate| gate.passive(&mut frame))
+            {
+                return Ok(frame);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        return Err(RpiError::Limit.into());
+        #[cfg(not(target_os = "linux"))]
+        self.read_wire().await
+    }
+
+    async fn read_wire(&mut self) -> Result<Value> {
+        let limit = if self.seal && (self.rpc.phase == Phase::History || self.rpc.ready()) {
             4 * 1024 * 1024
+        } else if !self.rpc.images.is_empty() {
+            1024 * 1024
         } else {
             MAX_FRAME
         };
@@ -269,14 +405,38 @@ impl Live {
         Ok(yiwocode_protocol::checked_json(body).map_err(RpiError::from)?)
     }
 
+    // Assemble and serialize before the durable attempt. The one-shot
+    // receiver cannot change between this check and the authorized write.
+    pub(crate) fn stage_prompt(&mut self, delivery: &Delivery) -> Result<()> {
+        if self.maintenance.is_some() {
+            return Ok(());
+        }
+        let content = Content::from_delivery(delivery, self.accepts_images && self.rpc.coding)?;
+        self.rpc.images = content.images;
+        self.prompt = self.resource_prompt(&content.text)?;
+        self.staged = Some(self.rpc.prompt(&self.prompt)?);
+        Ok(())
+    }
+
+    pub(crate) async fn deliver(&mut self, delivery: &Delivery, turn: &str) -> Result<()> {
+        if self.maintenance.is_some() {
+            return self
+                .begin_action(turn, matches!(delivery, Delivery::Compact))
+                .await;
+        }
+        let frame = self.staged.take().ok_or(RpiError::State)?;
+        self.turn = format!("rpi-{turn}");
+        self.send(&frame).await
+    }
+
     /// Only after the server's durable attempt. Native RPi has no turn IDs,
     /// so the one-shot process binds its start and abort to the platform turn.
     pub(crate) async fn start(&mut self, text: &str, turn: &str) -> Result<()> {
         if !self.turn.is_empty() || turn.is_empty() {
             return Err(RpiError::State.into());
         }
-        let frame = self.rpc.prompt(text)?;
-        self.prompt = Zeroizing::new(text.into());
+        self.prompt = self.resource_prompt(text)?;
+        let frame = self.rpc.prompt(&self.prompt)?;
         self.turn = format!("rpi-{turn}");
         self.send(&frame).await
     }
@@ -286,6 +446,12 @@ impl Live {
         if self.turn.is_empty() || self.turn != turn || self.rpc.abort_requested {
             return Err(RpiError::State.into());
         }
+        if self.waiting_retry() {
+            let bytes = self.rpc.encode("abort_retry", None)?;
+            self.rpc.abort_requested = true;
+            self.rpc.retry_abort = true;
+            return self.send(&bytes).await;
+        }
         if self.terminal.is_some()
             || matches!(
                 self.rpc.phase,
@@ -293,6 +459,9 @@ impl Live {
             )
         {
             return Ok(());
+        }
+        if self.maintenance.is_some() {
+            return self.stop_action().await;
         }
         let frame = self.rpc.interrupt()?;
         self.send(&frame).await?;
@@ -336,7 +505,14 @@ impl Live {
             .as_ref()
             .filter(|_| !self.exited())
             .map(|gate| gate.check(key));
+        let local = self
+            .maintenance
+            .as_ref()
+            .map(|a| a.waiting(key) && !self.exited());
         async move {
+            if let Some(valid) = local {
+                return valid;
+            }
             #[cfg(target_os = "linux")]
             if let Some(check) = check {
                 return check.await;
@@ -348,6 +524,9 @@ impl Live {
 
     #[cfg(target_os = "linux")]
     pub(crate) async fn decide(&mut self, key: u64, allow: bool) -> Result<()> {
+        if self.maintenance.is_some() {
+            return self.approve_action(key, allow).await;
+        }
         if (allow && !self.check_approval(key).await)
             || (!allow
                 && !self
@@ -377,7 +556,6 @@ impl Live {
         self.reply(frame).await
     }
 
-    #[cfg(target_os = "linux")]
     async fn reply(&mut self, value: Value) -> Result<()> {
         let mut line = Zeroizing::new(serde_json::to_vec(&value).map_err(RpiError::from)?);
         line.push(b'\n');
@@ -390,13 +568,18 @@ impl Live {
         let result = self.advance().await;
         if result.is_err() {
             self.rpc.phase = Phase::Closed;
-            // In particular, stop the native process on any retry notice.
+            // Stop the native process on any uncorrelated operation.
             drop(self.owner.take());
         }
         result
     }
 
     async fn advance(&mut self) -> Result<Event> {
+        if self.rpc.phase == Phase::Closed
+            && let Some(event) = self.terminal.take()
+        {
+            return Ok(event);
+        }
         if self.turn.is_empty() || self.rpc.phase == Phase::Closed {
             return Err(RpiError::State.into());
         }
@@ -407,6 +590,11 @@ impl Live {
             if frames == 32 {
                 tokio::task::yield_now().await;
                 frames = 0;
+            }
+            if let Some(action) = &mut self.maintenance
+                && let Some(event) = action.events.pop_front()
+            {
+                return Ok(event);
             }
             if !self.outgoing.is_empty() {
                 #[cfg(target_os = "linux")]
@@ -441,29 +629,107 @@ impl Live {
                 }
                 continue;
             }
+            if let Some(action) = &mut self.maintenance
+                && frame["type"] == "response"
+                && frame["id"] == "maintenance-stop"
+            {
+                if !action.consume_stop(&frame) {
+                    return Err(RpiError::Protocol.into());
+                }
+                continue;
+            }
+            if let Some(action) = &self.maintenance {
+                if action.notification(&frame) {
+                    continue;
+                }
+                if self.terminal.is_none() {
+                    self.observe_action(&frame)?;
+                    continue;
+                }
+            }
+            if self.rpc.coding && self.maintenance.is_none() && self.automatic(&frame)? {
+                continue;
+            }
+            if self.correlated() {
+                if self.queue.observe(&frame)? {
+                    continue;
+                }
+                if self.queue.clearing {
+                    self.queue.cleared(&frame)?;
+                    self.outgoing = self.rpc.probe()?;
+                    continue;
+                }
+                if frame["type"] == "turn_start"
+                    && self.rpc.phase == Phase::AgentEnd
+                    && self.queue.pending()
+                {
+                    self.rpc.continue_input()?;
+                }
+            }
+            if let Some(digest) = self.sealing.take() {
+                self.check_entries(&frame)?;
+                self.history = Some(branch::seal(&frame, "end-entries", &digest)?);
+                self.rpc.phase = Phase::Closed;
+                if let Some(action) = &mut self.maintenance
+                    && let Some(text) = action.report.take()
+                {
+                    return Ok(Event::Text(text));
+                }
+                return self.terminal.take().ok_or_else(|| RpiError::State.into());
+            }
             let event = self.rpc.accept(&frame)?;
             #[cfg(target_os = "linux")]
             if let Some(gate) = &mut self.tools {
                 gate.observe(&frame)?;
+            }
+            if self.correlated()
+                && frame["type"] == "message_end"
+                && frame["message"]["role"] == "user"
+                && let Some(consumed) = self.user_input(&frame["message"])?
+            {
+                return Ok(consumed);
             }
             if let Some(mut terminal) = self.terminal.take() {
                 if self.verifying {
                     let messages = frame["data"]["messages"]
                         .as_array()
                         .ok_or(RpiError::Protocol)?;
-                    let prefix = messages.get(..self.entries).ok_or(RpiError::Protocol)?;
-                    if !self.rpc.ready()
-                        || (self.entries != 0 && session::digest(prefix) != self.prior)
-                        || !session::verify_new(&messages[self.entries..], &self.prompt, &self.rpc)
-                    {
+                    let valid = if let Some(valid) = self.automatic_history(messages) {
+                        valid
+                    } else if let Some(action) = &self.maintenance {
+                        action.verified(messages, self.prior.as_ref(), self.entries, &self.previous)
+                    } else {
+                        let prefix = messages.get(..self.entries).ok_or(RpiError::Protocol)?;
+                        (self.entries == 0 || session::digest(prefix) == self.prior)
+                            && session::verify_new(
+                                &messages[self.entries..],
+                                &self.prompt,
+                                &self.rpc,
+                            )
+                    };
+                    if !self.rpc.ready() || !valid {
                         return Err(RpiError::Protocol.into());
                     }
-                    self.history = Some(session::digest(messages).ok_or(RpiError::Protocol)?);
+                    let digest = session::digest(messages).ok_or(RpiError::Protocol)?;
+                    if self.rpc.coding {
+                        self.sealing = Some(digest);
+                        self.outgoing = Zeroizing::new(
+                            b"{\"type\":\"get_entries\",\"id\":\"end-entries\"}\n".to_vec(),
+                        );
+                        self.terminal = Some(terminal);
+                        continue;
+                    }
+                    self.history = Some(digest);
                     self.rpc.phase = Phase::Closed;
                     return Ok(terminal);
                 }
                 let data = &frame["data"];
                 if !self.rpc.ready()
+                    || process::revision(&data["model"]).unwrap_or(1) != self.service
+                    || self
+                        .maintenance
+                        .as_ref()
+                        .is_some_and(|a| !a.valid_state(data))
                     || data["thinkingLevel"] != self.effort
                     || data["sessionFile"].as_str().map(Path::new) != Some(self.file.as_path())
                 {
@@ -507,7 +773,13 @@ impl Live {
                 return Err(RpiError::Protocol.into());
             }
             self.terminal = Some(terminal);
-            self.outgoing = self.rpc.probe()?;
+            if self.queue.pending() {
+                self.queue.clearing = true;
+                self.outgoing =
+                    Zeroizing::new(b"{\"type\":\"clear_queue\",\"id\":\"end-queue\"}\n".to_vec());
+            } else {
+                self.outgoing = self.rpc.probe()?;
+            }
         }
         Err(RpiError::Limit.into())
     }

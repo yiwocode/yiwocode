@@ -2,6 +2,7 @@
 //! response. An extension answer cannot release an approval.
 mod files;
 mod installed;
+pub(super) mod settings;
 use super::{Event, Result, RpiError, Value, data};
 use crate::domain::native::safe_label;
 use crate::infrastructure::{
@@ -36,7 +37,10 @@ struct Call {
 }
 
 pub(super) struct Gate {
+    display: Option<crate::infrastructure::pi::extensions::Entries>,
+    revision: u16,
     _dir: Private,
+    pub(super) bash: bool,
     tag: String,
     names: Vec<String>,
     calls: BTreeMap<String, Call>,
@@ -66,7 +70,10 @@ impl Gate {
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(io::Error::other)?;
         let tag = format!("yiwo-{:032x}", u128::from_ne_bytes(nonce));
-        let path = parent.join(&tag);
+        // Native skill locations can include the scratch path. Keep the
+        // approval challenge independent of any model-visible identifier.
+        getrandom::fill(&mut nonce).map_err(io::Error::other)?;
+        let path = parent.join(format!("yiwo-{:032x}", u128::from_ne_bytes(nonce)));
         data::create_directory(&path)?;
         let dir = Private(path.clone());
         // Keep native output spools inside this launch's private directory.
@@ -83,15 +90,21 @@ impl Gate {
                 symlink(source, path.join(name))?;
             }
         }
-        fs::write(
-            path.join("settings.json"),
-            r#"{"compaction":{"enabled":false},"retry":{"enabled":false}}"#,
-        )?;
-        if probe {
-            cmd.arg("--no-mcp");
+        let (config, settings) = if probe {
+            (
+                Value::Null,
+                json!({"compaction":{"enabled":false},"retry":{"enabled":false}}),
+            )
         } else {
-            installed::configure(cmd, &agent, &path)?;
-        }
+            settings::read(&agent)?
+        };
+        fs::write(path.join("settings.json"), settings.to_string())?;
+        let bash = if probe {
+            cmd.arg("--no-mcp");
+            false
+        } else {
+            installed::configure(cmd, &agent, &path, &config)?
+        };
         let gate = path.join("approvals");
         data::create_directory(&gate)?;
         fs::write(
@@ -102,15 +115,25 @@ impl Gate {
             gate.join("approval.wasm"),
             include_str!("approval.wat").replace("yiwo-@TAG@", &tag),
         )?;
-        cmd.arg("-e")
-            .arg(&gate)
-            .args(["--tools", "read,write,edit,bash,ls,grep,find,mcp,mcp__*"]);
-        Ok(Some(Self::new(dir, tag)))
+        if probe {
+            cmd.args(["--tools", "read"]);
+        }
+        cmd.arg("-e").arg(&gate);
+        let mut gate = Self::new(dir, tag);
+        gate.bash = bash;
+        Ok(Some(gate))
+    }
+
+    pub(super) fn scratch(&self) -> &Path {
+        &self._dir.0
     }
 
     fn new(dir: Private, tag: String) -> Self {
         Self {
             _dir: dir,
+            bash: false,
+            display: Some(Default::default()),
+            revision: 0,
             tag,
             names: Vec::new(),
             calls: BTreeMap::new(),
@@ -177,24 +200,88 @@ impl Gate {
         Ok(self.events.pop_front())
     }
 
+    pub(super) fn reading(&self) -> Option<(u16, Vec<crate::domain::display::Item>)> {
+        if self.revision == 0 {
+            return None;
+        }
+        let mut items = self
+            .display
+            .as_ref()
+            .map_or_else(Vec::new, |entries| entries.items().to_vec());
+        for item in &mut items {
+            item.key = item.key.replacen("ext.pi.", "ext.rpi.", 1);
+        }
+        Some((self.revision, items))
+    }
+
+    // Passive messages can precede the handshake or arrive while a tool
+    // decision is pending. Only the launch-bound marker belongs to setup.
+    pub(super) fn passive(&mut self, frame: &mut Value) -> bool {
+        if frame["type"] != "extension_ui_request"
+            || !matches!(
+                frame["method"].as_str(),
+                Some(
+                    "notify"
+                        | "setTitle"
+                        | "setStatus"
+                        | "setWidget"
+                        | "set_editor_text"
+                        | "usageReport"
+                )
+            )
+            || self.ready(frame)
+        {
+            return false;
+        }
+        let Some(display) = &mut self.display else {
+            return true;
+        };
+        self.revision += 1;
+        if self.revision >= 768 || frame.to_string().contains(&self.tag) {
+            self.display = None;
+            return true;
+        }
+        // RPi represents a removed value or an omitted placement with null.
+        for key in ["statusText", "widgetLines", "widgetPlacement"] {
+            if frame[key].is_null()
+                && let Some(object) = frame.as_object_mut()
+            {
+                object.remove(key);
+            }
+        }
+        if frame["method"] == "usageReport" {
+            // This is an extension's report, never authoritative billing.
+            // Do not relay arbitrary account fields or provider JSON.
+            let data = &frame["data"];
+            let mut line = String::from("Usage report");
+            for key in [
+                "tokens",
+                "inputTokens",
+                "outputTokens",
+                "totalTokens",
+                "requests",
+            ] {
+                if let Some(n) = data[key].as_u64() {
+                    line.push_str(&format!(" · {key} {n}"));
+                }
+            }
+            if line == "Usage report" {
+                let count = data.as_array().map_or(1, Vec::len);
+                line.push_str(&format!(" · {count} entries"));
+            }
+            *frame = json!({"type":"extension_ui_request","method":"setStatus","statusKey":"usageReport","statusText":line,"id":frame["id"]});
+        }
+        if display.display(frame).is_err() {
+            self.display = None;
+        }
+        true
+    }
+
     pub(super) fn extension(&mut self, frame: Value) -> Result<()> {
         if self.waiting.is_some() || self.dialogs.pending() {
             return Err(RpiError::Protocol.into());
         }
         if frame["title"] != self.tag {
-            if matches!(
-                frame["method"].as_str(),
-                Some(
-                    "notify"
-                        | "setStatus"
-                        | "setWidget"
-                        | "setTitle"
-                        | "usageReport"
-                        | "set_editor_text"
-                )
-            ) {
-                return Ok(());
-            }
             self.dialog_id = frame["id"].as_str().map(str::to_owned);
             let event = self
                 .dialogs
@@ -398,7 +485,18 @@ impl Gate {
                 .filter(|n| *n <= 64)
                 .ok_or(RpiError::Limit)?;
             let ordinal = self.ordinal;
+            if let Some(parent) = frame.get("parentToolCallId") {
+                let parent = parent
+                    .as_str()
+                    .and_then(|id| self.calls.get(id))
+                    .ok_or(RpiError::Protocol)?;
+                if parent.name != "codemode" || parent.decision != Some(true) {
+                    return Err(RpiError::Protocol.into());
+                }
+            }
             let label = match name {
+                "tool_search" => "Tool search",
+                "codemode" => "Code execution",
                 "read" => "File read",
                 "write" | "edit" => "File change",
                 "bash" => "Command",
@@ -559,4 +657,45 @@ async fn late_abort_reply_survives_cancelled_polls_and_short_writes() {
         serde_json::from_slice::<Value>(&line).ok(),
         Some(json!({"type":"extension_ui_response","id":"late","cancelled":true}))
     );
+}
+
+#[test]
+fn rpi_display_is_scoped_cleared_and_never_grants_consent() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/tmp")
+        .join(format!("display-{}", std::process::id()));
+    fs::create_dir_all(&path).unwrap();
+    let mut gate = Gate::new(Private(path), "yiwo-private".into());
+    let msg =
+        |id: &str, method: &str| json!({"id":id,"method":method,"type":"extension_ui_request"});
+    let mut marker = msg("s", "notify");
+    marker["message"] = json!(
+        "yiwo-private:{\"event\":\"session_start\",\"payload\":{\"type\":\"session_start\"}}"
+    );
+    assert!(!gate.passive(&mut marker));
+    assert!(gate.reading().is_none());
+    assert!(!gate.passive(&mut msg("a", "confirm")));
+    let mut widget = msg("w", "setWidget");
+    widget["widgetKey"] = json!("private-key");
+    widget["widgetPlacement"] = Value::Null;
+    widget["widgetLines"] = json!(["initial"]);
+    assert!(gate.passive(&mut widget));
+    assert_eq!(gate.reading().unwrap().1[0].key, "ext.rpi.widget.0");
+    widget["id"] = json!("c");
+    widget["widgetLines"] = Value::Null;
+    assert!(gate.passive(&mut widget));
+    assert!(gate.reading().unwrap().1.is_empty());
+    let mut usage = msg("u", "usageReport");
+    usage["data"] = json!({"tokens":13,"private":"omitted"});
+    assert!(gate.passive(&mut usage));
+    let (_, items) = gate.reading().unwrap();
+    let crate::domain::display::Content::Text { text, .. } = &items[0].content else {
+        panic!()
+    };
+    assert_eq!(text, "Usage report · tokens 13");
+    let mut bad = msg("b", "setTitle");
+    bad["title"] = json!("leak yiwo-private");
+    assert!(gate.passive(&mut bad));
+    assert!(gate.reading().unwrap().1.is_empty());
+    assert!(gate.idle());
 }

@@ -27,7 +27,7 @@ fn discovery_requires_exact_idle_text_model_and_drops_private_fields() {
     );
     assert_eq!(model.default_effort, "max");
     assert_eq!(model.efforts, ["max"]);
-    assert_eq!(model.inputs, ["text"]);
+    assert_eq!(model.inputs, ["text", "image"]);
     for (field, value) in [
         ("/id", json!("old")),
         ("/data/model/provider", json!("other/provider")),
@@ -104,10 +104,18 @@ pub(super) fn peer() -> (Live, tokio::io::DuplexStream) {
             #[cfg(target_os = "linux")]
             tools: None,
             history: None,
+            denied: false,
+            selected: None,
+            automatic: Default::default(),
+            queue: Default::default(),
+            sealing: None,
+            maintenance: None,
             seal: false,
             verifying: false,
             prior: None,
             entries: 0,
+            previous: vec![],
+            staged: None,
             prompt: Zeroizing::default(),
             rpc,
             read: BufReader::new(Box::new(read)),
@@ -118,6 +126,8 @@ pub(super) fn peer() -> (Live, tokio::io::DuplexStream) {
             native: String::new(),
             file: PathBuf::new(),
             effort: "max".into(),
+            accepts_images: false,
+            service: process::revision(&state()["data"]["model"]).unwrap(),
             turn: String::new(),
             thinking: Blocks::default(),
             terminal: None,
@@ -251,4 +261,66 @@ fn thinking_visibility_is_bound_to_the_verified_index() {
         Some(Signal::End)
     ));
     assert!(blocks.observe(&delta).is_none());
+}
+
+#[test]
+fn discovery_correlates_each_response_and_rechecks_recipient() {
+    let mut active = state();
+    let selected = &mut active["data"]["model"];
+    selected["api"] = json!("local");
+    selected["reasoning"] = json!(true);
+    selected["thinkingLevelMap"] = json!({"max":"max","minimal":null});
+    let mut other = selected.clone();
+    other["id"] = json!("other");
+    other["input"] = json!(["text"]);
+    other["reasoning"] = json!(false);
+    let list = json!({"type":"response","id":"1-2","command":"get_available_models","success":true,
+        "data":{"models":[other,selected]}});
+    let levels = json!({"type":"response","id":"1-3","command":"get_available_thinking_levels","success":true,
+        "data":{"levels":["off","low","medium","high","max"]}});
+    let responses = |a: &Value, b: &Value, c: &Value| format!("{a}\n{b}\n{c}\n");
+    let data = responses(&levels, &list, &active);
+    let rows = process::catalog(data.as_bytes()).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "test-local/model-v1.0");
+    assert_eq!(rows[0].inputs, ["text", "image"]);
+    assert_eq!(rows[0].efforts, ["off", "low", "medium", "high", "max"]);
+    assert_eq!(rows[1].inputs, ["text"]);
+    assert_eq!(rows[1].efforts, ["off"]);
+    assert!(rows[0].service_revision.is_some());
+    assert_eq!(rows[0].service_revision, rows[1].service_revision);
+    active["data"]["model"]["baseUrl"] = json!("changed");
+    assert_ne!(
+        process::inspect(&active).unwrap().service_revision,
+        rows[0].service_revision
+    );
+    assert!(process::catalog(responses(&active, &list, &list).as_bytes()).is_err());
+    let mut wrong = levels.clone();
+    wrong["id"] = json!("1-4");
+    assert!(process::catalog(responses(&state(), &wrong, &list).as_bytes()).is_err());
+}
+
+#[test]
+fn rpi_input_checks_the_combined_text_and_encoded_request_before_dispatch() {
+    let text = |v: String| Input::Text(Zeroizing::new(v));
+    let mut exact = vec![text("a".into()), text("b".repeat(65535))];
+    assert!(fits(&Delivery::Message(vec![text("a".repeat(65536))])));
+    exact.push(text("c".into()));
+    assert!(!fits(&Delivery::Message(exact)));
+    assert!(!fits(&Delivery::Message(vec![text("\u{1}".repeat(65536))])));
+    let png = Delivery::Message(vec![
+        text("display".into()),
+        Input::Png(Zeroizing::new(vec![0; 68])),
+    ]);
+    let (mut live, _) = peer();
+    live.rpc.phase = Phase::Ready;
+    live.accepts_images = true;
+    assert!(live.stage_prompt(&png).is_err());
+    assert!(!live.rpc.outstanding());
+    live.rpc.coding = true;
+    live.accepts_images = false;
+    assert!(live.stage_prompt(&png).is_err());
+    live.accepts_images = true;
+    live.stage_prompt(&png).unwrap();
+    assert!(live.staged.is_some());
 }

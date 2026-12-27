@@ -15,7 +15,7 @@ function result(event: Stream, t: Copy, agent: string) {
       "AGY denied an operation. Check host permissions and review changes before continuing.",
       "AGY 已拒绝操作。继续前请检查主机权限并核对变更。",
     );
-  if (event.permissionDenied && agent === "Pi")
+  if (event.permissionDenied && (agent === "Pi" || agent === "RPi"))
     return t("Command denied. Nothing ran.", "已拒绝，命令未执行。");
   if (event.permissionDenied && agent === "Grok")
     return event.type === "turn.interrupted"

@@ -101,6 +101,10 @@ def serve():
             item = dict(id="tool", type="commandExecution", cwd=cwd, command="check", commandActions=[])
             if turn != "race":
                 ask(target, item, cwd)
+                if turn in ("native-failed", "native-interrupted"):
+                    gate("hold-terminal")
+                    emit(method="turn/completed", params=dict(threadId="thread", turn=dict(
+                        id=turn, status=turn.split("-")[1], itemsView="notLoaded", items=[])))
         elif method == "turn/interrupt":
             record("interrupt " + params["turnId"])
             assert params == target

@@ -25,6 +25,16 @@ impl Readings {
         }
     }
 
+    pub(super) fn continue_round(&mut self) {
+        let totals = self.prior.get_or_insert([Some(0); 2]);
+        for (total, observed) in totals
+            .iter_mut()
+            .zip([self.input.take(), self.output.take()])
+        {
+            *total = total.and_then(|n| n.checked_add(observed?));
+        }
+    }
+
     pub(super) fn begin(&mut self, raw: &Value) {
         self.input = raw["input"].as_u64();
         self.output = raw["output"].as_u64();

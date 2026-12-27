@@ -85,7 +85,7 @@ function Models({
         </select>
       </label>
       <label>
-        {native.provider === "pi"
+        {native.provider === "pi" || native.provider === "rpi"
           ? t("Thinking level", "思考等级")
           : t("Reasoning effort", "推理强度")}
         <select
@@ -274,7 +274,11 @@ export function NativeSetup({
       if (controller.signal.aborted) return;
       setNative(next);
       setEditing(undefined);
-      if (agent === "pi" && agent === provider && profile) {
+      if (
+        (agent === "pi" || agent === "rpi") &&
+        agent === provider &&
+        profile
+      ) {
         if (!available(next, profile)) setNotice("stale");
         return;
       }
@@ -723,7 +727,7 @@ export function NativeSetup({
               profile &&
               (profile.slot === 0 &&
               (!fixed ||
-                provider === "pi" ||
+                rpi ||
                 (provider === "claude" &&
                   selectedModel &&
                   selectedModel.efforts.length > 1)) ? (

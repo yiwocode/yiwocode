@@ -314,6 +314,7 @@ impl CommandStore for Store {
                 use yiwocode_protocol::native::turn::Choice;
                 let allowed = match (profile.as_str(), choice) {
                     ("pi", Choice::Local(op)) => op.pi_local(),
+                    ("rpi", Choice::Local(op)) => op.rpi_local(),
                     ("claude", Choice::Local(op)) => !op.pi_only(),
                     ("claude", _) => true,
                     _ => false,

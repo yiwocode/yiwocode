@@ -10,6 +10,7 @@ struct Invocation {
 #[derive(Default)]
 pub(super) struct Cycle {
     calls: std::collections::BTreeMap<String, Invocation>,
+    nested: std::collections::BTreeMap<String, (String, String, bool)>,
     message: Option<Value>,
     results: Vec<Value>,
     rounds: u16,
@@ -35,7 +36,16 @@ impl Cycle {
                     let name = part["name"].as_str().ok_or(RpiError::Protocol)?;
                     if !matches!(
                         name,
-                        "read" | "write" | "edit" | "bash" | "ls" | "grep" | "find" | "mcp"
+                        "read"
+                            | "write"
+                            | "edit"
+                            | "bash"
+                            | "ls"
+                            | "grep"
+                            | "find"
+                            | "mcp"
+                            | "tool_search"
+                            | "codemode"
                     ) && !(name.starts_with("mcp__") && super::identifier(name))
                         || self.calls.len() >= 16
                         || self
@@ -69,6 +79,45 @@ impl Cycle {
         Ok(())
     }
 
+    // A codemode child has native execution events and its own approval,
+    // but only the enclosing script has a toolResult in the conversation.
+    fn child(&mut self, frame: &Value, id: &str, kind: &str) -> Result<()> {
+        let parent = frame["parentToolCallId"]
+            .as_str()
+            .ok_or(RpiError::Protocol)?;
+        let name = frame["toolName"].as_str().ok_or(RpiError::Protocol)?;
+        if !self
+            .calls
+            .get(parent)
+            .is_some_and(|c| c.stage == 1 && c.name == "codemode")
+            || !super::identifier(id)
+            || self.calls.contains_key(id)
+            || !super::identifier(name)
+        {
+            return Err(RpiError::Protocol);
+        }
+        if kind == "tool_execution_start" && !self.nested.contains_key(id) && self.nested.len() < 64
+        {
+            self.nested
+                .insert(id.into(), (parent.into(), name.into(), false));
+            return Ok(());
+        }
+        let (owner, tool, done) = self.nested.get_mut(id).ok_or(RpiError::Protocol)?;
+        if owner != parent || tool != name || *done {
+            return Err(RpiError::Protocol);
+        }
+        match kind {
+            "tool_execution_update" => Ok(()),
+            "tool_execution_end"
+                if frame["isError"].is_boolean() && frame["result"]["content"].is_array() =>
+            {
+                *done = true;
+                Ok(())
+            }
+            _ => Err(RpiError::Protocol),
+        }
+    }
+
     fn observe(&mut self, frame: &Value) -> Result<bool> {
         let kind = frame["type"].as_str().ok_or(RpiError::Protocol)?;
         if kind == "turn_end" {
@@ -82,6 +131,7 @@ impl Cycle {
             for result in std::mem::take(&mut self.results) {
                 self.record(&result)?;
             }
+            self.nested.clear();
             self.calls.clear();
             return Ok(true);
         }
@@ -91,6 +141,18 @@ impl Cycle {
             frame
         };
         let id = body["toolCallId"].as_str().ok_or(RpiError::Protocol)?;
+        if frame.get("parentToolCallId").is_some() {
+            self.child(frame, id, kind)?;
+            return Ok(false);
+        }
+        if kind == "tool_execution_end"
+            && self
+                .nested
+                .values()
+                .any(|(parent, _, done)| parent == id && !done)
+        {
+            return Err(RpiError::Protocol);
+        }
         let Invocation {
             name,
             stage,
@@ -125,6 +187,20 @@ impl Cycle {
 }
 
 impl Rpi {
+    pub(super) fn continue_input(&mut self) -> Result<()> {
+        if self.outcome != Some(Outcome::Stop)
+            || self.abort_requested
+            || self.phase != Phase::AgentEnd
+        {
+            return Err(RpiError::State);
+        }
+        self.output.push_str(&self.text);
+        self.text.clear();
+        self.readings.continue_round();
+        self.outcome = None;
+        self.phase = Phase::Continue;
+        Ok(())
+    }
     pub(super) fn terminal(&mut self) -> Result<StreamEvent> {
         self.phase = Phase::Verify;
         Ok(match self.outcome.ok_or(RpiError::Protocol)? {
@@ -138,7 +214,7 @@ impl Rpi {
         msg["role"] == "assistant" && msg["model"] == self.model && msg["provider"] == self.provider
     }
 
-    fn reconcile(&self, msg: &Value) -> Result<Outcome> {
+    pub(super) fn reconcile(&self, msg: &Value) -> Result<Outcome> {
         if !self.assistant(msg) {
             return Err(RpiError::Protocol);
         }
@@ -310,4 +386,27 @@ fn result_in_history_must_match_the_observed_tool_outcome() {
             .observe(&json!({"type":"message_end","message":result}))
             .is_err()
     );
+}
+
+#[test]
+fn nested_tool_requires_a_running_codemode_parent_and_its_own_result() {
+    use serde_json::json;
+    let mut cycle = Cycle::default();
+    cycle
+        .start(
+            &json!({"content":[{"type":"toolCall","id":"code","name":"codemode"}]}),
+            "",
+        )
+        .unwrap();
+    let start = json!({"type":"tool_execution_start","toolCallId":"code/1","parentToolCallId":"code","toolName":"mcp__local__receipt"});
+    assert!(cycle.observe(&start).is_err());
+    cycle
+        .observe(&json!({"type":"tool_execution_start","toolCallId":"code","toolName":"codemode"}))
+        .unwrap();
+    cycle.observe(&start).unwrap();
+    assert!(cycle.observe(&start).is_err());
+    let end = json!({"type":"tool_execution_end","toolCallId":"code","toolName":"codemode","isError":false,"result":{"content":[]}});
+    assert!(cycle.observe(&end).is_err());
+    cycle.observe(&json!({"type":"tool_execution_end","toolCallId":"code/1","parentToolCallId":"code","toolName":"mcp__local__receipt","isError":true,"result":{"content":[]}})).unwrap();
+    cycle.observe(&end).unwrap();
 }

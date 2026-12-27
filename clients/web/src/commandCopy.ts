@@ -38,7 +38,7 @@ const labels = new Map<string, readonly [string, string]>([
     "clear",
     ["Clear context in a new private session", "清空上下文并新建私有会话"],
   ],
-  ["clone", ["Pi · copy private history", "Pi · 复制私有历史"]],
+  ["clone", ["Copy private history", "复制私有历史"]],
   ["fork", ["New private branch", "新建私有分支"]],
   ["model", ["Choose a model for this turn", "选择本轮模型"]],
   ["effort", ["Set effort for this turn", "设置本轮推理强度"]],
@@ -123,7 +123,7 @@ const labels = new Map<string, readonly [string, string]>([
   ],
   [
     "export",
-    ["Save Pi branch text · html or jsonl", "保存 Pi 分支文本 · html 或 jsonl"],
+    ["Save branch text · html or jsonl", "保存分支文本 · html 或 jsonl"],
   ],
   [
     "bug-summary",
@@ -171,7 +171,7 @@ const labels = new Map<string, readonly [string, string]>([
 
 export function describeCommand(name: string, draft: string, t: Copy) {
   if (name === "tree")
-    return t("Pi · session tree and current entry", "Pi · 会话树与当前位置");
+    return t("Session tree and current entry", "会话树与当前位置");
   const label = labels.get(name);
   if (label) return t(...label);
   if (inspections.some((item) => item.name === name))

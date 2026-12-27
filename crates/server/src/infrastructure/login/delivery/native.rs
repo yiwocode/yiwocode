@@ -84,12 +84,17 @@ impl Launch {
         } else {
             rpi::probe().await
         };
-        let Native { model, effort } = self.target;
+        let Native {
+            model,
+            effort,
+            revision,
+        } = self.target;
         if probe.status != Status::Ready
-            || !probe
-                .models
-                .iter()
-                .any(|m| m.id == model && m.efforts.contains(&effort))
+            || !probe.models.iter().any(|m| {
+                m.id == model
+                    && m.efforts.contains(&effort)
+                    && m.service_revision.unwrap_or(1) == revision
+            })
         {
             return Err(Error::Conflict);
         }
@@ -108,9 +113,17 @@ impl Launch {
             .map_err(native_error)?;
             (Live::Claude(Box::new(live)), id)
         } else {
-            let live = rpi::Live::open(&self.path, &self.sessions, &model, &effort, None, None)
-                .await
-                .map_err(native_error)?;
+            let live = rpi::Live::open(
+                &self.path,
+                &self.sessions,
+                &model,
+                &effort,
+                revision,
+                None,
+                None,
+            )
+            .await
+            .map_err(native_error)?;
             let id = live.native_id().to_owned();
             (Live::Rpi(Box::new(live)), id)
         };

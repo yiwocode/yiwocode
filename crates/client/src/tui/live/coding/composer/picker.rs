@@ -13,6 +13,7 @@ use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(in crate::tui::live::coding) struct Picker {
+    pub allow_device: bool,
     pub device: bool,
     pub native: bool,
     pub query: String,
@@ -89,8 +90,13 @@ impl Picker {
         access: &Access<'_>,
         ctx: &Context,
         device: bool,
+        allow_device: bool,
     ) -> Result<Self, Error> {
+        if device && !allow_device {
+            return Err(Error::Status(422));
+        }
         let mut picker = Self {
+            allow_device,
             device,
             native: false,
             query: String::new(),
@@ -292,7 +298,7 @@ impl Picker {
                 self.paths.clear();
                 self.paths = access.claude_suggestions(&self.query).await?;
             }
-            Key::Tab if !super::super::project_only(access.state) => {
+            Key::Tab if self.allow_device => {
                 self.device = !self.device;
                 self.changed = false;
                 self.query.clear();

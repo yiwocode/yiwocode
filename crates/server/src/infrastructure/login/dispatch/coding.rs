@@ -106,19 +106,19 @@ async fn target(
     };
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
         b.profile_revision,b.model,b.native_id,b.namespace,
-        CASE WHEN b.namespace='pi-native' AND c.operation='turn.start'
+        CASE WHEN b.namespace IN ('pi-native','rpi-native') AND c.operation='turn.start'
             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.resource') END AS resource,
-        CASE WHEN b.namespace='pi-native' AND c.operation='turn.start'
+        CASE WHEN b.namespace IN ('rpi-native','pi-native') AND c.operation='turn.start'
             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model,
-        CASE WHEN b.namespace IN ('claude-native','pi-native') AND c.operation='turn.start'
+        CASE WHEN b.namespace IN ('claude-native','pi-native','rpi-native') AND c.operation='turn.start'
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].type') IS 'native_command'
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].name') IS NOT 'compact'
             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0]') END AS local_part,
-        CASE WHEN b.namespace IN ('claude-native','pi-native') AND c.operation='turn.start' THEN
+        CASE WHEN b.namespace IN ('claude-native','pi-native','rpi-native') AND c.operation='turn.start' THEN
             json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].type') IS 'native_command'
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].name') IS 'compact'
             ELSE 0 END AS compact,
-        CASE WHEN b.namespace IN ('claude-native','pi-native') AND c.operation='turn.start'
+        CASE WHEN b.namespace IN ('claude-native','pi-native','rpi-native') AND c.operation='turn.start'
             THEN coalesce(json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.reasoning'),x.effort)
             ELSE x.effort END AS effort,x.directory,p.root,p.root_identity,c.turn_id,
         CASE WHEN b.namespace='pi-native' AND c.operation='turn.start' THEN
@@ -298,7 +298,8 @@ fn admitted(target: &Target, raw: &[u8]) -> ProjectResult<(bool, bool)> {
         return Ok((
             false,
             ((target.namespace == "claude-native" && !op.pi_only())
-                || (target.namespace == "pi-native" && op.pi_local()))
+                || (target.namespace == "pi-native" && op.pi_local())
+                || (target.namespace == "rpi-native" && op.rpi_local()))
                 && value["type"] == "turn.start"
                 && value["payload"] == op.payload(),
         ));
@@ -498,11 +499,15 @@ async fn schedule(
             .ok_or(Failure::InvalidState)?
             .rpi_sessions(target.storage);
         let handoff = history::handoff(&mut store.0, session).await?;
+        let selected = target.resource.clone();
+        let service = target.profile_revision;
+        let action = target.output.clone();
+        let compact = target.compact;
         let host = store.2.clone().ok_or(Failure::InvalidState)?;
         let prior = history::expected(&mut store.0, session).await?;
         let (workspace, model, effort, thread) = (
             target.directory.clone(),
-            target.model.clone(),
+            target.turn_model.as_ref().unwrap_or(&target.model).clone(),
             target.effort.clone(),
             target.thread.clone(),
         );
@@ -527,11 +532,23 @@ async fn schedule(
                     &dir,
                     &model,
                     &effort,
+                    service,
                     Some((&thread, &prior)),
-                    writer,
+                    match (writer, selected) {
+                        (None, None) => None,
+                        (Some(file), None) => {
+                            Some(crate::infrastructure::rpi::live::Source::Import(file))
+                        }
+                        (None, Some(entry)) => {
+                            Some(crate::infrastructure::rpi::live::Source::Prompt(entry))
+                        }
+                        _ => return Err(Error::Unsupported),
+                    },
                 )
                 .await
                 .map_err(native_error)?;
+                live.prepare(action, compact, &workspace)
+                    .map_err(native_error)?;
                 live.bind(reader);
                 Ok((Live::Rpi(Box::new(live)), None))
             }),
@@ -762,6 +779,14 @@ impl Preparing {
         if self.target.namespace == "claude-native" && effort != self.target.effort {
             return Err(Failure::InvalidState.into());
         }
+        if let Live::Rpi(peer) = &mut live
+            && let Err(err) = peer.stage_prompt(&delivery)
+        {
+            tx.rollback().await?;
+            self.pending = Pending::Receiver(Box::pin(async move { Err(native_error(err)) }));
+            store.4.pending = Some(self);
+            return Ok(false);
+        }
         let lease = match writers::reserve(&mut tx, job.session, job.login.clone()).await {
             Ok(lease) => lease,
             Err(Error::Conflict) => {
@@ -817,6 +842,9 @@ impl Preparing {
         .await?;
         transition(&mut tx, job, Step::Attempt, now).await?;
         commit(tx).await?;
+        if let Live::Rpi(peer) = &mut live {
+            peer.enable_queue(lease.generation);
+        }
         let sent = live
             .start(&delivery, &effort, &self.target.turn, &attempt)
             .await;
@@ -928,7 +956,10 @@ impl Running {
                 let (revision, step) = live.reading();
                 Some((revision, Reading::Step(step)))
             }
-            Live::Grok(_) | Live::Rpi(_) | Live::Claude(_) => None,
+            Live::Rpi(live) => live
+                .reading()
+                .map(|(rev, items)| (rev, Reading::Extensions(items))),
+            Live::Grok(_) | Live::Claude(_) => None,
         }
     }
 
@@ -1017,8 +1048,11 @@ impl Running {
                 &buffered,
                 Some(Err(_) | Ok(Event::Completed(_) | Event::Failed | Event::Interrupted))
             )
-            && let Live::Pi(peer) = &mut self.process
-            && peer.accepts_input()
+            && match &self.process {
+                Live::Pi(peer) => peer.accepts_input(),
+                Live::Rpi(peer) => peer.accepts_input(),
+                _ => false,
+            }
         {
             use super::follow_up::{self, Action};
             let action =
@@ -1036,9 +1070,11 @@ impl Running {
                 let Action::Send(mode, input) = action else {
                     return Ok((true, false));
                 };
-                if let Live::Pi(peer) = &mut self.process
-                    && peer.submit(mode, input).await.is_ok()
-                {
+                if match &mut self.process {
+                    Live::Pi(peer) => peer.submit(mode, input).await.is_ok(),
+                    Live::Rpi(peer) => peer.submit(mode, input).await.is_ok(),
+                    _ => false,
+                } {
                     return Ok((true, false));
                 }
                 return self.unknown(store, clock).await;

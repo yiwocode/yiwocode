@@ -307,6 +307,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
 }
 
 const NATIVE_NOTIFICATION_SCHEMA: &str = include_str!("database/050_native_notifications.sql");
+const RPI_TRANSFERS_SCHEMA: &str = include_str!("database/063_rpi_transfers.sql");
 const PI_BRANCHES_SCHEMA: &str = include_str!("database/062_pi_branches.sql");
 const CLAUDE_HISTORY_SCHEMA: &str = include_str!("database/061_claude_history.sql");
 const CLAUDE_FORKS_SCHEMA: &str = include_str!("database/060_claude_forks.sql");
@@ -375,7 +376,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usiz
         db,
         RENEWAL_SCHEMA,
         MANAGED_BRANCH_SCHEMA,
-        Some(PI_BRANCHES_SCHEMA),
+        Some(RPI_TRANSFERS_SCHEMA),
     )
     .await
 }
@@ -386,7 +387,8 @@ async fn verify_identity_objects(
     worktrees: &str,
     interactions: Option<&str>,
 ) -> DatabaseResult<usize> {
-    let pi_branches = interactions == Some(PI_BRANCHES_SCHEMA);
+    let rpi_transfers = interactions == Some(RPI_TRANSFERS_SCHEMA);
+    let pi_branches = rpi_transfers || interactions == Some(PI_BRANCHES_SCHEMA);
     let history = pi_branches || interactions == Some(CLAUDE_HISTORY_SCHEMA);
     let claude = history || interactions == Some(CLAUDE_FORKS_SCHEMA);
     let grok_tools = claude || interactions == Some(GROK_TOOLS_SCHEMA);
@@ -419,6 +421,11 @@ async fn verify_identity_objects(
     // interior semicolons. SQLite stores the text without its final terminator.
     expected.extend(
         [
+            if rpi_transfers {
+                RPI_TRANSFERS_SCHEMA
+            } else {
+                ""
+            },
             if pi_branches { PI_BRANCHES_SCHEMA } else { "" },
             if history { CLAUDE_HISTORY_SCHEMA } else { "" },
             if claude { CLAUDE_FORKS_SCHEMA } else { "" },
@@ -546,6 +553,9 @@ async fn verify_identity_objects(
         .flat_map(|schema| {
             schema.trim().split("\n\n").filter(move |ddl| {
                 ddl.starts_with("CREATE ")
+                    && !(rpi_transfers
+                        && schema == NATIVE_TRANSFER_SCHEMA
+                        && ddl.starts_with("CREATE TRIGGER native_transfers_no_replace "))
                     && !(history
                         && schema == NATIVE_HISTORY_SCHEMA
                         && ddl.starts_with("CREATE TRIGGER history_import_no_replace "))
@@ -909,6 +919,10 @@ const PLAN: &[migrations::Migration] = &[
         version: 62,
         sql: PI_BRANCHES_SCHEMA,
     },
+    migrations::Migration {
+        version: 63,
+        sql: RPI_TRANSFERS_SCHEMA,
+    },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;
@@ -970,6 +984,14 @@ async fn open_with(
             } else if step.sql == PI_TOOLS_SCHEMA {
                 verify_identity_objects(&mut db, RENEWAL_SCHEMA, MANAGED_BRANCH_SCHEMA, None)
                     .await?;
+            } else if step.sql == RPI_TRANSFERS_SCHEMA {
+                verify_identity_objects(
+                    &mut db,
+                    RENEWAL_SCHEMA,
+                    MANAGED_BRANCH_SCHEMA,
+                    Some(PI_BRANCHES_SCHEMA),
+                )
+                .await?;
             } else if step.sql == PI_BRANCHES_SCHEMA {
                 verify_identity_objects(
                     &mut db,

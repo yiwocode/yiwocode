@@ -219,8 +219,8 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
             Editor('T'),
             "",
             tr(
-                "Pi  /tree · Session tree and statistics",
-                "Pi  /tree · 会话树与统计",
+                "/tree · Session tree and statistics",
+                "/tree · 会话树与统计",
             ),
         );
     }
@@ -248,8 +248,8 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
             Editor('h'),
             "",
             tr(
-                "Pi  /effort · Model and thinking this turn",
-                "Pi  /effort · 本轮模型与思考级别",
+                "/effort · Model and thinking this turn",
+                "/effort · 本轮模型与思考级别",
             ),
         );
     }
@@ -278,8 +278,8 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
             Editor('J'),
             "",
             tr(
-                "Pi  /bash · Review workspace shell command",
-                "Pi  /bash · 核对工作区命令",
+                "/bash · Review workspace shell command",
+                "/bash · 核对工作区命令",
             ),
         );
     }
@@ -288,8 +288,8 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
             Editor('X'),
             "",
             tr(
-                "Pi  /export · Save branch text · HTML or JSONL",
-                "Pi  /export · 保存分支文本 · HTML 或 JSONL",
+                "/export · Save branch text · HTML or JSONL",
+                "/export · 保存分支文本 · HTML 或 JSONL",
             ),
         );
     }
@@ -297,10 +297,7 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
         push(
             Editor('N'),
             "",
-            tr(
-                "Pi /rename · Name native history",
-                "Pi /rename · 命名原生历史",
-            ),
+            tr("/rename · Name native history", "/rename · 命名原生历史"),
         );
     }
     if flags.pi_template {
@@ -308,8 +305,8 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
             Editor('P'),
             "",
             tr(
-                "Pi  /template · Host prompt template",
-                "Pi  /template · 主机提示模板",
+                "/template · Host prompt template",
+                "/template · 主机提示模板",
             ),
         );
     }
@@ -317,7 +314,7 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
         push(
             Editor('K'),
             "",
-            tr("Pi  /skill · Host skill", "Pi  /skill · 主机技能"),
+            tr("/skill · Host skill", "/skill · 主机技能"),
         );
     }
     if flags.subagent {
@@ -387,10 +384,7 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
         push(
             Editor('C'),
             "",
-            tr(
-                "Pi  /clone · Copy private history",
-                "Pi  /clone · 复制私有历史",
-            ),
+            tr("/clone · Copy private history", "/clone · 复制私有历史"),
         );
     }
     if flags.fork {

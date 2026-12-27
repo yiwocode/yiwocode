@@ -373,7 +373,7 @@ export class Drafts {
       // Pi can still cancel an accepted live command before consuming it.
       // Retain the original revision, target and request for read-only lookup.
       if (
-        room.native?.provider === "pi" &&
+        (room.native?.provider === "pi" || room.native?.provider === "rpi") &&
         sent.delivery &&
         sent.delivery.type !== "queue.add" &&
         !ack.consumed
@@ -404,7 +404,7 @@ export class Drafts {
         room.native &&
         !(
           sent.compact &&
-          ["codex", "claude", "pi"].includes(room.native.provider)
+          ["codex", "claude", "pi", "rpi"].includes(room.native.provider)
         ) &&
         ack.turnId
           ? { ...sent, turnId: ack.turnId, revision: ack.revision }

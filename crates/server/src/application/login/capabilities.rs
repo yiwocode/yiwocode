@@ -113,8 +113,8 @@ impl Report {
         let name = match command.intent {
             Intent::Subagent => "agent.delegate",
             Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::Local(ref local))
-                if self.scope.provider == Provider::Pi
-                    && local.pi_local()
+                if (self.scope.provider == Provider::Pi && local.pi_local()
+                    || self.scope.provider == Provider::Rpi && local.rpi_local())
                     && !matches!(local, yiwocode_protocol::native::local::Local::Navigate(_)) =>
             {
                 local.feature()
@@ -240,7 +240,27 @@ impl Scope {
             probe,
             workspace_tools,
         } = reading;
-        let tree = pi.tree.filter(|_| self.provider == Provider::Pi);
+        let mut cycle = pi.cycle;
+        if self.provider == Provider::Rpi && !self.imported && self.profile_revision > 1 {
+            cycle = probe
+                .models
+                .iter()
+                .filter(|m| m.service_revision == Some(self.profile_revision))
+                .map(|m| yiwocode_protocol::native::cycle::Choice {
+                    id: m.id.clone(),
+                    efforts: m.efforts.clone(),
+                })
+                .collect();
+            if let Some(current) = cycle.iter().position(|m| m.id == self.model) {
+                cycle.rotate_left(current);
+            }
+            if !yiwocode_protocol::native::cycle::valid(&cycle, &self.model) {
+                cycle.clear()
+            }
+        }
+        let tree = pi
+            .tree
+            .filter(|_| matches!(self.provider, Provider::Pi | Provider::Rpi));
         self.pi_compactable &= pi.compactable;
         let workspace_tools = workspace_tools && !(self.provider == Provider::Rpi && self.imported);
         let selected = probe
@@ -253,9 +273,10 @@ impl Scope {
                 Status::Unsupported
             }
             Status::Ready
-                if self.provider == Provider::Pi
-                    && selected
-                        .is_some_and(|m| m.service_revision != Some(self.profile_revision)) =>
+                if matches!(self.provider, Provider::Pi | Provider::Rpi)
+                    && selected.is_some_and(|m| {
+                        m.service_revision.unwrap_or(1) != self.profile_revision
+                    }) =>
             {
                 Status::Unsupported
             }
@@ -282,9 +303,11 @@ impl Scope {
             stamp.update((name.len() as u64).to_be_bytes());
             stamp.update(name.as_bytes());
         }
-        let defaults = pi
-            .defaults
-            .filter(|_| self.provider == Provider::Pi && ready && idle);
+        let defaults = pi.defaults.filter(|_| {
+            (self.provider == Provider::Pi || (self.provider == Provider::Rpi && workspace_tools))
+                && ready
+                && idle
+        });
         if let Some(policy) = &defaults {
             use yiwocode_protocol::native::defaults::DeliveryMode::All;
             stamp.update([
@@ -302,7 +325,7 @@ impl Scope {
         for r in &pi.resources {
             stamp.update(r.revision.as_bytes());
         }
-        for row in &pi.cycle {
+        for row in &cycle {
             stamp.update((row.id.len() as u64).to_be_bytes());
             stamp.update(row.id.as_bytes());
             for level in &row.efforts {
@@ -686,14 +709,20 @@ impl Scope {
                 enabled.extend(["input", "input.answer"]);
             }
         }
-        if self.provider == Provider::Pi && workspace_tools {
+        if matches!(self.provider, Provider::Pi | Provider::Rpi) && workspace_tools {
             observations.extend(["display.status", "display.widget", "display.notification"]);
         }
         supplied.extend(&observations);
         implemented.extend(&observations);
         enabled.extend(observations);
         if self.provider == Provider::Rpi && !self.imported {
-            implemented.extend(["mcp.tools", "mcp.call"]);
+            implemented.extend(["mcp.tools", "mcp.call", "mcp.enabled"]);
+            if workspace_tools && pi.tools.contains(&"mcp") {
+                supplied.push("mcp.enabled");
+                enabled.push("mcp.enabled");
+            } else if defaults.is_some() {
+                absent.push("mcp.enabled");
+            }
             if !self.observed_mcp.is_empty() {
                 supplied.extend(["mcp.tools", "mcp.call"]);
                 enabled.push("mcp.tools");
@@ -723,7 +752,9 @@ impl Scope {
                     implemented.push(feature);
                 }
                 if workspace_tools {
-                    if self.provider == Provider::Pi && !pi.tools.contains(&name) {
+                    if (self.provider == Provider::Pi || defaults.is_some())
+                        && !pi.tools.contains(&name)
+                    {
                         absent.push(feature);
                         continue;
                     }
@@ -779,14 +810,65 @@ impl Scope {
                 enabled.extend(context);
             }
         }
-        if self.provider == Provider::Pi {
-            use yiwocode_protocol::native::resource::Kind;
+        if self.provider == Provider::Rpi && workspace_tools {
+            let exports = [
+                "session.export",
+                "session.export.html",
+                "session.export.jsonl",
+            ];
+            supplied.extend(exports);
+            implemented.extend(exports);
+            supplied.extend(["steer", "followUp"]);
+            implemented.extend(["steer", "followUp"]);
+            if self.correlated {
+                enabled.push("followUp");
+            }
+            if self.steer {
+                enabled.push("steer");
+            }
+            let history = [
+                "session.clone",
+                "session.fork",
+                "session.tree",
+                "session.stats",
+                "session.name",
+            ];
+            supplied.extend(history);
+            implemented.extend(history);
+            if idle && let Some(tree) = &tree {
+                enabled.extend(["session.tree", "session.stats", "session.name"]);
+                if tree.stats.users > 0 || tree.stats.assistants > 0 {
+                    enabled.extend(exports);
+                }
+                if self.forkable {
+                    enabled.push("session.clone");
+                    if tree.nodes.iter().any(|n| n.can_fork) {
+                        enabled.push("session.fork");
+                    }
+                }
+            }
+            let mut maintenance = vec!["session.compact.start", "session.name.set"];
+            if defaults.is_none() || pi.tools.contains(&"bash") {
+                maintenance.push("session.shellCommand");
+            } else {
+                implemented.push("session.shellCommand");
+                absent.push("session.shellCommand");
+            }
+            supplied.extend(&maintenance);
+            implemented.extend(&maintenance);
+            if idle && self.forkable {
+                enabled.extend(maintenance);
+            }
+        }
+        if self.provider == Provider::Pi || (self.provider == Provider::Rpi && !self.imported) {
             implemented.extend(["input.file", "input.image"]);
             supplied.push("input.file");
             if idle {
                 enabled.push("input.file");
             }
-            if selected.is_some_and(|m| m.inputs.contains(&"image")) {
+            if (self.provider == Provider::Pi || workspace_tools)
+                && selected.is_some_and(|m| m.inputs.contains(&"image"))
+            {
                 supplied.push("input.image");
                 if idle {
                     enabled.push("input.image");
@@ -794,7 +876,31 @@ impl Scope {
             } else {
                 absent.push("input.image");
             }
+        }
+        if self.provider == Provider::Pi || (self.provider == Provider::Rpi && !cycle.is_empty()) {
             implemented.push("model.set");
+            let cycling = ["model.cycle", "thinking.level.cycle"];
+            supplied.extend(cycling);
+            implemented.extend(cycling);
+            if idle && cycle.len() > 1 {
+                enabled.extend(["model.set", "model.cycle"]);
+            }
+            if idle && cycle.first().is_some_and(|m| m.efforts.len() > 1) {
+                enabled.push("thinking.level.cycle");
+            }
+            if selected.is_some_and(|model| model.efforts.len() > 1) {
+                let levels = ["reasoning", "thinking.level.set"];
+                supplied.push("reasoning");
+                implemented.extend(levels);
+                if idle {
+                    enabled.extend(levels);
+                }
+            }
+        }
+        let supports_resources =
+            self.provider == Provider::Pi || (self.provider == Provider::Rpi && workspace_tools);
+        if supports_resources {
+            use yiwocode_protocol::native::resource::Kind;
             for (kind, feature) in [
                 (Kind::Template, "prompt.template"),
                 (Kind::Skill, "skills.invoke"),
@@ -807,23 +913,8 @@ impl Scope {
                     }
                 }
             }
-            let cycling = ["model.cycle", "thinking.level.cycle"];
-            supplied.extend(cycling);
-            implemented.extend(cycling);
-            if idle && pi.cycle.len() > 1 {
-                enabled.extend(["model.set", "model.cycle"]);
-            }
-            if idle && pi.cycle.first().is_some_and(|m| m.efforts.len() > 1) {
-                enabled.push("thinking.level.cycle");
-            }
-            if selected.is_some_and(|model| model.efforts.len() > 1) {
-                let levels = ["reasoning", "thinking.level.set"];
-                supplied.push("reasoning");
-                implemented.extend(levels);
-                if idle {
-                    enabled.extend(levels);
-                }
-            }
+        }
+        if self.provider == Provider::Pi {
             let branches = ["session.clone", "session.fork"];
             supplied.extend(branches);
             implemented.extend(branches);
@@ -954,13 +1045,13 @@ impl Scope {
             && text;
         Report {
             defaults,
-            resources: if ready && idle && self.provider == Provider::Pi {
+            resources: if ready && idle && supports_resources {
                 pi.resources
             } else {
                 vec![]
             },
-            pi_cycle: if ready && idle && self.provider == Provider::Pi {
-                pi.cycle
+            pi_cycle: if ready && idle && matches!(self.provider, Provider::Pi | Provider::Rpi) {
+                cycle
             } else {
                 vec![]
             },
@@ -1222,6 +1313,25 @@ mod tests {
     }
 
     #[test]
+    fn rpi_maintenance_requires_private_saved_history() {
+        for saved in [false, true] {
+            for imported in [false, true] {
+                let mut s = scope(Provider::Rpi);
+                s.forkable = saved;
+                s.imported = imported;
+                let r = s.report(reading(Status::Ready));
+                for key in [
+                    "session.name.set",
+                    "session.shellCommand",
+                    "session.compact.start",
+                ] {
+                    assert_eq!(yes(&r, key), saved && !imported, "{key}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn imported_rpi_history_does_not_offer_workspace_tools() {
         let mut s = scope(Provider::Rpi);
         s.imported = true;
@@ -1232,6 +1342,9 @@ mod tests {
             "tools.shell",
             "tools.search",
             "extension.ui.request",
+            "input.file",
+            "input.image",
+            "mcp.enabled",
             "mcp.tools",
         ] {
             assert!(!yes(&r, name));
@@ -1366,6 +1479,7 @@ mod tests {
                 nodes: vec![Node {
                     parent: 0,
                     can_summarize: false,
+                    can_fork: false,
                     kind: Kind::User,
                 }],
             });
@@ -1412,12 +1526,10 @@ mod tests {
             if matches!(provider, Provider::Pi | Provider::Rpi) {
                 let compact = active.catalog.features["session.compact.start"];
                 assert_eq!(compact.reported, Decision::Available);
-                assert_eq!(
-                    compact.integration == Decision::Available,
-                    provider == Provider::Pi
-                );
+                assert_eq!(compact.integration, Decision::Available);
                 let mut resumed = scope(provider);
                 resumed.pi_compactable = true;
+                // Pi reports compactability directly. RPi needs a saved branch.
                 assert_eq!(
                     yes(
                         &resumed.report(reading(Status::Ready)),

@@ -438,7 +438,8 @@ export function applyPage(
         ...((next.native.provider === "acp" ||
           next.native.provider === "agy" ||
           next.native.provider === "grok" ||
-          (next.native.provider === "pi" && entry.type === "turn.failed")) &&
+          ((next.native.provider === "pi" || next.native.provider === "rpi") &&
+            entry.type === "turn.failed")) &&
           event.payload.permissionDenied === true && {
             permissionDenied: true,
           }),

@@ -280,7 +280,7 @@ export async function destinations(
       {
         id: provider,
         name: agentNames[provider],
-        revision: 1,
+        revision: model.serviceRevision ?? 1,
         model: model.id,
         effort: model.defaultEffort,
         edit: null,
@@ -329,7 +329,7 @@ export function turnModel(value: unknown): string | undefined {
   if (group === undefined) return;
   const exec = record(group);
   if (exec.turnModel === undefined) return;
-  check(exec.provider === "pi");
+  check(exec.provider === "pi" || exec.provider === "rpi");
   const model = text(exec.turnModel);
   checkProviderModel(model);
   return model;
@@ -602,7 +602,7 @@ function nativeTarget(binding: Data) {
   const revision = sequence(binding.profileRevision);
   check(
     binding.provider === provider &&
-      (provider === "codex" || provider === "acp" || provider === "pi"
+      (provider === "codex" || provider === "acp" || rpi
         ? revision > 0
         : revision === 1),
   );

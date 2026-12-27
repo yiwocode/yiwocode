@@ -51,7 +51,7 @@ pub(crate) async fn read(
                 Kind::Metric | Kind::Status | Kind::Progress | Kind::Widget
             )
         }),
-        Some("pi") if session.shared_revision.is_none() => kinds.retain(|k| {
+        Some("pi" | "rpi") if session.shared_revision.is_none() => kinds.retain(|k| {
             matches!(
                 k,
                 Kind::Metric
@@ -110,7 +110,7 @@ pub(crate) async fn read(
                       SELECT 1 FROM dispatch_attempts sent WHERE sent.command_id=t.command_id)
              ) END AS undispatched_request,
              c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,original.operation,a.attempt_id,
-             CASE WHEN b.namespace='pi-native' AND c.operation='turn.start'
+             CASE WHEN b.namespace IN ('rpi-native','pi-native') AND c.operation='turn.start'
              THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model
              FROM (
                 SELECT session_id,seq,command_id,recorded_at,kind,revision,turn_id,item_id,payload FROM retained_events
@@ -259,7 +259,10 @@ fn origin(session: &Session, row: &SqliteRow) -> ProjectResult<Origin> {
     let execution = execution(session, row)?;
     // Only expose the accepted target alongside authorized execution details.
     // The active binding names the usual model, not a per-turn selection.
-    let turn_model: Option<String> = if execution.as_ref().is_some_and(|e| e.provider == "pi") {
+    let turn_model: Option<String> = if execution
+        .as_ref()
+        .is_some_and(|e| matches!(e.provider, "pi" | "rpi"))
+    {
         row.try_get("turn_model")?
     } else {
         None
@@ -396,7 +399,7 @@ fn body(
     }
     if kind == "turn.failed"
         && activity.is_none()
-        && execution(session, row)?.is_some_and(|e| e.provider == "pi")
+        && execution(session, row)?.is_some_and(|e| matches!(e.provider, "pi" | "rpi"))
     {
         if row.try_get::<bool, _>("rate_limited")? {
             activity = Some(Activity::RateLimited);
@@ -408,7 +411,7 @@ fn body(
         && activity.is_none()
         && execution(session, row)?.is_some_and(|e| {
             matches!(e.provider, "acp" | "agy" | "grok")
-                || (e.provider == "pi" && kind == "turn.failed")
+                || (matches!(e.provider, "pi" | "rpi") && kind == "turn.failed")
         })
         && row.try_get::<bool, _>("permission_denied")?
     {
@@ -447,11 +450,11 @@ async fn snapshot(
 ) -> ProjectResult<Data> {
     let row = sqlx::query(
         "SELECT b.binding_id,b.profile_id,b.profile_revision,t.turn_id,t.state,c.client,c.user_id,c.operation,a.attempt_id,o.state AS dispatch_state,
-        CASE WHEN b.namespace='pi-native' AND c.operation='turn.start'
+        CASE WHEN b.namespace IN ('rpi-native','pi-native') AND c.operation='turn.start'
              THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model,
         CASE WHEN t.state='running' AND o.state='attempting' AND (
            SELECT count(*) FROM commands child WHERE child.session_id=c.session_id AND child.turn_id=c.turn_id
-           AND child.operation IN ('turn.follow_up','turn.steer')) < CASE b.namespace WHEN 'pi-native' THEN 64 ELSE 1 END
+           AND child.operation IN ('turn.follow_up','turn.steer')) < CASE WHEN b.namespace IN ('pi-native','rpi-native') THEN 64 ELSE 1 END
         THEN (SELECT coalesce(json_extract(e.payload,'$.steer')=1,0) FROM events e
               WHERE e.session_id=c.session_id AND e.turn_id=c.turn_id AND e.command_id=c.command_id
               AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1 ORDER BY e.seq DESC LIMIT 1)
@@ -489,7 +492,7 @@ async fn snapshot(
     for complete in [false, true] {
         let rows=sqlx::query("SELECT i.item_id,i.turn_id,i.role,i.body,c.client,c.user_id,
             b.binding_id,b.profile_id,b.profile_revision,
-            CASE WHEN b.namespace='pi-native' AND c.operation='turn.start'
+            CASE WHEN b.namespace IN ('rpi-native','pi-native') AND c.operation='turn.start'
              THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model
             FROM items i JOIN commands c ON c.command_id=i.command_id AND c.session_id=i.session_id
             JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=i.session_id

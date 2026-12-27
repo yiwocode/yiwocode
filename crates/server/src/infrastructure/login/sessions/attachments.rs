@@ -153,14 +153,19 @@ pub(super) async fn audience(
     .await?;
     if matches!(
         namespace.as_str(),
-        "rpi-native" | "claude-native" | "grok-native" | "agy-native" | "acp-native"
-    ) || (matches!(namespace.as_str(), "codex-native" | "pi-native")
-        && !matches!(media, "text/plain" | "image/png"))
+        "claude-native" | "grok-native" | "agy-native" | "acp-native"
+    ) || (matches!(
+        namespace.as_str(),
+        "codex-native" | "pi-native" | "rpi-native"
+    ) && !matches!(media, "text/plain" | "image/png"))
     {
         return Err(Error::Unsupported);
     }
     if expected.is_some_and(|r| r != revision)
-        || (matches!(namespace.as_str(), "codex-native" | "pi-native") && expected.is_none())
+        || (matches!(
+            namespace.as_str(),
+            "codex-native" | "pi-native" | "rpi-native"
+        ) && expected.is_none())
     {
         return Err(Error::Conflict);
     }

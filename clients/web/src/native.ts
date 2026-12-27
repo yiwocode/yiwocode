@@ -109,7 +109,9 @@ export function parseNative(
         new Set(efforts).size === efforts.length,
     );
     const serviceRevision =
-      provider === "pi" ? sequence(row.serviceRevision) : undefined;
+      provider === "pi" || (provider === "rpi" && row.serviceRevision != null)
+        ? sequence(row.serviceRevision)
+        : undefined;
     return {
       id: safeText(row.id),
       inputs,
@@ -135,12 +137,13 @@ export function parseNative(
     };
   });
   check(new Set(profiles.map((p) => p.slot)).size === profiles.length);
-  if (provider === "pi") {
+  if (provider === "pi" || provider === "rpi") {
     check(profiles.length === 0 && models.length <= 512);
     check(status === "ready" || models.length === 0);
     for (const model of models) {
       check(
-        (model.serviceRevision ?? 0) > 1 &&
+        ((provider === "rpi" && model.serviceRevision === undefined) ||
+          (model.serviceRevision ?? 0) > 1) &&
           !model.inputs.includes("audio") &&
           model.efforts.length <= 64,
       );
@@ -156,9 +159,7 @@ export function parseNative(
         model.inputs.length === 1 &&
           (provider === "claude" || model.efforts.length === 1),
       );
-      if (provider === "rpi") {
-        checkRpiTarget(model.id, model.defaultEffort);
-      } else if (provider === "acp") {
+      if (provider === "acp") {
         checkAcpTarget(model.id, model.defaultEffort);
       } else if (provider === "grok") {
         checkGrokTarget(model.id, model.defaultEffort);
@@ -202,8 +203,11 @@ export async function createNative(
   );
   const id = profile.slot ? "codex-" + profile.slot : native.provider;
   const revision =
-    profile.slot || native.provider === "acp" || native.provider === "pi"
-      ? profile.revision
+    profile.slot ||
+    native.provider === "acp" ||
+    native.provider === "pi" ||
+    native.provider === "rpi"
+      ? profile.revision || 1
       : 1;
   const { model, effort } = profile;
   const project = Array.from(target.name).slice(0, 100).join("");
@@ -239,7 +243,8 @@ export function available(native: Native, profile: Profile) {
     native.models.some(
       (m) =>
         m.id === profile.model &&
-        (native.provider !== "pi" || m.serviceRevision === profile.revision) &&
+        (m.serviceRevision === undefined ||
+          m.serviceRevision === profile.revision) &&
         m.efforts.includes(profile.effort),
     )
   );

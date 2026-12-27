@@ -23,6 +23,7 @@ pub(crate) struct Query {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Native {
+    pub revision: i64,
     pub model: String,
     pub effort: String,
 }
@@ -107,9 +108,14 @@ impl<S: SessionStore> LoginFlow<S> {
     ) -> ProjectResult<Plan> {
         self.require_access(actor, actor.binding)?;
         let valid_target = match (&q.native, q.target.as_str()) {
-            (Some(n), "rpi") => crate::domain::native::rpi_target(&n.model, &n.effort).is_some(),
+            (Some(n), "rpi") => {
+                (1..=9_007_199_254_740_991).contains(&n.revision)
+                    && crate::domain::native::rpi_target(&n.model, &n.effort).is_some()
+            }
             (Some(n), "claude") => {
-                yiwocode_protocol::native::model_id(&n.model) && n.effort == "default"
+                n.revision == 1
+                    && yiwocode_protocol::native::model_id(&n.model)
+                    && n.effort == "default"
             }
             (None, "mock") => true,
             (None, _) => Alias::parse(q.target.clone()).is_some(),

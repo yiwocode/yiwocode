@@ -11,6 +11,10 @@ pub(super) async fn expected(
     // Stream bounded rows. A larger transcript cannot fit the RPi history frame.
     let mut remaining = Exchange::MAX_BYTES;
     let mut history = Vec::new();
+    if let Some(digest)=sqlx::query_scalar("SELECT f.digest FROM pi_branches f JOIN active_bindings b USING(session_id) WHERE b.session_id=? AND b.since_revision=1 AND b.namespace='rpi-native'")
+        .bind(session.encode()).fetch_optional(&mut *db).await?{
+        history.push(Exchange::Sealed(digest));
+    }
     if let Some((prompt,answer))=sqlx::query_as::<_,(Vec<u8>,Vec<u8>)>("SELECT a.transfer_hash,n.answer_hash FROM native_transfers n
         JOIN handoff_attempts a USING(attempt_id) JOIN active_bindings b ON b.binding_id=a.target_binding AND b.session_id=a.session_id
         WHERE b.session_id=?").bind(session.encode()).fetch_optional(&mut *db).await?{

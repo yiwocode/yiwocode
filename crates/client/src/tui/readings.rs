@@ -26,6 +26,11 @@ pub(super) struct Panel {
 
 fn metric(key: &str) -> &str {
     match key {
+        k if k.starts_with("ext.rpi.status.") => tr("RPi status", "RPi 状态"),
+        k if k.starts_with("ext.rpi.widget.") => tr("RPi widget", "RPi 组件"),
+        k if k.starts_with("ext.rpi.title.") => tr("RPi title", "RPi 标题"),
+        k if k.starts_with("ext.rpi.notification.") => tr("RPi notice", "RPi 通知"),
+        "ext.rpi.editor.0" => tr("RPi draft suggestion", "RPi 草稿建议"),
         k if k.starts_with("ext.pi.status.") => tr("Pi status", "Pi 状态"),
         k if k.starts_with("ext.pi.widget.") => tr("Pi widget", "Pi 组件"),
         k if k.starts_with("ext.pi.title.") => tr("Pi title", "Pi 标题"),
@@ -147,7 +152,10 @@ impl Panel {
 
     pub fn suggestion(&self, layout: &Layout) -> Option<&str> {
         let (slot, item) = *self.rows(layout).get(self.index)?;
-        if layout.hidden.contains(&slot) || item.key != "ext.pi.editor.0" || item.kind != "widget" {
+        if layout.hidden.contains(&slot)
+            || !matches!(item.key.as_str(), "ext.pi.editor.0" | "ext.rpi.editor.0")
+            || item.kind != "widget"
+        {
             return None;
         }
         item.text.as_deref()
@@ -162,14 +170,13 @@ impl Panel {
         let active = state.active_turn.as_ref().map(|t| t.turn_id.as_str());
         let rows = self.rows(layout);
         let visible = rows.iter().filter(|(k, _)| !layout.hidden.contains(k));
-        if visible
-            .clone()
-            .any(|(_, i)| i.key == "ext.pi.editor.0" && i.kind == "widget")
-        {
+        if visible.clone().any(|(_, i)| {
+            matches!(i.key.as_str(), "ext.pi.editor.0" | "ext.rpi.editor.0") && i.kind == "widget"
+        }) {
             return Some(
                 tr(
-                    "  Tab → u · Pi draft suggestion available",
-                    "  Tab → u · 有 Pi 草稿建议",
+                    "  Tab → u · Draft suggestion available",
+                    "  Tab → u · 有草稿建议",
                 )
                 .into(),
             );

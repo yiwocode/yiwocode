@@ -198,8 +198,13 @@ impl Room {
         let width = frame.width.max(5);
         if let Focus::Fork(revision, branch) = self.coding.focus {
             let clear = branch.clear;
-            let pi = super::pi(state);
-            frame.keys = (if pi && branch.position.is_some() {
+            let pi = super::pi(state) || rpi(state);
+            frame.keys = (if rpi(state) && branch.position.is_some() {
+                tr(
+                    " ↑↓ message   y create branch   Esc cancel ",
+                    " ↑↓ 选择消息   y 创建分支   Esc 取消 ",
+                )
+            } else if pi && branch.position.is_some() {
                 tr(
                     " ↑↓ answer   y create branch   Esc cancel ",
                     " ↑↓ 选择回复   y 创建分支   Esc 取消 ",
@@ -225,7 +230,13 @@ impl Room {
                 &mut frame.rows,
                 &format!(
                     "{} · {} · {target}",
-                    if pi { "Pi" } else { "Claude Code" },
+                    if rpi(state) {
+                        "RPi"
+                    } else if pi {
+                        "Pi"
+                    } else {
+                        "Claude Code"
+                    },
                     model.as_str()
                 ),
                 width,
@@ -234,8 +245,8 @@ impl Room {
                 &mut frame.rows,
                 if pi {
                     tr(
-                        "Copy Pi history to a new private session on the same model and worktree. The original, draft and files stay unchanged.",
-                        "复制 Pi 历史到新私有会话。沿用当前模型和工作树，原会话、草稿和文件保持不变。",
+                        "Copy native history to a new private session on the same model and worktree. The original, draft and files stay unchanged.",
+                        "复制原生历史到新私有会话。沿用当前模型和工作树，原会话、草稿和文件保持不变。",
                     )
                 } else if clear {
                     tr(
@@ -251,7 +262,14 @@ impl Room {
                 width,
             );
             if pi {
-                let scope = if let Some(pos) = branch.position {
+                let scope = if rpi(state)
+                    && let Some(pos) = branch.position
+                {
+                    ui_format!(
+                        "Before user message · /tree #{pos}",
+                        "在用户消息之前 · /tree #{pos}"
+                    )
+                } else if let Some(pos) = branch.position {
                     let points = self.coding.capabilities.branch_points();
                     match points.iter().position(|p| *p == pos) {
                         Some(0) => ui_format!(
@@ -389,15 +407,15 @@ impl Room {
         if let Some(hint) = self.coding.size_hint {
             wrap(&mut footer, hint, width);
         }
-        if super::pi(state)
+        if (super::pi(state) || rpi(state))
             && state.through_seq == 0
             && self.coding.capabilities.has("session.tree")
         {
             wrap(
                 &mut footer,
                 tr(
-                    "Pi history copied. Inspect /tree before continuing.",
-                    "已复制 Pi 历史。继续前可用 /tree 查看。",
+                    "Native history copied. Inspect /tree before continuing.",
+                    "已复制原生历史。继续前可用 /tree 查看。",
                 ),
                 width,
             );
@@ -429,7 +447,10 @@ impl Room {
                 width,
             );
         }
-        if !self.position.earlier_pi.is_empty() && super::pi(state) && !self.read_only() {
+        if !self.position.earlier_pi.is_empty()
+            && (super::pi(state) || rpi(state))
+            && !self.read_only()
+        {
             let count = self.position.earlier_pi.len() + 1;
             footer.push(ui_format!(
                 "  {count} inputs awaiting receipts · Tab → u details",
@@ -616,8 +637,8 @@ impl Room {
             format!("Claude Code / {} / {}", model.as_str(), effort.as_str())
         } else if rpi(state) {
             ui_format!(
-                "RPi / {} / {} · Text input",
-                "RPi / {} / {} · 文本输入",
+                "RPi / {} / {} · @ files · Tab source",
+                "RPi / {} / {} · @ 文件 · Tab 切换来源",
                 model.as_str(),
                 effort.as_str()
             )
@@ -662,7 +683,7 @@ impl Room {
                 .into();
             }
         }
-        if super::pi(state)
+        if (super::pi(state) || rpi(state))
             && self.draft.trim() == "/tree"
             && self.menu_flags().pi_tree
             && mode.is_none()
@@ -750,7 +771,7 @@ impl Room {
             .into();
         }
         if !super::frozen(state)
-            && super::pi(state)
+            && (super::pi(state) || super::rpi(state))
             && self.draft.split_whitespace().next() == Some("/bash")
             && mode.is_none()
         {
@@ -778,7 +799,7 @@ impl Room {
             .into();
         }
         if !super::frozen(state)
-            && super::pi(state)
+            && (super::pi(state) || rpi(state))
             && self.draft.split_whitespace().next() == Some("/export")
             && mode.is_none()
         {
@@ -789,8 +810,8 @@ impl Room {
                 )
             } else if !self.menu_flags().pi_export || self.position.context.active() {
                 tr(
-                    " Need idle Pi history without files or overrides · /status",
-                    " 需要空闲 Pi 历史，请移除文件和本轮设置 · /status",
+                    " Need idle native history without files or overrides · /status",
+                    " 需要空闲原生会话历史，请移除文件和本轮设置 · /status",
                 )
             } else {
                 tr(
@@ -801,13 +822,13 @@ impl Room {
             .into();
         }
         if !super::frozen(state)
-            && super::pi(state)
+            && (super::pi(state) || super::rpi(state))
             && self.coding.capabilities.has("session.name.set")
             && self.draft.trim_start().starts_with("/rename ")
         {
             frame.keys = tr(
-                " Enter rename Pi history   Tab actions",
-                " Enter 更改 Pi 历史名称   Tab 操作",
+                " Enter rename native history   Tab actions",
+                " Enter 更改原生历史名称   Tab 操作",
             )
             .into();
         }
@@ -1407,7 +1428,7 @@ fn timeline(
                 .into();
             } else if *rate_limited && super::grok(state) {
                 text=tr("Grok reported a usage limit. Check history and changes. Wait for access before new work.", "Grok 已达到用量限制。请核对历史和变更，等待恢复后再开始新任务。").into();
-            } else if *permission_denied && super::pi(state) {
+            } else if *permission_denied && (super::pi(state) || super::rpi(state)) {
                 text = tr("Command denied. Nothing ran.", "已拒绝，命令未执行。").into();
             } else if *permission_denied && super::grok(state) {
                 text=if *kind=="turn.interrupted" {tr("Grok stopped without approval. Review changes and host permissions, then start a new session.","Grok 未获得审批，已停止。请核对变更和主机权限，再新建会话。")}else{tr("Grok denied an operation. Check host permissions and review changes before continuing.","Grok 已拒绝操作。继续前请检查主机权限并核对变更。")}.into();

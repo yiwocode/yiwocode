@@ -117,7 +117,13 @@ export async function reserve(
     {
       targetProfileId: target.id,
       ...(target.effort
-        ? { targetModel: target.model, targetEffort: target.effort }
+        ? {
+            targetModel: target.model,
+            targetEffort: target.effort,
+            ...(target.id === "rpi"
+              ? { targetProfileRevision: target.revision }
+              : {}),
+          }
         : {}),
       ...fields(draft),
     },

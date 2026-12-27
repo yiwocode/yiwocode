@@ -55,8 +55,10 @@ impl Panel {
                 ..Self::default()
             });
         }
-        let (target, model, effort) = super::setup::transfer_target(room, prompts).await?;
+        let (target, model, effort, revision) =
+            super::setup::transfer_target(room, prompts).await?;
         let mut panel = Self::default();
+        panel.draft.target_profile_revision = (target == "rpi").then_some(revision);
         panel.draft.target_profile_id = target;
         panel.draft.target_model = Some(model);
         panel.draft.target_effort = Some(effort);

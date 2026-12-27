@@ -128,11 +128,16 @@ export function NativeComposer({
       target.provider === "pi") &&
     active?.state === "unknown";
   const agent = agentNames[target.provider];
+  const piFamily = target.provider === "pi" || target.provider === "rpi";
   const grokDraftOnly =
     target.provider === "grok" &&
     !active &&
     state.through > 0 &&
     !availability.has("turn.start");
+  const deviceFiles =
+    target.provider === "codex" ||
+    target.provider === "pi" ||
+    (target.provider === "rpi" && availability.has("input.file"));
   const projectFiles =
     target.provider === "codex" ||
     ((target.provider === "claude" ||
@@ -179,6 +184,8 @@ export function NativeComposer({
   const offered: SlashEntry[] = [
     { id: "status", source: "platform", name: "status", generation },
   ];
+  if (target.provider === "rpi")
+    offered.push({ id: "mcp", source: "platform", name: "mcp", generation });
   const idle =
     ready &&
     !blocked &&
@@ -216,7 +223,7 @@ export function NativeComposer({
           offered.push({ id: name, name, generation, source: "native" });
       }
     if (
-      (target.provider === "claude" || target.provider === "pi") &&
+      (target.provider === "claude" || piFamily) &&
       availability.has("reasoning")
     )
       offered.push({
@@ -225,7 +232,7 @@ export function NativeComposer({
         source: "native",
         generation,
       });
-    if (target.provider === "pi") {
+    if (piFamily) {
       for (const { name, feature, kind } of piCommands) {
         if (!availability.has(feature)) continue;
         if (kind === "cycle" && !availability.report?.turnCycle) continue;
@@ -241,7 +248,7 @@ export function NativeComposer({
     if (
       (target.provider === "claude" ||
         target.provider === "codex" ||
-        target.provider === "pi") &&
+        piFamily) &&
       availability.has("session.compact.start")
     )
       offered.push({
@@ -307,7 +314,7 @@ export function NativeComposer({
   const blockedDelegation =
     child && (hasItems || !!inputs.effort || !delegation(draft));
   const resources =
-    target.provider === "pi" && route.kind === "action"
+    piFamily && route.kind === "action"
       ? availability.report?.resources?.filter(
           (r) => r.kind === route.entry.name,
         )
@@ -330,7 +337,7 @@ export function NativeComposer({
   const info = availability.report?.claude;
   const mcp = info?.listing?.kind === "mcp" ? info.listing.tools : [];
   const piRoute =
-    target.provider === "pi" && route.kind === "action"
+    piFamily && route.kind === "action"
       ? piCommands.find((item) => item.name === route.entry.id)
       : undefined;
   const selected = piRoute && piPart(piRoute.name, draft);
@@ -487,17 +494,16 @@ export function NativeComposer({
   }
   function turnLevels(levels: string[]) {
     if (picked !== target.model) return levels;
-    const at = target.provider === "pi" ? levels.indexOf(target.effort) : -1;
+    const at = piFamily ? levels.indexOf(target.effort) : -1;
     return at < 0
       ? ["", ...levels.filter((e) => e !== target.effort)]
       : ["", ...levels.slice(at + 1), ...levels.slice(0, at)];
   }
   function configure() {
     void run(async (signal) => {
-      const candidates =
-        target.provider === "pi"
-          ? (await availability.recheck(signal)).turnCycle
-          : [await capabilities(user, project, state, signal)];
+      const candidates = piFamily
+        ? (await availability.recheck(signal)).turnCycle
+        : [await capabilities(user, project, state, signal)];
       signal.throwIfAborted();
       const initial =
         candidates?.find((m) => m.id === inputs.modelForTurn) ??
@@ -601,8 +607,7 @@ export function NativeComposer({
   function add(files: File[]) {
     void run(async (signal) => {
       save({ ...inputs, invalid: true });
-      if (target.provider !== "codex" && target.provider !== "pi")
-        throw new Failure(422);
+      if (!deviceFiles) throw new Failure(422);
       const next = await addDevice(items, files);
       signal.throwIfAborted();
       save({ ...inputs, items: next, invalid: false });
@@ -644,10 +649,11 @@ export function NativeComposer({
     });
   }
   const branchPoints =
-    availability.report?.tree?.nodes.filter((n) => n.kind === "assistant") ??
-    [];
+    availability.report?.tree?.nodes.filter((n) =>
+      target.provider === "rpi" ? n.canFork : n.kind === "assistant",
+    ) ?? [];
   const position =
-    target.provider === "pi" && fork?.name === "fork"
+    piFamily && fork?.name === "fork"
       ? (fork.position ?? branchPoints[0]?.position)
       : undefined;
   function branch() {
@@ -655,7 +661,7 @@ export function NativeComposer({
     if (
       !project ||
       !fork ||
-      (target.provider === "pi" &&
+      (piFamily &&
         fork.name === "fork" &&
         !branchPoints.some((n) => n.position === position)) ||
       fork.generation !== generation ||
@@ -675,7 +681,7 @@ export function NativeComposer({
           user,
           project.workspaceId,
           {
-            id: target.provider === "pi" ? "pi" : "claude",
+            id: piFamily ? target.provider : "claude",
             model: target.model,
             revision: state.profileRevision,
           },
@@ -690,9 +696,11 @@ export function NativeComposer({
               " · " +
               state.sid.slice(0, 8) +
               " · " +
-              (target.provider === "pi"
+              (piFamily
                 ? position
-                  ? t(`Through #${position}`, `截至 #${position}`)
+                  ? target.provider === "rpi"
+                    ? t(`Before #${position}`, `节点 #${position} 之前`)
+                    : t(`Through #${position}`, `截至 #${position}`)
                   : t("Full history", "全部历史")
                 : state.revision),
             forkFrom: {
@@ -748,8 +756,7 @@ export function NativeComposer({
     }
     if (
       !completeOnly &&
-      (entry.name === "effort" ||
-        (target.provider === "pi" && entry.name === "model")) &&
+      (entry.name === "effort" || (piFamily && entry.name === "model")) &&
       !draft.trim().match(/\s/u)
     ) {
       configure();
@@ -764,6 +771,16 @@ export function NativeComposer({
     ) {
       if (entry.name !== "tree") availability.inspect(entry.name);
       inspect(entry.name);
+      return;
+    }
+    if (
+      !completeOnly &&
+      target.provider === "rpi" &&
+      entry.name === "mcp" &&
+      !draft.trim().match(/\s/u)
+    ) {
+      availability.refresh();
+      inspect("mcp");
       return;
     }
     if (!completeOnly && entry.name === "status") {
@@ -796,7 +813,7 @@ export function NativeComposer({
             entry.name === "bash" ||
             entry.name === "export" ||
             entry.name === "template" ||
-            (entry.name === "skill" && target.provider === "pi") ||
+            (entry.name === "skill" && piFamily) ||
             choices.some(({ name }) => name === entry.name)) &&
           !tail.startsWith(" ")
             ? " "
@@ -830,6 +847,16 @@ export function NativeComposer({
     }
     if (
       route.kind === "action" &&
+      target.provider === "rpi" &&
+      route.entry.id === "mcp" &&
+      !route.arguments.trim()
+    ) {
+      availability.refresh();
+      inspect("mcp");
+      return;
+    }
+    if (
+      route.kind === "action" &&
       route.entry.id === "status" &&
       !route.arguments.trim()
     ) {
@@ -839,7 +866,7 @@ export function NativeComposer({
     if (
       route.kind === "action" &&
       (route.entry.id === "effort" ||
-        (target.provider === "pi" && route.entry.id === "model")) &&
+        (piFamily && route.entry.id === "model")) &&
       !route.arguments.trim()
     ) {
       configure();
@@ -900,9 +927,7 @@ export function NativeComposer({
     }
     if (availability.report && availability.report.status !== "ready") {
       warn(
-        target.provider === "pi"
-          ? piStatusHint
-          : reason(availability.report.status, t, agent),
+        piFamily ? piStatusHint : reason(availability.report.status, t, agent),
       );
       return;
     }
@@ -987,7 +1012,7 @@ export function NativeComposer({
       {query !== undefined && (
         <ContextPicker
           claude={target.provider === "claude"}
-          projectOnly={target.provider !== "codex" && target.provider !== "pi"}
+          projectOnly={!deviceFiles}
           recipient={`${agent} · ${inputs.modelForTurn ?? target.model}`}
           user={user}
           sid={sid}
@@ -1071,24 +1096,30 @@ export function NativeComposer({
         >
           <div className="palette-content">
             <h2>
-              {target.provider === "pi"
+              {target.provider === "rpi"
                 ? fork.name === "clone"
-                  ? t("Copy all Pi history?", "复制全部 Pi 历史？")
-                  : t("Branch from a Pi answer?", "从 Pi 回复处分叉？")
-                : fork.name === "clear"
-                  ? t("Start with empty context?", "使用空白上下文开始？")
-                  : t(
-                      "Branch from the last completed turn?",
-                      "从上次完成的轮次分叉？",
-                    )}
+                  ? t("Copy all RPi history?", "复制全部 RPi 历史？")
+                  : t("Branch before a user message?", "在用户消息之前分叉？")
+                : target.provider === "pi"
+                  ? fork.name === "clone"
+                    ? t("Copy all Pi history?", "复制全部 Pi 历史？")
+                    : t("Branch from a Pi answer?", "从 Pi 回复处分叉？")
+                  : fork.name === "clear"
+                    ? t("Start with empty context?", "使用空白上下文开始？")
+                    : t(
+                        "Branch from the last completed turn?",
+                        "从上次完成的轮次分叉？",
+                      )}
             </h2>
             <p>
               <bdi>{title}</bdi> · {agent} · {target.model} · {target.host} /{" "}
               {target.root}
             </p>
-            {target.provider === "pi" && fork.name === "fork" && (
+            {piFamily && fork.name === "fork" && (
               <label>
-                {t("Through session tree entry", "截至会话树节点")}
+                {target.provider === "rpi"
+                  ? t("Before user entry", "在用户消息之前")
+                  : t("Through session tree entry", "截至会话树节点")}
                 <select
                   value={position}
                   onChange={(e) =>
@@ -1097,14 +1128,16 @@ export function NativeComposer({
                 >
                   {branchPoints.map((n, index) => (
                     <option key={n.position} value={n.position}>
-                      {index === 0
-                        ? t("Latest answer", "最近回复")
-                        : index === 1
-                          ? t("Previous answer", "上一条回复")
-                          : t(
-                              `${index} replies earlier`,
-                              `往前 ${index} 条回复`,
-                            )}{" "}
+                      {target.provider === "rpi"
+                        ? t("Before message", "消息之前")
+                        : index === 0
+                          ? t("Latest answer", "最近回复")
+                          : index === 1
+                            ? t("Previous answer", "上一条回复")
+                            : t(
+                                `${index} replies earlier`,
+                                `往前 ${index} 条回复`,
+                              )}{" "}
                       · #{n.position}
                     </option>
                   ))}
@@ -1112,10 +1145,10 @@ export function NativeComposer({
               </label>
             )}
             <p>
-              {target.provider === "pi"
+              {piFamily
                 ? t(
-                    "The new private session shares this worktree and model. Pi copies history locally. Your original, draft and files stay unchanged.",
-                    "新私有会话共用当前工作树和模型。Pi 在本地复制历史。原会话、草稿和文件保持不变。",
+                    "The new private session shares this worktree and model. History is copied locally. Your original, draft and files stay unchanged.",
+                    "新私有会话共用当前工作树和模型。历史在本地复制。原会话、草稿和文件保持不变。",
                   )
                 : fork.name === "clear"
                   ? t(
@@ -1162,7 +1195,7 @@ export function NativeComposer({
       )}
       {availability.report?.tree && state.through === 0 && (
         <p role="status">
-          {t("Pi history copied.", "已复制 Pi 历史。")}{" "}
+          {t("Native history copied.", "已复制原生历史。")}{" "}
           <button type="button" onClick={() => inspect("tree")}>
             {t("View tree", "查看会话树")}
           </button>
@@ -1224,12 +1257,12 @@ export function NativeComposer({
             {picked !== target.model && (
               <p>
                 {t(
-                  "On send, this model receives your message and current Pi context, including tool results. The next turn returns to the session model with the updated history. Select a reasoning level to apply.",
-                  "发送时，所选模型将收到消息及当前 Pi 上下文，含工具结果。下一轮由会话模型接续更新后的历史。选择推理强度以应用。",
+                  "On send, this model receives your message and current session context, including tool results. The next turn returns to the session model with the updated history. Select a reasoning level to apply.",
+                  "发送时，所选模型将收到消息及当前会话上下文，含工具结果。下一轮由会话模型接续更新后的历史。选择推理强度以应用。",
                 )}
               </p>
             )}
-            {target.provider === "pi" && efforts.length > 1 && (
+            {piFamily && efforts.length > 1 && (
               <p>
                 {t(
                   "↑↓ Cycle reasoning · Enter to apply",
@@ -1240,10 +1273,7 @@ export function NativeComposer({
             <div
               id="palette-results"
               onKeyDown={(event) => {
-                if (
-                  target.provider !== "pi" ||
-                  !["ArrowDown", "ArrowUp"].includes(event.key)
-                )
+                if (!piFamily || !["ArrowDown", "ArrowUp"].includes(event.key))
                   return;
                 const buttons = Array.from(
                   event.currentTarget.querySelectorAll("button"),
@@ -1278,8 +1308,7 @@ export function NativeComposer({
                         modelForTurn:
                           picked === target.model ? undefined : picked,
                       },
-                      (target.provider === "claude" ||
-                        target.provider === "pi") &&
+                      (target.provider === "claude" || piFamily) &&
                         ["/effort", "/model"].includes(draft.trim()),
                     );
                     onModelRepair?.();
@@ -1555,8 +1584,8 @@ export function NativeComposer({
                   "请重输单行命令，最多 4096 字节，去掉隐藏字符和首尾空格。",
                 )
               : t(
-                  "/bash command · Review one line before allowing workspace changes. Pi saves the result locally and excludes it from model context.",
-                  "/bash 命令 · 审批前请核对单行命令，可更改工作区。Pi 本地记录结果，不带入模型上下文。",
+                  "/bash command · Review one line before allowing workspace changes. The agent saves the result locally and excludes it from model context.",
+                  "/bash 命令 · 审批前请核对单行命令，可更改工作区。原生端本地记录结果，不带入模型上下文。",
                 )}
           </div>
         )}
@@ -1576,8 +1605,8 @@ export function NativeComposer({
                   "请先移除附件和本轮设置。",
                 )
               : t(
-                  "Pi history only · No model call. Start with a letter or digit. Use 1–80 letters, digits, spaces, _ or -. No trailing space.",
-                  "仅改 Pi 历史，不请求模型。限 1–80 个中英文字、数字、空格、_ 或 -。首字符用文字或数字，末尾不能有空格。",
+                  "Native history only · No model call. Start with a letter or digit. Use 1–80 letters, digits, spaces, _ or -. No trailing space.",
+                  "仅改原生历史，不请求模型。限 1–80 个中英文字、数字、空格、_ 或 -。首字符用文字或数字，末尾不能有空格。",
                 )}
           </div>
         )}
@@ -1628,13 +1657,13 @@ export function NativeComposer({
           <div role="status">
             {inputs.effort || hasItems
               ? t(
-                  "Remove attachments and turn overrides to use a Pi resource.",
-                  "请先移除附件和本轮设置再使用 Pi 资源。",
+                  "Remove attachments and turn overrides to use a host resource.",
+                  "请先移除附件和本轮设置再使用主机资源。",
                 )
               : resource
                 ? t(
-                    "Pi sends the expanded host instructions and your arguments to this model.",
-                    "Pi 会把展开的主机指令和参数发送给当前模型。",
+                    "Send the expanded host instructions and your arguments to this model.",
+                    "会把展开的主机指令和参数发送给当前模型。",
                   )
                 : t(
                     "Choose a host resource, then add arguments. Nothing sent.",
@@ -1703,12 +1732,13 @@ export function NativeComposer({
         {deleted && <div role="status">{deleted}</div>}
         {inputs.invalid && !busy && (
           <div role="alert">
-            {target.provider === "claude" || target.provider === "rpi"
+            {target.provider === "claude" ||
+            (target.provider === "rpi" && !deviceFiles)
               ? t(
                   "Use @ to include project text. Device files are unavailable.",
                   "用 @ 引用项目文本。当前不可添加设备文件。",
                 )
-              : target.provider !== "codex" && target.provider !== "pi"
+              : !deviceFiles
                 ? t(
                     `${agent} accepts text messages only.`,
                     `${agent} 仅支持文本消息。`,
@@ -1740,8 +1770,8 @@ export function NativeComposer({
         {waitingForPi && (
           <div role="status">
             {t(
-              "Wait for Pi to confirm the live input before adding to the platform queue. You can still steer or send a follow-up.",
-              "请等 Pi 确认本轮输入后再加入平台队列。仍可引导本轮或发送后续输入。",
+              "Wait for the agent to confirm the live input before adding to the platform queue. You can still steer or send a follow-up.",
+              "请等智能体确认本轮输入后再加入平台队列。仍可引导本轮或发送后续输入。",
             )}
           </div>
         )}
@@ -1773,7 +1803,7 @@ export function NativeComposer({
               >
                 <b>/{entry.name}</b>
                 <span>
-                  {target.provider === "pi" && entry.name === "skill"
+                  {piFamily && entry.name === "skill"
                     ? t("Use a host skill", "使用主机技能")
                     : entry.name === "template"
                       ? t("Expand a host prompt", "展开主机提示模板")
@@ -2004,7 +2034,7 @@ export function NativeComposer({
                 >
                   @
                 </button>
-                {(target.provider === "codex" || target.provider === "pi") && (
+                {deviceFiles && (
                   <button
                     className="device-pick"
                     aria-label={t("Add from this device", "从此设备添加")}
@@ -2046,9 +2076,9 @@ export function NativeComposer({
           </div>
           <small>
             {(target.provider === "codex" ||
-              ((target.provider === "claude" || target.provider === "pi") &&
+              ((target.provider === "claude" || piFamily) &&
                 (availability.has("reasoning") ||
-                  (target.provider === "pi" &&
+                  (piFamily &&
                     (availability.has("model.set") ||
                       !!inputs.modelForTurn))))) &&
             !readOnly ? (
@@ -2067,7 +2097,8 @@ export function NativeComposer({
             ) : (
               <>
                 {agent} · {target.model} · {target.effort}
-                {target.provider === "pi"
+                {target.provider === "pi" ||
+                (target.provider === "rpi" && deviceFiles)
                   ? t(" · Files with @", " · 使用 @ 添加文件")
                   : target.provider === "rpi" ||
                       target.provider === "claude" ||
@@ -2161,14 +2192,16 @@ export function NativeComposer({
                           ? t("Switch and summarize", "切换并总结")
                           : t("Switch branch", "切换分支")
                         : naming
-                          ? t("Rename Pi history", "更改 Pi 历史名称")
+                          ? target.provider === "rpi"
+                            ? t("Rename RPi history", "更改 RPi 历史名称")
+                            : t("Rename Pi history", "更改 Pi 历史名称")
                           : route.kind === "action" &&
                               route.entry.name === "tree" &&
                               !route.arguments.trim()
                             ? t("View tree", "查看会话树")
                             : route.kind === "action" &&
                                 route.entry.name === "model" &&
-                                target.provider === "pi" &&
+                                piFamily &&
                                 !route.arguments.trim()
                               ? t("Choose model", "选择模型")
                               : upload

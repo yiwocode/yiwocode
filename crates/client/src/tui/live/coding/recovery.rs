@@ -312,7 +312,7 @@ impl Room {
         else {
             return false;
         };
-        if !super::pi(self.snapshot())
+        if !(super::pi(self.snapshot()) || rpi(self.snapshot()))
             || matches!(
                 result,
                 Err(Error::Denied
@@ -342,13 +342,13 @@ impl Room {
         }));
         self.notice = if result.is_ok() {
             tr(
-                "Waiting for Pi to consume the input.",
-                "等待 Pi 接收本次输入。",
+                "Waiting for the agent to receive the input.",
+                "等待智能体接收本次输入。",
             )
         } else {
             tr(
-                "Pi receipt unknown. Ctrl+R checks without resending.",
-                "Pi 回执未知。Ctrl+R 核对，不重发。",
+                "Input receipt unknown. Ctrl+R checks without resending.",
+                "输入回执未知。Ctrl+R 核对，不重发。",
             )
         }
         .into();
@@ -365,7 +365,7 @@ impl Room {
             return Ok(false);
         };
         let state = self.snapshot();
-        if !super::pi(state) || self.read_only() {
+        if !(super::pi(state) || rpi(state)) || self.read_only() {
             self.position.pi_delivery = None;
             self.position.earlier_pi.clear();
             return Ok(true);
@@ -442,15 +442,15 @@ impl Room {
                         .push_front((pending.text, Default::default()));
                 }
                 self.notice = tr(
-                    "Pi did not consume the input. Draft kept.",
-                    "Pi 未接收本次输入。已保留草稿。",
+                    "The agent did not receive the input. Draft kept.",
+                    "智能体未接收本次输入。已保留草稿。",
                 )
                 .into();
             }
             "dispatched" | "completed" | "failed" => {
                 self.notice = tr(
-                    "Pi received the input. Check the response.",
-                    "Pi 已接收输入，请核对结果。",
+                    "The agent received the input. Check the response.",
+                    "智能体已接收输入，请核对结果。",
                 )
                 .into();
             }

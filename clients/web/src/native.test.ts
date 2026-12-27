@@ -104,7 +104,7 @@ test("discard a mismatched workspace or ambiguous model and slot information", (
   }
 });
 
-test("RPi accepts one fixed text-only target after missing-model recovery", () => {
+test("RPi accepts verified models, levels and images after missing-model recovery", () => {
   const target = {
     id: "sample/example-model",
     efforts: ["off"],
@@ -123,19 +123,26 @@ test("RPi accepts one fixed text-only target after missing-model recovery", () =
   expect(read().models).toEqual([target]);
   const custom = { ...target, id: "sample/other/id:latest" };
   expect(read({ models: [custom] }).models).toEqual([custom]);
+  const vision = {
+    ...custom,
+    inputs: ["text", "image"],
+    efforts: ["off", "high"],
+    serviceRevision: 17,
+  };
+  expect(read({ models: [target, vision] }).models).toEqual([target, vision]);
   for (const change of [
     { profiles: [profile] },
     { status: "signedOut" },
     { status: "missingModel" },
-    { models: [target, { ...target, id: "sample/other" }] },
+    { models: [target, target] },
     { models: [{ ...target, id: "sample//id" }] },
     { models: [{ ...target, id: "missing-provider" }] },
     { models: [{ ...target, id: "-a/b" }] },
     { models: [{ ...target, id: "a/-b" }] },
     { models: [{ ...target, efforts: ["-off"], defaultEffort: "-off" }] },
     { models: [{ ...target, id: "sample/" + "a".repeat(122) }] },
-    { models: [{ ...target, inputs: ["text", "image"] }] },
-    { models: [{ ...target, efforts: ["off", "high"] }] },
+    { models: [{ ...target, inputs: ["text", "audio"] }] },
+    { models: [{ ...target, efforts: ["off", "off"] }] },
     { models: [{ ...target, efforts: ["low"], defaultEffort: "off" }] },
   ])
     expect(() => read(change)).toThrow();

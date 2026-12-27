@@ -153,7 +153,19 @@ pub(super) fn digest(messages: &[super::Value]) -> Option<String> {
 fn declaration(message: &super::Value) -> bool {
     message["content"] == ""
         && if let Some(sections) = message.get("sections") {
+            // On resume RPi emits changed sections only. The digest must
+            // still match the independently streamed system message.
             sections["preamble"] == super::process::CODING
+                || sections.as_object().is_some_and(|changes| {
+                    !changes.is_empty()
+                        && changes.iter().all(|(key, value)| match key.as_str() {
+                            "model" => value.as_str().is_some_and(|s| !s.is_empty()),
+                            "skills" | "mcp_servers" | "codemode" => {
+                                value.is_string() || value.is_null()
+                            }
+                            _ => false,
+                        })
+                })
         } else {
             ["toolsAdded", "toolsRemoved"].iter().any(|key| {
                 message[*key]
@@ -170,18 +182,37 @@ fn declaration(message: &super::Value) -> bool {
         }
 }
 
+pub(super) fn matches_input(content: &super::Value, prompt: &str, images: &[String]) -> bool {
+    if images.is_empty() {
+        return same_text(content, prompt, false);
+    }
+    let Some((first, parts)) = content.as_array().and_then(|items| items.split_first()) else {
+        return false;
+    };
+    first["type"] == "text"
+        && first["text"] == prompt
+        && parts.len() == images.len()
+        && parts.iter().zip(images).all(|(part, data)| {
+            part["type"] == "image"
+                && part["mimeType"] == "image/png"
+                && part["data"] == data.as_str()
+        })
+}
+
 pub(super) fn verify_new(messages: &[super::Value], prompt: &str, rpc: &super::Rpi) -> bool {
     if rpc.coding {
         let mut expected = rpc.cycle.history.iter();
         let mut user = false;
         for message in messages {
             match message["role"].as_str() {
-                Some("user") if !user && same_text(&message["content"], prompt, false) => {
+                Some("user")
+                    if !user && matches_input(&message["content"], prompt, &rpc.images) =>
+                {
                     user = true;
                     continue;
                 }
                 Some("system") if declaration(message) => (),
-                Some("assistant" | "toolResult") if user => (),
+                Some("user" | "assistant" | "toolResult") if user => (),
                 _ => return false,
             }
             if !expected
@@ -193,7 +224,12 @@ pub(super) fn verify_new(messages: &[super::Value], prompt: &str, rpc: &super::R
         }
         return user
             && expected.next().is_none()
-            && messages.last().is_some_and(|m| m["role"] == "assistant");
+            && messages.last().is_some_and(|m| {
+                m["role"] == "assistant"
+                    || (rpc.abort_requested
+                        && rpc.outcome == Some(super::super::Outcome::Aborted)
+                        && m["role"] == "user")
+            });
     }
     let mut records = messages.iter();
     let Some(first) = records.next() else {
@@ -321,9 +357,46 @@ fn verifies_rpi_tool_catalog_changes_around_a_refused_write() {
         .map(|i| super::message_digest(&messages[i]).unwrap())
         .to_vec();
     assert!(verify_new(&messages, "create", &rpc));
+    // Restoring or disabling MCP between ordinary turns changes the
+    // native instructions together with the catalog. Both must match.
+    for sections in [
+        json!({"mcp_servers":"host","codemode":"script"}),
+        json!({"mcp_servers":null,"codemode":null}),
+    ] {
+        messages[0]["sections"] = sections;
+        assert!(!verify_new(&messages, "create", &rpc));
+        rpc.cycle.history[0] = super::message_digest(&messages[0]).unwrap();
+        assert!(verify_new(&messages, "create", &rpc));
+    }
     messages[4]["toolsAdded"][0]["description"] = json!("altered");
     assert!(!verify_new(&messages, "create", &rpc));
     messages.remove(4);
     messages[0]["toolsRemoved"][0]["name"] = json!("other");
     assert!(!verify_new(&messages, "create", &rpc));
+}
+
+#[test]
+fn rpi_model_section_and_image_must_match_the_current_turn() {
+    use serde_json::json;
+    let mut rpc = super::process::target("fixture/two", "high").unwrap();
+    rpc.coding = true;
+    rpc.images.push("expected".into());
+    let mut messages = vec![
+        json!({"role":"system","content":"","sections":{"model":"two"}}),
+        json!({"role":"user","content":[{"type":"text","text":"view"},{"type":"image","mimeType":"image/png","data":"expected"}]}),
+        json!({"role":"assistant","stopReason":"stop"}),
+    ];
+    rpc.cycle.history = vec![
+        super::message_digest(&messages[0]).unwrap(),
+        super::message_digest(&messages[2]).unwrap(),
+    ];
+    assert!(verify_new(&messages, "view", &rpc));
+    messages[1]["content"][1]["data"] = json!("different");
+    assert!(!verify_new(&messages, "view", &rpc));
+    messages[1]["content"][1]["data"] = json!("expected");
+    messages[0]["sections"]["model"] = json!("other");
+    assert!(!verify_new(&messages, "view", &rpc));
+    messages[0]["sections"]["extra"] = json!("unselected");
+    rpc.cycle.history[0] = super::message_digest(&messages[0]).unwrap();
+    assert!(!verify_new(&messages, "view", &rpc));
 }

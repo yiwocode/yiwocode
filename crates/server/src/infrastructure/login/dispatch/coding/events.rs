@@ -18,10 +18,14 @@ impl Running {
         let mut cx = Context::coding(&sid, &self.target.turn, command, now);
         cx.live_input = self.live_input;
         cx.permission_denied = matches!(&self.process, super::Live::Pi(peer) if peer.denied);
+        if let super::Live::Rpi(peer) = &self.process {
+            cx.permission_denied = peer.denied;
+        }
         if let super::Live::Pi(peer) = &self.process {
             cx.pi_limit = peer.limit_failure;
         }
-        if matches!(self.process, super::Live::Pi(_))
+        if (matches!(self.process, super::Live::Pi(_))
+            || matches!(&self.process,super::Live::Rpi(peer) if peer.correlated()))
             && !self.target.compact
             && !self.target.subagent
             && self.target.output.is_none()
@@ -66,7 +70,7 @@ impl Running {
                 if self.live_input >= 64
                     || key.generation != self.lease.generation
                     || key.turn != self.target.turn
-                    || !matches!(self.process, super::Live::Pi(_))
+                    || !matches!(self.process, super::Live::Pi(_) | super::Live::Rpi(_))
                 {
                     return Ok(None);
                 }
@@ -75,8 +79,15 @@ impl Running {
                         .await?;
                     self.text = false;
                 }
-                let Some((source, text)) =
-                    super::pi::consume(tx, &self.job.command, &key, mode, now).await?
+                let Some((source, text)) = super::pi::consume(
+                    tx,
+                    &self.job.command,
+                    &key,
+                    mode,
+                    &self.target.namespace,
+                    now,
+                )
+                .await?
                 else {
                     return Ok(None);
                 };
@@ -315,20 +326,17 @@ impl Running {
             stream,
             StreamEvent::TurnCompleted | StreamEvent::TurnInterrupted | StreamEvent::TurnFailed
         ) {
-            if let super::Live::Rpi(peer) = &self.process
-                && let Some(digest) = &peer.history
-            {
-                sqlx::query("INSERT INTO pi_history(command_id,digest) VALUES(?,?)")
-                    .bind(command)
-                    .bind(digest)
-                    .execute(&mut **tx)
-                    .await?;
-            }
-            if let super::Live::Pi(peer) = &self.process {
+            let receipt = match &self.process {
+                super::Live::Pi(peer) => Some((peer.history.as_ref(), peer.removed())),
+                super::Live::Rpi(peer) => Some((peer.history.as_ref(), peer.removed())),
+                _ => None,
+            };
+            if let Some((history, removed)) = receipt {
                 super::pi::finish(
                     tx,
                     command,
-                    peer,
+                    history,
+                    removed,
                     matches!(stream, StreamEvent::TurnCompleted),
                     now,
                 )

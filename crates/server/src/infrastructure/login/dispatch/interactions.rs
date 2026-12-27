@@ -243,3 +243,31 @@ impl super::Store {
         tx.rollback().await
     }
 }
+
+#[tokio::test]
+async fn terminal_cleanup_distinguishes_reserved_attempted_and_resolved_replies() -> sqlx::Result<()>
+{
+    use sqlx::{Connection, Executor};
+    let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+    db.execute("CREATE TABLE sessions(session_id,last_seq,revision);
+    CREATE TABLE turns(session_id,command_id,turn_id);
+    CREATE TABLE interaction_requests(command_id,request_id,kind,state);
+    CREATE TABLE events(session_id,seq,command_id,turn_id,recorded_at,kind,revision,payload);
+    INSERT INTO sessions VALUES('s',0,1);
+    INSERT INTO turns VALUES('s','c','t');
+    INSERT INTO interaction_requests VALUES('c','a','input','pending'),('c','b','approval','accepted'),('c','d','approval','attempting'),('c','e','input','completed');").await?;
+    let mut tx = db.begin().await?;
+    invalidate(&mut tx, "c", 10).await.unwrap();
+    invalidate(&mut tx, "c", 11).await.unwrap();
+    tx.commit().await?;
+    let states: Vec<String> =
+        sqlx::query_scalar("SELECT state FROM interaction_requests ORDER BY request_id")
+            .fetch_all(&mut db)
+            .await?;
+    assert_eq!(states, ["cancelled", "cancelled", "unknown", "completed"]);
+    let events: Vec<String> = sqlx::query_scalar("SELECT kind FROM events ORDER BY kind")
+        .fetch_all(&mut db)
+        .await?;
+    assert_eq!(events, ["approval.invalidated", "input.invalidated"]);
+    Ok(())
+}
