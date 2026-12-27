@@ -35,6 +35,24 @@ impl Live {
         let success = matches!(event, ClaudeEvent::Written(_));
         let denied = matches!(event, ClaudeEvent::Denied(_));
         match event {
+            ClaudeEvent::InvalidMonitorInput => {
+                if !matches!(self.choice, Some(Choice::MonitorShell(true)))
+                    || !self.shell
+                    || self.job.is_some()
+                {
+                    return Err(Error::Identity);
+                }
+                // No approval request occurred. A corrected first proposal can still be reviewed.
+                self.observation_ordinal = self
+                    .observation_ordinal
+                    .checked_add(1)
+                    .ok_or(Error::Identity)?;
+                Ok(Event::Tool {
+                    ordinal:self.observation_ordinal,
+                    stage:ToolStage::Snapshot("Claude Code"),
+                    text:"Claude Code refused invalid Monitor input before approval. A corrected command still needs approval.".into(),
+                })
+            }
             ClaudeEvent::InvalidNotebookInput => {
                 if !process::tools(self.purpose, self.shell, self.choice.as_ref())
                     .contains(&"NotebookEdit")
@@ -93,7 +111,11 @@ impl Live {
                 }
                 let background = matches!(
                     self.choice,
-                    Some(Choice::BackgroundShell(true) | Choice::Delegate(_))
+                    Some(
+                        Choice::BackgroundShell(true)
+                            | Choice::MonitorShell(true)
+                            | Choice::Delegate(_)
+                    )
                 );
                 if background && (ordinal != 1 || !self.rpc.waiting.is_empty()) {
                     return Err(Error::Identity);
@@ -108,6 +130,7 @@ impl Live {
                     n if super::search::supported(n) => "Search",
                     "Edit" | "Write" | "NotebookEdit" => "File change",
                     "Agent" if background => "Subagent",
+                    "Monitor" if background => "Monitor command",
                     "Bash" if background => "Background command",
                     "Bash" => "Command",
                     _ if name.starts_with("mcp__") => {
@@ -187,7 +210,11 @@ impl Live {
                     self.pending.push_back(Event::Tool {
                         ordinal: self.ordinal,
                         stage: ToolStage::Output,
-                        text: "Running in the background. Stop interrupts this turn.\n".into(),
+                        text: if ticket.name == "Monitor" {
+                            "Monitor started. Stop interrupts this turn.\n".into()
+                        } else {
+                            "Running in the background. Stop interrupts this turn.\n".into()
+                        },
                     });
                     return Ok(Event::Resolved(key));
                 }

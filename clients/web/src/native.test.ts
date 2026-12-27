@@ -367,6 +367,11 @@ test("selected tools can narrow a turn without enabling shell access", () => {
   });
   expect(turn("/wake ", scope)).toBeUndefined();
   expect(turn("/report ", scope)).toBeUndefined();
+  expect(turn("/monitor shell task", scope, true)?.choice).toEqual({
+    monitorShell: true,
+  });
+  expect(turn("/monitor shell task", scope, false)).toBeUndefined();
+  expect(turn("/monitor ws task", scope, true)).toBeUndefined();
   expect(turn("/tools ScheduleWakeup task", scope)?.choice).toEqual({
     toolSet: ["ScheduleWakeup"],
   });

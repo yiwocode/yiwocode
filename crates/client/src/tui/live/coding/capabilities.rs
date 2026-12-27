@@ -887,6 +887,7 @@ impl Room {
                 ("session.goal.get", "goal"),
                 ("permission.mode", "mode"),
                 ("thinking.level.set", "thinking"),
+                ("tools.process", "monitor"),
                 ("tools.shell.background", "job"),
                 ("hooks.events", "watch"),
                 ("mcp.call", "mcp-tool"),
@@ -1002,6 +1003,7 @@ impl Room {
                 "/use-model"=>return Some(tr("Claude · /use-model current task · Apply the authorized model for this turn","Claude · /use-model current 任务 · 本轮显式选择已授权的模型").into()),
                 "/mode"=>return Some(tr("Claude · /mode plan task · Read requests and questions only","Claude · /mode plan 任务 · 只可申请读取和提问").into()),
                 "/thinking"=>return Some(tr("Claude · /thinking off task · Ask to omit extended thinking","Claude · /thinking off 任务 · 请求关闭本轮扩展思考").into()),
+                "/monitor"=>return Some(tr("/monitor shell task · Approve one host command, 1–300 s. Output may trigger model calls. Stop ends this turn.","/monitor shell 任务 · 审批一条主机命令，1–300 秒。输出可能触发模型调用。停止会结束本轮。").into()),
                 "/job"=>return Some(tr("Claude · /job shell task · Approve one background command. May call model again.","Claude · /job shell 任务 · 审批一条后台命令。可能再次调用模型。").into()),
                 "/watch" => {
                     return Some(
@@ -1147,6 +1149,10 @@ impl Room {
                     | "delegate" | "receipt" | "language" | "use-model" | "mode" | "thinking" => {
                         tr("Claude · option and task", "Claude · 选项和任务")
                     }
+                    "monitor" => tr(
+                        "Claude · Monitor one command · shell task",
+                        "Claude · 监控一条命令 · shell 任务",
+                    ),
                     "json" => tr("Claude · fields and task", "Claude · 字段和任务"),
                     "clear" => tr("Claude · empty private context", "Claude · 空白私有会话"),
                     "fork" => tr("Claude · private branch", "Claude · 私有分支"),
@@ -1299,6 +1305,7 @@ impl Room {
                             | "mcp-call"
                             | "mcp-tool"
                             | "watch"
+                            | "monitor"
                             | "job"
                             | "read-state"
                             | "root"
@@ -1513,6 +1520,7 @@ impl Room {
                     | "/mcp-call"
                     | "/mcp-tool"
                     | "/watch"
+                    | "/monitor"
                     | "/job"
                     | "/read-state"
                     | "/root"

@@ -107,6 +107,7 @@ impl Tool {
                     | "Write"
                     | "NotebookEdit"
                     | "Edit"
+                    | "Monitor"
                     | "Bash"
                     | "Agent"
                     | "AskUserQuestion"
@@ -151,6 +152,13 @@ impl Tool {
         if self.name == "ToolSearch" && input.is_object() && input.get("max_results").is_none() {
             let mut normalized = input.clone();
             normalized["max_results"] = json!(5);
+            return fingerprint(&normalized);
+        }
+        // Monitor also supplies its default only at the permission request.
+        // The concrete five-minute timeout must still be shown and approved.
+        if self.name == "Monitor" && input.is_object() && input.get("timeout_ms").is_none() {
+            let mut normalized = input.clone();
+            normalized["timeout_ms"] = json!(300000);
             return fingerprint(&normalized);
         }
         fingerprint(input)
@@ -220,6 +228,13 @@ impl Tool {
                     && identifier(&result["agentId"]).is_ok() =>
             {
                 json!([result["description"], result["prompt"]])
+            }
+            "Monitor"
+                if identifier(&result["taskId"]).is_ok()
+                    && result["persistent"] == false
+                    && result.as_object().is_some_and(|obj| obj.len() == 3) =>
+            {
+                result["timeoutMs"].clone()
             }
             "Bash" if self.expected == Some(fingerprint(&Value::Bool(true))) => {
                 return result["stdout"] == ""
@@ -405,6 +420,7 @@ impl Claude {
             }
             tool.expected = match tool.name.as_str() {
                 "Agent" => Some(fingerprint(&json!([input["description"], input["prompt"]]))),
+                "Monitor" => Some(fingerprint(&input["timeout_ms"])),
                 "Bash" if input["run_in_background"] == true => {
                     Some(fingerprint(&Value::Bool(true)))
                 }
@@ -479,21 +495,28 @@ impl Claude {
         // Match both native error fields and the exact call metadata. Never
         // echo the model or validator payload or fill in a missing argument.
         if self.phase == Phase::Permission
-            && tool.name == "NotebookEdit"
+            && matches!(tool.name.as_str(), "Monitor" | "NotebookEdit")
             && block["is_error"] == true
             && frame["tool_result_meta"]
                 == json!([{"id":tool.id,"remedy":{"kind":"advice_to_claude"},"input_invalid":true}])
             && block["content"].as_str().is_some_and(|s| {
-                s.starts_with("<tool_use_error>InputValidationError: NotebookEdit ")
-                    && s.ends_with("</tool_use_error>")
+                s.starts_with(&format!(
+                    "<tool_use_error>InputValidationError: {} ",
+                    tool.name
+                )) && s.ends_with("</tool_use_error>")
             })
             && frame["tool_use_result"]
                 .as_str()
                 .is_some_and(|s| s.starts_with("InputValidationError: [") && s.ends_with(']'))
         {
+            let event = if tool.name == "Monitor" {
+                ClaudeEvent::InvalidMonitorInput
+            } else {
+                ClaudeEvent::InvalidNotebookInput
+            };
             tool.decision = Decision::Refused;
             self.advance();
-            return Ok(Some(ClaudeEvent::InvalidNotebookInput));
+            return Ok(Some(event));
         }
         if self.phase == Phase::Permission && tool.name == "CronDelete" {
             if !tool.missing_reminder(frame, block) {
@@ -571,4 +594,39 @@ fn claude_agent_alias_is_only_valid_in_the_final_denial() {
     receipt["tool_input"] = input;
     receipt["tool_use_id"] = json!("other");
     assert!(!t.denial_matches(&receipt));
+}
+
+#[test]
+fn claude_monitor_rejects_unapproved_lifetime_or_persistence() {
+    let mut tool = Tool::new(&json!({"name":"Monitor","id":"watch","input":{}})).unwrap();
+    let result = json!({"taskId":"b123","persistent":false,"timeoutMs":30000});
+    assert!(!tool.verifies(&result));
+    tool.expected = Some(fingerprint(&json!(30000)));
+    assert!(tool.verifies(&result));
+    for (key, value) in [
+        ("taskId", json!("")),
+        ("persistent", json!(true)),
+        ("timeoutMs", json!(30001)),
+        ("other", json!(true)),
+    ] {
+        let mut bad = result.clone();
+        bad[key] = value;
+        assert!(!tool.verifies(&bad));
+    }
+}
+
+#[test]
+fn claude_monitor_binds_only_the_documented_default_timeout() {
+    let tool = Tool::new(&json!({"name":"Monitor","id":"watch","input":{}})).unwrap();
+    let input = json!({"description":"test","command":"echo ok"});
+    let mut current = input.clone();
+    current["timeout_ms"] = json!(300000);
+    assert_eq!(tool.input_digest(&input), tool.input_digest(&current));
+    for value in [Value::Null, json!(300001), json!(5000), json!("300000")] {
+        current["timeout_ms"] = value;
+        assert_ne!(tool.input_digest(&input), tool.input_digest(&current));
+    }
+    current["timeout_ms"] = json!(300000);
+    current["command"] = json!("echo other");
+    assert_ne!(tool.input_digest(&input), tool.input_digest(&current));
 }

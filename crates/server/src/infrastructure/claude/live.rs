@@ -167,7 +167,7 @@ pub(crate) struct Live {
     wake: wake::Wake,
     cron: cron::State,
     timer_requests: cron::Requests,
-    hook_ordinal: u16,
+    observation_ordinal: u16,
     planning: planning::State,
     hooks: hooks::Callbacks,
     goal: goal::Goal,
@@ -306,7 +306,7 @@ impl Live {
             wake: wake::Wake::default(),
             cron: cron::State::default(),
             timer_requests: cron::Requests::default(),
-            hook_ordinal: 64,
+            observation_ordinal: 64,
             planning: Default::default(),
             hooks: hooks::Callbacks::default(),
             goal: goal::Goal::default(),
@@ -461,7 +461,10 @@ impl Live {
                         .as_ref()
                         .is_some_and(|i| self.cron.preview(&t.name, i, &self.workspace).is_some())
                 });
-        let background = matches!(self.choice, Some(Choice::BackgroundShell(true)));
+        let background = matches!(
+            self.choice,
+            Some(Choice::BackgroundShell(true) | Choice::MonitorShell(true))
+        );
         let selected = match &self.choice {
             Some(Choice::McpTool(item) | Choice::McpCall(item)) => Some((
                 self.workspace.clone(),
@@ -538,7 +541,11 @@ impl Live {
             }
             if matches!(
                 self.choice,
-                Some(Choice::BackgroundShell(true) | Choice::Delegate(_))
+                Some(
+                    Choice::BackgroundShell(true)
+                        | Choice::MonitorShell(true)
+                        | Choice::Delegate(_)
+                )
             ) {
                 if self.job.is_some() {
                     return Err(Error::Identity);
@@ -546,6 +553,8 @@ impl Live {
                 let id = self.rpc.tool.as_ref().ok_or(Error::Identity)?.id.clone();
                 self.job = Some(if ticket.name == "Agent" {
                     job::Job::agent(id, self.model)
+                } else if ticket.name == "Monitor" {
+                    job::Job::monitor(id)
                 } else {
                     job::Job::new(id)
                 });
@@ -654,9 +663,12 @@ impl Live {
             if self.rpc.phase != super::Phase::Init
                 && let Some(name) = self.hooks.next()
             {
-                self.hook_ordinal = self.hook_ordinal.checked_add(1).ok_or(ClaudeError::Limit)?;
+                self.observation_ordinal = self
+                    .observation_ordinal
+                    .checked_add(1)
+                    .ok_or(ClaudeError::Limit)?;
                 return Ok(Event::Tool {
-                    ordinal: self.hook_ordinal,
+                    ordinal: self.observation_ordinal,
                     stage: ToolStage::Snapshot("Claude hook"),
                     text: name.into(),
                 });

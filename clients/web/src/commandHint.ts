@@ -222,6 +222,11 @@ export function commandHint(
         "/thinking off task · Ask Claude Code to omit extended thinking this turn",
         "/thinking off 任务 · 请 Claude Code 本轮关闭扩展思考",
       );
+    case "monitor":
+      return t(
+        "/monitor shell task · Approve one host command, 1–300 s. Output may trigger model calls. Stop ends this turn.",
+        "/monitor shell 任务 · 审批一条主机命令，1–300 秒。输出可能触发模型调用。停止会结束本轮。",
+      );
     case "job":
       return t(
         "/job shell task · One background command with approval. Claude may call the model again when it ends.",

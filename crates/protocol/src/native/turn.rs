@@ -90,6 +90,8 @@ pub enum Choice {
     ThinkingBudget(u32),
     /// Offer one explicitly approved native background command.
     BackgroundShell(bool),
+    /// Review one native Monitor command with a time limit.
+    MonitorShell(bool),
     /// Observe session lifecycle callbacks for one explicitly selected turn.
     HookEvents(bool),
     /// Restrict the tools on this turn, with no change to approval requirements.
@@ -152,6 +154,7 @@ impl Choice {
                 | "mcpCall"
                 | "mcpTool"
                 | "hookEvents"
+                | "monitorShell"
                 | "backgroundShell"
                 | "useModel"
                 | "permissionMode"
@@ -180,6 +183,7 @@ impl Choice {
             Self::UseModel(_) => "model.set",
             Self::PermissionMode(_) => "permission.mode",
             Self::ThinkingBudget(_) => "thinking.level.set",
+            Self::MonitorShell(_) => "tools.process",
             Self::BackgroundShell(_) => "tools.shell.background",
             Self::HookEvents(_) => "hooks.events",
             Self::McpRead(_) => "mcpServer.resource.read",
@@ -221,7 +225,9 @@ impl Choice {
             Self::UseModel(s) => s == "current",
             Self::PermissionMode(mode) => mode == "plan",
             Self::ThinkingBudget(n) => *n == 0,
-            Self::BackgroundShell(enabled) | Self::HookEvents(enabled) => *enabled,
+            Self::MonitorShell(enabled)
+            | Self::BackgroundShell(enabled)
+            | Self::HookEvents(enabled) => *enabled,
             Self::McpRead(item) => item.valid() && item.resource.is_some(),
             Self::McpReconnect(item) | Self::McpCall(item) | Self::McpTool(item) => item.valid(),
             Self::PromptSuggestions(_) => true,
@@ -294,6 +300,7 @@ impl Choice {
                 | Self::ReplayUser(_)
                 | Self::UseModel(_)
                 | Self::PermissionMode(_)
+                | Self::MonitorShell(_)
                 | Self::BackgroundShell(_)
                 | Self::HookEvents(_) => true,
                 Self::McpRead(_) | Self::McpReconnect(_) | Self::McpCall(_) if !info.resumed => {
@@ -338,7 +345,7 @@ impl Choice {
     }
     /// The server must separately authorize command execution for an explicit request.
     pub fn requires_shell(&self) -> bool {
-        matches!(self, Self::BackgroundShell(true))
+        matches!(self, Self::BackgroundShell(true) | Self::MonitorShell(true))
             || matches!(self,Self::ToolSet(names) if names.iter().any(|n|n=="Bash"))
     }
     /// Roles that exclude edits and shell access for the turn.
@@ -411,6 +418,7 @@ pub fn parse(text: &str) -> Option<(Choice, &str)> {
         "/use-model" => Choice::UseModel(arg.into()),
         "/mode" => Choice::PermissionMode(arg.into()),
         "/thinking" if arg == "off" => Choice::ThinkingBudget(0),
+        "/monitor" if arg == "shell" => Choice::MonitorShell(true),
         "/job" if arg == "shell" => Choice::BackgroundShell(true),
         "/watch" if arg == "hooks" => Choice::HookEvents(true),
         "/agent" => Choice::Agent(arg.into()),
@@ -449,6 +457,7 @@ fn turn_settings_require_explicit_values_and_one_task() {
         "/mode plan test",
         "/use-model current test",
         "/thinking off test",
+        "/monitor shell test",
         "/job shell test",
         "/watch hooks test",
         "/suggest on test",
@@ -522,6 +531,8 @@ fn turn_settings_require_explicit_values_and_one_task() {
         "/mode acceptEdits task",
         "/use-model unknown task",
         "/thinking on task",
+        "/monitor ws task",
+        "/monitor shell",
         "/job auto task",
         "/watch command task",
         "/suggest once task",

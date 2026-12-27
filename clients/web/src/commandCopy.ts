@@ -116,6 +116,7 @@ const labels = new Map<string, readonly [string, string]>([
   ["color", ["Session color", "会话颜色"]],
   ["goal", ["Goal · status, clear or run", "查看、清除或运行目标"]],
   ["thinking", ["Thinking budget · off task", "思考预算 · off 任务"]],
+  ["monitor", ["Monitor a command · shell task", "监控命令 · shell 任务"]],
   ["job", ["Background command · shell task", "后台命令 · shell 任务"]],
   ["watch", ["Hook events · hooks task", "钩子事件 · hooks 任务"]],
   ["mcp-read", ["Read UI resource · name", "读取 UI 资源 · 名称"]],

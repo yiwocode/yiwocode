@@ -540,6 +540,9 @@ pub(super) fn tools(purpose: Purpose, shell: bool, choice: Option<&Choice>) -> V
     ) {
         return vec!["Edit", "Read", "Write"];
     }
+    if matches!(choice, Some(Choice::MonitorShell(true))) {
+        return if shell { vec!["Monitor"] } else { vec![] };
+    }
     if matches!(choice, Some(Choice::BackgroundShell(true))) {
         return if shell { vec!["Bash"] } else { vec![] };
     }
@@ -818,6 +821,8 @@ pub(super) fn configure(
             settings["permissions"]["ask"] = serde_json::json!(names);
         } else if let Some(Choice::McpTool(item) | Choice::McpCall(item)) = choice {
             settings["permissions"]["ask"] = serde_json::json!([item.name]);
+        } else if matches!(choice, Some(Choice::MonitorShell(true))) {
+            settings["permissions"]["ask"] = serde_json::json!(["Monitor"]);
         } else if matches!(choice, Some(Choice::Delegate(_))) {
             settings["permissions"]["ask"] = serde_json::json!(["Agent"]);
         }
@@ -928,6 +933,11 @@ fn claude_explicit_tool_selection_cannot_add_permissions() {
         tools(chat, true, Some(&plan)),
         ["EnterPlanMode", "ExitPlanMode"]
     );
+    let watch = Choice::MonitorShell(true);
+    assert!(watch.requires_shell());
+    assert_eq!(tools(chat, true, Some(&watch)), ["Monitor"]);
+    assert!(tools(chat, false, Some(&watch)).is_empty());
+    assert!(tools(Purpose::Transfer, true, Some(&watch)).is_empty());
     let wake = Choice::ToolSet(vec!["ScheduleWakeup".into()]);
     assert_eq!(tools(chat, true, Some(&wake)), ["ScheduleWakeup"]);
     assert!(!tools(chat, true, None).contains(&"ScheduleWakeup"));

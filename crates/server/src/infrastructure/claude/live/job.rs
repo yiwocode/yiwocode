@@ -1,5 +1,6 @@
-//! One approved local shell job or subagent. Claude may finish the first answer either
-//! side of the notification. Only the second result identifies its producer.
+//! One approved local shell job, monitor or subagent. Claude may finish the first answer either
+//! side of the notification. A watch may also produce interim replies. Only
+//! the final result carries the producer's run identifier.
 use super::super::{Phase, identifier};
 use super::{
     AsyncWriteExt, ChildStdin, Claude, Error, Event, Path, Result, ToolStage, Value, VecDeque,
@@ -20,10 +21,26 @@ enum Stage {
     Read,
 }
 
+#[derive(Clone, Copy, Default)]
+enum Kind {
+    #[default]
+    Shell,
+    Monitor,
+    Agent(&'static str),
+}
+
+#[derive(PartialEq, Eq, Default)]
+enum Replies {
+    #[default]
+    Initial,
+    Waiting,
+    Final,
+}
+
 #[derive(Default)]
 pub(super) struct Job {
     tool: String,
-    agent: Option<&'static str>,
+    kind: Kind,
     child_reply: bool,
     task: String,
     run: String,
@@ -31,7 +48,7 @@ pub(super) struct Job {
     success: bool,
     wire: Vec<u8>,
     sent: usize,
-    answers: u8,
+    replies: Replies,
     usage: Option<Usage>,
 }
 fn request(name: &str, task: &str) -> Vec<u8> {
@@ -47,14 +64,21 @@ impl Job {
             ..Self::default()
         }
     }
+    pub(super) fn monitor(tool: String) -> Self {
+        Self {
+            tool,
+            kind: Kind::Monitor,
+            ..Self::default()
+        }
+    }
     pub(super) fn agent(tool: String, model: &'static str) -> Self {
         Self {
-            agent: Some(model),
+            kind: Kind::Agent(model),
             ..Self::new(tool)
         }
     }
     fn task_type(&self) -> &'static str {
-        if self.agent.is_some() {
+        if matches!(self.kind, Kind::Agent(_)) {
             "local_agent"
         } else {
             "local_bash"
@@ -62,11 +86,13 @@ impl Job {
     }
     pub(super) fn launched(&mut self, result: &Value) -> Result<()> {
         if self.stage != Stage::Started
-            || if let Some(model) = self.agent {
+            || if let Kind::Agent(model) = self.kind {
                 result["agentId"] != self.task
                     || result["resolvedModel"] != model
                     || result["isAsync"] != true
                     || result["status"] != "async_launched"
+            } else if matches!(self.kind, Kind::Monitor) {
+                result["taskId"] != self.task || result["persistent"] != false
             } else {
                 result["backgroundTaskId"] != self.task
             }
@@ -100,7 +126,7 @@ impl Job {
             .then(|| request("stop_task", &self.task))
     }
     pub(super) fn finished(&self) -> bool {
-        self.stage == Stage::Read && self.answers == 2
+        self.stage == Stage::Read && self.replies == Replies::Final
     }
     fn identity(&self, frame: &Value) -> bool {
         frame["task_id"] == self.task && frame["run_id"] == self.run
@@ -112,7 +138,7 @@ impl Job {
         root: &Path,
         pending: &mut VecDeque<Event>,
     ) -> Result<bool> {
-        if self.agent.is_some()
+        if matches!(self.kind, Kind::Agent(_))
             && frame["type"] == "assistant"
             && !frame["parent_tool_use_id"].is_null()
         {
@@ -170,7 +196,12 @@ impl Job {
                     ToolStage::Failed
                 },
                 text: format!(
-                    "Background command {status}{suffix}\n{}",
+                    "{} {status}{suffix}\n{}",
+                    if matches!(self.kind, Kind::Monitor) {
+                        "Monitor"
+                    } else {
+                        "Background command"
+                    },
                     results::visible(text, root)
                 ),
             });
@@ -190,7 +221,8 @@ impl Job {
                     return Err(Error::Identity);
                 };
                 if entry["task_type"] != self.task_type()
-                    || self.agent.is_some() && entry["subagent_type"] != "general-purpose"
+                    || matches!(self.kind, Kind::Agent(_))
+                        && entry["subagent_type"] != "general-purpose"
                     || !entry["parent_task_id"].is_null()
                 {
                     return Err(Error::Identity);
@@ -204,7 +236,7 @@ impl Job {
                     && self.identity(frame)
                     && frame["tool_use_id"] == self.tool
                     && frame["task_type"] == self.task_type()
-                    && (self.agent.is_none()
+                    && (!matches!(self.kind, Kind::Agent(_))
                         || frame["subagent_type"] == "general-purpose"
                             && frame["spawn_depth"] == 1)
                     && frame["is_backgrounded"] == true =>
@@ -225,7 +257,7 @@ impl Job {
                     && frame["tool_use_id"] == self.tool
                     && frame["status"] == if self.success { "completed" } else { "failed" } =>
             {
-                if self.agent.is_none() {
+                if !matches!(self.kind, Kind::Agent(_)) {
                     self.wire = request("get_task_output", &self.task);
                 } else if self.success && !self.child_reply {
                     return Err(Error::Identity);
@@ -235,7 +267,7 @@ impl Job {
             Some("background_tasks_changed")
                 if self.stage == Stage::Notified && frame["tasks"] == json!([]) =>
             {
-                if self.agent.is_some() {
+                if matches!(self.kind, Kind::Agent(_)) {
                     let (stage, text) = if self.success {
                         (ToolStage::Completed(None), "Subagent completed")
                     } else {
@@ -252,8 +284,9 @@ impl Job {
                 }
             }
             Some("init")
-                if matches!(self.stage, Stage::Removed | Stage::Read)
-                    && self.answers == 1
+                if (matches!(self.stage, Stage::Removed | Stage::Read)
+                    || matches!(self.kind, Kind::Monitor) && self.stage == Stage::Running)
+                    && self.replies == Replies::Waiting
                     && rpc.completed() =>
             {
                 rpc.phase = Phase::Init;
@@ -265,15 +298,33 @@ impl Job {
         Ok(true)
     }
     pub(super) fn result(&mut self, rpc: &mut Claude, frame: &Value) -> Result<()> {
-        match self.answers {
-            0 if frame["origin"].is_null()
-                && !matches!(self.stage, Stage::Approved | Stage::Listed | Stage::Started) =>
+        match self.replies {
+            Replies::Initial
+                if frame["origin"].is_null()
+                    && !matches!(self.stage, Stage::Approved | Stage::Listed | Stage::Started) =>
             {
                 self.usage = rpc.take_usage();
+                self.replies = Replies::Waiting;
             }
-            1 if frame["origin"]
-                == json!({"kind":"task-notification","producer":"session-task","runId":self.run}) =>
+            // Only one approved Monitor can run here. Its line notifications
+            // have no run ID. Include usage, but never treat one as an exit.
+            Replies::Waiting
+                if matches!(self.kind, Kind::Monitor)
+                    && frame["origin"]
+                        == json!({"kind":"task-notification","producer":"session-task"}) =>
             {
+                self.usage = self
+                    .usage
+                    .take()
+                    .zip(rpc.take_usage())
+                    .map(|(a, b)| sum(a, b));
+            }
+            Replies::Waiting
+                if matches!(self.stage, Stage::Removed | Stage::Read)
+                    && frame["origin"]
+                        == json!({"kind":"task-notification","producer":"session-task","runId":self.run}) =>
+            {
+                self.replies = Replies::Final;
                 rpc.usage = self
                     .usage
                     .take()
@@ -282,7 +333,6 @@ impl Job {
             }
             _ => return Err(Error::Identity),
         }
-        self.answers += 1;
         Ok(())
     }
 }
@@ -304,6 +354,18 @@ pub(super) fn sum(a: Usage, b: Usage) -> Usage {
 
 #[test]
 fn claude_job_rejects_wrong_run_and_unverified_output() {
+    let mut watched = Job::monitor("op".into());
+    watched.task = "task".into();
+    watched.stage = Stage::Started;
+    assert!(
+        watched
+            .launched(&json!({"backgroundTaskId":"task"}))
+            .is_err()
+    );
+    assert!(watched.launched(&json!({"taskId":"other"})).is_err());
+    watched
+        .launched(&json!({"taskId":"task","persistent":false,"timeoutMs":1000}))
+        .unwrap();
     let mut job = Job::new("op".into());
     let sid = "01234567-89ab-4cde-8123-456789abcdef";
     let mut rpc = Claude::new(std::num::NonZeroU64::MIN, sid, true).unwrap();
@@ -351,4 +413,42 @@ fn claude_agent_never_publishes_child_frames_or_joins_an_unrelated_run() {
     assert!(job.consume(&mut rpc, &child, root, &mut pending).unwrap());
     assert!(job.child_reply && pending.is_empty());
     assert!(!job.finished());
+}
+
+#[test]
+fn claude_monitor_line_replies_never_finish_the_job() {
+    let sid = "01234567-89ab-4cde-8123-456789abcdef";
+    let mut rpc = Claude::new(std::num::NonZeroU64::MIN, sid, true).unwrap();
+    let mut watch = Job::monitor("watch".into());
+    watch.stage = Stage::Running;
+    watch.run = "run".into();
+    let line = json!({"origin":{"kind":"task-notification","producer":"session-task"}});
+    let final_reply =
+        json!({"origin":{"kind":"task-notification","producer":"session-task","runId":"run"}});
+    let mut shell = Job::new("op".into());
+    shell.stage = Stage::Running;
+    for job in [&mut shell, &mut watch] {
+        assert!(job.result(&mut rpc, &line).is_err());
+        job.result(&mut rpc, &json!({})).unwrap();
+    }
+    assert!(shell.result(&mut rpc, &line).is_err());
+    let mut pending = VecDeque::new();
+    for _ in 0..2 {
+        rpc.phase = Phase::Complete;
+        let init = json!({"type":"system","subtype":"init","session_id":sid});
+        assert!(
+            !watch
+                .consume(&mut rpc, &init, Path::new("."), &mut pending)
+                .unwrap()
+        );
+        assert!(watch.result(&mut rpc, &final_reply).is_err());
+        watch.result(&mut rpc, &line).unwrap();
+        assert!(!watch.finished());
+    }
+    watch.stage = Stage::Read;
+    assert!(watch.result(&mut rpc,&json!({"origin":{"kind":"task-notification","producer":"session-task","runId":"other"}})).is_err());
+    assert!(!watch.finished());
+    watch.result(&mut rpc, &final_reply).unwrap();
+    assert!(watch.finished());
+    assert!(watch.result(&mut rpc, &line).is_err());
 }

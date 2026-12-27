@@ -318,6 +318,9 @@ pub(super) async fn inspect(
                 (Choice::ToolSet(names), "get_settings") if !names.is_empty() => {
                     data["effective"]["permissions"]["ask"] == json!(names)
                 }
+                (Choice::MonitorShell(true), "get_settings") => {
+                    data["effective"]["permissions"]["ask"] == json!(["Monitor"])
+                }
                 (Choice::Delegate(_), "get_settings") => {
                     data["effective"]["permissions"]["ask"] == json!(["Agent"])
                 }

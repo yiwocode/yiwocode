@@ -86,6 +86,24 @@ fn questions(input: &Value) -> Option<(String, u8)> {
     (detail.len() <= 16384).then_some((detail, qs.len() as u8))
 }
 
+fn monitor(input: &Value) -> Option<String> {
+    // Only the command variant is reviewable. No socket or persistent watch.
+    let args = input.as_object()?;
+    let deadline = args.get("timeout_ms")?.as_u64()?;
+    let text = args.get("command")?.as_str()?;
+    let description = label(args.get("description")?)?;
+    if args.len() != 3
+        || !(1000..=300000).contains(&deadline)
+        || text.trim().is_empty()
+        || !text.split('\n').all(safe_label)
+    {
+        return None;
+    }
+    Some(format!(
+        "Claude Code · Monitor · {description}\nRun as the host account for up to {deadline} ms. May access files outside this workspace and the network. Output can trigger more model calls. Stop ends this turn.\n{text}"
+    ))
+}
+
 fn command(input: &Value, background: bool) -> Option<String> {
     if input.as_object()?.keys().any(|k| {
         !matches!(
@@ -182,6 +200,7 @@ pub(super) fn inspect(
     input: Value,
     (choice, planning, cron): (Option<&super::Choice>, bool, &super::cron::State),
 ) -> Inspection {
+    let watch = matches!(choice, Some(super::Choice::MonitorShell(true)));
     let background = matches!(
         choice,
         Some(super::Choice::BackgroundShell(true) | super::Choice::Delegate(_))
@@ -245,6 +264,8 @@ pub(super) fn inspect(
             super::search::preview(&ticket.name, &input, &root)
         } else if ticket.name == "Agent" && background {
             delegation(&input, &root)
+        } else if ticket.name == "Monitor" && watch {
+            monitor(&input)
         } else if ticket.name == "Bash" {
             command(&input, background)
         } else {
@@ -310,4 +331,25 @@ fn native_decisions_do_not_expand_authority() {
     let q = json!({"header":"Test","question":"Mode?","multiSelect":false,"options":[{"label":"Fast","description":"Unit tests"}]});
     assert_eq!(questions(&json!({"questions":[q]})).unwrap().1, 1);
     assert!(questions(&json!({"questions":[q,q]})).is_none());
+}
+
+#[test]
+fn claude_monitor_limits_host_command_and_timeout() {
+    let valid = json!({"description":"test line","command":"printf hello","timeout_ms":10000});
+    let preview = monitor(&valid).unwrap();
+    assert!(preview.contains("printf hello") && preview.contains("10000"));
+    for (key, value) in [
+        ("command", json!(" ")),
+        ("command", json!("hide\rtext")),
+        ("timeout_ms", json!(999)),
+        ("timeout_ms", json!(300001)),
+        ("timeout_ms", json!(1.25)),
+        ("description", json!("bad\nname")),
+        ("ws", json!({"url":"wss://example.invalid"})),
+        ("persistent", json!(true)),
+    ] {
+        let mut bad = valid.clone();
+        bad[key] = value;
+        assert!(monitor(&bad).is_none());
+    }
 }

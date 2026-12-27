@@ -483,7 +483,7 @@ impl Scope {
                     observations.push("thinking.level.set");
                 }
                 if workspace_tools {
-                    observations.push("tools.shell.background");
+                    observations.extend(["tools.shell.background", "tools.process"]);
                 }
                 if matches!(claude.as_ref().and_then(|s|s.listing.as_ref()),Some(yiwocode_protocol::native::listing::Listing::Mcp{tools}) if !tools.is_empty())
                 {
@@ -765,6 +765,24 @@ mod tests {
             .features
             .get(key)
             .is_some_and(|v| v.effective == Decision::Available)
+    }
+
+    #[test]
+    fn claude_monitor_requires_workspace_shell() {
+        for workspace_tools in [true, false] {
+            let mut input = reading(Status::Ready);
+            input.workspace_tools = workspace_tools;
+            input.claude = Some(
+                serde_json::from_value(serde_json::json!({
+                    "resumed":false, "forkPending":false, "style":"default", "styles":["default"],
+                    "appliedEffort":"low", "agents":[], "mcpServers":0, "commands":0, "settings":[]
+                }))
+                .unwrap(),
+            );
+            let report = scope(Provider::Claude).report(input);
+            assert_eq!(yes(&report, "tools.process"), workspace_tools);
+            assert_eq!(yes(&report, "tools.shell"), workspace_tools);
+        }
     }
 
     #[test]

@@ -111,6 +111,7 @@ export const choices = [
   ["use-model", "model.set"],
   ["mode", "permission.mode"],
   ["thinking", "thinking.level.set"],
+  ["monitor", "tools.process"],
   ["job", "tools.shell.background"],
   ["watch", "hooks.events"],
   ["mcp-read", "mcpServer.resource.read"],
@@ -147,6 +148,7 @@ export type Choice =
   | { useModel: "current" }
   | { permissionMode: "plan" }
   | { thinkingBudget: 0 }
+  | { monitorShell: true }
   | { backgroundShell: true }
   | { hookEvents: true }
   | { mcpRead: McpTool }
@@ -190,6 +192,7 @@ export function validChoice(value: object): boolean {
   if ("useModel" in value) return value.useModel === "current";
   if ("permissionMode" in value) return value.permissionMode === "plan";
   if ("thinkingBudget" in value) return value.thinkingBudget === 0;
+  if ("monitorShell" in value) return value.monitorShell === true;
   if ("backgroundShell" in value) return value.backgroundShell === true;
   if ("hookEvents" in value) return value.hookEvents === true;
   if ("mcpRead" in value)
@@ -478,7 +481,7 @@ export function turn(
   if (json)
     return { prompt: json.prompt, choice: { outputFields: json.fields } };
   const parts =
-    /^\/(agent|style|autocompact|tools|mcp-call|mcp-tool|watch|job|read-state|root|init|skill|suggest|deny-tools|checkpoint|budget|bare|dynamic|system|append|prompts|delegate|language|receipt|use-model|mode|thinking) ([^\s]+)\s([\s\S]+)$/u.exec(
+    /^\/(agent|style|autocompact|tools|mcp-call|mcp-tool|watch|job|monitor|read-state|root|init|skill|suggest|deny-tools|checkpoint|budget|bare|dynamic|system|append|prompts|delegate|language|receipt|use-model|mode|thinking) ([^\s]+)\s([\s\S]+)$/u.exec(
       draft.trimStart(),
     );
   if (!parts?.[2] || !parts[3]?.trim()) return;
@@ -556,6 +559,8 @@ export function turn(
     return { prompt, choice: { permissionMode: "plan" } };
   if (parts[1] === "thinking" && value === "off" && scope.thinkingOff)
     return { prompt, choice: { thinkingBudget: 0 } };
+  if (parts[1] === "monitor" && value === "shell" && shell)
+    return { prompt, choice: { monitorShell: true } };
   if (parts[1] === "job" && value === "shell" && shell)
     return { prompt, choice: { backgroundShell: true } };
   if (parts[1] === "watch" && value === "hooks")

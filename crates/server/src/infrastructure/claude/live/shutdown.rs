@@ -27,7 +27,9 @@ impl Live {
                 .is_some_and(super::rewind::Restore::unconfirmed_write)
             || self.proof.is_some()
             || outstanding.is_some();
-        if self.job.is_none() && !outstanding.is_some_and(|tool| tool.name == "Bash") {
+        if self.job.is_none()
+            && !outstanding.is_some_and(|tool| matches!(tool.name.as_str(), "Bash" | "Monitor"))
+        {
             self.owner.stop();
             return if uncertain {
                 Stop::UnconfirmedWrite
