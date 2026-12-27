@@ -135,7 +135,7 @@ const records = readFileSync(new URL(
 
 function storeFixture(t) {
   const { run, home, prefix } = fixture(t);
-  const read = (change = "") => {
+  const read = (change = "", fault = "") => {
     writeFileSync(join(home, "sdk.mjs"), `
       import { basename } from "node:path";
       const row = id => ({uuid: "one", session_id: id, type: "user", message: { content: "PRIVATE" }});
@@ -149,9 +149,33 @@ function storeFixture(t) {
         const [entry] = await sessionStore.listSessionSummaries(basename(dir));
         return [{sessionId:entry.sessionId,cwd:dir}];
       }
+      const branch = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
+      export async function forkSession(id, {dir,sessionStore,upToMessageId,title}) {
+        const key = {projectKey:basename(dir), sessionId:id};
+        const [source] = await sessionStore.load(key);
+        if (!title || (upToMessageId !== undefined && upToMessageId !== source.uuid)) throw Error();
+        const copy = {...source,session_id:branch,sessionId:branch,uuid:"new"};
+        const target = {...key,sessionId:branch};
+        const fault = ${JSON.stringify(fault)};
+        if (fault==="overwrite") target.sessionId=id;
+        if (fault==="other") target.projectKey="other";
+        if (fault==="reuse") copy.uuid=source.uuid;
+        if (fault==="partial" && upToMessageId) copy.message.content="other";
+        if (fault==="parent") copy.parentUuid=source.uuid;
+        const meta = {type:"custom-title", sessionId:branch, customTitle:title};
+        await sessionStore.append(target,fault==="title" ? [copy] : [copy,meta]);
+        return {sessionId: fault==="wrong" ? id : branch};
+      }
+      export async function deleteSession(sessionId,{dir,sessionStore}) {
+        const fault = ${JSON.stringify(fault)};
+        if (fault==="noop") return;
+        await sessionStore.delete({sessionId:fault==="source"?"source":sessionId,projectKey:basename(dir)});
+      }
       export async function getSessionMessages(id,{dir,sessionStore}) {
         if (!sessionStore) return [row(id)];
-        const [copy] = await sessionStore.load({sessionId:id,projectKey:basename(dir)});
+        const data = await sessionStore.load({sessionId:id,projectKey:basename(dir)});
+        if (!data) return [];
+        const [copy] = data;
         ${change}
         return [copy];
       }
@@ -165,11 +189,22 @@ test("verified import exposes counts only and rejects substituted messages or id
   const { read } = storeFixture(t);
   const ok = read();
   assert.equal(ok.status, 0);
-  assert.deepEqual(JSON.parse(ok.stdout), {kind:"records",messages:1,agents:0,children:0,replies:0});
+  assert.deepEqual(JSON.parse(ok.stdout), {kind:"records",messages:1,agents:0,children:0,replies:0,branchPreview:"verified"});
   for (const change of ['copy.session_id="other"', 'copy.uuid="other"', 'copy.message.content="changed"']) {
     const result = read(change);
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
+  }
+});
+
+test("temporary SDK branches cannot target the source or claim unchecked cleanup", (t) => {
+  const { read } = storeFixture(t);
+  for (const fault of ["overwrite","other","reuse","partial","title","parent","wrong","noop","source"]) {
+    const result = read("", fault);
+    assert.equal(result.status, 0);
+    assert.deepEqual(JSON.parse(result.stdout), {
+      kind:"records",messages:1,agents:0,children:0,replies:0,branchPreview:"unavailable",
+    });
   }
 });
 

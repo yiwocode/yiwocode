@@ -93,11 +93,13 @@ requireState(data.size === before.size && summary?.sessionId === id);
 const list = await sdk.listSessions({dir, sessionStore:store, includeWorktrees:false});
 requireState(list.length === 1 && list[0].sessionId === id && list[0].cwd === dir);
 
+let parent;
 let messages = 0, children = 0, replies = 0;
 for (const agent of [null, ...agents]) {
   const read = options => agent === null ? sdk.getSessionMessages(id, options) :
     sdk.getSubagentMessages(id, agent, options);
   const original = await read({dir, limit:4097});
+  if (agent === null) parent = original;
   const imported = await read({dir, limit:4097, sessionStore:store});
   requireState(original.length > 0 && original.length === imported.length &&
     original.length <= 4096 && new Set(original.map(r => r.uuid)).size === original.length);
@@ -117,6 +119,78 @@ for (const agent of [null, ...agents]) {
     }
   }
 }
+
+function checkBranch(value) {
+  if (!value) throw new Error("invalid temporary branch");
+}
+// Verify that an imported conversation can be branched. The SDK cannot write to
+// disk or delete the source or a subagent through this store.
+async function preview(source, limit) {
+  let branch, rows;
+  function check(k) {
+    checkBranch(k.projectKey === project && k.subpath === undefined);
+  }
+  const forkStore = {
+    async load(k) {
+      check(k);
+      if (k.sessionId === id) return structuredClone(data.get(""));
+      checkBranch(branch && k.sessionId === branch);
+      return rows ?? null;
+    },
+    async append(k, entries) {
+      check(k);
+      checkBranch(typeof k.sessionId === "string" && k.sessionId !== id &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(k.sessionId));
+      branch ??= k.sessionId;
+      checkBranch(branch === k.sessionId && (rows?.length ?? 0) + entries.length <= 16386 &&
+        entries.every(entry => entry.sessionId === branch));
+      rows = (rows ?? []).concat(entries);
+    },
+    async delete(k) {
+      check(k);
+      checkBranch(branch && k.sessionId === branch && rows?.length);
+      rows = null;
+    },
+  };
+  const options = {dir, sessionStore:forkStore};
+  const {sessionId} = await sdk.forkSession(id, {
+    ...options, title:"Branch preview",
+    ...(limit ? {upToMessageId:source[limit - 1].uuid} : {}),
+  });
+  checkBranch(branch && sessionId === branch && rows?.length);
+  const remapped = new Set();
+  const originalIds = ids.get("");
+  for (const entry of rows) {
+    if (entry.parentUuid != null) checkBranch(remapped.has(entry.parentUuid));
+    if (entry.uuid === undefined) continue;
+    checkBranch(typeof entry.uuid === "string" && entry.uuid.length &&
+      !originalIds.has(entry.uuid) && !remapped.has(entry.uuid));
+    remapped.add(entry.uuid);
+  }
+  checkBranch(rows.some(row => row.type === "custom-title" && row.customTitle === "Branch preview"));
+  const copy = await sdk.getSessionMessages(branch, {...options,limit:4097});
+  checkBranch(copy.length === (limit || source.length));
+  const seen = new Set(source.map(r => r.uuid));
+  for (const [i,row] of copy.entries()) {
+    checkBranch(row.session_id === branch && typeof row.uuid === "string" && row.uuid.length &&
+      remapped.has(row.uuid) && !seen.has(row.uuid) && row.type === source[i].type &&
+      JSON.stringify(row.message) === JSON.stringify(source[i].message));
+    seen.add(row.uuid);
+  }
+  await sdk.deleteSession(branch, options);
+  checkBranch(rows === null && (await sdk.getSessionMessages(branch, options)).length === 0);
+
+}
+
+let branchPreview = "unavailable";
+try {
+  await preview(parent,0);
+  await preview(parent,1);
+  branchPreview = "verified";
+} catch {
+  // Failed previews are confined to this read-only process. An independent
+  // import result remains useful if the original files still match.
+}
 const after = snapshot();
 requireState(before.size === after.size && [...before].every(([k,v]) => v === after.get(k)));
-process.stdout.write(JSON.stringify({kind:"records",messages,agents:agents.length,children,replies}));
+process.stdout.write(JSON.stringify({kind:"records",branchPreview,messages,agents:agents.length,children,replies}));

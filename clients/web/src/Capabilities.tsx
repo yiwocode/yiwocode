@@ -192,7 +192,42 @@ export function useCapabilities(
 }
 export type Availability = ReturnType<typeof useCapabilities>;
 
-export function reason(status: string | undefined, t: Copy, agent?: string) {
+export function recheckInspection(
+  agent: string,
+  current: string,
+  search: string,
+  mayInspectHistory = true,
+) {
+  if (
+    agent !== "Claude Code" ||
+    (current && current !== "history" && current !== "records")
+  )
+    return current;
+  if (!mayInspectHistory) return "";
+  const name = search.trim().toLowerCase();
+  return name === "records" || name === "history" ? name : current;
+}
+
+export function reason(
+  status: string | undefined,
+  t: Copy,
+  agent?: string,
+  inspection?: string,
+) {
+  if (
+    status === "unavailable" &&
+    agent === "Claude Code" &&
+    (inspection === "history" || inspection === "records")
+  )
+    return t(
+      "Could not verify history. Check the native files, SDK and connection on the host, then retry.",
+      "无法核实历史。请在主机检查原生历史文件、SDK 和连接后重试。",
+    );
+  if (status === "unavailable" && agent === "Claude Code" && inspection === "")
+    return t(
+      "Check the host connection and any existing native history, then retry.",
+      "请检查主机连接和已有的原生历史后重试。",
+    );
   switch (status) {
     case "denied":
       return t(
@@ -248,7 +283,20 @@ export function CapabilityDetails({
   cancel: () => void;
 }) {
   const [search, filter] = useState(initialSearch);
+  const [pinned, pin] = useState(initialSearch);
   const { loading, report } = availability;
+  const mayInspectHistory =
+    report?.status !== "ready" || report.claude?.historyProbe === true;
+  const inspection = recheckInspection(
+    agent,
+    pinned,
+    search,
+    mayInspectHistory,
+  );
+  const blockedHistory =
+    !mayInspectHistory &&
+    !inspection &&
+    !!recheckInspection(agent, pinned, search);
   const policy =
     (agent === "AGY" || agent === "Grok") && report?.status === "ready";
   const hostTools =
@@ -286,15 +334,21 @@ export function CapabilityDetails({
         <div role="status">
           {loading
             ? t("Checking…", "检查中…")
-            : reason(availability.denied ? "denied" : report?.status, t, agent)}
+            : reason(
+                availability.denied ? "denied" : report?.status,
+                t,
+                agent,
+                inspection,
+              )}
         </div>
         <button
           aria-disabled={loading}
           onClick={() => {
             if (loading) return;
-            if (initialSearch && lookupQuery(initialSearch))
-              availability.inspect(initialSearch);
-            else availability.refresh();
+            if (inspection && lookupQuery(inspection)) {
+              pin(inspection);
+              availability.inspect(inspection);
+            } else availability.refresh();
           }}
         >
           {t("Check again", "重新检查")}
@@ -307,30 +361,40 @@ export function CapabilityDetails({
           onChange={(e) => filter(e.target.value)}
         />
         <small>
-          {history
-            ? t(
-                "Current session · Native records can include tool activity and multiple records per reply.",
-                "当前会话 · 原生记录可能包含工具活动，一次回复可能包含多条记录。",
-              )
-            : policy && !hostTools
+          {blockedHistory
+            ? report?.claude?.resumed !== false
               ? t(
-                  `This server supports ${agent} text only. Tools are disabled.`,
-                  `此服务器仅支持 ${agent} 文本对话，工具已停用。`,
+                  "Ask the host operator to check the Claude history SDK.",
+                  "请主机管理员核对 Claude 历史 SDK。",
                 )
-              : hostTools && agent === "Grok"
+              : t(
+                  "Finish your first message, then try again.",
+                  "首条消息完成后重试。",
+                )
+            : history
+              ? t(
+                  "Current session · Native records can include tool activity and multiple records per reply.",
+                  "当前会话 · 原生记录可能包含工具活动，一次回复可能包含多条记录。",
+                )
+              : policy && !hostTools
                 ? t(
-                    "Ask Grok in a message. Host permissions apply. Operations needing approval stop.",
-                    "可在消息中向 Grok 提出请求。按主机权限执行，需要审批时操作会停止。",
+                    `This server supports ${agent} text only. Tools are disabled.`,
+                    `此服务器仅支持 ${agent} 文本对话，工具已停用。`,
                   )
-                : hostTools
+                : hostTools && agent === "Grok"
                   ? t(
-                      "AGY lists tools only during a live turn. Ask in a message. Host permissions apply and requests for approval are denied.",
-                      "AGY 仅在轮次运行时报告工具。可在消息中提出请求。按主机权限执行，需审批的操作会被拒绝。",
+                      "Ask Grok in a message. Host permissions apply. Operations needing approval stop.",
+                      "可在消息中向 Grok 提出请求。按主机权限执行，需要审批时操作会停止。",
                     )
-                  : t(
-                      "Only available actions can run. Unverified items need a host check. Missing integration requires a YiwoCode update.",
-                      "仅可用操作能执行。未核实的项目需复查主机，尚未接入的项目需更新 YiwoCode。",
-                    )}
+                  : hostTools
+                    ? t(
+                        "AGY lists tools only during a live turn. Ask in a message. Host permissions apply and requests for approval are denied.",
+                        "AGY 仅在轮次运行时报告工具。可在消息中提出请求。按主机权限执行，需审批的操作会被拒绝。",
+                      )
+                    : t(
+                        "Only available actions can run. Unverified items need a host check. Missing integration requires a YiwoCode update.",
+                        "仅可用操作能执行。未核实的项目需复查主机，尚未接入的项目需更新 YiwoCode。",
+                      )}
         </small>
         <ul tabIndex={0}>
           {report?.claude &&

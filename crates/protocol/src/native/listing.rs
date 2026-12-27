@@ -155,6 +155,14 @@ pub enum Listing {
         children: u32,
         /// Child assistant records with a public text block.
         replies: u32,
+        /// Independent in-memory full and first-message branch checks.
+        #[serde(
+            rename = "branchPreview",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[serde(deserialize_with = "crate::value::present")]
+        branch_preview: Option<BranchPreview>,
     },
     /// A failed import check cannot return partial data.
     RecordsUnavailable {},
@@ -298,6 +306,7 @@ impl Listing {
                 agents,
                 children,
                 replies,
+                ..
             } => {
                 return (1..=4096).contains(messages)
                     && *agents <= 32
@@ -393,6 +402,26 @@ impl McpTool {
                 .generation
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }
+}
+
+/// An inspection of disposable branches never authorizes real session deletion.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", try_from = "String")]
+pub enum BranchPreview {
+    /// Both branches were read back, removed and confirmed absent.
+    Verified,
+    /// At least one check failed.
+    Unavailable,
+}
+impl TryFrom<String> for BranchPreview {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "verified" => Ok(Self::Verified),
+            "unavailable" => Ok(Self::Unavailable),
+            _ => Err("invalid branch preview"),
+        }
     }
 }
 
@@ -615,4 +644,14 @@ fn claude_host_reports_only_verified_scopes_and_outcomes() {
         plugins["manifests"] = bad;
         assert!(!accepts(plugins.clone()))
     }
+}
+
+#[test]
+fn claude_records_preview_cannot_claim_saved_branches() {
+    let check = |state: serde_json::Value| {
+        let value = serde_json::json!({"kind":"records","messages":1,"agents":0,"children":0,"replies":0,"branchPreview":state});
+        serde_json::from_value::<Listing>(value).is_ok_and(|v| v.valid())
+    };
+    assert!(check("verified".into()) && check("unavailable".into()));
+    assert!(!check("saved".into()) && !check(serde_json::Value::Null));
 }

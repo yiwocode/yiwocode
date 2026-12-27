@@ -30,6 +30,7 @@ pub(super) struct Menu {
     start: usize,
 }
 struct Pending {
+    lookup: Lookup,
     task: JoinHandle<()>,
     rx: oneshot::Receiver<Result<Value, Error>>,
 }
@@ -94,7 +95,7 @@ fn turn(state: &Snapshot) -> &str {
         .as_ref()
         .map_or("idle", |v| v.state.as_str())
 }
-fn decode(data: Value, state: &Snapshot) -> Option<Report> {
+fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
     let b = &state.binding;
     let catalog = &data["capabilityCatalog"];
     let acp = b.profile_id.as_str() == "acp";
@@ -162,6 +163,18 @@ fn decode(data: Value, state: &Snapshot) -> Option<Report> {
         "signedOut" | "unsupportedLogin" => tr(
             "Sign in on the host, then recheck.",
             "请在主机上登录后重新检查。",
+        ),
+        "unavailable"
+            if super::claude(state) && matches!(lookup, Lookup::Records | Lookup::History) =>
+        {
+            tr(
+                "History unverified. Check host files, SDK and connection. Ctrl+R.",
+                "无法核实历史。请在主机检查历史文件、SDK 和连接，按 Ctrl+R 重试。",
+            )
+        }
+        "unavailable" if super::claude(state) && lookup == Lookup::Basic => tr(
+            "Check host connection and any existing native history. Ctrl+R.",
+            "请检查主机连接和已有的原生历史，按 Ctrl+R 重试。",
         ),
         "unavailable" if acp => tr(
             "Check the ACP host. Restore the original session if disconnected.",
@@ -323,6 +336,10 @@ impl Menu {
     fn claude(&self) -> Option<&yiwocode_protocol::native::inspection::ClaudeSession> {
         self.report.as_ref()?.claude.as_ref()
     }
+    fn history_unavailable(&self) -> bool {
+        self.report.as_ref().is_some_and(|r| r.ready)
+            && !self.claude().is_some_and(|info| info.history_probe)
+    }
     pub(super) fn choice<'a>(
         &self,
         text: &'a str,
@@ -429,10 +446,25 @@ impl Menu {
             }
             Key::Char('r') if k.modifiers == KeyModifiers::CONTROL => {
                 if claude {
+                    let filter = Lookup::shortcut(self.filter.trim());
                     self.lookup = match self.inspection {
                         scope @ (Lookup::Host | Lookup::Plugins) => scope,
-                        _ => Lookup::shortcut(self.filter.trim()),
+                        scope @ (Lookup::Records | Lookup::History)
+                            if !matches!(filter, Lookup::History | Lookup::Records) =>
+                        {
+                            scope
+                        }
+                        _ => filter,
                     };
+                    if matches!(self.lookup, Lookup::History | Lookup::Records) {
+                        if self.pending.is_some() {
+                            self.lookup = Lookup::Basic;
+                            return;
+                        }
+                        if self.history_unavailable() {
+                            self.lookup = Lookup::Basic;
+                        }
+                    }
                     self.inspection = self.lookup;
                 }
                 self.scoped = None;
@@ -517,7 +549,22 @@ impl Menu {
         let host_tools = policy && self.has("toolEvents");
         wrap(
             &mut frame.rows,
-            if history {
+            if super::claude(state)
+                && self.history_unavailable()
+                && matches!(self.filter.trim(), "history" | "records")
+            {
+                if self.claude().is_some_and(|info| !info.resumed) {
+                    tr(
+                        "Finish your first message, then try again.",
+                        "首条消息完成后重试。",
+                    )
+                } else {
+                    tr(
+                        "Ask the host operator to check the Claude history SDK.",
+                        "请主机管理员核对 Claude 历史 SDK。",
+                    )
+                }
+            } else if history {
                 tr(
                     "Current session · A reply can have multiple records. Ctrl+R to recheck.",
                     "当前会话 · 一次回复可能包含多条记录，按 Ctrl+R 复查。",
@@ -637,7 +684,7 @@ impl Room {
         let menu = &mut self.coding.capabilities;
         menu.scoped = Some(scope);
         menu.report = None;
-        menu.pending = Some(Pending { task, rx });
+        menu.pending = Some(Pending { task, rx, lookup });
         menu.cursor = None;
     }
 
@@ -648,7 +695,7 @@ impl Room {
         };
         let result = match pending.rx.try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => return false,
-            Ok(Ok(data)) => decode(data, self.replay.snapshot()),
+            Ok(Ok(data)) => decode(data, self.replay.snapshot(), pending.lookup),
             Ok(Err(Error::Denied | Error::Status(403))) => Some(Report {
                 claude: None,
                 message: tr(
@@ -1583,7 +1630,7 @@ mod tests {
         let data = json!({"sessionId":"session","bindingId":"b","profileId":"codex","profileRevision":1,"revision":1,
         "state":"idle","generation":"a".repeat(64),"status":"ready","model":"model","effort":"low","literal":true,
         "capabilityCatalog":{"mode":"native","features":{"turn.start":{"reported":yes,"integration":yes,"effective":yes}}}});
-        assert!(decode(data.clone(), room.snapshot()).is_some());
+        assert!(decode(data.clone(), room.snapshot(), Lookup::Basic).is_some());
         for field in [
             "generation",
             "sessionId",
@@ -1598,7 +1645,10 @@ mod tests {
         ] {
             let mut other = data.clone();
             other[field] = json!("changed");
-            assert!(decode(other, room.snapshot()).is_none(), "{field}");
+            assert!(
+                decode(other, room.snapshot(), Lookup::Basic).is_none(),
+                "{field}"
+            );
         }
     }
 }
@@ -1639,7 +1689,12 @@ fn claude_host_search_preserves_spaces_and_inspection_on_retry() {
     assert!(std::mem::take(&mut menu.lookup) == Lookup::Plugins);
     menu.open();
     assert!(menu.inspection == Lookup::Basic);
-    for (filter, scope) in [("host", Lookup::Host), ("plugins", Lookup::Plugins)] {
+    for (filter, scope) in [
+        ("host", Lookup::Host),
+        ("plugins", Lookup::Plugins),
+        ("records", Lookup::Records),
+        ("history", Lookup::History),
+    ] {
         menu.open();
         for query in [filter, "auth status", "mcp"] {
             menu.filter = query.into();
@@ -1649,5 +1704,44 @@ fn claude_host_search_preserves_spaces_and_inspection_on_retry() {
             );
             assert!(std::mem::take(&mut menu.lookup) == scope);
         }
+    }
+}
+
+#[test]
+fn claude_host_search_keeps_ready_chat_without_history_probe() {
+    use crossterm::event::KeyEvent;
+    let mut menu = Menu::default();
+    for name in ["history", "records"] {
+        menu.enable("input.text");
+        menu.open();
+        menu.filter = name.into();
+        for _ in 0..2 {
+            menu.detail_key(
+                &Event::Key(KeyEvent::new(Key::Char('r'), KeyModifiers::CONTROL)),
+                true,
+            );
+            assert!(std::mem::take(&mut menu.lookup) == Lookup::Basic);
+            assert!(menu.inspection == Lookup::Basic);
+        }
+    }
+}
+
+#[test]
+fn claude_host_search_can_switch_between_history_and_records_only() {
+    use crossterm::event::KeyEvent;
+    let mut menu = Menu::default();
+    menu.open();
+    for (name, expected) in [
+        ("history", Lookup::History),
+        ("records", Lookup::Records),
+        ("mcp", Lookup::Records),
+        ("history", Lookup::History),
+    ] {
+        menu.filter = name.into();
+        menu.detail_key(
+            &Event::Key(KeyEvent::new(Key::Char('r'), KeyModifiers::CONTROL)),
+            true,
+        );
+        assert!(std::mem::take(&mut menu.lookup) == expected);
     }
 }

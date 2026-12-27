@@ -402,13 +402,23 @@ function listing(value: unknown) {
         children = count(row.children, 4096),
         replies = count(row.replies, 4096);
       check(
-        size === 5 &&
+        ((size === 5 && !("branchPreview" in row)) ||
+          (size === 6 &&
+            (row.branchPreview === "verified" ||
+              row.branchPreview === "unavailable"))) &&
           messages > 0 &&
           agents <= children &&
           (agents === 0) === (children === 0) &&
           replies <= children,
       );
-      return { kind, messages, agents, children, replies } as const;
+      return {
+        kind,
+        messages,
+        agents,
+        children,
+        replies,
+        branchPreview: row.branchPreview,
+      } as const;
     }
     case "recordsUnavailable":
       check(size === 1);
@@ -574,6 +584,20 @@ function listingRows(
           t(" · Text replies ", " · 文字回复 ") +
           data.replies,
       );
+      if (data.branchPreview === "verified")
+        add(
+          t(
+            "Full and first-message copies verified and discarded in memory",
+            "完整副本和首条消息副本均已在内存中核对并清除",
+          ),
+        );
+      if (data.branchPreview === "unavailable")
+        add(
+          t(
+            "Branch preview unavailable. Check the SDK and history on the host, then retry.",
+            "无法预览分支。请在主机核对 SDK 和历史后重试。",
+          ),
+        );
       return rows;
     case "recordsUnavailable":
       return [
@@ -594,6 +618,12 @@ function listingRows(
           data.assistants,
       );
       add(t("Subagent histories ", "子代理历史 ") + data.agents);
+      add(
+        t(
+          "/records verifies copies in memory without saving them",
+          "/records 在内存中核对副本，不保存副本",
+        ),
+      );
       if (data.tagged !== undefined) {
         add(
           t(

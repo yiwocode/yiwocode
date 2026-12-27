@@ -789,6 +789,7 @@ mod tests {
             );
         }
         let records = inspect(Some(Listing::Records {
+            branch_preview: None,
             messages: 1,
             agents: 0,
             children: 0,

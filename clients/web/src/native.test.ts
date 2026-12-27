@@ -705,6 +705,8 @@ test("history is limited to native aggregate records on a resumed binding", () =
     records,
   );
   for (const listing of [
+    { ...records, branchPreview: null },
+    { ...records, branchPreview: "saved" },
     { ...records, children: 0 },
     { ...records, agents: 0 },
     { ...records, replies: 3 },
@@ -715,6 +717,10 @@ test("history is limited to native aggregate records on a resumed binding", () =
   expect(() =>
     claudeSession({ ...legacy, historyProbe: false, listing: records }),
   ).toThrow();
+  for (const branchPreview of ["verified", "unavailable"]) {
+    const listing = { ...records, branchPreview };
+    expect(claudeSession({ ...session, listing }).listing).toEqual(listing);
+  }
   delete legacy.historyProbe;
   expect(claudeSession(legacy).resumed).toBe(true);
   expect(claudeSession(legacy).historyProbe).toBe(false);
@@ -743,6 +749,7 @@ test("history is limited to native aggregate records on a resumed binding", () =
     "Active",
     "User records 1 · Assistant records 2",
     "Subagent histories 1",
+    "/records verifies copies in memory without saving them",
   ]);
   expect(claudeSession({ ...session, listing }).listing).toEqual(listing);
   expect(() =>
@@ -813,4 +820,40 @@ test("native history edits require an explicit writable observation", () => {
     "/native-delete",
   ])
     expect(turn(draft, writable)).toBeUndefined();
+});
+
+import { reason, recheckInspection } from "./Capabilities";
+test("shows history recheck guidance without hiding an authorization failure", () => {
+  for (const entry of ["records", "history"]) {
+    expect(reason("unavailable", (en) => en, "Claude Code", entry)).toContain(
+      "history",
+    );
+    expect(reason("denied", (en) => en, "Claude Code", entry)).toContain(
+      "Access denied",
+    );
+  }
+  expect(
+    reason("unavailable", (en) => en, "Claude Code", "host"),
+  ).not.toContain("history");
+});
+
+test("Claude status can recheck history without activating services from a filter", () => {
+  expect(reason("unavailable", (en) => en, "Claude Code", "")).toContain(
+    "history",
+  );
+  for (const name of ["history", "records"]) {
+    expect(recheckInspection("Claude Code", "", name.toUpperCase())).toBe(name);
+    expect(recheckInspection("Claude Code", "", name, false)).toBe("");
+    expect(recheckInspection("Claude Code", name, "mcp", false)).toBe("");
+    expect(recheckInspection("Claude Code", "host", name)).toBe("host");
+    expect(recheckInspection("Claude Code", name, "mcp")).toBe(name);
+    expect(recheckInspection("Codex", "", name)).toBe("");
+  }
+  expect(recheckInspection("Claude Code", "history", "records")).toBe(
+    "records",
+  );
+  expect(recheckInspection("Claude Code", "records", "history")).toBe(
+    "history",
+  );
+  expect(recheckInspection("Claude Code", "", "mcp")).toBe("");
 });

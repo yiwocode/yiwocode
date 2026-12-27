@@ -66,6 +66,7 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             agents,
             children,
             replies,
+            branch_preview,
         } => {
             rows.push(
                 tr(
@@ -82,6 +83,19 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
                 "/records  Subagent records {children} · Text replies {replies}",
                 "/records  子代理记录 {children} · 文字回复 {replies}"
             ));
+            use yiwocode_protocol::native::listing::BranchPreview;
+            if let Some(result) = branch_preview {
+                rows.push(match result {
+                    BranchPreview::Verified => tr(
+                        "/records  Full and first-message copies verified and discarded in memory",
+                        "/records  完整副本和首条消息副本均已在内存中核对并清除",
+                    ),
+                    BranchPreview::Unavailable => tr(
+                        "/records  Branch preview unavailable. Check SDK and history on host, then retry.",
+                        "/records  无法预览分支。请在主机核对 SDK 和历史后重试。",
+                    ),
+                }.into());
+            }
             return;
         }
         Listing::RecordsUnavailable {} => {
@@ -118,6 +132,13 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
                 "/history  {} {agents}",
                 tr("Subagent histories", "子代理历史")
             ));
+            rows.push(
+                tr(
+                    "/history  /records verifies copies in memory without saving them",
+                    "/history  /records 在内存中核对副本，不保存副本",
+                )
+                .into(),
+            );
             if let Some(tagged) = tagged {
                 rows.push(
                     tr(
