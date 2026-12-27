@@ -117,6 +117,7 @@ impl Clear {
                 true,
                 None,
                 Lookup::Basic,
+                None,
             )
             .await;
             if !details.is_some_and(|info| info.resumed && !info.fork_pending) {

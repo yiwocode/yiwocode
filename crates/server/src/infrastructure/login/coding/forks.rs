@@ -23,6 +23,7 @@ impl Source {
             false,
             Some(self.native.clone()),
             Default::default(),
+            None,
         )
         .await;
         if !info.is_some_and(|v| v.fork_pending) {

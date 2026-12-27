@@ -14,6 +14,7 @@ mod findings;
 mod local;
 use crate::infrastructure::coding::changes::Report;
 mod goal;
+pub(crate) mod handoff;
 mod history;
 mod hooks;
 mod identity;
@@ -27,6 +28,7 @@ mod results;
 mod search;
 mod shutdown;
 mod tasks;
+mod text;
 mod wake;
 use crate::infrastructure::roots::inputs::Workspace;
 use std::collections::VecDeque;
@@ -70,6 +72,10 @@ type Result<T> = std::result::Result<T, Error>;
 
 #[derive(thiserror::Error)]
 pub(crate) enum Error {
+    #[error("invalid Claude Code history data")]
+    Transcript(#[source] serde_json::Error),
+    #[error("unverified Claude Code history directory")]
+    Custody(#[from] crate::infrastructure::data::DirectoryError),
     #[error("Claude Code not installed")]
     Missing,
     #[error("unsupported Claude Code version")]
@@ -168,6 +174,7 @@ pub(crate) struct Live {
 
 #[derive(Default)]
 pub(crate) struct Options {
+    pub custody: Option<handoff::Custody>,
     pub prior_read: Option<String>,
     pub restore: Option<String>,
     pub fork: Option<Fork>,
@@ -188,6 +195,7 @@ impl Live {
             .filter(|id| *id == expected)
             .ok_or(Error::Identity)?;
         let id = process::session(binding)?;
+        let writer = handoff::acquire(options.custody.take()).await?;
         let timer = if options.output.as_ref().is_some_and(Choice::cron) {
             Some(cron::scope(
                 reader.as_ref().ok_or(Error::Identity)?,
@@ -209,7 +217,7 @@ impl Live {
         let mut rpc = Claude::new(NonZeroU64::MIN, id, true)?;
         let (mut child, shell) = timeout(
             Duration::from_secs(12),
-            process::launch(&workspace, id, purpose, &options, model, effort),
+            process::launch(&workspace, id, purpose, &options, writer, model, effort),
         )
         .await??;
         if let Some(Choice::ReadState(_)) = &options.output {

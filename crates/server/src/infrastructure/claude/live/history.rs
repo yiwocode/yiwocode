@@ -26,19 +26,24 @@ pub(super) struct Runtime {
     pub(super) config: PathBuf,
 }
 
+pub(super) fn config() -> Option<PathBuf> {
+    let config = match env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(value) => PathBuf::from(value),
+        None => PathBuf::from(env::var_os(if cfg!(windows) {
+            "USERPROFILE"
+        } else {
+            "HOME"
+        })?)
+        .join(".claude"),
+    };
+    Some(config)
+}
+
 impl Runtime {
     pub(super) fn configured() -> Option<Self> {
         let node = PathBuf::from(env::var_os("YIWOCODE_CLAUDE_NODE")?);
         let sdk = PathBuf::from(env::var_os("YIWOCODE_CLAUDE_SDK")?);
-        let config = match env::var_os("CLAUDE_CONFIG_DIR") {
-            Some(value) => PathBuf::from(value),
-            None => PathBuf::from(env::var_os(if cfg!(windows) {
-                "USERPROFILE"
-            } else {
-                "HOME"
-            })?)
-            .join(".claude"),
-        };
+        let config = config()?;
         if [&node, &sdk, &config]
             .iter()
             .any(|path| !path.is_absolute() || path.to_str().is_none_or(|s| s.contains('*')))
@@ -54,13 +59,14 @@ impl Runtime {
         id: &str,
         permit: Permit,
         records: bool,
+        writer: Option<std::fs::File>,
     ) -> Listing {
         let (mode, unavailable) = if records {
             (Mode::Records, Listing::RecordsUnavailable {})
         } else {
             (Mode::Inspect, Listing::HistoryUnavailable {})
         };
-        self.read(dir, id, permit, mode)
+        self.read(dir, id, permit, mode, writer)
             .await
             .unwrap_or(unavailable)
     }
@@ -132,8 +138,10 @@ impl Runtime {
         id: &str,
         permit: Permit,
         op: &Local,
+        writer: Option<std::fs::File>,
     ) -> Result<Owned> {
-        let mut child = Owned::launch(self.command(dir, id, Mode::Edit)?, permit).await?;
+        let mut child =
+            Owned::launch_with_writer(self.command(dir, id, Mode::Edit)?, permit, writer).await?;
         let mut output = Zeroizing::new(Vec::new());
         let mut reader = BufReader::new(&mut child.output);
         (&mut reader)
@@ -150,8 +158,15 @@ impl Runtime {
         Ok(child)
     }
 
-    async fn read(&self, dir: &Path, id: &str, permit: Permit, mode: Mode) -> Result<Listing> {
-        let child = Owned::launch(self.command(dir, id, mode)?, permit).await?;
+    async fn read(
+        &self,
+        dir: &Path,
+        id: &str,
+        permit: Permit,
+        mode: Mode,
+        writer: Option<std::fs::File>,
+    ) -> Result<Listing> {
+        let child = Owned::launch_with_writer(self.command(dir, id, mode)?, permit, writer).await?;
         let mut output = Zeroizing::new(Vec::new());
         child.output.take(513).read_to_end(&mut output).await?;
         if output.len() > 512 {

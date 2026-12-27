@@ -79,7 +79,7 @@ async fn private_launch_cleans_up_on_cancellation_spawn_and_pipe_errors() {
             "/bin/sleep"
         });
         command.env_clear().arg("30").current_dir(&scratch);
-        let launch = Owned::launch_private(command, SLOT.try_acquire().unwrap());
+        let launch = Owned::launch_private(command, SLOT.try_acquire().unwrap(), None);
         match case {
             "spawn" => assert!(matches!(launch.await, Err(Error::Io(_)))),
             "pipes" => assert!(matches!(launch.await, Err(Error::Pipes))),

@@ -3,11 +3,10 @@
 //! Every subsequent writer must hold writer.lock, including host maintenance.
 use super::{Error, MAX_FRAME, Result, RpiError, Value, data, process, session};
 use crate::domain::{
-    authorization::ProjectId,
     history::{Metadata, Preview, State},
     native::safe_label,
 };
-use serde::Deserialize;
+use crate::infrastructure::history::{Grant, History, Message, Offer, Scope, file, hex};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, TryLockError},
@@ -15,72 +14,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Grant {
-    version: u8,
-    account: String,
-    owner_id: String,
-    workspace_id: String,
-    title: String,
-    #[serde(default)]
-    note: String,
-    access: String,
-    bytes: usize,
-    sha256: String,
-}
-
-pub(crate) struct Scope {
-    pub root: PathBuf,
-    pub project: ProjectId,
-    pub owner: String,
-    pub workspace: String,
-    pub cwd: PathBuf,
-}
-
-pub(crate) struct Offer {
-    pub metadata: Metadata,
-    pub native: String,
-    pub history: Option<History>,
-}
-
-pub(crate) struct History {
-    pub writer: File,
-    pub directory: PathBuf,
-    pub digest: [u8; 32],
-    pub appended: bool,
-    pub effort: String,
-    pub messages: Vec<Message>,
-}
-
-pub(crate) struct Message {
-    pub id: String,
-    pub role: &'static str,
-    pub text: Zeroizing<String>,
-}
-
-fn file(path: &Path, write: bool) -> Result<File> {
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.is_file() || data::redirected(&meta) {
-        return Err(RpiError::State.into());
-    }
-    let mut options = File::options();
-    options.read(true).write(write);
-    #[cfg(unix)]
-    {
-        use rustix::fs::OFlags;
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        if meta.mode() & 0o077 != 0
-            || meta.nlink() != 1
-            || meta.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(RpiError::State.into());
-        }
-        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
-    }
-    Ok(options.open(path)?)
-}
 
 pub(crate) fn account() -> Option<String> {
     std::env::var("YIWOCODE_RPI_HISTORY_ACCOUNT")
@@ -258,7 +191,10 @@ fn invalid_source(error: &Error) -> bool {
             true
         }
         Error::Io(e) | Error::Directory(data::DirectoryError::Inspect(e)) => {
-            e.kind() == std::io::ErrorKind::NotFound
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+            )
         }
         _ => false,
     }
@@ -345,14 +281,4 @@ fn parse(bytes: &[u8], preview: &mut Preview) -> Result<(String, Vec<Message>)> 
         });
     }
     Ok((effort.to_owned(), messages))
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    const CHARS: &[u8; 16] = b"0123456789abcdef";
-    let mut value = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        value.push(CHARS[usize::from(b >> 4)] as char);
-        value.push(CHARS[usize::from(b & 15)] as char);
-    }
-    value
 }

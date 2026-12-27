@@ -408,7 +408,7 @@ async fn schedule(
         )
         .await?;
         let thread = target.thread.clone();
-        let resume=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM active_bindings b WHERE b.session_id=? AND (b.since_revision>1 OR EXISTS(SELECT 1 FROM claude_forks f WHERE f.session_id=b.session_id AND f.cleared=1) OR EXISTS(SELECT 1 FROM commands c JOIN dispatch_attempts a USING(command_id) WHERE c.binding_id=b.binding_id AND c.operation IN ('turn.start','queue.add','queue.update'))))")
+        let resume=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM active_bindings b WHERE b.session_id=? AND (b.since_revision>1 OR EXISTS(SELECT 1 FROM history_imports i WHERE i.session_id=b.session_id) OR EXISTS(SELECT 1 FROM claude_forks f WHERE f.session_id=b.session_id AND f.cleared=1) OR EXISTS(SELECT 1 FROM commands c JOIN dispatch_attempts a USING(command_id) WHERE c.binding_id=b.binding_id AND c.operation IN ('turn.start','queue.add','queue.update'))))")
             .bind(session.encode()).fetch_one(&mut store.0).await?;
         let compact = target.compact;
         let output = target.output.clone();
@@ -428,7 +428,11 @@ async fn schedule(
         } else {
             None
         };
+        let parent = store.2.as_ref().ok_or(Error::Missing)?;
         let fork = super::super::coding::forks::pending(&mut store.0, session, resume).await?;
+        let custody =
+            super::super::imports::native::custody(&mut store.0, parent, &workspace, &thread)
+                .await?;
         let model = target.model.clone();
         let effort = target.effort.clone();
         (
@@ -443,6 +447,7 @@ async fn schedule(
                         Purpose::Conversation { resume }
                     },
                     crate::infrastructure::claude::live::Options {
+                        custody,
                         fork,
                         output,
                         prior_read,

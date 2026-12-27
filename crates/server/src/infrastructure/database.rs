@@ -307,6 +307,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
 }
 
 const NATIVE_NOTIFICATION_SCHEMA: &str = include_str!("database/050_native_notifications.sql");
+const CLAUDE_HISTORY_SCHEMA: &str = include_str!("database/061_claude_history.sql");
 const CLAUDE_FORKS_SCHEMA: &str = include_str!("database/060_claude_forks.sql");
 const GROK_TOOLS_SCHEMA: &str = include_str!("database/059_grok_tools.sql");
 const RPI_INPUTS_SCHEMA: &str = include_str!("database/058_rpi_inputs.sql");
@@ -373,7 +374,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usiz
         db,
         RENEWAL_SCHEMA,
         MANAGED_BRANCH_SCHEMA,
-        Some(CLAUDE_FORKS_SCHEMA),
+        Some(CLAUDE_HISTORY_SCHEMA),
     )
     .await
 }
@@ -384,7 +385,8 @@ async fn verify_identity_objects(
     worktrees: &str,
     interactions: Option<&str>,
 ) -> DatabaseResult<usize> {
-    let claude = interactions == Some(CLAUDE_FORKS_SCHEMA);
+    let history = interactions == Some(CLAUDE_HISTORY_SCHEMA);
+    let claude = history || interactions == Some(CLAUDE_FORKS_SCHEMA);
     let grok_tools = claude || interactions == Some(GROK_TOOLS_SCHEMA);
     let interactions = if grok_tools {
         Some(RPI_INPUTS_SCHEMA)
@@ -415,6 +417,7 @@ async fn verify_identity_objects(
     // interior semicolons. SQLite stores the text without its final terminator.
     expected.extend(
         [
+            if history { CLAUDE_HISTORY_SCHEMA } else { "" },
             if claude { CLAUDE_FORKS_SCHEMA } else { "" },
             if grok_tools { GROK_TOOLS_SCHEMA } else { "" },
             if interactions.is_some() {
@@ -540,6 +543,9 @@ async fn verify_identity_objects(
         .flat_map(|schema| {
             schema.trim().split("\n\n").filter(move |ddl| {
                 ddl.starts_with("CREATE ")
+                    && !(history
+                        && schema == NATIVE_HISTORY_SCHEMA
+                        && ddl.starts_with("CREATE TRIGGER history_import_no_replace "))
                     && !ddl.starts_with("CREATE TEMP ")
                     && !(interactions.is_some_and(|current| schema != current)
                         && ddl.starts_with("CREATE VIEW live_requests "))
@@ -892,6 +898,10 @@ const PLAN: &[migrations::Migration] = &[
         version: 60,
         sql: CLAUDE_FORKS_SCHEMA,
     },
+    migrations::Migration {
+        version: 61,
+        sql: CLAUDE_HISTORY_SCHEMA,
+    },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;
@@ -953,6 +963,14 @@ async fn open_with(
             } else if step.sql == PI_TOOLS_SCHEMA {
                 verify_identity_objects(&mut db, RENEWAL_SCHEMA, MANAGED_BRANCH_SCHEMA, None)
                     .await?;
+            } else if step.sql == CLAUDE_HISTORY_SCHEMA {
+                verify_identity_objects(
+                    &mut db,
+                    RENEWAL_SCHEMA,
+                    MANAGED_BRANCH_SCHEMA,
+                    Some(CLAUDE_FORKS_SCHEMA),
+                )
+                .await?;
             } else if step.sql == CLAUDE_FORKS_SCHEMA {
                 verify_identity_objects(
                     &mut db,

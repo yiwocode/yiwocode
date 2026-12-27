@@ -172,8 +172,12 @@ impl Owned {
     }
 
     /// The current directory must be a fresh name under private host storage.
-    pub(crate) async fn launch_private(command: Command, permit: Permit) -> Result<Self, Error> {
-        Self::launch_held(command, permit, None, None, Workspace::CreatePrivate).await
+    pub(crate) async fn launch_private(
+        command: Command,
+        permit: Permit,
+        writer: Option<std::fs::File>,
+    ) -> Result<Self, Error> {
+        Self::launch_held(command, permit, writer, None, Workspace::CreatePrivate).await
     }
 
     async fn launch_held(

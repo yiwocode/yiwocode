@@ -30,6 +30,9 @@ impl Parent {
     pub(crate) fn timer_directory(&self, id: &str) -> std::path::PathBuf {
         self.scratch.join(format!("claude-timer-{id}"))
     }
+    pub(crate) fn claude_history_root(&self) -> std::path::PathBuf {
+        self.scratch.join("claude-history")
+    }
     pub(crate) fn history_root(&self) -> std::path::PathBuf {
         self.scratch.join("rpi-history")
     }

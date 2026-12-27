@@ -20,7 +20,7 @@ pub(super) const VERSION: &str = "2.1.353";
 // Environment API keys have no stable public account ID in auth status.
 // Keep their sessions within one service lifetime. Never store a key or
 // derive an identifier from one, even to continue after a restart.
-fn instance() -> Result<&'static str> {
+pub(super) fn instance() -> Result<&'static str> {
     static INSTANCE: OnceLock<String> = OnceLock::new();
     if let Some(id) = INSTANCE.get() {
         return Ok(id);
@@ -182,7 +182,7 @@ pub(crate) async fn probe_new(effort: &str) -> Probe {
 enum Discovery {
     DefaultBinding,
     Catalog,
-    Session(Target),
+    Session(Box<Target>),
 }
 
 impl Discovery {
@@ -228,6 +228,7 @@ impl Fork {
 }
 
 struct Target {
+    custody: Option<super::handoff::Custody>,
     context: Lookup,
     fork: Option<Fork>,
     directory: std::path::PathBuf,
@@ -243,19 +244,25 @@ pub(crate) async fn probe_session(
     resume: bool,
     fork: Option<Fork>,
     context: Lookup,
+    custody: Option<super::handoff::Custody>,
 ) -> (Probe, Option<ClaudeSession>) {
-    discovery(Discovery::Session(Target {
+    discovery(Discovery::Session(Box::new(Target {
+        custody,
         context,
         fork,
         directory,
         binding,
         effort,
         resume,
-    }))
+    })))
     .await
 }
 
-async fn discovery(request: Discovery) -> (Probe, Option<ClaudeSession>) {
+async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
+    let custody = match &mut request {
+        Discovery::Session(t) => t.custody.take(),
+        _ => None,
+    };
     static SLOTS: Semaphore = Semaphore::const_new(2);
     let target = match &request {
         Discovery::Session(t) => Some(t),
@@ -317,7 +324,13 @@ async fn discovery(request: Discovery) -> (Probe, Option<ClaudeSession>) {
         #[cfg(target_os = "linux")]
         let program = std::path::PathBuf::from(cmd.get_program());
         cmd.arg("--no-session-persistence");
-        let mut child = Owned::launch(cmd, permit).await?;
+        let writer = super::handoff::acquire(custody).await?;
+        let mut child = Owned::launch_with_writer(
+            cmd,
+            permit,
+            writer.as_ref().map(std::fs::File::try_clone).transpose()?,
+        )
+        .await?;
         let mut levels = super::control::inspect(
             &mut child,
             model,
@@ -352,7 +365,13 @@ async fn discovery(request: Discovery) -> (Probe, Option<ClaudeSession>) {
                 let id = session(&t.binding)?;
                 info.listing = Some(
                     runtime
-                        .inspect(&t.directory, id, permit, t.context == Lookup::Records)
+                        .inspect(
+                            &t.directory,
+                            id,
+                            permit,
+                            t.context == Lookup::Records,
+                            writer,
+                        )
                         .await,
                 );
             } else if t.context == Lookup::Plugins {
@@ -553,6 +572,7 @@ pub(super) async fn launch(
     session: &str,
     purpose: Purpose,
     options: &super::Options,
+    writer: Option<std::fs::File>,
     model: &str,
     effort: &str,
 ) -> Result<(Owned, bool)> {
@@ -695,9 +715,19 @@ pub(super) async fn launch(
         cmd.args(["--effort", effort]);
     }
     let mut child = if choice.is_some_and(Choice::cron) {
-        Owned::launch_private(cmd, permit).await?
+        Owned::launch_private(
+            cmd,
+            permit,
+            writer.as_ref().map(std::fs::File::try_clone).transpose()?,
+        )
+        .await?
     } else {
-        Owned::launch(cmd, permit).await?
+        Owned::launch_with_writer(
+            cmd,
+            permit,
+            writer.as_ref().map(std::fs::File::try_clone).transpose()?,
+        )
+        .await?
     };
     if purpose != Purpose::Transfer {
         super::control::inspect(
@@ -728,7 +758,9 @@ pub(super) async fn launch(
         }
         let permit = child.guard.wait().await?;
         let runtime = super::history::Runtime::configured().ok_or(Error::Identity)?;
-        child = runtime.prepare(workspace, session, permit, op).await?;
+        child = runtime
+            .prepare(workspace, session, permit, op, writer)
+            .await?;
         return Ok((child, false));
     }
     Ok((child, shell))

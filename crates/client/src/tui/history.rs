@@ -12,6 +12,8 @@ pub(super) fn change_label(change: &Change) -> &'static str {
 }
 
 pub(super) struct Import {
+    pub origin: Option<Box<Project>>,
+    pub source: String,
     pub project: String,
     pub workspace: String,
     pub selector: String,
@@ -304,6 +306,7 @@ use crate::{projects::Project, sessions::history::History};
 pub(super) struct Browser {
     project: Project,
     items: Vec<History>,
+    refusal: Option<String>,
     query: String,
     index: usize,
     pub searching: bool,
@@ -316,12 +319,18 @@ impl Browser {
             project,
             items,
             query: String::new(),
+            refusal: None,
             index: 0,
             searching: false,
             review: false,
         }
     }
 
+    pub(super) fn refused(project: Project, source: String) -> Self {
+        let mut view = Self::new(project, Vec::new());
+        view.refusal = Some(source);
+        view
+    }
     fn results(&self) -> impl Iterator<Item = &History> {
         let term = self.query.trim().to_lowercase();
         self.items.iter().filter(move |h| {
@@ -335,10 +344,14 @@ impl Browser {
         frame.title = tr("Restore native history", "恢复原生历史").into();
         let items: Vec<_> = self.results().collect();
         let selected = items.get(self.index);
-        let source = if selected.is_some_and(|h| h.source == "acp") {
-            "ACP"
-        } else {
-            "RPi"
+        let source = match selected
+            .map(|h| h.source.as_str())
+            .or(self.refusal.as_deref())
+        {
+            Some("acp") => "ACP",
+            Some("claude") => "Claude Code",
+            Some("rpi") => "RPi",
+            _ => tr("History", "历史"),
         };
         frame.rows.push(format!(
             "{}  /  {}    {}",
@@ -346,6 +359,18 @@ impl Browser {
             source,
             tr("Recent history", "近期历史")
         ));
+        if self.refusal.is_some() {
+            wrap(
+                &mut frame.rows,
+                tr(
+                    "Link not confirmed. Check existing sessions and the host writer before retrying.",
+                    "未确认关联。请先核对已有会话和主机写入进程。",
+                ),
+                frame.width,
+            );
+            frame.keys = tr(" r check again   Esc home ", " r 重新检查   Esc 首页 ").into();
+            return false;
+        }
         if !self.review {
             if self.searching || !self.query.is_empty() {
                 frame
@@ -383,8 +408,8 @@ impl Browser {
             )
         } else {
             tr(
-                " j/k move   / search   Enter view options   Esc home ",
-                " j/k 选择   / 查找   Enter 查看恢复选项   Esc 首页 ",
+                " j/k move   / search   r recheck   Enter options   Esc home ",
+                " j/k 选择   / 查找   r 复查   Enter 恢复选项   Esc 首页 ",
             )
         }
         .into();
@@ -416,6 +441,10 @@ impl Browser {
         }
         frame.rows.push(String::new());
         let help = match h.state.as_str() {
+            "available" if self.review && h.source == "claude" => tr(
+                "Link text once. Sending continues this Claude Code conversation. A server restart ends native access.",
+                "关联一次文本历史。发送消息会延续原 Claude Code 上下文。服务重启后无法再使用此原生绑定。",
+            ),
             "available" if self.review => tr(
                 "Link once. Only sending runs RPi in the original context.",
                 "重复关联会打开同一会话。发送消息时才在原上下文中运行 RPi。",
@@ -449,13 +478,13 @@ impl Browser {
         if !self.searching && h.state != "available" {
             frame.keys = if p.session_id.is_some() {
                 tr(
-                    " j/k move   / search   Enter view record   Esc home ",
-                    " j/k 选择   / 查找   Enter 查看记录   Esc 首页 ",
+                    " j/k move   / search   r recheck   Enter record   Esc home ",
+                    " j/k 选择   / 查找   r 复查   Enter 记录   Esc 首页 ",
                 )
             } else {
                 tr(
-                    " j/k move   / search   Esc home ",
-                    " j/k 选择   / 查找   Esc 首页 ",
+                    " j/k move   / search   r recheck   Esc home ",
+                    " j/k 选择   / 查找   r 复查   Esc 首页 ",
                 )
             }
             .into();
@@ -484,6 +513,8 @@ impl Browser {
                 Key::Char('y') if confirmed => {
                     let entry = self.results().nth(self.index)?;
                     return Some(Action::Import(Import {
+                        origin: Some(Box::new(self.project.clone())),
+                        source: entry.source.clone(),
                         project: self.project.id.clone(),
                         workspace: self.project.workspace_id.clone(),
                         selector: entry.id.clone(),
@@ -494,7 +525,8 @@ impl Browser {
         } else {
             match key {
                 Key::Esc => return Some(Action::Home),
-                Key::Char('/') => self.searching = true,
+                Key::Char('r') => return Some(Action::Histories(self.project.clone())),
+                Key::Char('/') if self.refusal.is_none() => self.searching = true,
                 Key::Char('j') | Key::Down if self.index + 1 < self.results().count() => {
                     self.index += 1
                 }
@@ -511,4 +543,19 @@ impl Browser {
         }
         None
     }
+}
+
+#[test]
+fn history_recheck_refreshes_the_same_project_without_opening_a_session() {
+    let project: Project = serde_json::from_value(serde_json::json!({
+        "id":"1".repeat(32),"name":"Atlas","workspaceId":"2".repeat(32),"revision":1,"aclRevision":1
+    }))
+    .unwrap();
+    let mut browser = Browser::new(project.clone(), Vec::new());
+    assert!(
+        matches!(browser.input(Key::Char('r'),false),Some(Action::Histories(p)) if p.id==project.id)
+    );
+    browser.searching = true;
+    assert!(browser.input(Key::Char('r'), false).is_none());
+    assert_eq!(browser.query, "r");
 }

@@ -8,13 +8,17 @@ use super::{
     Digest, Error, Failure, Import, Message, Output, PasswordSession, ProjectResult, Sha256,
     SqliteConnection, Transcript, one, record, session_id,
 };
+use crate::infrastructure::claude::live::{self as claude, handoff};
 use crate::{
     application::login::{Clock, projects::Operation},
     domain::{
         authorization::ProjectId,
         history::{Metadata, Preview, State},
     },
-    infrastructure::rpi::live::offers::{self, Offer},
+    infrastructure::{
+        history::{Offer, Scope, hex},
+        rpi::live::offers,
+    },
 };
 use sqlx::{Connection, Row};
 
@@ -94,22 +98,34 @@ pub(in crate::infrastructure::login) async fn execute(
     } else {
         Vec::new()
     };
+    let claude_models = if handoff::account().is_some() {
+        claude::probe_new("default").await.models
+    } else {
+        Vec::new()
+    };
     let mut offers = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let cwd = parent.coding_path(&root, &identity)?;
-        offers::Scope {
+        let cwd = parent.coding_path(&root, &identity).map_err(native_error)?;
+        let mut scope = Scope {
             root: parent.history_root(),
             project,
             owner,
             workspace,
             cwd,
-        }
-        .scan(selected.as_deref())
+        };
+        let mut entries = scope.scan(selected.as_deref()).map_err(native_error)?;
+        scope.root = parent.claude_history_root();
+        entries.extend(handoff::scan(&scope, selected.as_deref()).map_err(native_error)?);
+        Ok::<_, Error>(entries)
     })
     .await
-    .map_err(native_error)?
-    .map_err(native_error)?;
+    .map_err(native_error)??;
     for item in &mut offers {
+        let models = if item.metadata.source == "claude" {
+            &claude_models
+        } else {
+            &models
+        };
         if let Some(history) = &item.history
             && !models.iter().any(|m| {
                 item.metadata
@@ -126,6 +142,26 @@ pub(in crate::infrastructure::login) async fn execute(
     let now = clock()?;
     if authorize(&mut tx, host, exposure, actor, &op, project, now).await? != target {
         return Err(Error::Conflict);
+    }
+    // A Claude UUID cannot be enrolled a second time under a new process
+    // instance or a different grant, including after a provider transfer.
+    for offer in offers.iter_mut().filter(|o| o.metadata.source == "claude") {
+        let (_, id) = offer.native.split_once('/').ok_or(Error::Conflict)?;
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM bindings b
+            LEFT JOIN history_imports h USING(session_id)
+            WHERE b.namespace='claude-native' AND substr(b.native_id,-36)=?
+            AND (b.native_id<>? OR h.selector IS NULL OR h.selector<>?))",
+        )
+        .bind(id)
+        .bind(&offer.native)
+        .bind(&offer.metadata.id)
+        .fetch_one(&mut *tx)
+        .await?
+        {
+            offer.metadata.state = State::Unverified;
+            offer.history = None;
+        }
     }
     let result = if let Operation::Import(input) = op {
         let item = offers
@@ -154,7 +190,7 @@ pub(in crate::infrastructure::login) async fn execute(
         for row in rows {
             let sid: String = row.try_get("session_id")?;
             items.push(Metadata {
-                id: offers::hex(&Sha256::digest(sid.as_bytes())),
+                id: hex(&Sha256::digest(sid.as_bytes())),
                 source: "acp",
                 state: State::Unsupported,
                 preview: Some(Preview {
@@ -192,9 +228,15 @@ async fn associate(
     }
     let history = item.history.ok_or(Error::Conflict)?;
     let preview = item.metadata.preview.ok_or(Failure::InvalidState)?;
+    let profile = item.metadata.source;
+    let (namespace, domain) = match profile {
+        "rpi" => ("rpi-native", b"\0yiwo/import/rpi/1".as_slice()),
+        "claude" => ("claude-native", b"\0yiwo/import/claude/1".as_slice()),
+        _ => return Err(Error::Conflict),
+    };
     if let Some(row)=sqlx::query("SELECT h.session_id,h.selector,h.source_digest,h.item_count,s.owner_id,s.workspace_id
         FROM bindings b JOIN sessions s USING(session_id) LEFT JOIN history_imports h USING(session_id)
-        WHERE b.namespace='rpi-native' AND b.native_id=?").bind(&item.native).fetch_optional(&mut *db).await?{
+        WHERE b.namespace=? AND b.native_id=?").bind(namespace).bind(&item.native).fetch_optional(&mut *db).await?{
         if row.try_get::<&str,_>("owner_id")?!=actor.user || row.try_get::<&str,_>("workspace_id")?!=target.workspace{return Err(Error::Missing);}
         if row.try_get::<Option<&str>,_>("selector")?!=Some(&input.selector) ||
             row.try_get::<&[u8],_>("source_digest")?!=history.digest || row.try_get::<i64,_>("item_count")?!=history.messages.len() as i64{return Err(Error::Conflict);}
@@ -204,18 +246,18 @@ async fn associate(
         return Err(Error::Conflict);
     }
     let key = Sha256::new()
-        .chain_update(b"\0yiwo/import/rpi/1")
+        .chain_update(domain)
         .chain_update(&input.selector)
         .finalize();
     let sid:String=sqlx::query_scalar("INSERT INTO coding_opens(session_id,owner_id,device_id,create_key,workspace_id,profile_id,
-        profile_revision,model,effort,acl_revision,attempted_at) VALUES(lower(hex(randomblob(16))),?,?,?,?,'rpi',1,?,?,?,?) RETURNING session_id")
-        .bind(&actor.user).bind(actor.binding.device.as_slice()).bind(key.as_slice()).bind(&target.workspace)
+        profile_revision,model,effort,acl_revision,attempted_at) VALUES(lower(hex(randomblob(16))),?,?,?,?,?,1,?,?,?,?) RETURNING session_id")
+        .bind(&actor.user).bind(actor.binding.device.as_slice()).bind(key.as_slice()).bind(&target.workspace).bind(profile)
         .bind(&preview.model).bind(&history.effort).bind(target.acl).bind(now).fetch_one(&mut *db).await?;
     one(sqlx::query("INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
         SELECT session_id,owner_id,workspace_id,?,profile_id,profile_revision,model,?,create_key FROM coding_opens WHERE session_id=?")
         .bind(preview.title).bind(now).bind(&sid).execute(&mut *db).await?.rows_affected())?;
     one(sqlx::query("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
-        VALUES(lower(hex(randomblob(16))),?,'rpi',1,?,'rpi-native',?)").bind(&sid).bind(&preview.model).bind(&item.native).execute(&mut *db).await?.rows_affected())?;
+        VALUES(lower(hex(randomblob(16))),?,?,1,?,?,?)").bind(&sid).bind(profile).bind(&preview.model).bind(namespace).bind(&item.native).execute(&mut *db).await?.rows_affected())?;
     one(sqlx::query("INSERT INTO session_creation_audit(session_id,event_id,request_id,recorded_at,server_id,user_id,device_id,action,outcome,reason)
         VALUES(?,randomblob(16),randomblob(16),?,?,?,?,'session.create','success','private')")
         .bind(&sid).bind(now).bind(&target.server).bind(&actor.user).bind(actor.binding.device.as_slice()).execute(&mut *db).await?.rows_affected())?;
@@ -241,4 +283,33 @@ async fn associate(
         },
     )
     .await
+}
+
+pub(in crate::infrastructure::login) async fn custody(
+    db: &mut SqliteConnection,
+    parent: &crate::infrastructure::roots::Parent,
+    cwd: &std::path::Path,
+    binding: &str,
+) -> ProjectResult<Option<handoff::Custody>> {
+    let row=sqlx::query("SELECT h.project_id,s.workspace_id,h.user_id,h.selector,h.source_digest FROM history_imports h
+       JOIN sessions s USING(session_id) JOIN bindings b USING(session_id)
+       WHERE b.namespace='claude-native' AND b.since_revision=1 AND b.native_id=?").bind(binding).fetch_optional(db).await?;
+    row.map(|row| {
+        Ok(handoff::Custody {
+            scope: Scope {
+                cwd: cwd.to_owned(),
+                root: parent.claude_history_root(),
+                project: crate::domain::authorization::ProjectId::decode(
+                    row.try_get("project_id")?,
+                )
+                .ok_or(Error::Conflict)?,
+                workspace: row.try_get("workspace_id")?,
+                owner: row.try_get("user_id")?,
+            },
+            binding: binding.to_owned(),
+            selector: row.try_get("selector")?,
+            digest: row.try_get("source_digest")?,
+        })
+    })
+    .transpose()
 }

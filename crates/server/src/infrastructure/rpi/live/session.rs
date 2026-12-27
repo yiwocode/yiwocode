@@ -145,7 +145,7 @@ impl Exchange {
 pub(super) fn digest(messages: &[super::Value]) -> Option<String> {
     use sha2::{Digest, Sha256};
     let bytes = zeroize::Zeroizing::new(serde_json::to_vec(messages).ok()?);
-    Some(super::offers::hex(&Sha256::digest(&bytes)))
+    Some(crate::infrastructure::history::hex(&Sha256::digest(&bytes)))
 }
 
 // Match the native stream in order, including additions and removals

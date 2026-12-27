@@ -23,7 +23,7 @@ pub(super) async fn plan(
     let server = writers::authorize(&mut tx, actor, session, clock, exposure, store.3).await?;
     let row=sqlx::query(
         "SELECT s.workspace_id,s.revision,b.native_id,b.binding_id,
-        b.since_revision>1 OR EXISTS(SELECT 1 FROM claude_forks f WHERE f.session_id=s.session_id AND f.cleared=1) OR EXISTS(SELECT 1 FROM commands prior JOIN dispatch_attempts a USING(command_id)
+        b.since_revision>1 OR (b.namespace='claude-native' AND EXISTS(SELECT 1 FROM history_imports i WHERE i.session_id=s.session_id)) OR EXISTS(SELECT 1 FROM claude_forks f WHERE f.session_id=s.session_id AND f.cleared=1) OR EXISTS(SELECT 1 FROM commands prior JOIN dispatch_attempts a USING(command_id)
           WHERE prior.binding_id=b.binding_id AND prior.operation IN ('turn.start','queue.add','queue.update')) AS resume,b.profile_id,b.profile_revision,b.model,b.namespace,x.effort,
         b.since_revision=1 AND EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported, coalesce(t.state,'idle') AS state,coalesce(n.generation,0) AS lease,
         (EXISTS(SELECT 1 FROM handoff_holds h WHERE h.session_id=s.session_id) OR EXISTS(SELECT 1 FROM unresolved_handoffs h WHERE h.session_id=s.session_id)
@@ -158,6 +158,17 @@ pub(super) async fn plan(
     } else {
         None
     };
+    let custody = if provider == Provider::Claude {
+        super::super::imports::native::custody(
+            &mut tx,
+            parent,
+            &directory,
+            row.try_get("native_id")?,
+        )
+        .await?
+    } else {
+        None
+    };
     let forkable = provider == Provider::Claude
         && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM claude_fork_sources WHERE session_id=?)",
@@ -216,7 +227,7 @@ pub(super) async fn plan(
         Some(Box::new(
             move |context| -> crate::application::login::capabilities::Inspection {
                 Box::pin(crate::infrastructure::claude::live::probe_session(
-                    directory, native, effort, resume, fork, context,
+                    directory, native, effort, resume, fork, context, custody,
                 ))
             },
         ) as _)

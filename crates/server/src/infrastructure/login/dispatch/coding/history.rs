@@ -70,7 +70,7 @@ pub(super) async fn expected(
 }
 
 use super::{Error, PathBuf, ProjectId, native_error};
-use crate::infrastructure::rpi::live::offers;
+use crate::infrastructure::history as offers;
 use sqlx::Row;
 
 pub(super) struct Handoff {
