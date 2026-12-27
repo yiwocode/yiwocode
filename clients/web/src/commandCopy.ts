@@ -157,7 +157,7 @@ const labels = new Map<string, readonly [string, string]>([
 export function describeCommand(name: string, draft: string, t: Copy) {
   const label = labels.get(name);
   if (label) return t(...label);
-  if (inspections.some(([n]) => n === name))
+  if (inspections.some((item) => item.name === name))
     return t("Inspect session", "查看会话设置");
   if (name === "compact")
     return draft.trim() === "/compact"

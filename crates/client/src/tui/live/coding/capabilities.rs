@@ -5,7 +5,7 @@ use super::{
     wrap,
 };
 use serde_json::Value;
-use yiwocode_protocol::native::listing::Lookup;
+use yiwocode_protocol::native::{listing::Lookup, shortcuts};
 mod listing;
 use tokio::{sync::oneshot, task::JoinHandle};
 use yiwocode_protocol::{
@@ -39,30 +39,6 @@ impl Drop for Pending {
         self.task.abort()
     }
 }
-const INSPECTIONS: [(&str, &str); 21] = [
-    ("model", "model.list"),
-    ("context", "context.used"),
-    ("config", "config.read"),
-    ("mcp", "mcp.status"),
-    ("agents", "agent.list"),
-    ("commands", "nativeCommands.list"),
-    ("cost", "cost.total"),
-    ("history", "session.read"),
-    ("records", "session.messages"),
-    ("cli", "command.version"),
-    ("builtins", "command.version"),
-    ("sdk", "command.version"),
-    ("host", "command.version"),
-    ("version", "command.version"),
-    ("models", "model.list"),
-    ("styles", "config.read"),
-    ("usage", "command.usage"),
-    ("hooks", "hooks.list"),
-    ("plugins", "plugin.list"),
-    ("permissions", "permission.rules"),
-    ("skills", "skills.list"),
-];
-
 struct Report {
     claude: Option<yiwocode_protocol::native::inspection::ClaudeSession>,
     notices: Vec<String>,
@@ -811,128 +787,45 @@ impl Room {
             if super::claude(self.snapshot()) && self.coding.capabilities.has("reasoning") {
                 items.push("effort");
             }
-            if self
-                .coding
-                .capabilities
-                .report
-                .as_ref()
-                .is_some_and(|r| !r.details.is_empty())
+            let menu = &self.coding.capabilities;
+            if super::claude(self.snapshot())
+                && let Some(info) = menu.claude()
             {
-                for (name, feature) in INSPECTIONS {
-                    let available = if matches!(name, "history" | "records") {
-                        self.coding
-                            .capabilities
-                            .claude()
-                            .is_some_and(|info| info.history_probe)
+                for item in shortcuts::inspections() {
+                    let available = if matches!(item.name, "history" | "records") {
+                        info.history_probe
                     } else {
-                        self.coding.capabilities.has(feature)
+                        menu.has(item.feature)
                     };
                     if available {
-                        items.push(name);
+                        items.push(item.name);
+                    }
+                }
+                for action in shortcuts::actions() {
+                    if action.offered(info, |feature| menu.has(feature)) {
+                        items.push(action.name);
                     }
                 }
             }
-            if super::claude(self.snapshot()) && self.coding.capabilities.has("model.set") {
-                items.push("use-model");
-            }
-            if self.coding.capabilities.has("mcp.call")
-                && self.coding.capabilities.claude().is_some_and(|i| i.resumed)
-            {
-                items.push("mcp-call");
-                items.push("mcp-reconnect");
-                if self.coding.capabilities.has("mcpServer.resource.read") {
-                    items.push("mcp-read");
-                }
-            }
-            if self.coding.capabilities.has("agent.delegate") {
-                items.push(if super::claude(self.snapshot()) {
-                    "delegate"
-                } else {
-                    "subagent"
-                });
-            }
-            if self.coding.capabilities.has("session.metadata.update")
-                && let Some(yiwocode_protocol::native::listing::Listing::History {
-                    tagged: Some(tagged),
-                    ..
-                }) = self
-                    .coding
-                    .capabilities
-                    .claude()
-                    .and_then(|info| info.listing.as_ref())
-            {
-                if self.coding.capabilities.has("session.name.set") {
-                    items.push("native-title");
-                }
-                items.push(if *tagged {
-                    "native-untag"
-                } else {
-                    "native-tag"
-                });
+            if pi(self.snapshot()) && menu.has("agent.delegate") {
+                items.push("subagent");
             }
             for (feature, name) in [
-                ("session.archive", "native-archive"),
-                ("session.unarchive", "native-unarchive"),
-                ("config.session", "language"),
-                ("session.readState.update", "read-state"),
-                ("workspace.addRoot", "root"),
-                ("nativeCommands.invoke", "init"),
-                ("nativeCommands.invoke", "recap"),
-                ("agent.list", "list-agents"),
-                ("skills.invoke", "skill"),
-                ("option.promptSuggestions", "suggest"),
-                ("tools.deny", "deny-tools"),
-                ("session.checkpoint", "checkpoint"),
-                ("session.rewind", "rewind"),
-                ("cost.budget", "budget"),
-                ("option.bare", "bare"),
-                ("option.excludeDynamicSystemPromptSections", "dynamic"),
-                ("prompt.system", "system"),
-                ("prompt.append", "append"),
-                ("option.permissionPrompts", "prompts"),
-                ("option.replayUserMessages", "receipt"),
-                ("command.review", "code-review"),
-                ("session.name.set", "rename"),
-                ("display.theme", "color"),
-                ("session.goal.get", "goal"),
-                ("permission.mode", "mode"),
-                ("thinking.level.set", "thinking"),
-                ("tools.webFetch", "fetch"),
-                ("tools.process", "monitor"),
-                ("tools.shell.background", "job"),
-                ("hooks.events", "watch"),
-                ("mcp.call", "mcp-tool"),
-                ("tools.select", "wake"),
-                ("tools.select", "cron"),
-                ("tools.select", "report"),
-                ("tools.select", "tools"),
-                ("output.structured", "json"),
-                ("agent.select", "agent"),
-                ("config.session", "style"),
-                ("option.autocompact", "autocompact"),
                 ("session.fork", "fork"),
                 ("display.clear", "clear"),
                 ("session.compact.start", "compact"),
             ] {
-                if matches!(
-                    name,
-                    "init" | "recap" | "list-agents" | "clear" | "code-review" | "rename"
-                ) && !self.coding.capabilities.claude().is_some_and(|info| {
-                    if name == "init" {
-                        info.project_guide
-                    } else {
-                        info.session_actions.iter().any(|n| n == name)
-                    }
-                }) {
-                    continue;
-                }
-                if name == "cron" && !self.coding.capabilities.claude().is_some_and(|c| c.resumed) {
+                if name == "clear"
+                    && !menu
+                        .claude()
+                        .is_some_and(|info| info.session_actions.iter().any(|n| n == name))
+                {
                     continue;
                 }
                 if matches!(name, "fork" | "clear") && !self.can_branch(name == "clear") {
                     continue;
                 }
-                if self.coding.capabilities.has(feature) {
+                if menu.has(feature) {
                     items.push(name);
                 }
             }
@@ -1272,7 +1165,7 @@ impl Room {
                         return Some(Command::Stay);
                     };
                     if k.code == Key::Enter
-                        && INSPECTIONS.iter().any(|(n, _)| *n == name)
+                        && shortcuts::inspections().iter().any(|i| i.name == name)
                         && !self.draft.trim().contains(char::is_whitespace)
                     {
                         menu.inspect(name);
@@ -1481,7 +1374,7 @@ impl Room {
             return Command::Stay;
         }
         if let Some(name) = self.draft.trim().strip_prefix('/')
-            && INSPECTIONS.iter().any(|(n, _)| *n == name)
+            && shortcuts::inspections().iter().any(|i| i.name == name)
             && self.slash_items().contains(&name)
         {
             let menu = &mut self.coding.capabilities;
@@ -1526,56 +1419,7 @@ impl Room {
             return Command::Stay;
         }
         if let Some(name) = action_name(&self.draft)
-            && matches!(
-                name,
-                "/json"
-                    | "/style"
-                    | "/agent"
-                    | "/autocompact"
-                    | "/wake"
-                    | "/cron"
-                    | "/report"
-                    | "/tools"
-                    | "/mcp-read"
-                    | "/mcp-reconnect"
-                    | "/mcp-call"
-                    | "/mcp-tool"
-                    | "/watch"
-                    | "/fetch"
-                    | "/monitor"
-                    | "/job"
-                    | "/read-state"
-                    | "/root"
-                    | "/init"
-                    | "/skill"
-                    | "/suggest"
-                    | "/deny-tools"
-                    | "/checkpoint"
-                    | "/rewind"
-                    | "/budget"
-                    | "/bare"
-                    | "/dynamic"
-                    | "/system"
-                    | "/append"
-                    | "/prompts"
-                    | "/delegate"
-                    | "/receipt"
-                    | "/language"
-                    | "/use-model"
-                    | "/mode"
-                    | "/thinking"
-                    | "/native-archive"
-                    | "/native-unarchive"
-                    | "/native-title"
-                    | "/native-tag"
-                    | "/native-untag"
-                    | "/code-review"
-                    | "/rename"
-                    | "/color"
-                    | "/recap"
-                    | "/list-agents"
-                    | "/goal"
-            )
+            && name.strip_prefix('/').and_then(shortcuts::action).is_some()
             && super::claude(self.replay.snapshot())
             && self.position.delivery.is_none()
             && self.replay.snapshot().active_turn.is_none()

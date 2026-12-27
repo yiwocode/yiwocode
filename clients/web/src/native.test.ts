@@ -1161,3 +1161,31 @@ test("Claude status can recheck history without activating services from a filte
   );
   expect(recheckInspection("Claude Code", "", "mcp")).toBe("");
 });
+
+import { choices } from "./structured";
+import { inspections, lookupQuery } from "./claudeSession";
+
+test("bundled selectors preserve prompts and bind only exact arguments", () => {
+  const scope = { agents: [], styles: [], limit: 0, auto: false };
+  const names = [...inspections, ...choices].map((item) => item.name);
+  expect(new Set(names).size).toBe(names.length);
+  for (const item of inspections) {
+    expect(lookupQuery(item.name)).toBe(item.query);
+    expect(lookupQuery(item.name + "&extra")).toBe("");
+  }
+  for (const { name, presets } of choices) {
+    if (!presets) continue;
+    for (const { argument, choice } of presets) {
+      expect(turn(`/${name} ${argument}  text`, scope)).toEqual({
+        choice,
+        prompt: " text",
+      });
+    }
+    expect(turn(`/${name} invalid text`, scope)).toBeUndefined();
+    expect(turn(`/${name} ${presets[0]?.argument} `, scope)).toBeUndefined();
+  }
+  expect(turn("/language English  text", scope)).toEqual({
+    choice: { language: "English" },
+    prompt: " text",
+  });
+});

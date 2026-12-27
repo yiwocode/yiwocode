@@ -76,28 +76,11 @@ impl Lookup {
     }
     /// Link a typed slash shortcut to one lookup.
     pub fn shortcut(name: &str) -> Self {
-        match name {
-            "context" => Self::Context,
-            "config" => Self::Config,
-            "hooks" => Self::Hooks,
-            "plugins" => Self::Plugins,
-            "skills" => Self::Skills,
-            "permissions" => Self::Permissions,
-            "usage" => Self::Usage,
-            "styles" => Self::Styles,
-            "mcp" => Self::Mcp,
-            "models" => Self::Models,
-            "commands" => Self::Commands,
-            "history" => Self::History,
-            "records" => Self::Records,
-            "cost" => Self::Cost,
-            "cli" => Self::Cli,
-            "builtins" => Self::Builtins,
-            "sdk" => Self::Sdk,
-            "host" => Self::Host,
-            "version" => Self::Version,
-            _ => Self::Basic,
-        }
+        super::shortcuts::inspections()
+            .iter()
+            .find(|item| item.name == name)
+            .and_then(|item| Self::decode(item.query.strip_prefix('?')))
+            .unwrap_or_default()
     }
     /// Canonical v1 query suffix.
     pub fn suffix(self) -> &'static str {

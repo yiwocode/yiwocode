@@ -1,3 +1,4 @@
+import shortcuts from "../../../crates/protocol/src/native/shortcuts.json";
 import { builtins } from "./claudeBuiltins";
 import { guide } from "./claudeGuide";
 import { settings } from "./claudeSettings";
@@ -121,30 +122,6 @@ export function claudeSession(value: unknown) {
     commands: count(data.commands, 2048),
   };
 }
-
-export const inspections = [
-  ["commands", "nativeCommands.list"],
-  ["cost", "cost.total"],
-  ["history", "session.read"],
-  ["records", "session.messages"],
-  ["cli", "command.version"],
-  ["builtins", "command.version"],
-  ["sdk", "command.version"],
-  ["host", "command.version"],
-  ["version", "command.version"],
-  ["models", "model.list"],
-  ["styles", "config.read"],
-  ["usage", "command.usage"],
-  ["hooks", "hooks.list"],
-  ["skills", "skills.list"],
-  ["plugins", "plugin.list"],
-  ["permissions", "permission.rules"],
-  ["model", "model.list"],
-  ["context", "context.used"],
-  ["agents", "agent.list"],
-  ["mcp", "mcp.status"],
-  ["config", "config.read"],
-] as const;
 
 export function claudeRows(
   data: ReturnType<typeof claudeSession>,
@@ -275,30 +252,10 @@ export function claudeRows(
   return shown;
 }
 
+export const inspections = shortcuts.inspections;
+
 export function lookupQuery(name: string) {
-  if (name === "context") return "?context=1";
-  return [
-    "config",
-    "hooks",
-    "plugins",
-    "skills",
-    "permissions",
-    "styles",
-    "models",
-    "commands",
-    "history",
-    "cost",
-    "records",
-    "cli",
-    "builtins",
-    "sdk",
-    "host",
-    "version",
-    "usage",
-    "mcp",
-  ].includes(name)
-    ? "?inspect=" + name
-    : "";
+  return inspections.find((item) => item.name === name)?.query ?? "";
 }
 
 function listing(value: unknown) {

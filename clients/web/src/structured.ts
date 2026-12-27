@@ -1,3 +1,4 @@
+import shortcuts from "../../../crates/protocol/src/native/shortcuts.json";
 export type Fields = Record<
   string,
   "boolean" | "integer" | "string" | "number"
@@ -79,55 +80,8 @@ export function textOnlyCommand(draft: string) {
   return /^\s*\/(init|skill|code-review)(?:\s|$)/u.exec(draft)?.[1];
 }
 
-export const choices = [
-  ["native-archive", "session.archive"],
-  ["native-unarchive", "session.unarchive"],
-  ["native-title", "session.name.set"],
-  ["native-tag", "session.metadata.update"],
-  ["native-untag", "session.metadata.update"],
-  ["code-review", "command.review"],
-  ["rename", "session.name.set"],
-  ["color", "display.theme"],
-  ["recap", "nativeCommands.invoke"],
-  ["list-agents", "agent.list"],
-  ["goal", "session.goal.get"],
-  ["read-state", "session.readState.update"],
-  ["root", "workspace.addRoot"],
-  ["init", "nativeCommands.invoke"],
-  ["skill", "skills.invoke"],
-  ["suggest", "option.promptSuggestions"],
-  ["deny-tools", "tools.deny"],
-  ["checkpoint", "session.checkpoint"],
-  ["rewind", "session.rewind"],
-  ["budget", "cost.budget"],
-  ["bare", "option.bare"],
-  ["dynamic", "option.excludeDynamicSystemPromptSections"],
-  ["system", "prompt.system"],
-  ["append", "prompt.append"],
-  ["prompts", "option.permissionPrompts"],
-  ["delegate", "agent.delegate"],
-  ["language", "config.session"],
-  ["receipt", "option.replayUserMessages"],
-  ["use-model", "model.set"],
-  ["mode", "permission.mode"],
-  ["thinking", "thinking.level.set"],
-  ["fetch", "tools.webFetch"],
-  ["monitor", "tools.process"],
-  ["job", "tools.shell.background"],
-  ["watch", "hooks.events"],
-  ["mcp-read", "mcpServer.resource.read"],
-  ["mcp-reconnect", "mcp.call"],
-  ["mcp-call", "mcp.call"],
-  ["mcp-tool", "mcp.call"],
-  ["wake", "tools.select"],
-  ["cron", "tools.select"],
-  ["report", "tools.select"],
-  ["tools", "tools.select"],
-  ["json", "output.structured"],
-  ["style", "config.session"],
-  ["agent", "agent.select"],
-  ["autocompact", "option.autocompact"],
-] as const;
+export const choices = shortcuts.actions;
+
 export type Choice =
   | { readState: "latest" }
   | { repoRoot: string }
@@ -493,13 +447,20 @@ export function turn(
   const json = structured(draft);
   if (json)
     return { prompt: json.prompt, choice: { outputFields: json.fields } };
-  const parts =
-    /^\/(agent|style|autocompact|tools|mcp-call|mcp-tool|watch|job|fetch|monitor|read-state|root|init|skill|suggest|deny-tools|checkpoint|budget|bare|dynamic|system|append|prompts|delegate|language|receipt|use-model|mode|thinking) ([^\s]+)\s([\s\S]+)$/u.exec(
-      draft.trimStart(),
-    );
+  const parts = /^\/([a-z-]+) ([^\s]+)\s([\s\S]+)$/u.exec(draft.trimStart());
   if (!parts?.[2] || !parts[3]?.trim()) return;
   const value = parts[2],
     prompt = parts[3];
+  const entry = choices.find(({ name }) => name === parts[1]);
+  if (!entry) return;
+  if (entry.presets) {
+    const choice = entry.presets.find(
+      (item) => item.argument === value,
+    )?.choice;
+    if (choice && validChoice(choice))
+      return { prompt, choice: choice as Choice };
+    return;
+  }
   if (
     parts[1] === "agent" &&
     agents.includes(value) &&
@@ -548,28 +509,8 @@ export function turn(
     return { prompt, choice: { repoRoot: value } };
   if (parts[1] === "read-state" && scope.resumed && value === "latest")
     return { prompt, choice: { readState: value } };
-  if (parts[1] === "checkpoint" && value === "on")
-    return { prompt, choice: { fileCheckpoint: true } };
   if (parts[1] === "budget" && /^(?:[1-9][0-9]{0,5}|1000000)$/u.test(value))
     return { prompt, choice: { budgetMicros: Number(value) } };
-  if (parts[1] === "bare" && value === "on")
-    return { prompt, choice: { bare: true } };
-  if (parts[1] === "dynamic" && value === "off")
-    return { prompt, choice: { excludeDynamic: true } };
-  if (parts[1] === "system" && value === "outline")
-    return { prompt, choice: { systemPreset: value } };
-  if (parts[1] === "append" && value === "outline")
-    return { prompt, choice: { appendPreset: value } };
-  if (parts[1] === "prompts" && value === "host")
-    return { prompt, choice: { permissionPrompts: value } };
-  if (parts[1] === "language" && (value === "English" || value === "Chinese"))
-    return { prompt, choice: { language: value } };
-  if (parts[1] === "receipt" && value === "on")
-    return { prompt, choice: { replayUser: true } };
-  if (parts[1] === "use-model" && value === "current")
-    return { prompt, choice: { useModel: "current" } };
-  if (parts[1] === "mode" && value === "plan")
-    return { prompt, choice: { permissionMode: "plan" } };
   if (parts[1] === "thinking" && value === "off" && scope.thinkingOff)
     return { prompt, choice: { thinkingBudget: 0 } };
   if (parts[1] === "fetch" && fetchPage(value) && scope.fetchPage === value)
@@ -578,8 +519,6 @@ export function turn(
     return { prompt, choice: { monitorShell: true } };
   if (parts[1] === "job" && value === "shell" && shell)
     return { prompt, choice: { backgroundShell: true } };
-  if (parts[1] === "watch" && value === "hooks")
-    return { prompt, choice: { hookEvents: true } };
   if (parts[1] === "mcp-call" && scope.resumed) {
     const item = mcp.find((t) => t.name === value);
     if (

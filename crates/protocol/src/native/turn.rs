@@ -435,6 +435,13 @@ pub fn parse(text: &str) -> Option<(Choice, &str)> {
     if prompt.trim().is_empty() {
         return None;
     }
+    if let Some(action) = super::shortcuts::action(command.strip_prefix('/')?)
+        && !action.presets.is_empty()
+    {
+        let preset = action.presets.iter().find(|p| p.argument == arg)?;
+        return (preset.choice.valid() && preset.choice.feature() == action.feature)
+            .then(|| (preset.choice.clone(), prompt));
+    }
     let choice = match command {
         "/deny-tools" => Choice::DenyTools(arg.split(',').map(str::to_owned).collect()),
         "/suggest" if matches!(arg, "on" | "off") => Choice::PromptSuggestions(arg == "on"),
@@ -447,25 +454,14 @@ pub fn parse(text: &str) -> Option<(Choice, &str)> {
         "/root" => Choice::RepoRoot(arg.into()),
         "/init" if arg == "project" && skill_text(prompt) => Choice::ProjectGuide(true),
         "/skill" if skill_text(prompt) => Choice::Skill(arg.into()),
-        "/checkpoint" if arg == "on" => Choice::FileCheckpoint(true),
         "/budget" if !arg.starts_with('0') && arg.bytes().all(|b| b.is_ascii_digit()) => {
             Choice::BudgetMicros(arg.parse().ok()?)
         }
-        "/bare" if arg == "on" => Choice::Bare(true),
-        "/dynamic" if arg == "off" => Choice::ExcludeDynamic(true),
-        "/system" => Choice::SystemPreset(arg.into()),
-        "/append" => Choice::AppendPreset(arg.into()),
-        "/prompts" => Choice::PermissionPrompts(arg.into()),
         "/delegate" => Choice::Delegate(arg.into()),
-        "/language" => Choice::Language(arg.into()),
-        "/receipt" if arg == "on" => Choice::ReplayUser(true),
-        "/use-model" => Choice::UseModel(arg.into()),
-        "/mode" => Choice::PermissionMode(arg.into()),
         "/thinking" if arg == "off" => Choice::ThinkingBudget(0),
         "/fetch" if fetch_page(arg) => return Some((Choice::WebFetch(arg.into()), rest)),
         "/monitor" if arg == "shell" => Choice::MonitorShell(true),
         "/job" if arg == "shell" => Choice::BackgroundShell(true),
-        "/watch" if arg == "hooks" => Choice::HookEvents(true),
         "/agent" => Choice::Agent(arg.into()),
         "/style" => Choice::OutputStyle(arg.into()),
         "/autocompact" if arg.bytes().all(|v| v.is_ascii_digit()) && !arg.starts_with('0') => {

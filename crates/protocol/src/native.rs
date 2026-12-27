@@ -6,6 +6,7 @@ pub mod listing;
 /// Explicit built-in command selections.
 pub mod local;
 pub mod output;
+pub mod shortcuts;
 pub mod slash;
 pub mod turn;
 

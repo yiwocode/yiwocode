@@ -173,7 +173,7 @@ export function NativeComposer({
     !workState.busy;
   if (idle) {
     if (availability.report?.claude)
-      for (const [name, feature] of inspections) {
+      for (const { name, feature } of inspections) {
         if (
           name === "history" || name === "records"
             ? availability.report.claude.historyProbe
@@ -184,36 +184,19 @@ export function NativeComposer({
     for (const name of branches)
       offered.push({ id: name, name, source: "native", generation });
     if (target.provider === "claude" && availability.report?.claude)
-      for (const [name, feature] of choices) {
-        if (
-          name === "native-title" &&
-          !availability.has("session.metadata.update")
-        )
-          continue;
-        if (name === "native-tag" || name === "native-untag") {
-          const info = availability.report.claude.listing;
-          if (
-            info?.kind !== "history" ||
-            info.tagged !== (name === "native-untag")
-          )
-            continue;
-        }
-        if (name === "init" && !availability.report.claude.projectGuide)
-          continue;
-        if (
-          (name === "recap" ||
-            name === "list-agents" ||
-            name === "code-review" ||
-            name === "rename") &&
-          !availability.report.claude.sessionActions.includes(name)
-        )
-          continue;
-        if (
-          ["cron", "mcp-call", "mcp-read", "mcp-reconnect"].includes(name) &&
-          !availability.report.claude.resumed
-        )
-          continue;
-        if (availability.has(feature))
+      for (const { name, feature, gate } of choices) {
+        if (!availability.has(feature)) continue;
+        const info = availability.report.claude;
+        const visible =
+          gate === "available" ||
+          (gate === "title" && availability.has("session.metadata.update")) ||
+          ((gate === "tagged" || gate === "untagged") &&
+            info.listing?.kind === "history" &&
+            info.listing.tagged === (gate === "tagged")) ||
+          (gate === "guide" && info.projectGuide) ||
+          (gate === "session" && info.sessionActions.includes(name)) ||
+          (gate === "resumed" && info.resumed);
+        if (visible)
           offered.push({ id: name, name, generation, source: "native" });
       }
     if (target.provider === "claude" && availability.has("reasoning"))
@@ -289,7 +272,8 @@ export function NativeComposer({
     !active &&
     !delivery;
   const mode =
-    route.kind === "action" && choices.some(([name]) => name === route.entry.id)
+    route.kind === "action" &&
+    choices.some(({ name }) => name === route.entry.id)
       ? route.entry.id
       : undefined;
   const info = availability.report?.claude;
@@ -610,7 +594,7 @@ export function NativeComposer({
     }
     if (
       !completeOnly &&
-      inspections.some(([name]) => name === entry.name) &&
+      inspections.some(({ name }) => name === entry.name) &&
       !/\s/u.test(draft.trim())
     ) {
       availability.inspect(entry.name);
@@ -642,7 +626,7 @@ export function NativeComposer({
           "/" +
           entry.name +
           ((entry.name === "subagent" ||
-            choices.some(([name]) => name === entry.name)) &&
+            choices.some(({ name }) => name === entry.name)) &&
           !tail.startsWith(" ")
             ? " "
             : "") +
@@ -662,7 +646,7 @@ export function NativeComposer({
     }
     if (
       route.kind === "action" &&
-      inspections.some(([name]) => name === route.entry.id) &&
+      inspections.some(({ name }) => name === route.entry.id) &&
       !route.arguments.trim()
     ) {
       availability.inspect(route.entry.name);
