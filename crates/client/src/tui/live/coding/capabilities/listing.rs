@@ -204,6 +204,7 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             }
             ("cost", &[][..])
         }
+        Listing::Builtins { state } => return builtins(rows, *state),
         Listing::Sdk { state } => {
             use yiwocode_protocol::native::listing::SdkState;
             match state {
@@ -566,6 +567,77 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
         "/{name}  请在主机核对设置和策略后按 Ctrl+R"
     ));
     rows.extend(items.iter().map(|item| format!("/{name}  {item}")));
+}
+
+fn builtins(rows: &mut Vec<String>, state: yiwocode_protocol::native::listing::SdkState) {
+    use yiwocode_protocol::native::listing::{BUILTINS, SdkState};
+    let mut add = |row: &str| rows.push(format!("/builtins  {row}"));
+    match state {
+        SdkState::Disabled => {
+            return add(tr(
+                "Disabled · Ask the host operator to enable the offline SDK check",
+                "未开启 · 请联系主机管理员开启离线 SDK 检查",
+            ));
+        }
+        SdkState::Unavailable => {
+            return add(tr(
+                "Inventory unverified · Check SDK, CLI and Linux isolation on host, then retry",
+                "清单未核实 · 请核对主机 SDK、CLI 和 Linux 隔离环境后重试",
+            ));
+        }
+        SdkState::Verified => {}
+    }
+    add(tr(
+        "Claude 2.1.353 · SDK 0.3.353 · Isolated, no account",
+        "Claude 2.1.353 · SDK 0.3.353 · 隔离环境，无账号",
+    ));
+    add(tr(
+        "Checked /list-agents · Empty · No model call or tool use",
+        "已核对 /list-agents · 为空 · 未调用模型或工具",
+    ));
+    add(tr(
+        "Listed here does not grant access in your session",
+        "此处列出不代表当前会话可用",
+    ));
+    add(tr(
+        "Missing applies only to this offline check",
+        "未列出仅指本次离线检查",
+    ));
+    add(tr(
+        "Search by name · Use /status for session availability",
+        "按名称筛选 · 用 /status 查看会话可用性",
+    ));
+
+    for line in BUILTINS.lines() {
+        let mut parts = line.split(' ');
+        let key = parts.next().unwrap_or_default();
+        let group = match key {
+            "aliases" => tr("Native alias", "原生别名"),
+            "tools" => tr("Tool", "工具"),
+            "commands" => tr("Command", "命令"),
+            "caps" => tr("Handshake", "握手"),
+            "cap" => tr("Startup", "启动"),
+            "agents" => tr("Agent", "角色"),
+            "styles" => tr("Style", "样式"),
+            "models" => tr("Model alias", "模型别名"),
+            "plugins" => tr("Plugin", "插件"),
+            "terminal" => tr("Terminal command", "终端命令"),
+            "skills" => tr("Skill", "技能"),
+
+            _ => continue,
+        };
+        let status = if parts.next() == Some("+") {
+            tr("Listed", "已列出")
+        } else {
+            tr("Missing", "未列出")
+        };
+        let name = match (key, parts.next()) {
+            ("tools", Some("Agent")) => "Agent (Task)",
+            (_, Some(name)) => name,
+            _ => continue,
+        };
+        add(&format!("{group} · {status} · {name}"));
+    }
 }
 
 fn append_layers(rows: &mut Vec<String>, layers: &yiwocode_protocol::native::listing::FileLayers) {

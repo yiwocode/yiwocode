@@ -3,6 +3,13 @@ import { inspections } from "./claudeSession";
 
 const labels = new Map<string, readonly [string, string]>([
   [
+    "builtins",
+    [
+      "Claude · Offline tools, skills and startup lists",
+      "Claude · 离线工具、技能和启动清单",
+    ],
+  ],
+  [
     "sdk",
     [
       "Offline SDK check · Disposable settings and tools",

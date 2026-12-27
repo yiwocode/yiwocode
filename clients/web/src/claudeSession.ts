@@ -1,3 +1,4 @@
+import { builtins } from "./claudeBuiltins";
 import { guide } from "./claudeGuide";
 import { settings } from "./claudeSettings";
 import { skills, styles, validMcp } from "./structured";
@@ -122,6 +123,7 @@ export const inspections = [
   ["cost", "cost.total"],
   ["history", "session.read"],
   ["records", "session.messages"],
+  ["builtins", "command.version"],
   ["sdk", "command.version"],
   ["host", "command.version"],
   ["version", "command.version"],
@@ -146,6 +148,11 @@ export function claudeRows(
   query = "",
 ) {
   const search = query.trim().toLowerCase();
+  const notice =
+    (data.listing?.kind === "builtins" || data.listing?.kind === "sdk") &&
+    data.listing.state !== "verified"
+      ? data.listing.kind
+      : undefined;
   const rows = [
     ...listingRows(data.listing, t, data.sources),
     [
@@ -240,7 +247,9 @@ export function claudeRows(
   ] as const;
   const shown = rows.filter(
     ([name, value]) =>
-      name.includes(search) || value.toLowerCase().includes(search),
+      name === notice ||
+      name.includes(search) ||
+      value.toLowerCase().includes(search),
   );
   if (
     data.listing?.kind === "config" &&
@@ -271,6 +280,7 @@ export function lookupQuery(name: string) {
     "history",
     "cost",
     "records",
+    "builtins",
     "sdk",
     "host",
     "version",
@@ -485,6 +495,7 @@ function listing(value: unknown) {
       );
       return { kind, usd, uncertain: row.uncertain } as const;
     }
+    case "builtins":
     case "sdk":
       check(
         size === 2 &&
@@ -724,6 +735,9 @@ function listingRows(
           ),
         );
       break;
+    case "builtins":
+      for (const row of builtins(data.state, t)) add(row);
+      return rows;
     case "sdk":
       if (data.state === "disabled")
         add(

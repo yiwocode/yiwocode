@@ -671,6 +671,39 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
     expect(() => check({ kind: "sdk", state, account: "private" })).toThrow();
     expect(() => check({ kind: "sdk", state: { [state]: null } })).toThrow();
   }
+  for (const state of ["verified", "disabled", "unavailable"]) {
+    const value = { kind: "builtins", state };
+    expect(check(value)).toEqual(value);
+    expect(() => check({ ...value, tools: [] })).toThrow();
+    const report = claudeSession({ ...sample, listing: value });
+    const rows = claudeRows(report, "model", (en) => en, "builtins").map(
+      ([, row]) => row,
+    );
+    expect(
+      rows.some((row) => row.includes("Tool · Missing · PowerShell")),
+    ).toBe(state === "verified");
+    expect(
+      rows.some((row) => row.includes("Tool · Listed · Agent (Task)")),
+    ).toBe(state === "verified");
+    expect(
+      rows.some((row) =>
+        row.includes("Startup · Listed · interrupt_receipt_v1"),
+      ),
+    ).toBe(state === "verified");
+    expect(
+      rows.some((row) => row.includes("Handshake · Missing · quick_reply_v1")),
+    ).toBe(state === "verified");
+  }
+  for (const kind of ["sdk", "builtins"]) {
+    for (const state of ["unavailable", "disabled"]) {
+      const report = claudeSession({ ...sample, listing: { kind, state } });
+      for (const query of ["quick_reply_v1", "prewarm", kind, ""]) {
+        const shown = claudeRows(report, "model", (en) => en, query);
+        expect(shown[0]?.[0]).toBe(kind);
+        expect(shown.filter(([k]) => k === kind)).toHaveLength(1);
+      }
+    }
+  }
   expect(() => check({ kind: "sdk", state: "unknown" })).toThrow();
   expect(check({ ...listing, help: "verified" })).toMatchObject({
     help: "verified",

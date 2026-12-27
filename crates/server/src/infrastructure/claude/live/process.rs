@@ -392,7 +392,8 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
                             }),
                     );
                 }
-            } else if t.context == Lookup::Sdk {
+            } else if matches!(t.context, Lookup::Builtins | Lookup::Sdk) {
+                let builtins = t.context == Lookup::Builtins;
                 use yiwocode_protocol::native::listing::Listing;
                 let Some(Listing::Version { version }) = info.listing.take() else {
                     return Err(Error::Identity);
@@ -401,10 +402,15 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
                     return Err(Error::Version);
                 }
                 #[cfg(target_os = "linux")]
-                let state = super::diagnostics::inspect(&t.directory, &program, permit).await;
+                let state =
+                    super::diagnostics::inspect(&t.directory, &program, permit, builtins).await;
                 #[cfg(not(target_os = "linux"))]
                 let state = yiwocode_protocol::native::listing::SdkState::Unavailable;
-                info.listing = Some(Listing::Sdk { state });
+                info.listing = Some(if builtins {
+                    Listing::Builtins { state }
+                } else {
+                    Listing::Sdk { state }
+                });
             } else if t.context == Lookup::Host {
                 use yiwocode_protocol::native::listing::Listing;
                 let Some(Listing::Version { version }) = info.listing.take() else {

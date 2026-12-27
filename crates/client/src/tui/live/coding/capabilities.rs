@@ -39,7 +39,7 @@ impl Drop for Pending {
         self.task.abort()
     }
 }
-const INSPECTIONS: [(&str, &str); 19] = [
+const INSPECTIONS: [(&str, &str); 20] = [
     ("model", "model.list"),
     ("context", "context.used"),
     ("config", "config.read"),
@@ -49,6 +49,7 @@ const INSPECTIONS: [(&str, &str); 19] = [
     ("cost", "cost.total"),
     ("history", "session.read"),
     ("records", "session.messages"),
+    ("builtins", "command.version"),
     ("sdk", "command.version"),
     ("host", "command.version"),
     ("version", "command.version"),
@@ -63,6 +64,7 @@ const INSPECTIONS: [(&str, &str); 19] = [
 
 struct Report {
     claude: Option<yiwocode_protocol::native::inspection::ClaudeSession>,
+    notices: Vec<String>,
     details: Vec<String>,
     observed: Vec<String>,
     ready: bool,
@@ -203,6 +205,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
             observed.push(name.to_owned());
         }
     }
+    let mut notices = Vec::new();
     let mut details = Vec::new();
     let mut claude = None;
     if let Some(value) = data.get("claudeSession") {
@@ -306,11 +309,21 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
             info.styles.join(", ")
         ));
         if let Some(result) = &info.listing {
-            listing::append(&mut details, result, &info.settings);
+            use yiwocode_protocol::native::listing::{Listing, SdkState};
+            let target = match result {
+                Listing::Sdk { state } | Listing::Builtins { state }
+                    if *state != SdkState::Verified =>
+                {
+                    &mut notices
+                }
+                _ => &mut details,
+            };
+            listing::append(target, result, &info.settings);
         }
         claude = Some(info);
     }
     Some(Report {
+        notices,
         claude,
         details,
         observed,
@@ -327,6 +340,7 @@ impl Menu {
         self.report = Some(Report {
             claude: None,
             ready: true,
+            notices: vec![],
             details: vec![],
             observed: vec![],
             message: "Ready",
@@ -449,9 +463,11 @@ impl Menu {
                 if claude {
                     let filter = Lookup::shortcut(self.filter.trim());
                     self.lookup = match self.inspection {
-                        scope @ (Lookup::Sdk | Lookup::Host | Lookup::Plugins | Lookup::Config) => {
-                            scope
-                        }
+                        scope @ (Lookup::Builtins
+                        | Lookup::Sdk
+                        | Lookup::Host
+                        | Lookup::Plugins
+                        | Lookup::Config) => scope,
                         scope @ (Lookup::Records | Lookup::History)
                             if !matches!(filter, Lookup::History | Lookup::Records) =>
                         {
@@ -467,6 +483,9 @@ impl Menu {
                         if self.history_unavailable() {
                             self.lookup = Lookup::Basic;
                         }
+                    }
+                    if matches!(self.lookup, Lookup::Builtins | Lookup::Sdk) {
+                        self.start = 0;
                     }
                     self.inspection = self.lookup;
                 }
@@ -551,7 +570,7 @@ impl Menu {
                     )
                 )
             });
-        let shown: Vec<_> = report
+        let matches = report
             .details
             .iter()
             .chain(report.observed.iter())
@@ -560,7 +579,12 @@ impl Menu {
             .filter(|(key, kind)| {
                 (!history || kind.is_none())
                     && key.to_ascii_lowercase().contains(self.filter.trim())
-            })
+            });
+        let shown: Vec<_> = report
+            .notices
+            .iter()
+            .map(|row| (row.as_str(), None))
+            .chain(matches)
             .collect();
         frame.rows.push(format!(
             "{} · {}  {}",
@@ -727,6 +751,7 @@ impl Room {
                 ),
                 ready: false,
                 literal: false,
+                notices: vec![],
                 details: vec![],
                 observed: vec![],
                 entries: Vec::new(),
@@ -1037,6 +1062,10 @@ impl Room {
                     "mcp" => tr(
                         "Claude · connect configured service",
                         "Claude · 连接已配置服务",
+                    ),
+                    "builtins" => tr(
+                        "Claude · Offline tools, skills and startup lists",
+                        "Claude · 离线工具、技能和启动清单",
                     ),
                     "sdk" => tr(
                         "Offline SDK check · Disposable settings and tools",
@@ -1717,6 +1746,7 @@ fn claude_host_search_preserves_spaces_and_inspection_on_retry() {
     menu.open();
     assert!(menu.inspection == Lookup::Basic);
     for (filter, scope) in [
+        ("builtins", Lookup::Builtins),
         ("sdk", Lookup::Sdk),
         ("host", Lookup::Host),
         ("plugins", Lookup::Plugins),
@@ -1726,12 +1756,16 @@ fn claude_host_search_preserves_spaces_and_inspection_on_retry() {
     ] {
         menu.open();
         for query in [filter, "sdk local", "sdk project", "auth status", "mcp"] {
+            menu.start = 127;
             menu.filter = query.into();
             menu.detail_key(
                 &Event::Key(KeyEvent::new(Key::Char('r'), KeyModifiers::CONTROL)),
                 true,
             );
             assert!(std::mem::take(&mut menu.lookup) == scope);
+            if matches!(scope, Lookup::Sdk | Lookup::Builtins) {
+                assert_eq!(menu.start, 0);
+            }
         }
     }
 }

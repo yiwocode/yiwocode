@@ -35,6 +35,8 @@ pub enum Lookup {
     Records,
     /// Session estimate via the dedicated native control.
     Cost,
+    /// Compare isolated SDK handshake and zero-turn startup lists.
+    Builtins,
     /// Run the explicitly enabled offline SDK checks.
     Sdk,
     /// Verify the login source, launcher and restricted native control version.
@@ -62,6 +64,7 @@ impl Lookup {
             Some("inspect=history") => Self::History,
             Some("inspect=records") => Self::Records,
             Some("inspect=cost") => Self::Cost,
+            Some("inspect=builtins") => Self::Builtins,
             Some("inspect=sdk") => Self::Sdk,
             Some("inspect=host") => Self::Host,
             Some("inspect=version") => Self::Version,
@@ -85,6 +88,7 @@ impl Lookup {
             "history" => Self::History,
             "records" => Self::Records,
             "cost" => Self::Cost,
+            "builtins" => Self::Builtins,
             "sdk" => Self::Sdk,
             "host" => Self::Host,
             "version" => Self::Version,
@@ -109,6 +113,7 @@ impl Lookup {
             Self::History => "?inspect=history",
             Self::Records => "?inspect=records",
             Self::Cost => "?inspect=cost",
+            Self::Builtins => "?inspect=builtins",
             Self::Sdk => "?inspect=sdk",
             Self::Host => "?inspect=host",
             Self::Version => "?inspect=version",
@@ -177,6 +182,11 @@ pub enum Listing {
         uncertain: bool,
         /// Native session estimate as displayed by this peer, in USD.
         usd: String,
+    },
+    /// Exact offline inventory snapshot. Does not authorize any action.
+    Builtins {
+        /// Verified only for the pinned SDK, CLI and isolated startup profile.
+        state: SdkState,
     },
     /// Separate, isolated SDK checks on disposable inputs.
     Sdk {
@@ -303,7 +313,7 @@ impl Listing {
                         item.valid() && !tools[..i].iter().any(|t| t.name == item.name)
                     });
             }
-            Self::Sdk { .. } => return true,
+            Self::Builtins { .. } | Self::Sdk { .. } => return true,
             Self::Host {
                 version,
                 login,
@@ -435,6 +445,10 @@ impl TryFrom<String> for BranchPreview {
         }
     }
 }
+
+/// Public inventory for the verified isolated startup only.
+/// Columns are source, membership and spelling. Agent appears as Task.
+pub const BUILTINS: &str = include_str!("builtins.txt");
 
 /// An offline SDK test says nothing about current model authorization.
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -703,6 +717,13 @@ fn claude_host_reports_only_verified_scopes_and_outcomes() {
         assert!(!accepts(json!({"kind":"sdk","state":{(state):null}})));
     }
     assert!(!accepts(json!({"kind":"sdk","state":"other"})));
+    assert_eq!(Lookup::shortcut("builtins").suffix(), "?inspect=builtins");
+    for state in ["verified", "disabled", "unavailable"] {
+        assert!(accepts(json!({"kind":"builtins","state":state})));
+        assert!(!accepts(
+            json!({"kind":"builtins","state":state,"tools":[]})
+        ));
+    }
     assert_eq!(Lookup::shortcut("sdk").suffix(), "?inspect=sdk");
     let mut host = json!({"kind":"host","restricted":true,"login":"environmentKey","version":"2.1.353","help":"verified"});
     assert!(accepts(host.clone()));

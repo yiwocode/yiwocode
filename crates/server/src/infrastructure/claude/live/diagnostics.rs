@@ -10,14 +10,19 @@ use std::{env, path::Path, process::Stdio};
 use tokio::io::AsyncReadExt;
 use yiwocode_protocol::native::listing::SdkState;
 
-pub(super) async fn inspect(directory: &Path, program: &Path, permit: Permit) -> SdkState {
+pub(super) async fn inspect(
+    directory: &Path,
+    program: &Path,
+    permit: Permit,
+    builtins: bool,
+) -> SdkState {
     if !directory.is_absolute()
         || env::var_os("YIWOCODE_CLAUDE_SDK_CHECK_WORKSPACE").as_deref()
             != Some(directory.as_os_str())
     {
         return SdkState::Disabled;
     }
-    match run(program, permit).await {
+    match run(program, permit, builtins).await {
         Ok(()) => SdkState::Verified,
         Err(_) => SdkState::Unavailable,
     }
@@ -25,7 +30,7 @@ pub(super) async fn inspect(directory: &Path, program: &Path, permit: Permit) ->
 
 const RESULT: &[u8] = br#"["prewarm","query","catalog","model","read","tool","bridge","local","user","project","idle","startup"]"#;
 
-async fn run(program: &Path, permit: Permit) -> Result<()> {
+async fn run(program: &Path, permit: Permit, builtins: bool) -> Result<()> {
     let runtime = Runtime::configured().ok_or(Error::Identity)?;
     let mut cmd = layers::sandbox(&runtime);
     cmd.env("PATH", "/bin:/usr/bin")
@@ -43,19 +48,29 @@ async fn run(program: &Path, permit: Permit) -> Result<()> {
             "--max-old-space-size=96",
             "--input-type=module",
             "--eval",
-            include_str!("diagnostics.mjs"),
-        ])
-        .stdin(Stdio::null())
+        ]);
+    let expected: &[u8] = if builtins {
+        cmd.args([
+            include_str!("builtins.mjs"),
+            "--",
+            yiwocode_protocol::native::listing::BUILTINS,
+        ]);
+        b"verified"
+    } else {
+        cmd.arg(include_str!("diagnostics.mjs"));
+        RESULT
+    };
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let child = Owned::launch(cmd, permit).await?;
     let mut data = Vec::new();
     child
         .output
-        .take(RESULT.len() as u64 + 1)
+        .take(expected.len() as u64 + 1)
         .read_to_end(&mut data)
         .await?;
-    if data != RESULT {
+    if data != expected {
         return Err(Error::Identity);
     }
     drop(child.guard.wait().await?);
