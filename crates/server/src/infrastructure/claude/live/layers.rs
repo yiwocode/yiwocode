@@ -141,7 +141,7 @@ async fn capture(dir: &Path, runtime: &Runtime, permit: Permit) -> Result<(Snaps
         .await?
 }
 
-fn command(runtime: &Runtime, model: &str) -> Command {
+pub(super) fn sandbox(runtime: &Runtime) -> Command {
     let mut cmd = Command::new("/usr/bin/bwrap");
     cmd.env_clear()
         .env("HOME", "/home/reader")
@@ -183,21 +183,27 @@ fn command(runtime: &Runtime, model: &str) -> Command {
             "/home/reader/.claude",
             "--dir",
             "/etc/claude-code",
-            "--chdir",
-            "/sdk",
-            "--",
-            "/node",
-            "--max-old-space-size=96",
-            "--input-type=module",
-            "--eval",
-            include_str!("layers.mjs"),
-            "--",
-            model,
-            SettingsGroup::FIELDS,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        ]);
+    cmd
+}
+fn command(runtime: &Runtime, model: &str) -> Command {
+    let mut cmd = sandbox(runtime);
+    cmd.args([
+        "--chdir",
+        "/sdk",
+        "--",
+        "/node",
+        "--max-old-space-size=96",
+        "--input-type=module",
+        "--eval",
+        include_str!("layers.mjs"),
+        "--",
+        model,
+        SettingsGroup::FIELDS,
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
     cmd
 }
 

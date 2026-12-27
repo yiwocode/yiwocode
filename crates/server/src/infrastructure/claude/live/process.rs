@@ -392,6 +392,19 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
                             }),
                     );
                 }
+            } else if t.context == Lookup::Sdk {
+                use yiwocode_protocol::native::listing::Listing;
+                let Some(Listing::Version { version }) = info.listing.take() else {
+                    return Err(Error::Identity);
+                };
+                if version != VERSION {
+                    return Err(Error::Version);
+                }
+                #[cfg(target_os = "linux")]
+                let state = super::diagnostics::inspect(&t.directory, &program, permit).await;
+                #[cfg(not(target_os = "linux"))]
+                let state = yiwocode_protocol::native::listing::SdkState::Unavailable;
+                info.listing = Some(Listing::Sdk { state });
             } else if t.context == Lookup::Host {
                 use yiwocode_protocol::native::listing::Listing;
                 let Some(Listing::Version { version }) = info.listing.take() else {

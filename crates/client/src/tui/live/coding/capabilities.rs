@@ -39,7 +39,7 @@ impl Drop for Pending {
         self.task.abort()
     }
 }
-const INSPECTIONS: [(&str, &str); 18] = [
+const INSPECTIONS: [(&str, &str); 19] = [
     ("model", "model.list"),
     ("context", "context.used"),
     ("config", "config.read"),
@@ -49,6 +49,7 @@ const INSPECTIONS: [(&str, &str); 18] = [
     ("cost", "cost.total"),
     ("history", "session.read"),
     ("records", "session.messages"),
+    ("sdk", "command.version"),
     ("host", "command.version"),
     ("version", "command.version"),
     ("models", "model.list"),
@@ -448,7 +449,9 @@ impl Menu {
                 if claude {
                     let filter = Lookup::shortcut(self.filter.trim());
                     self.lookup = match self.inspection {
-                        scope @ (Lookup::Host | Lookup::Plugins | Lookup::Config) => scope,
+                        scope @ (Lookup::Sdk | Lookup::Host | Lookup::Plugins | Lookup::Config) => {
+                            scope
+                        }
                         scope @ (Lookup::Records | Lookup::History)
                             if !matches!(filter, Lookup::History | Lookup::Records) =>
                         {
@@ -1034,6 +1037,10 @@ impl Room {
                     "mcp" => tr(
                         "Claude · connect configured service",
                         "Claude · 连接已配置服务",
+                    ),
+                    "sdk" => tr(
+                        "Offline SDK check · Disposable settings and tools",
+                        "离线 SDK 检查 · 仅用临时设置和工具",
                     ),
                     "host" => tr(
                         "Claude · host status, setup and CLI help",
@@ -1710,6 +1717,7 @@ fn claude_host_search_preserves_spaces_and_inspection_on_retry() {
     menu.open();
     assert!(menu.inspection == Lookup::Basic);
     for (filter, scope) in [
+        ("sdk", Lookup::Sdk),
         ("host", Lookup::Host),
         ("plugins", Lookup::Plugins),
         ("config", Lookup::Config),

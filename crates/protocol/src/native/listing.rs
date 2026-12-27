@@ -35,6 +35,8 @@ pub enum Lookup {
     Records,
     /// Session estimate via the dedicated native control.
     Cost,
+    /// Run the explicitly enabled offline SDK checks.
+    Sdk,
     /// Verify the login source, launcher and restricted native control version.
     Host,
     /// Check the binary via its native control response.
@@ -60,6 +62,7 @@ impl Lookup {
             Some("inspect=history") => Self::History,
             Some("inspect=records") => Self::Records,
             Some("inspect=cost") => Self::Cost,
+            Some("inspect=sdk") => Self::Sdk,
             Some("inspect=host") => Self::Host,
             Some("inspect=version") => Self::Version,
             _ => return None,
@@ -82,6 +85,7 @@ impl Lookup {
             "history" => Self::History,
             "records" => Self::Records,
             "cost" => Self::Cost,
+            "sdk" => Self::Sdk,
             "host" => Self::Host,
             "version" => Self::Version,
             _ => Self::Basic,
@@ -105,6 +109,7 @@ impl Lookup {
             Self::History => "?inspect=history",
             Self::Records => "?inspect=records",
             Self::Cost => "?inspect=cost",
+            Self::Sdk => "?inspect=sdk",
             Self::Host => "?inspect=host",
             Self::Version => "?inspect=version",
         }
@@ -172,6 +177,11 @@ pub enum Listing {
         uncertain: bool,
         /// Native session estimate as displayed by this peer, in USD.
         usd: String,
+    },
+    /// Separate, isolated SDK checks on disposable inputs.
+    Sdk {
+        /// No setting values, account or process output.
+        state: SdkState,
     },
     /// Restricted server process. No inference request or account identifier.
     Host {
@@ -293,6 +303,7 @@ impl Listing {
                         item.valid() && !tools[..i].iter().any(|t| t.name == item.name)
                     });
             }
+            Self::Sdk { .. } => return true,
             Self::Host {
                 version,
                 login,
@@ -421,6 +432,29 @@ impl TryFrom<String> for BranchPreview {
             "verified" => Ok(Self::Verified),
             "unavailable" => Ok(Self::Unavailable),
             _ => Err("invalid branch preview"),
+        }
+    }
+}
+
+/// An offline SDK test says nothing about current model authorization.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", try_from = "String")]
+pub enum SdkState {
+    /// The host has not enabled this test in this workspace.
+    Disabled,
+    /// The complete, ordered result matched the pinned scenario.
+    Verified,
+    /// The result is unknown. No partial success is inferred.
+    Unavailable,
+}
+impl TryFrom<String> for SdkState {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "disabled" => Ok(Self::Disabled),
+            "verified" => Ok(Self::Verified),
+            "unavailable" => Ok(Self::Unavailable),
+            _ => Err("invalid SDK check status"),
         }
     }
 }
@@ -661,6 +695,15 @@ fn claude_settings_layers_bind_exact_scopes_and_public_names() {
 fn claude_host_reports_only_verified_scopes_and_outcomes() {
     use serde_json::{Value, json};
     let accepts = |data: Value| serde_json::from_value::<Listing>(data).is_ok_and(|v| v.valid());
+    for state in ["verified", "disabled", "unavailable"] {
+        assert!(accepts(json!({"kind":"sdk","state":state})));
+        assert!(!accepts(
+            json!({"kind":"sdk","state":state,"account":"private"})
+        ));
+        assert!(!accepts(json!({"kind":"sdk","state":{(state):null}})));
+    }
+    assert!(!accepts(json!({"kind":"sdk","state":"other"})));
+    assert_eq!(Lookup::shortcut("sdk").suffix(), "?inspect=sdk");
     let mut host = json!({"kind":"host","restricted":true,"login":"environmentKey","version":"2.1.353","help":"verified"});
     assert!(accepts(host.clone()));
     for bad in [

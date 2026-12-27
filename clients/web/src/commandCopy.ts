@@ -2,6 +2,13 @@ import type { Copy } from "./Access";
 import { inspections } from "./claudeSession";
 
 const labels = new Map<string, readonly [string, string]>([
+  [
+    "sdk",
+    [
+      "Offline SDK check · Disposable settings and tools",
+      "离线 SDK 检查 · 仅用临时设置和工具",
+    ],
+  ],
   ["host", ["Host status, setup and CLI help", "主机状态、设置与 CLI 帮助"]],
   ["status", ["Check capabilities", "查看会话能力"]],
   ["mcp", ["Connect configured MCP service", "连接已配置的 MCP 服务"]],

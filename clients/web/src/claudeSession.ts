@@ -122,6 +122,7 @@ export const inspections = [
   ["cost", "cost.total"],
   ["history", "session.read"],
   ["records", "session.messages"],
+  ["sdk", "command.version"],
   ["host", "command.version"],
   ["version", "command.version"],
   ["models", "model.list"],
@@ -270,6 +271,7 @@ export function lookupQuery(name: string) {
     "history",
     "cost",
     "records",
+    "sdk",
     "host",
     "version",
     "usage",
@@ -483,6 +485,14 @@ function listing(value: unknown) {
       );
       return { kind, usd, uncertain: row.uncertain } as const;
     }
+    case "sdk":
+      check(
+        size === 2 &&
+          (row.state === "verified" ||
+            row.state === "disabled" ||
+            row.state === "unavailable"),
+      );
+      return { kind, state: row.state } as const;
     case "host":
       check(
         ((size === 4 && !("help" in row)) ||
@@ -714,6 +724,121 @@ function listingRows(
           ),
         );
       break;
+    case "sdk":
+      if (data.state === "disabled")
+        add(
+          t(
+            "Disabled · Ask the host operator to enable the offline SDK check",
+            "未开启 · 请联系主机管理员开启离线 SDK 检查",
+          ),
+        );
+      else if (data.state === "unavailable")
+        add(
+          t(
+            "Check SDK, Node and Linux isolation on the host, then retry",
+            "请核对主机的 SDK、Node 和 Linux 隔离环境后重试",
+          ),
+        );
+      else {
+        add(
+          t(
+            "Verified offline · SDK 0.3.353 and Claude Code 2.1.353",
+            "离线核对通过 · SDK 0.3.353 和 Claude Code 2.1.353",
+          ),
+        );
+        add(
+          t(
+            "Temporary files only · No host changes or model request",
+            "仅用临时文件 · 未更改主机或请求模型",
+          ),
+        );
+        add(
+          t(
+            "Started a query and claimed a prewarmed process",
+            "已启动查询并接管预热进程",
+          ),
+        );
+        add(
+          t(
+            "Read models, commands and agents without account credentials",
+            "未使用账号凭据，已读取模型、命令和角色",
+          ),
+        );
+        add(t("Reloaded styles, plugins and skills", "已刷新样式、插件和技能"));
+        add(
+          t(
+            "Switched to Sonnet and plan mode · Checked context usage",
+            "已切换到 Sonnet 和计划模式，并检查上下文用量",
+          ),
+        );
+        add(
+          t(
+            "Read a temporary file and submitted its read state",
+            "已读取临时文件并提交读取状态",
+          ),
+        );
+        add(
+          t(
+            "MCP · Registered one SDK tool without calling it",
+            "MCP · 已注册一个 SDK 工具，未调用",
+          ),
+        );
+        add(
+          t(
+            "MCP · Disabled, restored and removed the temporary server",
+            "MCP · 已停用、恢复并移除临时服务",
+          ),
+        );
+        add(
+          t(
+            "Local · Saved Concise and verified it at the next startup",
+            "本地 · 已保存 Concise 并在下次启动时核对",
+          ),
+        );
+        add(
+          t(
+            "Local · Refused a language write and kept the style",
+            "本地 · 已拒绝语言写入，样式保持不变",
+          ),
+        );
+        add(
+          t(
+            "User · Saved medium effort for the selected model",
+            "用户 · 已为所选模型保存中等推理强度",
+          ),
+        );
+        add(
+          t(
+            "Project · Recorded refusal to load outside instructions",
+            "项目 · 已记录拒绝加载外部指令",
+          ),
+        );
+        add(
+          t(
+            "No model usage · No matching task or queued input",
+            "无模型用量 · 无匹配任务或排队输入",
+          ),
+        );
+        add(
+          t(
+            "File rewind disabled in this temporary query",
+            "临时查询未启用文件回退",
+          ),
+        );
+        add(
+          t(
+            "SDK server · Resource reads and reconnect refused",
+            "SDK 服务 · 已拒绝资源读取和重连",
+          ),
+        );
+        add(
+          t(
+            "Inspect the actual host settings separately with /config",
+            "请用 /config 单独检查主机实际设置",
+          ),
+        );
+      }
+      return rows;
     case "host":
       add("Claude Code " + data.version);
       add(

@@ -204,6 +204,147 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             }
             ("cost", &[][..])
         }
+        Listing::Sdk { state } => {
+            use yiwocode_protocol::native::listing::SdkState;
+            match state {
+                SdkState::Disabled => rows.push(
+                    tr(
+                        "/sdk  Disabled · Ask the host operator to enable the offline SDK check",
+                        "/sdk  未开启 · 请联系主机管理员开启离线 SDK 检查",
+                    )
+                    .into(),
+                ),
+                SdkState::Unavailable => rows.push(
+                    tr(
+                        "/sdk  Check SDK, Node and Linux isolation on the host, then retry",
+                        "/sdk  请核对主机的 SDK、Node 和 Linux 隔离环境后重试",
+                    )
+                    .into(),
+                ),
+                SdkState::Verified => {
+                    rows.push(
+                        tr(
+                            "/sdk  Verified offline · SDK 0.3.353 and Claude Code 2.1.353",
+                            "/sdk  离线核对通过 · SDK 0.3.353 和 Claude Code 2.1.353",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  Temporary files only · No host changes or model request",
+                            "/sdk  仅用临时文件 · 未更改主机或请求模型",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  Started a query and claimed a prewarmed process",
+                            "/sdk  已启动查询并接管预热进程",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  Read models, commands and agents without account credentials",
+                            "/sdk  未使用账号凭据，已读取模型、命令和角色",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  Reloaded styles, plugins and skills",
+                            "/sdk  已刷新样式、插件和技能",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  Switched to Sonnet and plan mode · Checked context usage",
+                            "/sdk  已切换到 Sonnet 和计划模式，并检查上下文用量",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  Read a temporary file and submitted its read state",
+                            "/sdk  已读取临时文件并提交读取状态",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  MCP · Registered one SDK tool without calling it",
+                            "/sdk  MCP · 已注册一个 SDK 工具，未调用",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  MCP · Disabled, restored and removed the temporary server",
+                            "/sdk  MCP · 已停用、恢复并移除临时服务",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  Local · Saved Concise and verified it at the next startup",
+                            "/sdk  本地 · 已保存 Concise 并在下次启动时核对",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  Local · Refused a language write and kept the style",
+                            "/sdk  本地 · 已拒绝语言写入，样式保持不变",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  User · Saved medium effort for the selected model",
+                            "/sdk  用户 · 已为所选模型保存中等推理强度",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  Project · Recorded refusal to load outside instructions",
+                            "/sdk  项目 · 已记录拒绝加载外部指令",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  No model usage · No matching task or queued input",
+                            "/sdk  无模型用量 · 无匹配任务或排队输入",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  File rewind disabled in this temporary query",
+                            "/sdk  临时查询未启用文件回退",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  SDK server · Resource reads and reconnect refused",
+                            "/sdk  SDK 服务 · 已拒绝资源读取和重连",
+                        )
+                        .into(),
+                    );
+                    rows.push(
+                        tr(
+                            "/sdk  Inspect the actual host settings separately with /config",
+                            "/sdk  请用 /config 单独检查主机实际设置",
+                        )
+                        .into(),
+                    );
+                }
+            }
+            return;
+        }
         Listing::Host { version, help, .. } => {
             rows.push(format!("/host  Claude Code {version}"));
             for tip in [

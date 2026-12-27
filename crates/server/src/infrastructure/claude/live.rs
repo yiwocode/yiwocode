@@ -7,6 +7,8 @@ pub(crate) use clear::Clear;
 mod checks;
 mod control;
 mod cron;
+#[cfg(target_os = "linux")]
+mod diagnostics;
 mod direct;
 mod elicitation;
 mod files;
