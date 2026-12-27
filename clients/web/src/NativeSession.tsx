@@ -658,11 +658,16 @@ export function NativeSession(props: Props) {
       )
         branches.push("clear");
     }
-    if (target.provider === "pi" && availability.report?.tree) {
+    if (
+      (target.provider === "pi" || target.provider === "rpi") &&
+      availability.report?.tree
+    ) {
       if (availability.has("session.clone")) branches.push("clone");
       if (
         availability.has("session.fork") &&
-        availability.report.tree.nodes.some((n) => n.kind === "assistant")
+        availability.report.tree.nodes.some((n) =>
+          target.provider === "rpi" ? n.canFork : n.kind === "assistant",
+        )
       )
         branches.push("fork");
     }
@@ -712,11 +717,11 @@ export function NativeSession(props: Props) {
             {t("Refresh resources", "刷新资源")}
           </button>
         </>
-      ) : target.provider === "pi" &&
+      ) : (target.provider === "pi" || target.provider === "rpi") &&
         notice.code === "UNSUPPORTED_CAPABILITY" ? (
         t(
-          "Check the original Pi service address, API, login and model, then recheck /status before retrying.",
-          "请核对原 Pi 服务地址、API、登录和模型，复查 /status 后再试。",
+          "Check the original service address, API, login and model, then recheck /status before retrying.",
+          "请核对原服务地址、API、登录和模型，复查 /status 后再试。",
         )
       ) : (
         errorHint(notice.code, t)
@@ -917,7 +922,7 @@ export function NativeSession(props: Props) {
             !state.archived &&
             !state.shared &&
             !active &&
-            target.provider === "pi" &&
+            (target.provider === "pi" || target.provider === "rpi") &&
             !props.saved.data.composition.delivery
               ? Array.from(
                   new Set([
@@ -1003,7 +1008,7 @@ export function NativeSession(props: Props) {
             !state.archived &&
             !state.shared &&
             !active &&
-            target.provider === "pi" &&
+            (target.provider === "pi" || target.provider === "rpi") &&
             availability.has("turn.start")
               ? availability.has("model.set")
                 ? "model"
@@ -1019,7 +1024,8 @@ export function NativeSession(props: Props) {
             !active &&
             (target.provider === "claude" ||
               target.provider === "codex" ||
-              target.provider === "pi") &&
+              target.provider === "pi" ||
+              target.provider === "rpi") &&
             availability.has("session.compact.start")
               ? () => {
                   props.submit({
@@ -1243,7 +1249,8 @@ export function NativeSession(props: Props) {
             <div role="alert">
               <details>
                 <summary>
-                  {target.provider === "pi" && composition.earlier?.length
+                  {(target.provider === "pi" || target.provider === "rpi") &&
+                  composition.earlier?.length
                     ? t(
                         `${composition.earlier.length + 1} messages awaiting confirmation`,
                         `${composition.earlier.length + 1} 条消息待核对`,
@@ -1252,21 +1259,22 @@ export function NativeSession(props: Props) {
                       ? t("/compact awaiting confirmation", "/compact 待核对")
                       : t("Message awaiting confirmation", "消息待核对")}
                 </summary>
-                {target.provider === "pi" && !!composition.earlier?.length && (
-                  <>
-                    {composition.earlier.map((sent) => (
-                      <div key={sent.command}>
-                        {sent.delivery?.type === "turn.steer"
-                          ? t("Steer", "引导")
-                          : t("Follow-up", "后续输入")}
-                        <pre>{printable(sent.value)}</pre>
-                      </div>
-                    ))}
-                    {composition.submitted?.delivery?.type === "turn.steer"
-                      ? t("Steer", "引导")
-                      : t("Follow-up", "后续输入")}
-                  </>
-                )}
+                {(target.provider === "pi" || target.provider === "rpi") &&
+                  !!composition.earlier?.length && (
+                    <>
+                      {composition.earlier.map((sent) => (
+                        <div key={sent.command}>
+                          {sent.delivery?.type === "turn.steer"
+                            ? t("Steer", "引导")
+                            : t("Follow-up", "后续输入")}
+                          <pre>{printable(sent.value)}</pre>
+                        </div>
+                      ))}
+                      {composition.submitted?.delivery?.type === "turn.steer"
+                        ? t("Steer", "引导")
+                        : t("Follow-up", "后续输入")}
+                    </>
+                  )}
                 <pre>{printable(unconfirmed.value)}</pre>
                 <code>{unconfirmed.command}</code>
                 <p>
@@ -1324,7 +1332,7 @@ export function NativeSession(props: Props) {
               view={props.display}
               suggestion={
                 connected &&
-                target.provider === "pi" &&
+                (target.provider === "pi" || target.provider === "rpi") &&
                 active &&
                 active.state !== "unknown" &&
                 !state.archived &&

@@ -345,7 +345,7 @@ pub(super) fn sender(state: &Snapshot, user: bool, origin: Option<&Attribution>)
         "claude" => "Claude Code",
         other => other,
     };
-    if exec.provider.as_str() == "pi"
+    if matches!(exec.provider.as_str(), "pi" | "rpi")
         && let Some(model) = &exec.turn_model
     {
         return format!("{provider} · {}", model.as_str());
@@ -468,7 +468,7 @@ fn entry(event: &Value, kind: &str, state: &Snapshot) -> Result<Entry, Error> {
                 kind: kind.into(),
                 context_overflow: super::pi(state) && kind == "turn.failed" && body["contextOverflow"] == true,
                 rate_limited:((super::grok(state) && kind=="dispatch.unknown") || (super::pi(state) && kind=="turn.failed")) && body["rateLimited"]==true,
-                permission_denied: ((super::pi(state) && kind == "turn.failed") || super::acp(state) || super::agy(state) || super::grok(state)) && body["permissionDenied"] == true,
+                permission_denied: (((super::pi(state)||super::rpi(state)) && kind == "turn.failed") || super::acp(state) || super::agy(state) || super::grok(state)) && body["permissionDenied"] == true,
                 usage,
             }
         }

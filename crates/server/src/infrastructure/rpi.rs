@@ -86,11 +86,13 @@ pub struct Rpi {
     sequence: u64,
     request: String,
     request_prefix: String,
+    images: Zeroizing<Vec<String>>,
     line: Zeroizing<Vec<u8>>,
     text: Zeroizing<String>,
     outcome: Option<Outcome>,
     readings: readings::Readings,
     abort_requested: bool,
+    retry_abort: bool,
     abort_ack: bool,
     outstanding: bool,
 }
@@ -122,11 +124,13 @@ impl Rpi {
             sequence: 0,
             request: String::new(),
             request_prefix: generation.to_string(),
+            images: Zeroizing::default(),
             line: Zeroizing::default(),
             text: Zeroizing::default(),
             outcome: None,
             readings: readings::Readings::default(),
             abort_requested: false,
+            retry_abort: false,
             abort_ack: false,
             outstanding: false,
         })
@@ -174,12 +178,34 @@ impl Rpi {
     fn encode(&mut self, kind: &str, message: Option<&str>) -> Result<Zeroizing<Vec<u8>>> {
         self.sequence = self.sequence.checked_add(1).ok_or(RpiError::Limit)?;
         self.request = format!("{}-{}", self.request_prefix, self.sequence);
-        let mut v = json!({"id":self.request,"type":kind});
+        Self::frame(&self.request, kind, message, &self.images)
+    }
+    fn frame(
+        id: &str,
+        kind: &str,
+        message: Option<&str>,
+        images: &[String],
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let mut v = json!({"id":id,"type":kind});
         if let Some(message) = message {
             v["message"] = json!(message);
+            if !images.is_empty() {
+                v["images"] = Value::Array(
+                    images
+                        .iter()
+                        .map(|data| json!({"type":"image","mimeType":"image/png","data":data}))
+                        .collect(),
+                );
+            }
         }
         let mut bytes = Zeroizing::new(serde_json::to_vec(&v)?);
-        if bytes.len() > MAX_FRAME {
+        if bytes.len()
+            > if images.is_empty() {
+                MAX_FRAME
+            } else {
+                1024 * 1024
+            }
+        {
             return Err(RpiError::Limit);
         }
         bytes.push(b'\n');
@@ -206,7 +232,7 @@ impl Rpi {
         Ok(bytes)
     }
 
-    /// Call exactly once after the durable dispatch fence. Never log bytes.
+    /// Stage once per attempt. Write only after durable authorization. Never log bytes.
     pub fn prompt(&mut self, message: &str) -> Result<Zeroizing<Vec<u8>>> {
         if !self.ready() || message.is_empty() || message.len() > MAX_TEXT {
             return Err(RpiError::State);
@@ -219,6 +245,7 @@ impl Rpi {
         self.cycle = events::Cycle::default();
         self.output.clear();
         self.abort_requested = false;
+        self.retry_abort = false;
         self.abort_ack = false;
         self.text = Zeroizing::default();
         self.count = None;
@@ -329,7 +356,17 @@ impl Rpi {
             (Phase::Prompt, Some("prompt")) if data["disposition"] == "started" => {
                 self.phase = Phase::Agent
             }
-            (_, Some("abort")) if self.outstanding && self.abort_requested && !self.abort_ack => {
+            (_, Some(command))
+                if command
+                    == (if self.retry_abort {
+                        "abort_retry"
+                    } else {
+                        "abort"
+                    })
+                    && self.outstanding
+                    && self.abort_requested
+                    && !self.abort_ack =>
+            {
                 self.abort_ack = true;
                 if self.phase == Phase::AwaitAbort {
                     return self.terminal().map(Some);

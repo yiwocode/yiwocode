@@ -105,7 +105,7 @@ impl Plan {
 
     pub async fn inspect(self) -> ProjectResult<Observation> {
         let mut directory = self.directory().await?;
-        let probe = if matches!(self.request, Request::Native(..)) {
+        let mut probe = if matches!(self.request, Request::Native(..)) {
             let probe = self
                 .host
                 .probe(match self.request {
@@ -130,6 +130,16 @@ impl Plan {
         } else {
             None
         };
+        if matches!(
+            self.request,
+            Request::Native(_, Intent::Inspect(Provider::Rpi, _))
+        ) && workspace_tools == Some(false)
+            && let Some(catalog) = &mut probe
+        {
+            for model in &mut catalog.models {
+                model.inputs.retain(|&input| input == "text");
+            }
+        }
         Ok(Observation {
             workspace_tools,
             request: self.request,

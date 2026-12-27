@@ -57,13 +57,14 @@ export function sessionTree(raw: unknown) {
     current,
     nodes: nodes
       .map((node, i) => {
-        const { kind, parent, canSummarize } = record(node);
+        const { kind, parent, canSummarize, canFork } = record(node);
         const position = total - nodes.length + i + 1;
         check(
           typeof parent === "number" &&
             Number.isInteger(parent) &&
             parent >= 0 &&
             parent < position &&
+            (canFork === undefined || (canFork === true && kind === "user")) &&
             (canSummarize === undefined ||
               (canSummarize === true &&
                 kind === "assistant" &&
@@ -73,6 +74,7 @@ export function sessionTree(raw: unknown) {
         return {
           position,
           parent,
+          canFork: canFork === true,
           canSummarize: canSummarize === true,
           kind: kind as keyof typeof labels,
         };
@@ -113,7 +115,7 @@ export function treeRows(
     ],
   ];
   if (tree.name)
-    stats.unshift(["tree · " + t("Pi name", "Pi 名称"), tree.name]);
+    stats.unshift(["tree · " + t("Session name", "会话名"), tree.name]);
   if (search.trim().toLowerCase() === "stats") return stats;
   if (!search.trim()) return [summary, ...stats];
   if (!"session.tree".includes(search.trim().toLowerCase())) return [];

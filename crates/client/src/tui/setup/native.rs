@@ -106,13 +106,14 @@ impl Catalog {
         if agent != Agent::Codex {
             let valid = match data.models.as_slice() {
                 [] => data.status != Status::Ready,
-                models if agent == Agent::Pi => {
+                models if matches!(agent, Agent::Pi | Agent::Rpi) => {
                     data.status == Status::Ready
                         && models.iter().enumerate().all(|(i, model)| {
                             (model.inputs == ["text"] || model.inputs == ["text", "image"])
-                                && model
+                                && (model
                                     .service_revision
                                     .is_some_and(|r| (2..=9_007_199_254_740_991).contains(&r))
+                                    || (agent == Agent::Rpi && model.service_revision.is_none()))
                                 && !models[..i].iter().any(|m| m.id == model.id)
                                 && model.efforts.iter().enumerate().all(|(j, level)| {
                                     crate::tui::valid_rpi_target(&model.id, level)
@@ -125,9 +126,6 @@ impl Catalog {
                         && model.inputs == ["text"]
                         && (model.efforts.len() == 1 || agent == Agent::Claude)
                         && match agent {
-                            Agent::Rpi => {
-                                crate::tui::valid_rpi_target(&model.id, &model.default_effort)
-                            }
                             Agent::Acp => {
                                 crate::tui::valid_acp_target(&model.id, &model.default_effort)
                             }
@@ -148,7 +146,7 @@ impl Catalog {
                                         &model.default_effort,
                                     )
                             }
-                            Agent::Pi | Agent::Codex => false,
+                            Agent::Pi | Agent::Rpi | Agent::Codex => false,
                         }
                 }
                 _ => false,
@@ -303,7 +301,7 @@ impl Catalog {
 }
 
 #[test]
-fn rpi_catalog_requires_one_exact_text_target() {
+fn rpi_catalog_checks_each_model_and_effort() {
     use serde_json::json;
     let catalog = json!({
         "host": "test", "root": "sample", "workspaceId": "ws", "git": true,
@@ -319,8 +317,9 @@ fn rpi_catalog_requires_one_exact_text_target() {
         ("id", json!("a//c")),
         ("id", json!("a/-b")),
         ("id", json!("a/\u{202e}b")),
-        ("inputs", json!(["text", "image"])),
-        ("efforts", json!(["off", "high"])),
+        ("inputs", json!(["text", "audio"])),
+        ("efforts", json!(["off", "off"])),
+        ("serviceRevision", json!(0)),
         ("defaultEffort", json!("high")),
     ] {
         let mut invalid = catalog.clone();
@@ -483,7 +482,7 @@ impl Setup {
             (Agent::Grok, 0) => ("grok", 1),
             (Agent::Agy, 0) => ("agy", 1),
             (Agent::Claude, 0) => ("claude", 1),
-            (Agent::Rpi, 0) => ("rpi", 1),
+            (Agent::Rpi, 0) => ("rpi", row.revision.max(1)),
             (Agent::Codex, 0) => ("codex", 1),
             (Agent::Codex, 1) => ("codex-1", row.revision),
             (Agent::Codex, 2) => ("codex-2", row.revision),
@@ -815,7 +814,7 @@ impl Setup {
                 }
                 fresh.title = std::mem::take(&mut self.title);
                 fresh.choosing = self.choosing;
-                if agent == Agent::Pi
+                if matches!(agent, Agent::Pi | Agent::Rpi)
                     && agent == self.agent
                     && let Some(previous) = &self.choice
                 {
@@ -879,7 +878,7 @@ impl Setup {
                 return Ok(Some(Action::Worktrees));
             }
             Key::Left | Key::Right | Key::Char('m')
-                if self.agent == Agent::Pi
+                if matches!(self.agent, Agent::Pi | Agent::Rpi)
                     && self.data.status == Status::Ready
                     && (self.view == View::Reselect || (ready && self.verified().is_some())) =>
             {
@@ -891,7 +890,7 @@ impl Setup {
                 return self.create(wire, token).await;
             }
             Key::Char('[' | ']')
-                if matches!(self.agent, Agent::Claude | Agent::Pi)
+                if matches!(self.agent, Agent::Claude | Agent::Pi | Agent::Rpi)
                     && ready
                     && self.verified().is_some() =>
             {
@@ -1062,7 +1061,7 @@ impl Setup {
                 &ui_format!("  Thinking   {}", "  思考等级   {}", row.effort),
                 width,
             );
-            if self.agent == Agent::Pi {
+            if matches!(self.agent, Agent::Pi | Agent::Rpi) {
                 frame.rows.push(
                     tr(
                         "  m or ← → model   [ or ] thinking level",
@@ -1398,8 +1397,8 @@ pub(in crate::tui) async fn capabilities(
         return Err(Error::Status(422));
     }
     let mut models = setup.data.models;
-    if agent == Agent::Pi {
-        models.retain(|m| m.service_revision == Some(b.profile_revision));
+    if matches!(agent, Agent::Pi | Agent::Rpi) {
+        models.retain(|m| m.service_revision.unwrap_or(1) == b.profile_revision);
     }
     let current = b.model.as_ref().ok_or(Error::Status(422))?.as_str();
     let index = models
@@ -1422,7 +1421,7 @@ pub(in crate::tui) async fn capabilities(
 pub(in crate::tui) async fn transfer_target(
     room: &crate::inputs::Room<'_>,
     prompts: &mut super::Prompts,
-) -> Result<(String, String, String), Error> {
+) -> Result<(String, String, String, u64), Error> {
     let b = &room.state.binding;
     let (agent, profile) = match b.profile_id.as_str() {
         "rpi" => (Agent::Claude, "claude"),
@@ -1451,5 +1450,10 @@ pub(in crate::tui) async fn transfer_target(
         .data
         .default_profile(agent)
         .ok_or(Error::Status(422))?;
-    Ok((profile.into(), target.model, target.effort))
+    Ok((
+        profile.into(),
+        target.model,
+        target.effort,
+        target.revision.max(1),
+    ))
 }

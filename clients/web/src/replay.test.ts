@@ -569,6 +569,7 @@ test("only a verified private RPi profile opens a native conversation", () => {
   expect(read()).toMatchObject({
     native: { provider: "rpi", model: binding.model, effort: binding.effort },
   });
+  expect(read({ profileRevision: 87 })).toMatchObject({ profileRevision: 87 });
   expect(read({}, true)).toMatchObject({ native: null });
   expect(read({ profileId: "rpi-history" })).toMatchObject({ native: null });
   expect(read({ model: "sample/other/model" })).toMatchObject({
@@ -576,7 +577,7 @@ test("only a verified private RPi profile opens a native conversation", () => {
   });
   for (const change of [
     { provider: "codex" },
-    { profileRevision: 2 },
+    { profileRevision: 0 },
     { host: undefined },
     { root: "wrong\npath" },
     { model: "missing-provider" },

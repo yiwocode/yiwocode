@@ -92,10 +92,11 @@ impl Room {
             .into();
             return Ok(());
         }
-        if super::project_only(access.state)
+        if self.menu_flags().project_only
             && !matches!(key, '@' | 'm')
             && !(key == 'h'
-                && (super::claude(access.state) || super::pi(access.state))
+                && (super::claude(access.state)
+                    || (super::pi(access.state) || super::rpi(access.state)))
                 && (self.coding.capabilities.has("reasoning")
                     || self.coding.capabilities.cycle().len() > 1
                     || self.position.context.turn_model.is_some()))
@@ -110,7 +111,7 @@ impl Room {
                 delete: false,
             },
             'h' => {
-                let mut models: Vec<_> = if super::pi(access.state) {
+                let mut models: Vec<_> = if super::pi(access.state) || super::rpi(access.state) {
                     self.coding
                         .capabilities
                         .cycle()
@@ -129,10 +130,12 @@ impl Room {
                 if models.is_empty() {
                     return Err(Error::Status(422));
                 }
-                if super::claude(access.state) || super::pi(access.state) {
+                if super::claude(access.state)
+                    || (super::pi(access.state) || super::rpi(access.state))
+                {
                     let current = access.state.binding.effort.as_ref().map(|s| s.as_str());
                     let levels = &mut models[0].1;
-                    if super::pi(access.state)
+                    if (super::pi(access.state) || super::rpi(access.state))
                         && let Some(at) = levels.iter().position(|v| Some(v.as_str()) == current)
                     {
                         levels.rotate_left(at);
@@ -155,7 +158,8 @@ impl Room {
                 }
             }
             _ => Panel::Pick(Box::new(
-                picker::Picker::open(&access, ctx, key == 'f').await?,
+                picker::Picker::open(&access, ctx, key == 'f', !self.menu_flags().project_only)
+                    .await?,
             )),
         };
         self.notice.clear();
@@ -234,7 +238,10 @@ impl Room {
                     *current = (*current + step) % models.len();
                     *index = usize::from(*current != 0);
                 }
-                Key::Up | Key::Down if super::pi(self.replay.snapshot()) => {
+                Key::Up | Key::Down
+                    if (super::pi(self.replay.snapshot())
+                        || super::rpi(self.replay.snapshot())) =>
+                {
                     let first = usize::from(*current != 0);
                     let last = models[*current].1.len();
                     *index = if key == Key::Down {
@@ -248,7 +255,9 @@ impl Room {
                 Key::Up => *index = index.saturating_sub(1),
                 Key::Down => *index = (*index + 1).min(models[*current].1.len()),
                 Key::Enter => {
-                    if (super::claude(self.replay.snapshot()) || super::pi(self.replay.snapshot()))
+                    if (super::claude(self.replay.snapshot())
+                        || (super::pi(self.replay.snapshot())
+                            || super::rpi(self.replay.snapshot())))
                         && matches!(self.draft.trim(), "/model" | "/effort")
                     {
                         self.draft.clear();
@@ -374,7 +383,11 @@ impl Room {
         let state = self.replay.snapshot();
         let access = Access { state, wire, token };
         let ctx = &mut self.position.context;
-        if super::plain_input(state) {
+        if super::plain_input(state)
+            || (super::rpi(state)
+                && ctx.items.iter().any(Item::device)
+                && !self.coding.capabilities.has("input.file"))
+        {
             return Err(Error::Status(422));
         }
         if ctx
@@ -403,7 +416,7 @@ impl Room {
         let ws = workspace(&access).await?;
         let models = capabilities(&access, &ws, prompts).await?;
         let model = if let Some(id) = &ctx.turn_model {
-            if !super::pi(state)
+            if !(super::pi(state) || super::rpi(state))
                 || !self
                     .coding
                     .capabilities

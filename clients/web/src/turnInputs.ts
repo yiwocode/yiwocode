@@ -262,7 +262,7 @@ export async function capabilities(
   const probe = await discover(user, project, signal, room.native.provider);
   if (modelForTurn)
     check(
-      room.native.provider === "pi" &&
+      (room.native.provider === "pi" || room.native.provider === "rpi") &&
         modelForTurn.split("/")[0] === room.native.model.split("/")[0],
     );
   const model = probe.models.find(
@@ -271,8 +271,8 @@ export async function capabilities(
   if (
     probe.status !== "ready" ||
     !model ||
-    (room.native.provider === "pi" &&
-      model.serviceRevision !== room.profileRevision) ||
+    ((room.native.provider === "pi" || room.native.provider === "rpi") &&
+      (model.serviceRevision ?? 1) !== room.profileRevision) ||
     probe.host !== room.native.host ||
     probe.root !== room.native.root
   )
@@ -295,9 +295,8 @@ export async function prepareTurn(
       draft.trim() &&
       (room.native?.provider === "codex" ||
         room.native?.provider === "pi" ||
-        ((room.native?.provider === "claude" ||
-          room.native?.provider === "rpi") &&
-          (!inputs.effort || room.native.provider === "claude") &&
+        room.native?.provider === "rpi" ||
+        (room.native?.provider === "claude" &&
           inputs.items.every((p) => "path" in p))),
   );
   const items = inputs.items.slice();

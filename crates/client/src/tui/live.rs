@@ -997,7 +997,7 @@ impl Room {
                     && !self.offline
                     && !self.invalidated
                     && !self.read_only()
-                    && self.snapshot().binding.profile_id.as_str() == "pi"
+                    && matches!(self.snapshot().binding.profile_id.as_str(), "pi" | "rpi")
                     && self.snapshot().active_turn.is_some()
                     && let Some(text) = self.readings.suggestion(&self.position.display)
                 {

@@ -2535,6 +2535,22 @@ class CodexReplayTests(NativeReplayTests):
         self.assertEqual(self.receipt("fresh")["state"], "completed")
         self.assertEqual(self.received()[-2:], ["start fresh", "decline fresh"])
 
+    def test_native_terminal_with_pending_approval(self):
+        for state in ("failed", "interrupted"):
+            key = "native-" + state
+            hold = self.root / "hold-terminal"
+            hold.touch()
+            self.submit(self.command(key))
+            approval, = self.wait_for("waiting_approval")["approvals"]
+            hold.unlink()
+            snapshot = self.wait_for(None)
+            self.assertEqual(self.receipt(key)["state"], "cancelled" if state == "interrupted" else state)
+            self.assertFalse(snapshot.get("approvals"))
+            with closing(sqlite3.connect(self.db)) as db:
+                row = db.execute("SELECT state FROM interaction_requests WHERE request_id=?",
+                                 (approval["approvalId"],)).fetchone()
+                self.assertEqual(row, ("cancelled",))
+
     def test_withdrawal_during_stop(self):
         result = self.submit(self.command("race"))
         self.wait_received("start race")
@@ -3159,6 +3175,17 @@ class RpiReplayTests(NativeReplayTests):
         self.member = self.admin  # The replay helpers send as this identity.
         self.assertEqual([i["text"] for i in self.snapshot()["recentItems"]], ["old", "answer"])
         self.assertNotIn("private", str(self.snapshot()["recentItems"]))
+        # An imported writer accepts project text only, independent of model inputs.
+        import base64
+        data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        png = base64.b64decode(data)
+        image = dict(name="pixel.png", mediaType="image/png", size=len(png), data=data,
+                     sha256=hashlib.sha256(png).hexdigest(), aclRevision=1)
+        headers = {**self.admin, "Idempotency-Key": "import-image"}
+        uploaded = self.request(self.address, self.path + "/attachments", 201, headers, image)[0]
+        self.submit(self.command("image", content=[dict(type="text", text="inspect"),
+                    dict(type="image", attachmentId=uploaded["attachmentId"])]), 422)
+        self.check_attempts(0)
         path.write_bytes(content.replace(b"answer", b"change"))
         associate(409)
         self.check_attempts(0)

@@ -314,7 +314,8 @@ function BoundRoom({
       const key =
         command +
         (state.revision > target.revision ? ":advanced" : "") +
-        (state.native?.provider === "pi" &&
+        ((state.native?.provider === "pi" ||
+          state.native?.provider === "rpi") &&
         (target.type === "turn.steer" || target.type === "turn.follow_up")
           ? ":" +
             (state.active?.turnId === target.turnId
@@ -374,7 +375,7 @@ function BoundRoom({
   const readOnly =
     state.shared || state.archived || state.profile === "rpi-history";
   const canAppend =
-    state.native?.provider === "pi" &&
+    (state.native?.provider === "pi" || state.native?.provider === "rpi") &&
     anotherInput(saved.data.composition, state.active?.turnId);
   const current = !managing && connected && !pending && state.revision >= ack;
   const frozen = switching || working || !!state.handoff;

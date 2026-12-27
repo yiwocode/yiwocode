@@ -14,11 +14,11 @@ pub(super) async fn claim(
     now: i64,
 ) -> ProjectResult<Receipt> {
     let id = input.session.encode();
-    let (binding,generation,capable,used,pi):(String,i64,bool,bool,bool)=sqlx::query_as(
+    let (binding,generation,capable,used,profile):(String,i64,bool,bool,String)=sqlx::query_as(
         "SELECT c.binding_id,a.generation,
          EXISTS(SELECT 1 FROM events e WHERE e.session_id=c.session_id AND e.turn_id=c.turn_id AND e.command_id=c.command_id
              AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1 AND (?='turn.follow_up' OR json_extract(e.payload,'$.steer')=1)),
-         (SELECT count(*) FROM commands f WHERE f.session_id=c.session_id AND f.turn_id=c.turn_id AND f.operation IN ('turn.follow_up','turn.steer')) >= CASE b.namespace WHEN 'pi-native' THEN 64 ELSE 1 END,b.namespace='pi-native'
+         (SELECT count(*) FROM commands f WHERE f.session_id=c.session_id AND f.turn_id=c.turn_id AND f.operation IN ('turn.follow_up','turn.steer')) >= CASE WHEN b.namespace IN ('pi-native','rpi-native') THEN 64 ELSE 1 END,b.profile_id
          FROM turns t JOIN commands c USING(command_id,turn_id,session_id)
          JOIN outbox o USING(command_id) JOIN dispatch_attempts a USING(command_id)
          JOIN dispatch_claims d USING(command_id,generation)
@@ -27,7 +27,7 @@ pub(super) async fn claim(
             AND n.holder=d.holder AND n.generation=a.generation
          WHERE t.session_id=? AND t.turn_id=? AND t.state='running' AND o.state='attempting'
          AND ((b.namespace='mock-local' AND b.native_id=CASE b.since_revision WHEN 1 THEN t.session_id ELSE b.binding_id END)
-          OR (b.namespace='pi-native' AND b.profile_id='pi' AND b.since_revision=1)) AND c.user_id=? AND c.server_id=?")
+          OR (b.namespace='pi-native' AND b.profile_id='pi' AND b.since_revision=1) OR (b.namespace='rpi-native' AND b.profile_id='rpi')) AND c.user_id=? AND c.server_id=?")
         .bind(action.operation()).bind(&id).bind(turn).bind(&actor.user).bind(server)
         .fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;
     if !capable {
@@ -36,8 +36,8 @@ pub(super) async fn claim(
     if used {
         return Err(Error::Conflict);
     }
-    if pi {
-        super::queue::validate_text(input, "pi")?;
+    if matches!(profile.as_str(), "pi" | "rpi") {
+        super::queue::validate_text(input, &profile)?;
     }
     let revision:i64=sqlx::query_scalar("UPDATE sessions SET revision=revision+1 WHERE session_id=? AND revision=? AND revision<9007199254740991 RETURNING revision")
         .bind(&id).bind(input.expected_revision).fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;

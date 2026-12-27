@@ -95,7 +95,7 @@ export function parseReport(
     );
   if (data.sessionTree !== undefined)
     check(
-      state.native.provider === "pi" &&
+      (state.native.provider === "pi" || state.native.provider === "rpi") &&
         data.state === "idle" &&
         data.status === "ready" &&
         features.get("session.tree")?.effective === "available" &&
@@ -106,7 +106,7 @@ export function parseReport(
     const row = record(data.turnDefaults);
     const { retry, autoCompact, steer, followUp, hostTools } = row;
     check(
-      state.native.provider === "pi" &&
+      (state.native.provider === "pi" || state.native.provider === "rpi") &&
         data.state === "idle" &&
         data.status === "ready" &&
         Object.keys(row).length === (hostTools === undefined ? 4 : 5) &&
@@ -131,7 +131,7 @@ export function parseReport(
       : promptResources(data.promptResources);
   if (resources)
     check(
-      state.native.provider === "pi" &&
+      (state.native.provider === "pi" || state.native.provider === "rpi") &&
         data.status === "ready" &&
         data.state === "idle" &&
         resources.every(
@@ -163,7 +163,7 @@ export function parseReport(
     const first = turnCycle[0];
     const source = state.native.model.split("/")[0];
     check(
-      state.native.provider === "pi" &&
+      (state.native.provider === "pi" || state.native.provider === "rpi") &&
         data.status === "ready" &&
         data.state === "idle" &&
         first &&
@@ -372,10 +372,10 @@ export function reason(
   agent?: string,
   inspection?: string,
 ) {
-  if (agent === "Pi" && status === "unsupported")
+  if ((agent === "Pi" || agent === "RPi") && status === "unsupported")
     return t(
-      "Pi service unverified. Restore the original API and address, then recheck, or start a new session.",
-      "无法核实 Pi 服务。请恢复原 API 和地址后复查，或新建会话。",
+      `${agent} service unverified. Restore the original API and address, then recheck, or start a new session.`,
+      `无法核实 ${agent} 服务。请恢复原 API 和地址后复查，或新建会话。`,
     );
   if (
     agent === "Pi" &&
@@ -488,8 +488,8 @@ export function CapabilityDetails({
   const hostRows = defaults
     ? [
         t(
-          "Host settings · Next ordinary turn · Edit Pi settings.json on the host and check again.",
-          "主机设置 · 下个普通轮次生效 · 在主机修改 Pi settings.json 后复查。",
+          "Host settings · Next ordinary turn · Edit settings.json on the host and check again.",
+          "主机设置 · 下个普通轮次生效 · 在主机修改 settings.json 后复查。",
         ),
         t(
           `Retry ${toggle(defaults.retry)} · Auto compaction ${toggle(defaults.autoCompact)}`,
@@ -528,7 +528,11 @@ export function CapabilityDetails({
   const rows = Array.from(report?.features ?? [])
     .filter(
       ([name]) =>
-        !history && name.toLowerCase().includes(search.trim().toLowerCase()),
+        !history &&
+        name.toLowerCase().includes(search.trim().toLowerCase()) &&
+        (agent !== "RPi" ||
+          search.trim().toLowerCase() !== "mcp" ||
+          ["mcp.enabled", "mcp.tools", "mcp.call"].includes(name)),
     )
     .sort(
       ([a, x], [b, y]) =>
@@ -643,7 +647,7 @@ export function CapabilityDetails({
             )}
           {hostRows.map((row) => (
             <li key={row}>
-              <code>Pi</code>
+              <code>{agent}</code>
               <span>{row}</span>
             </li>
           ))}
@@ -660,14 +664,16 @@ export function CapabilityDetails({
                 <span>{value}</span>
               </li>
             ))}
-          {report?.observed?.length === 0 && (
-            <li>
-              {t(
-                "MCP tools appear when RPi reports them during a turn. Each call needs approval.",
-                "RPi 在会话运行时报告 MCP 工具，每次调用均需审批。",
-              )}
-            </li>
-          )}
+          {report?.observed &&
+            (search.trim().toLowerCase() === "mcp" ||
+              (!search.trim() && !report.observed.length)) && (
+              <li>
+                {t(
+                  "Each turn opens fresh connections. Tools shown were observed earlier. For setup, login or reconnect, use /mcp on the RPi host. Recheck here, then request a tool and review its approval.",
+                  "每轮重新连接。工具列表仅表示曾经观察到。配置、登录或重连请在 RPi 主机用 /mcp，返回复查后请求工具并审批。",
+                )}
+              </li>
+            )}
           {report?.observed
             ?.filter((name) =>
               name.toLowerCase().includes(search.trim().toLowerCase()),
@@ -681,13 +687,25 @@ export function CapabilityDetails({
           {rows.map(([name, row]) => (
             <li key={name}>
               <code>{name}</code>
-              {policy &&
-              [
-                "tools.read",
-                "tools.edit",
-                "tools.write",
-                "tools.shell",
-              ].includes(name) ? (
+              {agent === "RPi" && name === "mcp.enabled" ? (
+                row.effective === "available" ? (
+                  t(
+                    "Configured · connection unverified",
+                    "已配置 · 尚未核实连接",
+                  )
+                ) : (
+                  t(
+                    "Off or unavailable · Check host mcp.json and tools",
+                    "未启用或不可用 · 检查主机 mcp.json 和工具",
+                  )
+                )
+              ) : policy &&
+                [
+                  "tools.read",
+                  "tools.edit",
+                  "tools.write",
+                  "tools.shell",
+                ].includes(name) ? (
                 !hostTools || row.integration !== "available" ? (
                   t("Not integrated", "尚未接入")
                 ) : row.reported === "available" ? (

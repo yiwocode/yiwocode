@@ -176,7 +176,7 @@ fn inspect(reader: &Workspace, name: &str, args: &Value) -> Option<(Option<Arc<F
                 path(p.as_str()?)?;
             }
         }
-        "mcp" => {}
+        "mcp" | "codemode" | "tool_search" => {}
         _ if name.starts_with("mcp__") => {}
         _ => return None,
     }

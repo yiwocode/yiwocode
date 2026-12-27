@@ -1,10 +1,13 @@
 //! Host discovery and controlled RPC launches. No client can
 //! supply a program, environment, extra argument or arbitrary history path.
+mod catalog;
+pub(crate) mod resources;
 use super::{Error, MAX_FRAME, Result, Rpi, RpiError, Value, session};
 use crate::{
     domain::native::{Model, Probe, Status, rpi_target},
     infrastructure::supervisor::{self, Owned, Permit},
 };
+pub(super) use catalog::{catalog, revision};
 use std::{
     env, io,
     num::NonZeroU64,
@@ -87,7 +90,11 @@ async fn bounded(stream: impl AsyncRead + Unpin, limit: usize) -> Result<Zeroizi
     Ok(buffer)
 }
 
-async fn verified(slots: &'static Semaphore) -> Result<(Command, Permit)> {
+pub(super) async fn verified(slots: &'static Semaphore) -> Result<(Command, Permit)> {
+    configured(slots, false).await
+}
+
+async fn configured(slots: &'static Semaphore, scan: bool) -> Result<(Command, Permit)> {
     let permit = slots.try_acquire().map_err(|_| RpiError::Limit)?;
     let (permit, cmd) = tokio::task::spawn_blocking(move || (permit, command())).await?;
     let mut cmd = cmd?;
@@ -98,11 +105,15 @@ async fn verified(slots: &'static Semaphore) -> Result<(Command, Permit)> {
         // 0.1.11 ignores project-local configuration under this flag.
         "--no-approve",
         "--no-extensions",
-        "--no-skills",
-        "--no-prompt-templates",
         "--no-themes",
         "--no-context-files",
+        // Context discovery and the host append file are separate inputs.
+        "--append-system-prompt",
+        "",
     ]);
+    if !scan {
+        cmd.args(["--no-skills", "--no-prompt-templates"]);
+    }
     Ok((cmd, permit))
 }
 
@@ -132,15 +143,15 @@ pub(super) fn inspect(frame: &Value) -> Result<Model> {
         return Err(RpiError::Protocol.into());
     }
     Ok(Model {
-        service_revision: None,
+        service_revision: revision(model),
         id,
         efforts: vec![effort.to_owned()],
         default_effort: effort.to_owned(),
-        inputs: vec!["text"],
+        inputs: catalog::inputs(model),
     })
 }
 
-async fn discover() -> Result<Model> {
+async fn discover() -> Result<Vec<Model>> {
     static SLOTS: Semaphore = Semaphore::const_new(2);
     let (mut cmd, permit) = verified(&SLOTS).await?;
     cmd.args([
@@ -153,12 +164,13 @@ async fn discover() -> Result<Model> {
     .stderr(Stdio::piped());
     let child = Owned::launch(cmd, permit).await?;
     let mut input = child.input.ok_or(RpiError::State)?;
-    let write = input
-        .write_all(b"{\"type\":\"get_state\",\"id\":\"1-1\"}\n")
-        .await;
+    let write = input.write_all(catalog::REQUESTS).await;
     drop(input);
     let diagnostic = child.diagnostic.ok_or(RpiError::State)?;
-    let (out, err) = tokio::try_join!(bounded(child.output, MAX_FRAME), bounded(diagnostic, 4096))?;
+    let (out, err) = tokio::try_join!(
+        bounded(child.output, 4 * MAX_FRAME),
+        bounded(diagnostic, 4096)
+    )?;
     match child.guard.wait().await {
         Err(supervisor::Error::Rejected)
             if out.is_empty()
@@ -172,18 +184,17 @@ async fn discover() -> Result<Model> {
         result => drop(result?),
     }
     write?;
-    let line = out.strip_suffix(b"\n").ok_or(RpiError::Protocol)?;
-    inspect(&yiwocode_protocol::checked_json(line).map_err(RpiError::from)?)
+    catalog(&out)
 }
 
-/// Report only a bounded text target. This observation proves no login or grant.
+/// Report current choices only. Discovery grants no authority.
 pub(crate) async fn probe() -> Probe {
     let (result, version) = tokio::join!(
         timeout(Duration::from_millis(3800), discover()),
         crate::infrastructure::agent_version::observe(|| command().ok())
     );
     let (status, models) = match result {
-        Ok(Ok(model)) => (Status::Ready, vec![model]),
+        Ok(Ok(models)) => (Status::Ready, models),
         Ok(Err(Error::Missing)) => (Status::Missing, vec![]),
         Ok(Err(Error::MissingModel)) => (Status::MissingModel, vec![]),
         _ => (Status::Unavailable, vec![]),
@@ -239,7 +250,7 @@ pub(super) async fn launch(
     model: &str,
     effort: &str,
     prior: Option<(&str, bool)>,
-    writer: Option<std::fs::File>,
+    source: Option<super::Source>,
     #[cfg(target_os = "linux")] tools: &mut Option<super::gate::Gate>,
 ) -> Result<(Owned, Option<PathBuf>)> {
     static RUNNING: Semaphore = Semaphore::const_new(8);
@@ -259,11 +270,33 @@ pub(super) async fn launch(
     })
     .await?;
     let path = path?;
+    let (writer, resource) = match source {
+        Some(super::Source::Import(file)) => (Some(file), None),
+        Some(super::Source::Prompt(resource)) => {
+            (None, Some(resources::Selection::resolve(&resource).await?))
+        }
+        None => (None, None),
+    };
+    if resource.is_some() && (prior.is_none() || !cfg!(target_os = "linux")) {
+        return Err(RpiError::State.into());
+    }
+
     #[cfg(target_os = "linux")]
     if prior.is_some() && writer.is_none() {
         let parent = dir.parent().ok_or(RpiError::State)?.to_owned();
         let (prepared, gate) = tokio::task::spawn_blocking(move || {
-            let gate = super::gate::Gate::configure(&mut cmd, &parent, false);
+            let gate = super::gate::Gate::configure(&mut cmd, &parent, false).and_then(|gate| {
+                if let Some(entry) = resource {
+                    let path = gate
+                        .as_ref()
+                        .ok_or(RpiError::State)?
+                        .scratch()
+                        .join("resource");
+                    super::data::create_directory(&path)?;
+                    entry.install(&mut cmd, &path)?;
+                }
+                Ok(gate)
+            });
             (cmd, gate)
         })
         .await?;

@@ -115,7 +115,7 @@ fn origin(value: &Value) -> Result<(), ReplayError> {
             check(exec.is_object())?;
             if let Some(model) = exec.get("turnModel") {
                 check(
-                    exec["provider"] == "pi"
+                    matches!(exec["provider"].as_str(), Some("pi" | "rpi"))
                         && model
                             .as_str()
                             .and_then(crate::native::provider_model)

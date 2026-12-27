@@ -34,7 +34,7 @@ pub(super) async fn plan(
         coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=w.project_id),1) AS acl,
         CASE WHEN t.state='running' AND o.state='attempting' AND (
               SELECT count(*) FROM commands child WHERE child.session_id=t.session_id AND child.turn_id=t.turn_id
-              AND child.operation IN ('turn.follow_up','turn.steer')) < CASE b.namespace WHEN 'pi-native' THEN 64 ELSE 1 END
+              AND child.operation IN ('turn.follow_up','turn.steer')) < CASE WHEN b.namespace IN ('pi-native','rpi-native') THEN 64 ELSE 1 END
         THEN (SELECT coalesce(json_extract(e.payload,'$.steer')=1,0) FROM events e
               WHERE e.session_id=t.session_id AND e.turn_id=t.turn_id AND e.command_id=t.command_id
               AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1 ORDER BY e.seq DESC LIMIT 1)
@@ -169,13 +169,15 @@ pub(super) async fn plan(
     } else {
         None
     };
-    let forkable = provider == Provider::Pi
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM pi_branch_sources WHERE session_id=?)",
-        )
-        .bind(session.encode())
-        .fetch_one(&mut *tx)
-        .await?
+    let forkable = provider == Provider::Rpi
+        && super::super::composer::rpi_saved(&mut tx, session).await?
+        || provider == Provider::Pi
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM pi_branch_sources WHERE session_id=?)",
+            )
+            .bind(session.encode())
+            .fetch_one(&mut *tx)
+            .await?
         || provider == Provider::Claude
             && sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM claude_fork_sources WHERE session_id=?)",
@@ -191,7 +193,10 @@ pub(super) async fn plan(
         && super::super::coding::forks::restore(&mut tx, session)
             .await?
             .is_some();
-    let source = if provider == Provider::Pi && row.try_get::<&str, _>("state")? == "idle" {
+    let source = if matches!(provider, Provider::Pi | Provider::Rpi)
+        && !row.try_get::<bool, _>("imported")?
+        && row.try_get::<&str, _>("state")? == "idle"
+    {
         super::super::composer::pi_branch_source(&mut tx, session, parent, directory.clone())
             .await?
     } else {
@@ -244,6 +249,15 @@ pub(super) async fn plan(
         let branch = branch.clone();
         Box::new(move |format| -> Download {
             Box::pin(async move {
+                if provider == Provider::Rpi {
+                    use crate::infrastructure::rpi::live;
+                    return live::branch::export(branch, format)
+                        .await
+                        .map_err(|e| match e {
+                            live::Error::ExportSize => Error::TransferTooLarge,
+                            other => super::super::coding::native_error(other),
+                        });
+                }
                 use crate::infrastructure::pi::live;
                 live::export(branch, format).await.map_err(|e| match e {
                     live::Error::ExportSize => Error::TransferTooLarge,
@@ -263,6 +277,18 @@ pub(super) async fn plan(
                     )
                     .await;
                     (probe, claude, Default::default())
+                })
+            },
+        ) as _)
+    } else if provider == Provider::Rpi && !scope.held && !scope.imported && scope.state == "idle" {
+        let branch = source.map(|(branch, _)| branch);
+        Some(Box::new(
+            move |_| -> crate::application::login::capabilities::Inspection {
+                Box::pin(async move {
+                    use crate::infrastructure::rpi::live;
+                    let (probe, reading) =
+                        tokio::join!(live::probe(), live::branch::inspect_session(branch));
+                    (probe, None, reading)
                 })
             },
         ) as _)

@@ -146,6 +146,10 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
             "Install on the server host, then recheck.",
             "请在服务主机上安装后重新检查。",
         ),
+        "unsupported" if super::rpi(state) => tr(
+            "RPi unverified. Restore API and URL, then Ctrl+R, or start a new session.",
+            "无法核实 RPi 服务。请恢复原 API 和地址后复查，或新建会话。",
+        ),
         "unsupported" if pi(state) => tr(
             "Pi unverified. Restore API and URL, then Ctrl+R, or start a new session.",
             "无法核实 Pi 服务。请恢复原 API 和地址后复查，或新建会话。",
@@ -207,7 +211,8 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
     let mut details = Vec::new();
     if let Some(value) = data.get("turnDefaults") {
         use yiwocode_protocol::native::defaults::{DeliveryMode, TurnDefaults};
-        if !pi(state) || data["status"] != "ready" || data["state"] != "idle" {
+        if !(pi(state) || super::rpi(state)) || data["status"] != "ready" || data["state"] != "idle"
+        {
             return None;
         }
         let policy: TurnDefaults = serde_json::from_value(value.clone()).ok()?;
@@ -224,8 +229,8 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         let toggle = |v| if v { tr("on", "开") } else { tr("off", "关") };
         details.push(
             tr(
-                "Host defaults · Next turn · Edit Pi settings.json on host and recheck",
-                "主机设置 · 下个普通轮次生效 · 主机修改 Pi settings.json 后复查",
+                "Host defaults · Next turn · Edit settings.json on host and recheck",
+                "主机设置 · 下个普通轮次生效 · 主机修改 settings.json 后复查",
             )
             .into(),
         );
@@ -261,7 +266,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
     if let Some(raw) = data.get("sessionTree") {
         use yiwocode_protocol::native::tree::{Kind, Tree};
         let tree: Tree = serde_json::from_value(raw.clone()).ok()?;
-        if !pi(state)
+        if !pi(state) && !super::rpi(state)
             || data["state"] != "idle"
             || !entries.contains(&("session.tree", State::Available))
             || !entries.contains(&("session.stats", State::Available))
@@ -282,8 +287,8 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         }
         if let Some(name) = &tree.name {
             details.push(ui_format!(
-                "/tree Pi name · {name}",
-                "/tree Pi 名称 · {name}"
+                "/tree Session name · {name}",
+                "/tree 会话名称 · {name}"
             ));
         }
         let counts = &tree.stats;
@@ -307,10 +312,17 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
                 Kind::ModelChange => tr("Model", "模型"),
                 Kind::ThinkingLevelChange => tr("Reasoning level", "推理强度"),
                 Kind::System => tr("System", "系统"),
-                Kind::User => tr("User", "用户"),
+                Kind::User => {
+                    if super::rpi(state) && node.can_fork {
+                        branch_points.push(position);
+                    }
+                    tr("User", "用户")
+                }
                 Kind::Step => tr("Assistant step", "助手步骤"),
                 Kind::Assistant => {
-                    branch_points.push(position);
+                    if pi(state) {
+                        branch_points.push(position);
+                    }
                     if node.can_summarize {
                         summary_points.push(position);
                     }
@@ -456,7 +468,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
     }
     let resources = if let Some(raw) = data.get("promptResources") {
         let entries_from_host: Vec<Resource> = serde_json::from_value(raw.clone()).ok()?;
-        if !pi(state)
+        if !pi(state) && !super::rpi(state)
             || data["state"] != "idle"
             || data["status"] != "ready"
             || !Resource::catalog(&entries_from_host)
@@ -478,7 +490,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         let rows: Vec<CycleChoice> = serde_json::from_value(value.clone()).ok()?;
         let current = b.model.as_ref()?.as_str();
         let level = b.effort.as_ref()?.as_str();
-        if !pi(state)
+        if !pi(state) && !super::rpi(state)
             || data["state"] != "idle"
             || data["status"] != "ready"
             || !cycle::valid(&rows, current)
@@ -698,6 +710,11 @@ impl Menu {
         self.filter.clear();
         self.cursor = None;
     }
+    fn rpi_mcp(&mut self) {
+        self.open();
+        self.filter = "mcp".into();
+        self.invalidate();
+    }
     pub(super) fn inspect(&mut self, name: &str) {
         self.open();
         self.filter = name.into();
@@ -847,6 +864,10 @@ impl Menu {
                 (!key.starts_with("/tree #") || !self.filter.trim().is_empty())
                     && (!history || kind.is_none())
                     && key.to_ascii_lowercase().contains(self.filter.trim())
+                    && (!super::rpi(state)
+                        || self.filter.trim() != "mcp"
+                        || kind.is_none()
+                        || matches!(*key, "mcp.enabled" | "mcp.tools" | "mcp.call"))
             });
         let shown: Vec<_> = report
             .notices
@@ -945,12 +966,16 @@ impl Menu {
             },
             frame.width.max(1),
         );
-        if super::rpi(state) && report.ready && report.observed.is_empty() {
+        if super::rpi(state)
+            && report.ready
+            && (self.filter.trim() == "mcp"
+                || (self.filter.is_empty() && report.observed.is_empty()))
+        {
             wrap(
                 &mut frame.rows,
                 tr(
-                    "MCP tools appear when RPi reports them during a turn. Each call needs approval.",
-                    "RPi 在会话运行时报告 MCP 工具，每次调用均需审批。",
+                    "Each turn opens fresh connections. Tools shown were observed earlier. For setup, login or reconnect, use /mcp on the RPi host. Recheck here, then request a tool and review its approval.",
+                    "每轮重新连接。工具列表仅表示曾经观察到。配置、登录或重连请在 RPi 主机用 /mcp，返回复查后请求工具并审批。",
                 ),
                 frame.width.max(1),
             );
@@ -961,27 +986,40 @@ impl Menu {
                 break;
             }
             if let Some(kind) = kind {
-                let label =
-                    if super::pi(state) && *kind == State::Unsupported && key.starts_with("tools.")
-                    {
-                        tr("Off · Check Pi tools on host", "未启用 · 检查主机 Pi 工具")
-                    } else if policy
-                        && matches!(
-                            key,
-                            "tools.read" | "tools.edit" | "tools.write" | "tools.shell"
+                let label = if super::rpi(state) && key == "mcp.enabled" {
+                    if self.has("mcp.enabled") {
+                        tr(
+                            "Configured · connection unverified",
+                            "已配置 · 尚未核实连接",
                         )
-                    {
-                        match kind {
-                            _ if !host_tools => State::NotIntegrated.label(),
-                            State::Busy => {
-                                tr("Listed · host policy applies", "已列出 · 受主机权限约束")
-                            }
-                            State::Unknown => tr("Check during a turn", "运行时可查"),
-                            _ => kind.label(),
-                        }
                     } else {
-                        kind.label()
-                    };
+                        tr(
+                            "Off or unavailable · Check host mcp.json and tools",
+                            "未启用或不可用 · 检查主机 mcp.json 和工具",
+                        )
+                    }
+                } else if super::pi(state)
+                    && *kind == State::Unsupported
+                    && key.starts_with("tools.")
+                {
+                    tr("Off · Check Pi tools on host", "未启用 · 检查主机 Pi 工具")
+                } else if policy
+                    && matches!(
+                        key,
+                        "tools.read" | "tools.edit" | "tools.write" | "tools.shell"
+                    )
+                {
+                    match kind {
+                        _ if !host_tools => State::NotIntegrated.label(),
+                        State::Busy => {
+                            tr("Listed · host policy applies", "已列出 · 受主机权限约束")
+                        }
+                        State::Unknown => tr("Check during a turn", "运行时可查"),
+                        _ => kind.label(),
+                    }
+                } else {
+                    kind.label()
+                };
                 frame.rows.push(format!("{label} · {key}"));
             } else if report.observed.iter().any(|tool| tool == key) {
                 wrap(
@@ -1074,7 +1112,7 @@ impl Room {
     }
 
     fn resource_completion(&self) -> Option<&Resource> {
-        if !pi(self.snapshot())
+        if !(pi(self.snapshot()) || super::rpi(self.snapshot()))
             || (self.caret() < self.draft.len() && !self.draft[self.caret()..].starts_with(' '))
             || !(self.draft.starts_with("/skill ") || self.draft.starts_with("/template "))
         {
@@ -1105,7 +1143,7 @@ impl Room {
 
     pub(super) fn can_copy_pi(&self) -> bool {
         let state = self.snapshot();
-        pi(state)
+        (pi(state) || super::rpi(state))
             && !state.shared
             && state.active_turn.is_none()
             && state.state.as_str() != "archived"
@@ -1116,7 +1154,7 @@ impl Room {
 
     pub(super) fn can_branch(&self, clear: bool) -> bool {
         let state = self.snapshot();
-        if pi(state) {
+        if pi(state) || super::rpi(state) {
             return !clear
                 && self.can_copy_pi()
                 && self.coding.capabilities.has("session.fork")
@@ -1149,17 +1187,22 @@ impl Room {
 
     fn offered_commands(&self) -> Vec<&'static str> {
         let mut items = vec!["status"];
+        if super::rpi(self.snapshot()) {
+            items.push("mcp");
+        }
         if self.position.delivery.is_none()
             && self.position.uncertain.is_none()
             && self.snapshot().active_turn.is_none()
         {
-            if (super::claude(self.snapshot()) || pi(self.snapshot()))
+            if (super::claude(self.snapshot())
+                || pi(self.snapshot())
+                || super::rpi(self.snapshot()))
                 && self.coding.capabilities.has("reasoning")
             {
                 items.push("effort");
             }
             let menu = &self.coding.capabilities;
-            if pi(self.snapshot()) {
+            if pi(self.snapshot()) || super::rpi(self.snapshot()) {
                 for entry in shortcuts::pi_commands() {
                     if menu.has(entry.feature)
                         && (entry.kind != shortcuts::PiKind::Cycle || menu.cycle().len() > 1)
@@ -1289,7 +1332,7 @@ impl Room {
                 .into(),
             );
         }
-        if pi(self.snapshot())
+        if (pi(self.snapshot()) || super::rpi(self.snapshot()))
             && self.editor_active()
             && (self.draft.starts_with("/template ") || self.draft.starts_with("/skill "))
         {
@@ -1304,8 +1347,8 @@ impl Room {
                     .into()
                 } else {
                     ui_format!(
-                        "Pi · {revision} · Send host instructions and arguments to this model",
-                        "Pi · {revision} · 将主机指令和参数发送给当前模型"
+                        "{revision} · Send host instructions and arguments to this model",
+                        "{revision} · 将主机指令和参数发送给当前模型"
                     )
                 });
             }
@@ -1501,6 +1544,12 @@ impl Room {
             .take(3)
             .map(|(i, n)| {
                 let description = match *n {
+                    "template" if super::rpi(self.snapshot()) => {
+                        tr("RPi · host prompt", "RPi · 主机提示模板")
+                    }
+                    "skill" if super::rpi(self.snapshot()) => {
+                        tr("RPi · host skill", "RPi · 主机技能")
+                    }
                     "template" => tr("Pi · host prompt", "Pi · 主机提示模板"),
                     "skill" if pi(self.snapshot()) => tr("Pi · host skill", "Pi · 主机技能"),
                     "status" => tr("YiwoCode · capabilities", "YiwoCode · 能力"),
@@ -1509,6 +1558,10 @@ impl Room {
                         "Claude · 刷新并检查获准的清单",
                     ),
                     "skills" | "styles" => tr("Claude · restricted refresh", "Claude · 受限刷新"),
+                    "mcp" if super::rpi(self.snapshot()) => tr(
+                        "RPi · MCP setup and observed tools",
+                        "RPi · MCP 配置与已观察工具",
+                    ),
                     "mcp" => tr(
                         "Claude · connect configured service",
                         "Claude · 连接已配置服务",
@@ -1529,6 +1582,9 @@ impl Room {
                         "Claude · host status, setup and CLI help",
                         "Claude · 主机状态、设置与 CLI 帮助",
                     ),
+                    "model" if super::rpi(self.snapshot()) => {
+                        tr("RPi · model this turn", "RPi · 本轮模型")
+                    }
                     "model" if pi(self.snapshot()) => tr("Pi · model this turn", "Pi · 本轮模型"),
                     "commands" | "version" | "history" | "cost" | "models" | "usage" | "model"
                     | "context" | "config" | "agents" | "permissions" | "hooks" => {
@@ -1552,6 +1608,15 @@ impl Room {
                         "Claude · Review inline text via a separate agent",
                         "Claude · 由独立代理审阅单行文本",
                     ),
+                    "rename" if super::rpi(self.snapshot()) => {
+                        tr("RPi · session title", "RPi · 会话名称")
+                    }
+                    "bash" if super::rpi(self.snapshot()) => {
+                        tr("RPi · review host command", "RPi · 核对主机命令")
+                    }
+                    "compact" if super::rpi(self.snapshot()) => {
+                        tr("RPi · compact history", "RPi · 压缩历史")
+                    }
                     "rename" if pi(self.snapshot()) => {
                         tr("Pi · native history title", "Pi · 原生历史名称")
                     }
@@ -1592,11 +1657,27 @@ impl Room {
                     ),
                     "json" => tr("Claude · fields and task", "Claude · 字段和任务"),
                     "clear" => tr("Claude · empty private context", "Claude · 空白私有会话"),
+                    "export" if super::rpi(self.snapshot()) => tr(
+                        "RPi · save branch text · html or jsonl",
+                        "RPi · 保存分支文本 · html 或 jsonl",
+                    ),
+                    "clone" if super::rpi(self.snapshot()) => {
+                        tr("RPi · copy private history", "RPi · 复制私有历史")
+                    }
+                    "fork" if super::rpi(self.snapshot()) => {
+                        tr("RPi · branch before message", "RPi · 在消息前分叉")
+                    }
+                    "tree" if super::rpi(self.snapshot()) => {
+                        tr("RPi · session tree", "RPi · 会话树")
+                    }
                     "clone" => tr("Pi · copy private history", "Pi · 复制私有历史"),
                     "fork" if pi(self.snapshot()) => {
                         tr("Pi · branch at an answer", "Pi · 从回复处分叉")
                     }
                     "fork" => tr("Claude · private branch", "Claude · 私有分支"),
+                    "effort" if super::rpi(self.snapshot()) => {
+                        tr("RPi · this turn", "RPi · 仅本轮")
+                    }
                     "effort" if pi(self.snapshot()) => tr("Pi · this turn", "Pi · 仅本轮"),
                     "effort" => tr("Claude · this turn", "Claude · 仅本轮"),
                     "subagent" => tr("Pi · task", "Pi · 任务"),
@@ -1739,6 +1820,14 @@ impl Room {
                         menu.inspect(name);
                         return Some(Command::Stay);
                     }
+                    if k.code == Key::Enter
+                        && name == "mcp"
+                        && super::rpi(self.replay.snapshot())
+                        && !self.draft.trim().contains(char::is_whitespace)
+                    {
+                        menu.rpi_mcp();
+                        return Some(Command::Stay);
+                    }
                     if k.code == Key::Enter && name == "status" {
                         menu.open();
                         return Some(Command::Stay);
@@ -1762,7 +1851,8 @@ impl Room {
                         && ((name == "effort" && self.draft.trim() == "/effort")
                             || (name == "model"
                                 && self.draft.trim() == "/model"
-                                && pi(self.replay.snapshot())))
+                                && (pi(self.replay.snapshot())
+                                    || super::rpi(self.replay.snapshot()))))
                     {
                         menu.cursor = None;
                         return Some(Command::Open('h'));
@@ -1886,8 +1976,11 @@ impl Room {
         let clear = branch.clear;
         prompts.check().await?;
         let state = self.snapshot();
-        if !self.coding.capabilities.branch_available(branch, pi(state))
-            || !(if pi(state) {
+        if !self
+            .coding
+            .capabilities
+            .branch_available(branch, pi(state) || super::rpi(state))
+            || !(if pi(state) || super::rpi(state) {
                 self.can_copy_pi()
             } else {
                 self.can_branch(clear)
@@ -1909,7 +2002,7 @@ impl Room {
         };
         let title = format!(
             "{} · {:.8} · {}",
-            if pi(state) && branch.position.is_none() {
+            if (pi(state) || super::rpi(state)) && branch.position.is_none() {
                 tr("Copy", "副本")
             } else if clear {
                 tr("Fresh session", "新会话")
@@ -1917,7 +2010,11 @@ impl Room {
                 tr("Branch", "分支")
             },
             self.id(),
-            if !pi(state) {
+            if super::rpi(state)
+                && let Some(pos) = branch.position
+            {
+                ui_format!("Before #{pos}", "节点 #{pos} 之前")
+            } else if !pi(state) && !super::rpi(state) {
                 state.revision.to_string()
             } else if let Some(pos) = branch.position {
                 ui_format!("Through #{pos}", "截至 #{pos}")
@@ -1930,7 +2027,7 @@ impl Room {
             .create(
                 token,
                 &source.workspace_id,
-                if pi(state) { "pi" } else { "claude" },
+                binding.profile_id.as_str(),
                 Some(selected),
                 Some(&title),
                 &key,
@@ -1970,7 +2067,10 @@ impl Room {
     pub(super) fn turn_settings_command(&self) -> bool {
         match self.draft.trim() {
             "/effort" => self.slash_items().contains(&"effort"),
-            "/model" => pi(self.snapshot()) && self.slash_items().contains(&"model"),
+            "/model" => {
+                (pi(self.snapshot()) || super::rpi(self.snapshot()))
+                    && self.slash_items().contains(&"model")
+            }
             _ => false,
         }
     }
@@ -2016,7 +2116,7 @@ impl Room {
         if self.turn_settings_command() {
             return Command::Open('h');
         }
-        if pi(self.snapshot())
+        if (pi(self.snapshot()) || super::rpi(self.snapshot()))
             && let Some(op @ ("/bash" | "/bug-summary" | "/extension")) =
                 self.draft.split_whitespace().next()
         {
@@ -2034,11 +2134,17 @@ impl Room {
             }
             return Command::Stay;
         }
-        if pi(self.snapshot()) && self.draft.split_whitespace().next() == Some("/export") {
+        if (pi(self.snapshot()) || super::rpi(self.snapshot()))
+            && self.draft.split_whitespace().next() == Some("/export")
+        {
             return self.export_format().map_or(Command::Stay, Command::Export);
         }
         let menu = &mut self.coding.capabilities;
         let draft = self.draft.trim();
+        if draft == "/mcp" && super::rpi(self.replay.snapshot()) {
+            menu.rpi_mcp();
+            return Command::Stay;
+        }
         if draft == "/status" {
             menu.open();
             return Command::Stay;
@@ -2050,7 +2156,9 @@ impl Room {
             self.notice = format!("{} · /status", report.message);
             return Command::Stay;
         }
-        if pi(self.replay.snapshot()) && menu.resource(&self.draft).is_some() {
+        if (pi(self.replay.snapshot()) || super::rpi(self.replay.snapshot()))
+            && menu.resource(&self.draft).is_some()
+        {
             if self.position.context.active()
                 || self.position.delivery.is_some()
                 || self.replay.snapshot().active_turn.is_some()
@@ -2096,7 +2204,8 @@ impl Room {
         if let Some(name) = action_name(&self.draft)
             && name.strip_prefix('/').and_then(shortcuts::action).is_some()
             && (super::claude(self.replay.snapshot())
-                || (pi(self.replay.snapshot()) && name == "/rename"))
+                || ((pi(self.replay.snapshot()) || super::rpi(self.replay.snapshot()))
+                    && name == "/rename"))
             && self.position.delivery.is_none()
             && self.replay.snapshot().active_turn.is_none()
         {
@@ -2105,6 +2214,7 @@ impl Room {
                 && menu.has(choice.feature())
                 && (!choice.requires_shell() || menu.has("tools.shell"))
                 && (pi(self.replay.snapshot())
+                    || super::rpi(self.replay.snapshot())
                     || menu.claude().is_some_and(|info| choice.available(info)))
             {
                 return action;
@@ -2365,6 +2475,23 @@ mod tests {
         ));
         room.insert_coding(" extra");
         assert!(matches!(room.slash_submit(Command::Send), Command::Stay));
+    }
+
+    #[test]
+    fn rpi_turn_choices_identify_the_active_provider() {
+        for (command, feature) in [("/model", "model.set"), ("/effort", "reasoning")] {
+            let mut room = super::super::tests::room_with(1, "", |state| {
+                state["binding"]["profileId"] = json!("rpi");
+                state["binding"]["provider"] = json!("rpi");
+                state["binding"]["model"] = json!("local/test");
+                state["binding"]["effort"] = json!("low");
+                state["activeTurn"] = json!(null);
+            });
+            room.coding.capabilities.enable(feature);
+            room.insert_coding(command);
+            let hint = room.slash_hint().unwrap();
+            assert!(hint.contains("RPi ·"), "{hint}");
+        }
     }
 
     #[test]

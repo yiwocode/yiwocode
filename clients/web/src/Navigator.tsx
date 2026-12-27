@@ -313,6 +313,7 @@ function useBranches(user: Identity, scope: string, searching: boolean) {
 }
 
 type Result = {
+  native?: boolean;
   id: string;
   label: ReactNode;
   href?: string;
@@ -371,6 +372,14 @@ function Palette({
     : help
       ? t("Keyboard shortcuts", "键盘快捷键")
       : t("Find actions", "查找操作");
+  const nativeCommand =
+    state.native?.provider === "rpi"
+      ? t("RPi command", "RPi 命令")
+      : state.native?.provider === "pi"
+        ? t("Pi command", "Pi 命令")
+        : state.native?.provider === "claude"
+          ? t("Claude Code command", "Claude Code 命令")
+          : t("Codex command", "Codex 命令");
   const actions: (Result & { label: string })[] = [
     ...(state.shared
       ? []
@@ -404,6 +413,7 @@ function Palette({
       ? [
           {
             id: "tree",
+            native: true,
             label: t(
               "/tree · Session tree and statistics",
               "/tree · 会话树与统计",
@@ -416,6 +426,7 @@ function Palette({
       ? [
           {
             id: "effort",
+            native: true,
             label:
               piIdle === "model"
                 ? t(
@@ -432,6 +443,7 @@ function Palette({
       : []),
     ...(branchActions ?? []).map(({ name, open }) => ({
       id: name,
+      native: true,
       label:
         name === "clone"
           ? t("/clone · Copy private history", "/clone · 复制私有历史")
@@ -442,6 +454,7 @@ function Palette({
     })),
     ...(hostActions ?? []).map(({ kind, open }) => ({
       id: kind,
+      native: true,
       label:
         kind === "extension"
           ? t(
@@ -477,6 +490,7 @@ function Palette({
       ? [
           {
             id: "subagent",
+            native: true,
             label: t(
               "/subagent · Delegate this draft to Pi",
               "/subagent · 委派这份草稿给 Pi",
@@ -497,11 +511,13 @@ function Palette({
     ...(!state.archived &&
     (state.native?.provider === "codex" ||
       ((state.native?.provider === "claude" ||
-        state.native?.provider === "pi") &&
+        state.native?.provider === "pi" ||
+        state.native?.provider === "rpi") &&
         compact))
       ? [
           {
             id: "compact",
+            native: true,
             label: t(
               "/compact · Compact conversation",
               "/compact · 压缩上下文",
@@ -597,7 +613,7 @@ function Palette({
           (item.label.toLowerCase().includes(term.trim().toLowerCase()) ||
             (piIdle &&
               item.id === "status" &&
-              "pi settings host settings host defaults host tools mcp extension tools retry auto compaction steer follow-up cache 主机设置 主机工具 扩展工具 默认 重试 自动压缩 引导 后续输入 缓存".includes(
+              "rpi settings pi settings host settings host defaults host tools mcp extension tools retry auto compaction steer follow-up cache 主机设置 主机工具 扩展工具 默认 重试 自动压缩 引导 后续输入 缓存".includes(
                 term.trim().toLowerCase(),
               )) ||
             (item.id === "export" &&
@@ -745,7 +761,10 @@ function Palette({
         <div id="palette-results">
           {!options.length && (
             <p role="status">
-              {!sessions && piIdle && /^\/?compact$/i.test(term.trim())
+              {!sessions &&
+              state.native?.provider === "pi" &&
+              piIdle &&
+              /^\/?compact$/i.test(term.trim())
                 ? t(
                     "Pi needs enough earlier messages to compact. Continue the conversation, then check again.",
                     "Pi 需要足够的早期消息才能压缩。请继续对话后再检查。",
@@ -796,32 +815,11 @@ function Palette({
                 {item.label}
                 {!sessions && (
                   <small>
-                    {item.id === "compact"
-                      ? compact
-                        ? state.native?.provider === "claude"
-                          ? t("Claude Code command", "Claude Code 命令")
-                          : state.native?.provider === "pi"
-                            ? t("Pi command", "Pi 命令")
-                            : t("Codex command", "Codex 命令")
-                        : t("Codex · Check /status", "Codex · 请查看 /status")
-                      : item.id === "fork" ||
-                          item.id === "clear" ||
-                          item.id === "clone"
-                        ? state.native?.provider === "pi"
-                          ? t("Pi command", "Pi 命令")
-                          : t("Claude Code command", "Claude Code 命令")
-                        : item.id === "extension" ||
-                            item.id === "bug-summary" ||
-                            item.id === "bash" ||
-                            item.id === "export" ||
-                            item.id === "rename" ||
-                            item.id === "template" ||
-                            item.id === "skill" ||
-                            item.id === "subagent" ||
-                            item.id === "effort" ||
-                            item.id === "tree"
-                          ? t("Pi command", "Pi 命令")
-                          : t("Platform", "平台操作")}
+                    {item.id === "compact" && !compact
+                      ? t("Codex · Check /status", "Codex · 请查看 /status")
+                      : item.native
+                        ? nativeCommand
+                        : t("Platform", "平台操作")}
                   </small>
                 )}
               </button>

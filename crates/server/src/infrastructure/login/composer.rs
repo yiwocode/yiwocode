@@ -89,12 +89,14 @@ pub(super) fn action(namespace: &str, body: &[u8]) -> ProjectResult<Action> {
         resource: Some(_), ..
     } = action
     {
-        if namespace != "pi-native" {
+        if !matches!(namespace, "pi-native" | "rpi-native") {
             return Err(Error::Invalid);
         }
         return Ok(action);
     }
-    if namespace != "pi-native" && matches!(action, Action::Message { model: Some(_), .. }) {
+    if !matches!(namespace, "pi-native" | "rpi-native")
+        && matches!(action, Action::Message { model: Some(_), .. })
+    {
         return Err(Error::Invalid);
     }
     if let Action::Message { prompt, .. } = &action
@@ -228,6 +230,7 @@ fn parse(body: &[u8]) -> ProjectResult<Action> {
 }
 
 pub(crate) struct Prepared {
+    rpi_image_host: Option<Arc<Parent>>,
     pub plan: Plan,
     pub action: Action,
     pub uploads: Vec<(AttachmentId, Object)>,
@@ -247,6 +250,21 @@ async fn selected_upload(
     }
 }
 
+/// A successful RPC may be memory-only before the first saved exchange.
+pub(super) async fn rpi_saved(
+    db: &mut SqliteConnection,
+    session: SessionId,
+) -> ProjectResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM active_bindings b
+         JOIN native_leases n ON n.native_id=b.native_id AND n.namespace=b.namespace
+         JOIN commands c ON c.binding_id=b.binding_id AND c.session_id=b.session_id
+         JOIN dispatch_attempts a ON a.command_id=c.command_id AND a.generation=n.generation
+         JOIN pi_history h ON h.command_id=c.command_id
+         JOIN turns t ON t.command_id=c.command_id
+         WHERE b.namespace='rpi-native' AND b.session_id=? AND t.state IN ('completed','interrupted','failed'))")
+        .bind(session.encode()).fetch_one(&mut *db).await?)
+}
+
 /// A cancelled or failed compact is retryable only when the latest seal
 /// still matches a completed message on this binding. A new submission
 /// requires an explicit action and fresh capability check.
@@ -258,7 +276,7 @@ pub(super) async fn pi_branch_source(
     cwd: std::path::PathBuf,
 ) -> ProjectResult<Option<(SealedBranch, bool)>> {
     let row = sqlx::query(
-        "SELECT h.digest,b.native_id,b.profile_revision,b.model,x.directory,x.effort,e.compactable
+        "SELECT h.digest,b.native_id,b.profile_revision,b.model,x.directory,x.effort,e.compactable,b.namespace
          FROM active_bindings b
          JOIN active_coding x ON x.session_id=b.session_id AND x.profile_id=b.profile_id
           AND x.profile_revision=b.profile_revision AND x.model=b.model
@@ -268,13 +286,13 @@ pub(super) async fn pi_branch_source(
          JOIN pi_history h ON h.command_id=c.command_id
          JOIN pi_history_effects e ON e.command_id=c.command_id
          JOIN turns t ON t.command_id=c.command_id
-         WHERE b.namespace='pi-native' AND b.session_id=?1 AND t.state IN ('completed','interrupted','failed')
+         WHERE b.namespace IN ('pi-native','rpi-native') AND b.session_id=?1 AND t.state IN ('completed','interrupted','failed')
          UNION ALL
-         SELECT f.digest,b.native_id,b.profile_revision,b.model,x.directory,x.effort,0 AS compactable
+         SELECT f.digest,b.native_id,b.profile_revision,b.model,x.directory,x.effort,0 AS compactable,b.namespace
          FROM pi_branches f JOIN active_bindings b USING(session_id)
          JOIN active_coding x ON x.session_id=b.session_id AND x.profile_id=b.profile_id
           AND x.profile_revision=b.profile_revision AND x.model=b.model
-         WHERE b.namespace='pi-native' AND b.session_id=?1 AND b.since_revision=1
+         WHERE b.namespace IN ('pi-native','rpi-native') AND b.session_id=?1 AND b.since_revision=1
          AND NOT EXISTS(SELECT 1 FROM native_leases n
              WHERE n.native_id=b.native_id AND n.namespace=b.namespace)",
     )
@@ -289,7 +307,11 @@ pub(super) async fn pi_branch_source(
         SealedBranch {
             service: row.try_get("profile_revision")?,
             cwd,
-            directory: parent.pi_sessions(storage),
+            directory: if row.try_get::<&str, _>("namespace")? == "rpi-native" {
+                parent.rpi_sessions(storage)
+            } else {
+                parent.pi_sessions(storage)
+            },
             id: row.try_get("native_id")?,
             history: row.try_get("digest")?,
             model: row.try_get("model")?,
@@ -307,8 +329,16 @@ pub(super) async fn prepare(
 ) -> ProjectResult<Prepared> {
     let plan = plan(db, session, parent).await?;
     let action = action(namespace(plan.scope.provider)?, body)?;
+    if plan.scope.provider==Provider::Rpi && matches!(&action,Action::Message{parts,resource,..} if resource.is_some()||parts.iter().any(|p|matches!(p,Selection::Upload{..})))
+        && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM active_bindings b JOIN history_imports h USING(session_id) WHERE b.binding_id=? AND b.since_revision=1)").bind(&plan.scope.binding).fetch_one(&mut *db).await?{
+            return Err(Error::Unsupported);
+        }
     let mut pi_branch = None;
-    if plan.scope.provider == Provider::Pi && matches!(action, Action::Compact) {
+    if plan.scope.provider == Provider::Rpi && matches!(action, Action::Compact) {
+        if !rpi_saved(db, session).await? {
+            return Err(Error::Unsupported);
+        }
+    } else if plan.scope.provider == Provider::Pi && matches!(action, Action::Compact) {
         let parent = parent.ok_or(Error::Forbidden)?;
         let cwd = parent
             .coding_path(&plan.scope.root, &plan.scope.identity)
@@ -348,8 +378,8 @@ pub(super) async fn prepare(
         )
         && !matches!(&action,Action::Message { parts, effort, .. }
         if (effort.is_some() || !parts.is_empty())
-        && (effort.is_none() || matches!(plan.scope.provider, Provider::Claude | Provider::Pi))
-        && (plan.scope.provider == Provider::Pi || parts.iter().all(|part| matches!(part,Selection::Project{..}))))
+        && (effort.is_none() || matches!(plan.scope.provider, Provider::Claude | Provider::Pi|Provider::Rpi))
+        && (matches!(plan.scope.provider,Provider::Pi|Provider::Rpi) || parts.iter().all(|part| matches!(part,Selection::Project{..}))))
     {
         return Err(Error::Unsupported);
     }
@@ -369,7 +399,15 @@ pub(super) async fn prepare(
             }
         }
     }
+    let rpi_image_host = if plan.scope.provider == Provider::Rpi
+        && uploads.iter().any(|(_, obj)| obj.media() == "image/png")
+    {
+        Some(parent.ok_or(Error::Forbidden)?.clone())
+    } else {
+        None
+    };
     Ok(Prepared {
+        rpi_image_host,
         pi_branch,
         plan,
         action,
@@ -442,21 +480,54 @@ impl Prepared {
                     }
                     report
                 }
-                Provider::Rpi => crate::infrastructure::rpi::live::probe().await,
+                Provider::Rpi => {
+                    use crate::application::login::onboarding::Host;
+                    use crate::infrastructure::roots::inputs::setup::SetupHost;
+                    if let Some(host) = self.rpi_image_host
+                        && !SetupHost(host).workspace_tools(Provider::Rpi).await
+                    {
+                        return Err(Error::Unsupported);
+                    }
+                    if let Action::Message {
+                        resource: Some(entry),
+                        ..
+                    } = &self.action
+                        && !crate::infrastructure::rpi::live::resources()
+                            .await
+                            .contains(entry)
+                    {
+                        return Err(Error::Expired);
+                    }
+                    let report = crate::infrastructure::rpi::live::probe().await;
+                    if model != &scope.model
+                        && (scope.profile_revision == 1
+                            || !report.models.iter().any(|m| {
+                                m.id == scope.model
+                                    && m.service_revision == Some(scope.profile_revision)
+                                    && m.efforts.contains(&scope.effort)
+                            }))
+                    {
+                        return Err(Error::Unsupported);
+                    }
+                    report
+                }
                 _ => return Err(Error::Unsupported),
             };
             if report.status != Status::Ready
                 || !report.models.iter().any(|m| {
                     m.id == *model
-                        && (scope.provider != Provider::Pi
-                            || m.service_revision == Some(scope.profile_revision))
+                        && (!matches!(scope.provider, Provider::Pi | Provider::Rpi)
+                            || m.service_revision.unwrap_or(1) == scope.profile_revision)
                         && m.inputs.contains(&"text")
                         && (m.inputs.contains(&"image")
                             || !self
                                 .uploads
                                 .iter()
                                 .any(|(_, file)| file.media() == "image/png"))
-                        && if matches!(scope.provider, Provider::Claude | Provider::Pi) {
+                        && if matches!(
+                            scope.provider,
+                            Provider::Claude | Provider::Pi | Provider::Rpi
+                        ) {
                             m.efforts.contains(&effort)
                         } else {
                             m.default_effort == effort
@@ -479,7 +550,10 @@ impl Prepared {
         {
             return Ok((delivery, effort));
         }
-        if scope.provider == Provider::Pi {
+        if scope.provider == Provider::Rpi && !crate::infrastructure::rpi::live::fits(&delivery) {
+            return Err(Error::Invalid);
+        }
+        if matches!(scope.provider, Provider::Pi | Provider::Rpi) {
             return Ok((delivery, effort));
         }
         if scope.provider != Provider::Codex {
@@ -492,7 +566,7 @@ impl Prepared {
     }
 }
 
-// Claude print mode and the RPi driver accept one text message. Include only the explicit
+// Claude print mode accepts one text message. Include only the explicit
 // project selections checked above, preserving each untrusted-content label.
 fn single_message(delivery: Delivery) -> ProjectResult<Delivery> {
     let Delivery::Message(parts) = delivery else {

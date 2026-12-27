@@ -1599,3 +1599,33 @@ async fn pi_metadata_preserves_the_last_sealed_effect() -> sqlx::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn rpi_transfer_upgrade_checks_the_previous_trigger_and_preserves_the_backup()
+-> sqlx::Result<()> {
+    let fixture = Fixture::new("rpi-transfer");
+    let prior = &super::PLAN[..62];
+    fixture.run(prior).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let data = fixture.0.join("data");
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let trigger: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_schema WHERE name='native_transfers_no_replace'",
+    )
+    .fetch_one(&mut db)
+    .await?;
+    assert!(trigger.contains("a.target_revision BETWEEN 1 AND 9007199254740991"));
+    assert!(before == fs::read(data.join("yiwocode.v62.recovery")).unwrap());
+    db.close().await?;
+    let drift = Fixture::new("rpi-transfer-drift");
+    drift.run(prior).await.unwrap();
+    let mut db = options(&drift.file()).connect().await?;
+    db.execute("DROP TRIGGER native_transfers_no_replace")
+        .await?;
+    db.close().await?;
+    assert!(drift.run(super::PLAN).await.is_err());
+    Ok(())
+}

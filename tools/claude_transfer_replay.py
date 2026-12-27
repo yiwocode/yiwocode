@@ -31,9 +31,32 @@ def serve(root, args):
                               apiKeySource="ANTHROPIC_API_KEY")))
         return
     model = args[args.index("--model") + 1]
+    # A discovery or resumed session verifies control responses before
+    # accepting input. No inspection may append a transfer receipt.
+    if "--system-prompt" not in args:
+        for line in sys.stdin:
+            request = json.loads(line)
+            if request["type"] != "control_request":
+                assert "--resume" in args
+                break
+            operation = request["request"]["subtype"]
+            data = {
+                "initialize": dict(current_permission_mode="default", agents=[], commands=[],
+                                   available_output_styles=["default"], output_style="default",
+                                   models=[dict(value=model, resolvedModel=model)]),
+                "get_settings": dict(applied=dict(model=model, effort="medium"), sources=[]),
+                "mcp_status": dict(mcpServers=[]),
+                "set_has_subscribers": {},
+            }[operation]
+            response = dict(subtype="success", request_id=request["request_id"], response=data)
+            print(json.dumps(dict(type="control_response", response=response)), flush=True)
+        else:
+            return
+    else:
+        request = json.loads(sys.stdin.readline())
     resume = "--resume" in args
     session = args[args.index("--resume" if resume else "--session-id") + 1]
-    content = json.loads(sys.stdin.readline())["message"]["content"]
+    content = request["message"]["content"]
     with (root / "transfers").open("a") as log:
         print(content, file=log)
     if (root / "lose").exists():
@@ -54,7 +77,8 @@ def serve(root, args):
     declared = args[args.index("--tools") + 1]
     tools = declared.split(",") if declared else []
     if resume:
-        if tools != ["AskUserQuestion", "Edit", "Read", "Write"] or "--system-prompt" in args:
+        if sorted(tools) not in (["AskUserQuestion", "Edit", "Read", "Write"],
+                                  ["AskUserQuestion", "Bash", "Edit", "Read", "Write"]) or "--system-prompt" in args:
             return
         case = "resume"
     elif tools or "--system-prompt" not in args:

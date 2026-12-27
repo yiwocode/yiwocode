@@ -18,7 +18,7 @@ pub enum Local {
     Rename(String),
     /// Select the active branch in the current Pi history.
     Navigate(String),
-    /// An isolated Pi workspace command, excluded from model context.
+    /// An explicit workspace command, excluded from model context.
     Bash(String),
     /// Generate a private draft from branch text without publishing.
     BugSummary(String),
@@ -59,6 +59,11 @@ impl Local {
     /// Explicit local actions supported by the Pi bridge.
     pub fn pi_local(&self) -> bool {
         self.pi_only() || matches!(self, Self::Rename(_))
+    }
+
+    /// Explicit RPC actions available for a saved RPi session.
+    pub fn rpi_local(&self) -> bool {
+        matches!(self, Self::Rename(_) | Self::Bash(_))
     }
 
     /// Exact built-in command name.

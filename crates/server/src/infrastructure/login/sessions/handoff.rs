@@ -68,7 +68,7 @@ pub(in crate::infrastructure::login) async fn load(
             native: Some(native.clone()),
             source_model,
             profile: q.target.clone(),
-            revision: 1,
+            revision: native.revision,
             launch: Launch::default(),
         }
     } else if namespace != "mock-local" {

@@ -106,6 +106,7 @@ pub(super) async fn consume(
     parent: &str,
     key: &Key,
     mode: LiveAction,
+    namespace: &str,
     now: i64,
 ) -> ProjectResult<Option<(String, Zeroizing<String>)>> {
     let row=sqlx::query_as::<_,(String,Vec<u8>)>(
@@ -117,7 +118,7 @@ pub(super) async fn consume(
         return Ok(None);
     };
     let text = playback::command_text(&Zeroizing::new(bytes))?;
-    let text = super::super::super::commands::ordinary("pi-native", &text).ok_or(Error::Invalid)?;
+    let text = super::super::super::commands::ordinary(namespace, &text).ok_or(Error::Invalid)?;
     let text = Zeroizing::new(text.into_owned());
     let stage = match mode {
         LiveAction::Steer => "completed",
@@ -130,18 +131,19 @@ pub(super) async fn consume(
 pub(super) async fn finish(
     db: &mut SqliteConnection,
     parent: &str,
-    peer: &Pi,
+    history: Option<&String>,
+    removed: &[(Key, LiveAction)],
     success: bool,
     now: i64,
 ) -> ProjectResult<()> {
-    if let Some(digest) = &peer.history {
+    if let Some(digest) = history {
         sqlx::query("INSERT INTO pi_history(command_id,digest) VALUES(?,?)")
             .bind(parent)
             .bind(digest)
             .execute(&mut *db)
             .await?;
     }
-    for (key, mode) in peer.removed() {
+    for (key, mode) in removed {
         let id: String = sqlx::query_scalar(
             "SELECT c.command_id FROM turns t JOIN commands c USING(session_id,turn_id)
              JOIN dispatch_attempts a ON a.command_id=c.command_id

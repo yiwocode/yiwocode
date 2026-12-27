@@ -384,6 +384,8 @@ mod tests {
         assert!(Review::open(&state, Kind::Approve).is_some());
         assert!(Review::open(&state, Kind::Interrupt).is_some());
         state.binding.profile_revision = 2;
+        assert!(super::super::enabled(&state));
+        state.binding.profile_revision = 0;
         assert!(!super::super::enabled(&state));
         state.binding.profile_revision = 1;
         state.shared = true;

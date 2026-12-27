@@ -127,7 +127,8 @@ impl Live {
                 live.compact(turn).await?
             }
             Self::Pi(live) => live.start(delivery, turn, attempt).await?,
-            Self::Acp(_) | Self::Grok(_) | Self::Agy(_) | Self::Rpi(_) | Self::Claude(_) => {
+            Self::Rpi(live) => live.deliver(delivery, turn).await?,
+            Self::Acp(_) | Self::Grok(_) | Self::Agy(_) | Self::Claude(_) => {
                 let Delivery::Message(parts) = delivery else {
                     return Err(Error::Unsupported);
                 };
@@ -138,9 +139,8 @@ impl Live {
                     Self::Acp(live) => live.start(text, turn).await?,
                     Self::Agy(live) => live.start(text, turn).await?,
                     Self::Grok(live) => live.start(text, turn).await?,
-                    Self::Rpi(live) => live.start(text, turn).await?,
                     Self::Claude(live) => live.start(text, turn).await?,
-                    Self::Pi(_) | Self::Codex(_) => return Err(Error::Unsupported),
+                    Self::Rpi(_) | Self::Pi(_) | Self::Codex(_) => return Err(Error::Unsupported),
                 }
             }
         }

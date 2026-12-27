@@ -51,6 +51,7 @@ pub(crate) enum Prepared {
     Rpi(std::path::PathBuf),
     Acp(Box<Acp>),
     Pi,
+    RpiBranch(Box<rpi::branch::Copy>, PathBuf),
     PiBranch(Box<crate::infrastructure::pi::live::Branch>),
     Agy,
     Grok,
@@ -156,7 +157,7 @@ pub(super) async fn target(
     let path = parent
         .coding_path(&location.root, &identity)
         .map_err(Error::Worktree)?;
-    let (fork, pi_branch) = if input.profile == "pi" {
+    let (fork, pi_branch) = if matches!(input.profile.as_str(), "pi" | "rpi") {
         (
             None,
             pi::resolve(db, actor, selection, parent, &path).await?,
@@ -267,7 +268,8 @@ impl CodingStore for Store {
             || !result.models.iter().any(|m| {
                 m.id == t.model
                     && m.efforts.contains(&t.effort)
-                    && (t.provider != Provider::Pi || m.service_revision == Some(t.revision))
+                    && (!matches!(t.provider, Provider::Pi | Provider::Rpi)
+                        || m.service_revision.unwrap_or(1) == t.revision)
             })
         {
             return Err(Error::Conflict);
@@ -295,6 +297,17 @@ impl CodingStore for Store {
                 ))),
                 _ => Ok(Prepared::Claude),
             },
+            Provider::Rpi if t.pi_branch.is_some() => {
+                let source = t.pi_branch.as_ref().ok_or(Failure::InvalidState)?;
+                Ok(Prepared::RpiBranch(
+                    Box::new(
+                        rpi::branch::Copy::prepare(&source.branch, source.position)
+                            .await
+                            .map_err(native_error)?,
+                    ),
+                    PathBuf::new(),
+                ))
+            }
             Provider::Rpi => Ok(Prepared::Rpi(std::path::PathBuf::new())),
             Provider::Codex => Ok(Prepared::Codex(Box::new(Codex::prepare().await.map_err(
                 |e| match e {
@@ -375,7 +388,9 @@ impl CodingStore for Store {
                     .map_err(native_error)?;
             }
             Prepared::Pi | Prepared::Grok | Prepared::Agy | Prepared::Claude => (),
-            Prepared::Rpi(dir) => *dir = self.2.as_ref().ok_or(Error::Missing)?.rpi_sessions(id),
+            Prepared::RpiBranch(_, dir) | Prepared::Rpi(dir) => {
+                *dir = self.2.as_ref().ok_or(Error::Missing)?.rpi_sessions(id)
+            }
         }
         Ok(Opening {
             id,
@@ -389,6 +404,7 @@ impl CodingStore for Store {
         let thread = match &mut attempt.process {
             Prepared::Codex(live) => live.opened().await.map_err(native_error)?,
             Prepared::Acp(live) => live.opened().await.map_err(native_error)?,
+            Prepared::RpiBranch(copy, dir) => copy.materialize(dir).await.map_err(native_error)?,
             Prepared::PiBranch(copy) => {
                 let source = t.pi_branch.as_ref().ok_or(Failure::InvalidState)?;
                 copy.observe(&source.branch.id)
@@ -415,11 +431,13 @@ impl CodingStore for Store {
             }
             // RPi writes no history until the first prompt. Verify the native
             // identity now, then recheck it on a fresh process at dispatch.
-            Prepared::Rpi(dir) => rpi::Live::open(&t.path, dir, &t.model, &t.effort, None, None)
-                .await
-                .map_err(native_error)?
-                .native_id()
-                .to_owned(),
+            Prepared::Rpi(dir) => {
+                rpi::Live::open(&t.path, dir, &t.model, &t.effort, t.revision, None, None)
+                    .await
+                    .map_err(native_error)?
+                    .native_id()
+                    .to_owned()
+            }
         };
         Ok(Opened(attempt, thread))
     }
@@ -466,10 +484,12 @@ impl CodingStore for Store {
             SELECT lower(hex(randomblob(16))),session_id,profile_id,profile_revision,model,?,?
             FROM sessions WHERE session_id=?").bind(namespace(&selection.input.profile).ok_or(Error::Invalid)?).bind(thread).bind(id.encode()).execute(&mut *tx).await?.rows_affected())?;
         if let Some(source) = expected.pi_branch {
-            let Prepared::PiBranch(ref copy) = process else {
-                return Err(Failure::InvalidState.into());
-            };
-            let digest = copy.digest.as_ref().ok_or(Failure::InvalidState)?;
+            let digest = match &process {
+                Prepared::PiBranch(copy) => copy.digest.as_ref(),
+                Prepared::RpiBranch(copy, _) => copy.digest.as_ref(),
+                _ => None,
+            }
+            .ok_or(Failure::InvalidState)?;
             sqlx::query("INSERT INTO pi_branches(session_id,command_id,source_revision,position,digest) VALUES(?,?,?,?,?)")
                 .bind(id.encode()).bind(source.command).bind(source.revision)
                 .bind(source.position).bind(digest).execute(&mut *tx).await?;

@@ -64,7 +64,7 @@ fn has_tool_output(state: &Snapshot) -> bool {
 }
 
 fn project_only(state: &Snapshot) -> bool {
-    claude(state) || rpi(state)
+    claude(state)
 }
 
 fn plain_input(state: &Snapshot) -> bool {
@@ -133,7 +133,7 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
         }
         Some(Agent::Rpi) => {
             provider.as_str() == "rpi"
-                && b.profile_revision == 1
+                && (1..=9_007_199_254_740_991).contains(&b.profile_revision)
                 && valid_rpi_target(model.as_str(), effort.as_str())
         }
         None => false,
@@ -316,15 +316,15 @@ impl Room {
             fork: self.can_branch(false),
             pi_copy: self.can_copy_pi(),
             clear: self.can_branch(true),
-            pi_skill: pi(state)
+            pi_skill: (pi(state) || rpi(state))
                 && turn.is_none()
                 && self.position.delivery.is_none()
                 && self.coding.capabilities.has("skills.invoke"),
-            pi_rename: pi(state)
+            pi_rename: (pi(state) || rpi(state))
                 && turn.is_none()
                 && self.position.delivery.is_none()
                 && self.coding.capabilities.has("session.name.set"),
-            pi_template: pi(state)
+            pi_template: (pi(state) || rpi(state))
                 && turn.is_none()
                 && self.position.delivery.is_none()
                 && self.coding.capabilities.has("prompt.template"),
@@ -341,18 +341,18 @@ impl Room {
                     .coding
                     .capabilities
                     .has("session.summarizeForBugReport"),
-            pi_shell: pi(state)
+            pi_shell: (pi(state) || rpi(state))
                 && turn.is_none()
                 && self.position.delivery.is_none()
                 && self.position.uncertain.is_none()
                 && self.coding.capabilities.has("session.shellCommand"),
-            pi_export: pi(state)
+            pi_export: (pi(state) || rpi(state))
                 && turn.is_none()
                 && self.position.delivery.is_none()
                 && self.position.uncertain.is_none()
                 && self.coding.capabilities.has("session.export"),
-            pi_tree: pi(state) && self.coding.capabilities.has("session.tree"),
-            pi_effort: pi(state)
+            pi_tree: (pi(state) || rpi(state)) && self.coding.capabilities.has("session.tree"),
+            pi_effort: (pi(state) || rpi(state))
                 && turn.is_none()
                 && self.position.delivery.is_none()
                 && self.position.uncertain.is_none()
@@ -370,7 +370,8 @@ impl Room {
                 && self.coding.capabilities.has("agent.delegate")
                 && turn.is_none()
                 && self.position.delivery.is_none(),
-            project_only: project_only(state),
+            project_only: project_only(state)
+                || (rpi(state) && !self.coding.capabilities.has("input.file")),
             plain_native: grok(state) || agy(state) || acp(state),
             queue: !state.queue.is_empty(),
             active: turn.is_some() && !frozen(state),
@@ -500,7 +501,9 @@ impl Room {
                     if confirmed
                         && state.revision == *revision
                         && state.active_turn.is_none()
-                        && editor.capabilities.branch_available(*branch, pi(state)) =>
+                        && editor
+                            .capabilities
+                            .branch_available(*branch, pi(state) || rpi(state)) =>
                 {
                     return Command::Fork(*branch);
                 }
@@ -516,7 +519,9 @@ impl Room {
             }
             Focus::Menu => match key.code {
                 Key::Esc | Key::Tab | Key::F(2) => return Command::Back,
-                Key::Char('T') if pi(state) && editor.capabilities.has("session.tree") => {
+                Key::Char('T')
+                    if (pi(state) || rpi(state)) && editor.capabilities.has("session.tree") =>
+                {
                     editor.capabilities.inspect("tree");
                     return Command::Back;
                 }
@@ -551,7 +556,7 @@ impl Room {
                 Key::Char('r') => return Command::Refresh,
                 Key::Char(c @ ('m' | '@' | 'h' | 'f')) => return Command::Open(c),
                 Key::Char(c @ ('K' | 'P' | 'N' | 'X' | 'J' | 'G' | 'Z'))
-                    if pi(state)
+                    if (pi(state) || rpi(state))
                         && state.active_turn.is_none()
                         && self.position.delivery.is_none() =>
                 {
@@ -932,7 +937,7 @@ impl Room {
         }
         let output = if matches!(action, Command::Send)
             && (claude(state)
-                || pi(state)
+                || (pi(state) || rpi(state))
                     && (self.draft.trim_start().starts_with("/rename ")
                         || self.draft.trim_start().starts_with("/extension ")
                         || self.draft.trim_start().starts_with("/bug-summary ")
@@ -960,7 +965,7 @@ impl Room {
             }
         } else if let Some(resource) = self.coding.capabilities.resource(&self.draft)
             && matches!(action, Command::Send)
-            && pi(state)
+            && (pi(state) || rpi(state))
         {
             let payload = serde_json::json!({"content":[{"type":"text","text":self.draft}],"overrides":{"resource":resource}});
             match lookup.command(revision, Intent::Composed(&payload)) {

@@ -241,7 +241,7 @@ impl Panel {
                         " Tab find with Claude Code  ↑↓ select  Enter add  Esc cancel",
                         " Tab 用 Claude Code 查找  ↑↓ 选择  Enter 添加  Esc 取消",
                     )
-                } else if super::super::project_only(state) {
+                } else if !p.allow_device {
                     tr(
                         " ↑↓ select  Space toggle  Enter add to draft  Esc cancel",
                         " ↑↓ 选择  空格勾选  Enter 放入草稿  Esc 取消",
@@ -336,8 +336,8 @@ impl Panel {
                     wrap(
                         &mut rows,
                         tr(
-                            "On send, this model gets your message and current Pi context including tool results. The next turn returns to the session model with the updated history.",
-                            "发送时，所选模型将收到消息及当前 Pi 上下文，含工具结果。下一轮由会话模型接续更新后的历史。",
+                            "On send, this model gets your message and current session context including tool results. The next turn returns to the session model with the updated history.",
+                            "发送时，所选模型将收到消息及当前会话上下文，含工具结果。下一轮由会话模型接续更新后的历史。",
                         ),
                         w,
                     );

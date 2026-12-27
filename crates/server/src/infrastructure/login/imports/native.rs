@@ -168,7 +168,17 @@ pub(in crate::infrastructure::login) async fn execute(
             .into_iter()
             .find(|o| o.metadata.id == input.selector)
             .ok_or(Error::Missing)?;
-        associate(&mut tx, actor, &target, now, input, item).await?
+        let revision = if item.metadata.source == "rpi" {
+            item.metadata
+                .preview
+                .as_ref()
+                .and_then(|p| models.iter().find(|m| m.id == p.model))
+                .and_then(|m| m.service_revision)
+                .unwrap_or(1)
+        } else {
+            1
+        };
+        associate(&mut tx, actor, &target, now, input, item, revision).await?
     } else {
         let mut items = Vec::new();
         for item in offers {
@@ -222,6 +232,7 @@ async fn associate(
     now: i64,
     input: Import,
     item: Offer,
+    revision: i64,
 ) -> ProjectResult<Output> {
     if item.metadata.state != State::Available {
         return Err(Error::Conflict);
@@ -250,14 +261,14 @@ async fn associate(
         .chain_update(&input.selector)
         .finalize();
     let sid:String=sqlx::query_scalar("INSERT INTO coding_opens(session_id,owner_id,device_id,create_key,workspace_id,profile_id,
-        profile_revision,model,effort,acl_revision,attempted_at) VALUES(lower(hex(randomblob(16))),?,?,?,?,?,1,?,?,?,?) RETURNING session_id")
-        .bind(&actor.user).bind(actor.binding.device.as_slice()).bind(key.as_slice()).bind(&target.workspace).bind(profile)
+        profile_revision,model,effort,acl_revision,attempted_at) VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?) RETURNING session_id")
+        .bind(&actor.user).bind(actor.binding.device.as_slice()).bind(key.as_slice()).bind(&target.workspace).bind(profile).bind(revision)
         .bind(&preview.model).bind(&history.effort).bind(target.acl).bind(now).fetch_one(&mut *db).await?;
     one(sqlx::query("INSERT INTO sessions(session_id,owner_id,workspace_id,title,profile_id,profile_revision,model,created_at,create_key)
         SELECT session_id,owner_id,workspace_id,?,profile_id,profile_revision,model,?,create_key FROM coding_opens WHERE session_id=?")
         .bind(preview.title).bind(now).bind(&sid).execute(&mut *db).await?.rows_affected())?;
     one(sqlx::query("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
-        VALUES(lower(hex(randomblob(16))),?,?,1,?,?,?)").bind(&sid).bind(profile).bind(&preview.model).bind(namespace).bind(&item.native).execute(&mut *db).await?.rows_affected())?;
+        VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?)").bind(&sid).bind(profile).bind(revision).bind(&preview.model).bind(namespace).bind(&item.native).execute(&mut *db).await?.rows_affected())?;
     one(sqlx::query("INSERT INTO session_creation_audit(session_id,event_id,request_id,recorded_at,server_id,user_id,device_id,action,outcome,reason)
         VALUES(?,randomblob(16),randomblob(16),?,?,?,?,'session.create','success','private')")
         .bind(&sid).bind(now).bind(&target.server).bind(&actor.user).bind(actor.binding.device.as_slice()).execute(&mut *db).await?.rows_affected())?;

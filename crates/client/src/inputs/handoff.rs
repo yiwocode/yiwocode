@@ -44,6 +44,12 @@ pub(crate) struct Draft {
         skip_serializing_if = "Option::is_none"
     )]
     pub target_effort: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_profile_revision: Option<u64>,
     #[serde(default)]
     pub mode: Mode,
     #[serde(
@@ -140,6 +146,9 @@ impl Draft {
         if valid
             && id(&self.session_id)
             && key(&self.target_profile_id)
+            && self.target_profile_revision.is_none_or(|r| {
+                self.target_profile_id == "rpi" && (1..=9_007_199_254_740_991).contains(&r)
+            })
             && match (
                 self.target_profile_id.as_str(),
                 self.target_model.as_deref(),

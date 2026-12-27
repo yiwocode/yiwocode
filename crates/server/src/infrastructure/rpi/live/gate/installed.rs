@@ -1,10 +1,10 @@
 //! Resolve only the host's local WASM UI extensions. The workspace never
 //! supplies a manifest, native library, package command or MCP configuration.
-use super::{Command, Path, PathBuf, Result, RpiError, Value, fs, io};
+use super::{Command, Path, PathBuf, Result, RpiError, Value, fs};
 use std::collections::BTreeSet;
 use zeroize::Zeroizing;
 
-fn config(path: &Path) -> Result<Value> {
+pub(super) fn config(path: &Path) -> Result<Value> {
     if fs::metadata(path)?.len() > 1_048_576 {
         return Err(RpiError::Limit.into());
     }
@@ -69,26 +69,35 @@ fn module(entry: &Path) -> Result<Option<PathBuf>> {
     )
 }
 
-pub(super) fn configure(cmd: &mut Command, agent: &Path, scratch: &Path) -> Result<()> {
-    let settings = agent.join("settings.json");
+pub(super) struct Selection {
+    pub tools: Vec<String>,
+    pub mcp: bool,
+    entries: BTreeSet<PathBuf>,
+    exclude: Vec<String>,
+}
+
+pub(super) fn selection(agent: &Path, config: &Value) -> Result<Selection> {
+    let mut tools = super::settings::tools(config)?;
     let mut entries = BTreeSet::new();
-    let installed = agent.join("extensions");
-    if installed.is_dir() {
-        entries = fs::read_dir(&installed)?
-            .map(|e| e.map(|v| v.path()))
-            .collect::<io::Result<_>>()?;
-    }
-    let mut mcp = agent.join("mcp.json").try_exists()?;
     let mut exclude = Vec::new();
-    if settings.try_exists()?
-        && let Some(patterns) = config(&settings)?.get("extensions")
-    {
+    let mut mcp = agent.join("mcp.json").try_exists()?;
+
+    if let Some(patterns) = config.get("extensions") {
         for entry in patterns.as_array().ok_or(RpiError::State)? {
             let value = entry.as_str().ok_or(RpiError::State)?;
             if let Some(pattern) = value.strip_prefix(['-', '!']) {
                 // A complex exclusion must never accidentally opt a plugin in.
                 if pattern == "builtin:mcp" || pattern.contains(['*', '?', '[', '{']) {
                     mcp = false;
+                }
+                if pattern.contains(['*', '?', '[', '{']) {
+                    tools.retain(|n| n != "codemode" && n != "tool_search");
+                }
+                if pattern == "builtin:codemode" {
+                    tools.retain(|n| n != "codemode");
+                }
+                if pattern == "builtin:tool-search" {
+                    tools.retain(|n| n != "tool_search");
                 }
                 if !pattern.starts_with("builtin:") {
                     exclude.push(pattern.to_owned());
@@ -98,10 +107,53 @@ pub(super) fn configure(cmd: &mut Command, agent: &Path, scratch: &Path) -> Resu
             }
         }
     }
+    let mcp = mcp
+        && tools
+            .iter()
+            .any(|n| n == "mcp" || n.starts_with("mcp__") || n == "codemode" || n == "tool_search");
+    Ok(Selection {
+        tools,
+        mcp,
+        entries,
+        exclude,
+    })
+}
+
+pub(super) fn configure(
+    cmd: &mut Command,
+    agent: &Path,
+    scratch: &Path,
+    config: &Value,
+) -> Result<bool> {
+    let Selection {
+        tools,
+        mcp,
+        mut entries,
+        exclude,
+    } = selection(agent, config)?;
+    let installed = agent.join("extensions");
+    if installed.is_dir() {
+        for entry in fs::read_dir(&installed)? {
+            entries.insert(entry?.path());
+        }
+    }
     if mcp {
         cmd.args(["-e", "builtin:mcp"]);
     } else {
         cmd.arg("--no-mcp");
+    }
+    for (tool, builtin) in [
+        ("codemode", "builtin:codemode"),
+        ("tool_search", "builtin:tool-search"),
+    ] {
+        if tools.iter().any(|n| n == tool) {
+            cmd.args(["-e", builtin]);
+        }
+    }
+    if tools.is_empty() {
+        cmd.arg("--no-tools");
+    } else {
+        cmd.arg("--tools").arg(tools.join(","));
     }
     let mut added = BTreeSet::new();
     for entry in entries {
@@ -127,7 +179,7 @@ pub(super) fn configure(cmd: &mut Command, agent: &Path, scratch: &Path) -> Resu
             cmd.arg("-e").arg(target);
         }
     }
-    Ok(())
+    Ok(tools.iter().any(|n| n == "bash"))
 }
 
 #[test]

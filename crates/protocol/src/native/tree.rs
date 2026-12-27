@@ -76,6 +76,13 @@ pub struct Node {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub can_summarize: bool,
+    /// A new private session can start just before this user message.
+    #[serde(
+        default,
+        rename = "canFork",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub can_fork: bool,
 }
 
 /// Native entry categories used for navigation.
@@ -138,6 +145,7 @@ impl Tree {
             && self.nodes.iter().rev().enumerate().all(|(i, n)| {
                 let at = self.total - i as u32;
                 n.parent < at
+                    && (!n.can_fork || matches!(n.kind, Kind::User))
                     && (!n.can_summarize
                         || (at != self.current && matches!(n.kind, Kind::Assistant)))
             })
@@ -161,11 +169,13 @@ fn tree_requires_an_existing_leaf_and_backward_edges() {
                 parent: 0,
                 kind: Kind::User,
                 can_summarize: false,
+                can_fork: false,
             },
             Node {
                 parent: 1,
                 kind: Kind::Assistant,
                 can_summarize: false,
+                can_fork: false,
             },
         ],
     };

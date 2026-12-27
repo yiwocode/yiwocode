@@ -261,7 +261,7 @@ async fn claude_suggestions_never_authorize_paths_or_replace_project_bytes() {
 }
 
 #[test]
-fn model_for_turn_is_explicit_and_limited_to_pi() {
+fn model_for_turn_is_explicit_and_limited_to_pi_and_rpi() {
     let message = |fields: Value| {
         serde_json::to_vec(&json!({"type":"turn.start","payload":{
         "content":[{"type":"text","text":"hello"}],"overrides":fields}}))
@@ -270,7 +270,8 @@ fn model_for_turn_is_explicit_and_limited_to_pi() {
     let raw = message(json!({"modelForTurn":"fixture/two","reasoning":"high"}));
     assert!(action("pi-native", &raw).is_ok());
     assert!(description(&raw).unwrap().contains("fixture/two"));
-    for other in ["claude-native", "rpi-native", "codex-native"] {
+    assert!(action("rpi-native", &raw).is_ok());
+    for other in ["claude-native", "codex-native"] {
         assert!(action(other, &raw).is_err());
     }
     for invalid in [
@@ -296,6 +297,7 @@ fn prompt_resource_must_match_an_explicit_pi_selection_without_other_inputs() {
     let text = "/template atlas \"a b\"  蓝\nnext";
     let selected = raw(text, false);
     assert!(action("pi-native", &selected).is_ok());
+    assert!(action("rpi-native", &selected).is_ok());
     assert_eq!(description(&selected).unwrap().as_str(), text);
     assert!(action("claude-native", &selected).is_err());
     assert!(action("pi-native", &raw("/skill atlas", false)).is_err());
