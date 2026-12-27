@@ -659,6 +659,14 @@ pub(super) async fn launch(
     if matches!(
         choice,
         Some(Choice::Local(
+            yiwocode_protocol::native::local::Local::Review(_)
+        ))
+    ) {
+        cmd.arg("--no-session-persistence");
+    }
+    if matches!(
+        choice,
+        Some(Choice::Local(
             yiwocode_protocol::native::local::Local::RunGoal(_)
         ))
     ) {

@@ -438,6 +438,7 @@ impl Scope {
                     }
                     for name in &info.session_actions {
                         match name.as_str() {
+                            "code-review" => observations.push("command.review"),
                             "rename" => observations.push("session.name.set"),
                             "color" => observations.push("display.theme"),
                             "goal" => observations.extend([

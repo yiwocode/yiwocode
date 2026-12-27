@@ -370,7 +370,7 @@ impl Menu {
         if let Some((command, arg)) = text.trim_start().split_once(' ')
             && matches!(
                 command,
-                "/rename" | "/color" | "/goal" | "/native-tag" | "/native-title"
+                "/code-review" | "/rename" | "/color" | "/goal" | "/native-tag" | "/native-title"
             )
         {
             let arg_value = if command == "/goal" && arg == "status" {
@@ -881,6 +881,7 @@ impl Room {
                 ("prompt.append", "append"),
                 ("option.permissionPrompts", "prompts"),
                 ("option.replayUserMessages", "receipt"),
+                ("command.review", "code-review"),
                 ("session.name.set", "rename"),
                 ("display.theme", "color"),
                 ("session.goal.get", "goal"),
@@ -901,15 +902,16 @@ impl Room {
                 ("display.clear", "clear"),
                 ("session.compact.start", "compact"),
             ] {
-                if matches!(name, "init" | "recap" | "list-agents" | "clear" | "rename")
-                    && !self.coding.capabilities.claude().is_some_and(|info| {
-                        if name == "init" {
-                            info.project_guide
-                        } else {
-                            info.session_actions.iter().any(|n| n == name)
-                        }
-                    })
-                {
+                if matches!(
+                    name,
+                    "init" | "recap" | "list-agents" | "clear" | "code-review" | "rename"
+                ) && !self.coding.capabilities.claude().is_some_and(|info| {
+                    if name == "init" {
+                        info.project_guide
+                    } else {
+                        info.session_actions.iter().any(|n| n == name)
+                    }
+                }) {
                     continue;
                 }
                 if name == "cron" && !self.coding.capabilities.claude().is_some_and(|c| c.resumed) {
@@ -928,6 +930,25 @@ impl Room {
     }
 
     pub(super) fn slash_hint(&self) -> Option<String> {
+        if self.editor_active()
+            && super::claude(self.snapshot())
+            && self.draft.split_whitespace().next() == Some("/code-review")
+            && !(self.coding.capabilities.has("command.review")
+                && self.coding.capabilities.claude().is_some_and(|c| {
+                    c.resumed && c.session_actions.iter().any(|op| op == "code-review")
+                }))
+        {
+            let menu = &self.coding.capabilities;
+            let idle = self.position.delivery.is_none()
+                && self.position.uncertain.is_none()
+                && self.snapshot().active_turn.is_none()
+                && menu.scoped.is_some()
+                && menu.pending.is_none()
+                && menu.report.as_ref().is_some_and(|r| r.ready)
+                && !menu.branch_pending();
+            return Some(review_unavailable(menu.claude().map(|c| c.resumed), idle).into());
+        }
+
         if self.editor_active()
             && let Some(info) = self.coding.capabilities.claude()
             && let Some((name, arg)) = self.draft.trim_start().split_once(' ')
@@ -954,6 +975,8 @@ impl Room {
                 "/style" => return Some(format!("Claude · {} · {task}", info.styles.join(", "))),
                 "/native-title"=>return Some(tr("/native-title · SDK · 1–80 letters, digits, spaces, _ or -", "/native-title 标题 · SDK · 1–80 个中英文字、数字、空格、_ 或 -").into()),
                 "/native-tag"=>return Some(tr("Claude · /native-tag label · Up to 80 letters, digits, spaces, _ or -","Claude · /native-tag 标签 · 最多 80 个中英文字、数字、空格、_ 或 -").into()),
+                "/code-review" | "/skill" | "/init" if arg.contains('@')=>return Some(tr("Remove @ to prevent automatic file inclusion. Paste the text to send.", "请移除 @，避免自动附加文件。请粘贴要发送的文字。").into()),
+                "/code-review"=>return Some(tr("/code-review text snippet · Sends that line to a separate Claude review agent · Model call, no tools or files · 1–2000 ASCII or Chinese characters, start with a letter or digit, single spaces, no backticks or @","/code-review text 片段 · 将这一行交给独立 Claude 审阅代理 · 调用模型，无工具和文件 · 1–2000 个 ASCII 或汉字，以字母、数字或汉字开头，单空格，不含反引号或 @").into()),
                 "/rename"=>return Some(tr("Claude · /rename title · 1–80 letters, digits, spaces, _ or -","Claude · /rename 名称 · 1–80 个中英文字、数字、空格、_ 或 -").into()),
                 "/color"=>return Some("Claude · /color red | blue | green | yellow | purple | orange | pink | cyan".into()),
                 "/recap"=>return Some(tr("Claude · One-line recap · Calls the model","Claude · 一行会话摘要 · 调用模型").into()),
@@ -1093,6 +1116,10 @@ impl Room {
                     }
                     "native-tag" => tr("Tag native history", "添加原生历史标签"),
                     "native-untag" => tr("Remove native history tag", "清除原生历史标签"),
+                    "code-review" => tr(
+                        "Claude · Review inline text via a separate agent",
+                        "Claude · 由独立代理审阅单行文本",
+                    ),
                     "rename" => tr("Claude · session title", "Claude · 会话名称"),
                     "color" => tr("Claude · session color", "Claude · 会话颜色"),
                     "recap" => tr("Claude · recap · calls model", "Claude · 摘要 · 调用模型"),
@@ -1295,6 +1322,7 @@ impl Room {
                             | "thinking"
                             | "native-title"
                             | "native-tag"
+                            | "code-review"
                             | "rename"
                             | "color"
                             | "goal"
@@ -1511,6 +1539,7 @@ impl Room {
                     | "/native-title"
                     | "/native-tag"
                     | "/native-untag"
+                    | "/code-review"
                     | "/rename"
                     | "/color"
                     | "/recap"
@@ -1592,6 +1621,34 @@ impl Room {
     }
 }
 
+fn review_unavailable(resumed: Option<bool>, idle: bool) -> &'static str {
+    if idle && resumed == Some(false) {
+        tr(
+            "New session · Send a Claude message first, then check /status.",
+            "新会话 · 先发送 Claude 消息，收到回复后用 /status 检查。",
+        )
+    } else {
+        tr(
+            "Review unavailable. When idle, recheck /status for this session.",
+            "审阅不可用。空闲时用 /status 复查本会话。",
+        )
+    }
+}
+
+#[test]
+fn claude_review_hint_only_suggests_a_message_when_fresh_and_idle() {
+    for resumed in [None, Some(true), Some(false)] {
+        for idle in [false, true] {
+            let hint = review_unavailable(resumed, idle);
+            assert!(hint.contains("/status"));
+            assert_eq!(
+                hint.contains("Claude message"),
+                resumed == Some(false) && idle
+            );
+        }
+    }
+}
+
 fn skill_hint(arg: &str, skills: &[String]) -> String {
     match arg.split_whitespace().next() {
         Some("debug") => tr(
@@ -1599,8 +1656,8 @@ fn skill_hint(arg: &str, skills: &[String]) -> String {
             "调试日志留在主机。此技能可能将日志发给模型，请选择其他技能。",
         ),
         Some("code-review") => tr(
-            "This skill starts a separate review agent. Choose a text skill or /delegate for an explicit delegation.",
-            "此技能会另起审阅代理。请选择文本技能，或用 /delegate 明确委派。",
+            "This skill starts a separate review agent. Use /code-review text after a Claude reply if listed, or choose another skill.",
+            "此技能会另起审阅代理。收到 Claude 回复后，若列表提供 /code-review text 可用它审阅，或换一个技能。",
         ),
         Some(name @ ("doctor" | "update-config" | "run" | "loop"))
             if !skills.iter().any(|s| s == name) => tr(

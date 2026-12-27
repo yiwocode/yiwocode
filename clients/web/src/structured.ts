@@ -75,12 +75,17 @@ export function validMcp(v: unknown): v is McpTool {
     /^[0-9a-f]{64}$/.test(v.generation)
   );
 }
+export function textOnlyCommand(draft: string) {
+  return /^\s*\/(init|skill|code-review)(?:\s|$)/u.exec(draft)?.[1];
+}
+
 export const choices = [
   ["native-archive", "session.archive"],
   ["native-unarchive", "session.unarchive"],
   ["native-title", "session.name.set"],
   ["native-tag", "session.metadata.update"],
   ["native-untag", "session.metadata.update"],
+  ["code-review", "command.review"],
   ["rename", "session.name.set"],
   ["color", "display.theme"],
   ["recap", "nativeCommands.invoke"],
@@ -288,7 +293,7 @@ export type LocalPart =
     }
   | {
       type: "native_command";
-      name: "rename" | "color" | "native-tag" | "native-title";
+      name: "rename" | "color" | "native-tag" | "native-title" | "code-review";
       argument: string;
     }
   | {
@@ -312,6 +317,12 @@ export function validLocal(part: LocalPart) {
   )
     return (
       /^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿 _-]{0,79}$/u.test(part.argument) &&
+      !part.argument.endsWith(" ")
+    );
+  if (part.name === "code-review")
+    return (
+      /^text [A-Za-z0-9一-鿿][ -?A-_a-~一-鿿]{0,1999}$/u.test(part.argument) &&
+      !part.argument.includes("  ") &&
       !part.argument.endsWith(" ")
     );
   if (part.name === "color")
@@ -415,7 +426,9 @@ export function turn(
       ? { native: { type: "native_command", name } }
       : undefined;
   }
-  const local = /^\/(rename|color|goal) (.+)$/u.exec(draft.trimStart());
+  const local = /^\/(rename|code-review|color|goal) (.+)$/u.exec(
+    draft.trimStart(),
+  );
   if (local) {
     const name = local[1],
       arg = local[2];
@@ -438,7 +451,11 @@ export function turn(
       }
       if (arg === "clear")
         return { native: { type: "native_command", name, argument: arg } };
-    } else if (name === "rename" || name === "color") {
+    } else if (
+      name === "rename" ||
+      name === "code-review" ||
+      name === "color"
+    ) {
       const native: LocalPart = { type: "native_command", name, argument: arg };
       if (validLocal(native)) return { native };
     }
@@ -504,6 +521,7 @@ export function turn(
     !prompt.startsWith("/") &&
     !prompt.includes("\r") &&
     !prompt.includes("\0") &&
+    !prompt.includes("@") &&
     !/<\/?command-/u.test(prompt)
   )
     return {

@@ -238,11 +238,19 @@ pub(super) async fn inspect(
             if let Some(info) = &mut details
                 && info.resumed
             {
-                info.session_actions = ["goal", "rename", "color", "recap", "list-agents", "clear"]
-                    .into_iter()
-                    .filter(|n| super::local::offered(data, n))
-                    .map(str::to_owned)
-                    .collect();
+                info.session_actions = [
+                    "goal",
+                    "rename",
+                    "color",
+                    "recap",
+                    "list-agents",
+                    "clear",
+                    "code-review",
+                ]
+                .into_iter()
+                .filter(|n| super::local::offered(data, n))
+                .map(str::to_owned)
+                .collect();
             }
             if mode.compact {
                 let mut commands = data["commands"]

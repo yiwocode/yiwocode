@@ -1,5 +1,5 @@
-import { commandHint } from "./commandHint";
-import { turn, choices } from "./structured";
+import { commandHint, reviewUnavailable } from "./commandHint";
+import { turn, choices, textOnlyCommand } from "./structured";
 import { describeCommand } from "./commandCopy";
 import { inspections } from "./claudeSession";
 import { CapabilityDetails, reason, type Availability } from "./Capabilities";
@@ -159,15 +159,15 @@ export function NativeComposer({
   const offered: SlashEntry[] = [
     { id: "status", source: "platform", name: "status", generation },
   ];
-  if (
+  const idle =
     ready &&
     !blocked &&
     !active &&
     !delivery &&
     !submitted &&
     !state.controls.blocksStart &&
-    !workState.busy
-  ) {
+    !workState.busy;
+  if (idle) {
     if (availability.report?.claude)
       for (const [name, feature] of inspections) {
         if (
@@ -197,7 +197,10 @@ export function NativeComposer({
         if (name === "init" && !availability.report.claude.projectGuide)
           continue;
         if (
-          (name === "recap" || name === "list-agents" || name === "rename") &&
+          (name === "recap" ||
+            name === "list-agents" ||
+            name === "code-review" ||
+            name === "rename") &&
           !availability.report.claude.sessionActions.includes(name)
         )
           continue;
@@ -290,19 +293,24 @@ export function NativeComposer({
   const output = mode
     ? turn(draft, info, availability.has("tools.shell"), mcp)
     : undefined;
+  const unavailableReview =
+    target.provider === "claude" &&
+    textOnlyCommand(draft) === "code-review" &&
+    !mode;
   const outputBlocked =
-    !!mode &&
-    (!output ||
-      hasItems ||
-      !!inputs.effort ||
-      ("native" in output &&
-        output.native.name === "goal" &&
-        output.native.argument !== undefined &&
-        !availability.has(
-          output.native.argument === "clear"
-            ? "session.goal.clear"
-            : "session.goal.set",
-        )));
+    unavailableReview ||
+    (!!mode &&
+      (!output ||
+        hasItems ||
+        !!inputs.effort ||
+        ("native" in output &&
+          output.native.name === "goal" &&
+          output.native.argument !== undefined &&
+          !availability.has(
+            output.native.argument === "clear"
+              ? "session.goal.clear"
+              : "session.goal.set",
+          ))));
   const payload = output
     ? "native" in output
       ? { content: [output.native] }
@@ -1120,6 +1128,19 @@ export function NativeComposer({
             })}
           </div>
         )}
+        {!readOnly && unavailableReview && (
+          <div role="status">
+            {reviewUnavailable(
+              info?.resumed,
+              idle &&
+                !availability.loading &&
+                !availability.denied &&
+                availability.report?.status === "ready" &&
+                !info?.pending,
+              t,
+            )}
+          </div>
+        )}
         {!readOnly && mode && info && (
           <div role="status">
             {hasItems || inputs.effort
@@ -1380,7 +1401,11 @@ export function NativeComposer({
               event.data?.includes("@")
             ) {
               const token = /(?:^|\s)@([^\s@]*)$/u.exec(text.slice(0, caret));
-              if (token && projectFiles) {
+              if (
+                token &&
+                projectFiles &&
+                !(target.provider === "claude" && textOnlyCommand(text))
+              ) {
                 const start = caret - token[1]!.length - 1;
                 input.value = text.slice(0, start) + text.slice(caret);
                 input.setSelectionRange(start, start);

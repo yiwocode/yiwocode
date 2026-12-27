@@ -83,11 +83,12 @@ export function claudeSession(value: unknown) {
     sessionActions:
       data.sessionActions === undefined
         ? []
-        : names(data.sessionActions, data.resumed ? 6 : 0, (s) =>
+        : names(data.sessionActions, data.resumed ? 7 : 0, (s) =>
             [
               "rename",
               "goal",
               "color",
+              "code-review",
               "recap",
               "list-agents",
               "clear",

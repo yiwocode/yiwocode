@@ -356,7 +356,7 @@ pub fn skill_text(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 16384
         && text.trim() == text
-        && !text.contains(['\r', '\0'])
+        && !text.contains(['\r', '\0', '@'])
         && !text.starts_with('/')
         && !text.contains("<command-")
         && !text.contains("</command-")
@@ -500,6 +500,8 @@ fn turn_settings_require_explicit_values_and_one_task() {
         "/tools ToolSearch test",
         "/tools ToolSearch,Read test",
         "/init user test",
+        "/init project inspect @example.txt",
+        "/skill doctor inspect @example.txt",
         "/init project /task",
         "/skill debug test",
         "/skill code-review test",

@@ -72,7 +72,7 @@ impl ClaudeSession {
                 self.resumed
                     && matches!(
                         n.as_str(),
-                        "rename" | "color" | "goal" | "recap" | "list-agents" | "clear"
+                        "rename" | "color" | "goal" | "recap" | "code-review" | "list-agents" | "clear"
                     )
                     && !self.session_actions[..i].contains(n)
             })

@@ -1,6 +1,23 @@
-import { commandHint } from "./commandHint";
+import { textOnlyCommand } from "./structured";
+import { commandHint, reviewUnavailable } from "./commandHint";
 import { expect, test } from "vitest";
 import { available, parseNative } from "./native";
+
+test("Claude text commands keep typed @ for correction", () => {
+  for (const name of ["init", "skill", "code-review"]) {
+    expect(textOnlyCommand("  /" + name + " task @")).toBe(name);
+    expect(textOnlyCommand("/" + name + "s task @")).toBeUndefined();
+    expect(textOnlyCommand("explain /" + name + " task @")).toBeUndefined();
+  }
+});
+test("review guidance never suggests another call on a resumed or unknown binding", () => {
+  for (const resumed of [undefined, true, false])
+    for (const idle of [false, true]) {
+      const hint = reviewUnavailable(resumed, idle, (en) => en);
+      expect(hint).toContain("/status");
+      expect(hint.includes("Claude message")).toBe(resumed === false && idle);
+    }
+});
 
 const workspaceId = "b".repeat(32);
 const model = {
@@ -387,9 +404,20 @@ test("local actions need an explicit resumed selection and cannot become text", 
     limit: 1,
     auto: false,
     resumed: true,
-    sessionActions: ["color", "goal", "rename", "recap", "list-agents"],
+    sessionActions: [
+      "color",
+      "goal",
+      "rename",
+      "recap",
+      "list-agents",
+      "code-review",
+    ],
   };
   for (const [draft, part] of [
+    [
+      "/code-review text Python: n = 3 - 1",
+      { name: "code-review", argument: "text Python: n = 3 - 1" },
+    ],
     ["/recap", { name: "recap" }],
     ["/list-agents", { name: "list-agents" }],
     ["/goal status", { name: "goal" }],
@@ -405,6 +433,15 @@ test("local actions need an explicit resumed selection and cannot become text", 
     expect(turn(draft, { ...scope, sessionActions: [] })).toBeUndefined();
   }
   for (const draft of [
+    "/code-review text ",
+    "/code-review other",
+    "/code-review text  two",
+    "/code-review text /goal",
+    "/code-review text a @example.txt",
+    "/code-review text a  b",
+    "/code-review text a`b",
+    "/code-review text a\nb",
+    "/code-review text a ",
     "/recap extra",
     "/list-agents extra",
     "/goal",
@@ -544,6 +581,13 @@ test("skills require a live built-in and preserve unambiguous arguments", () => 
       turn("/skill " + skill + " task", { ...scope, builtinSkills: [skill] }),
     ).toBeUndefined();
   }
+  expect(
+    turn("/init project inspect @example.txt", {
+      ...scope,
+      projectGuide: true,
+    }),
+  ).toBeUndefined();
+  expect(turn("/skill dataviz inspect @example.txt", scope)).toBeUndefined();
   const prefix = "/skill dataviz ";
   const prompt = 'A  "line"\nsecond';
   expect(turn(prefix + prompt, scope)).toEqual({

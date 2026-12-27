@@ -105,6 +105,13 @@ const labels = new Map<string, readonly [string, string]>([
     ],
   ],
   ["native-untag", ["Remove native history tag", "清除原生历史标签"]],
+  [
+    "code-review",
+    [
+      "Claude · Review inline text via a separate agent",
+      "Claude · 由独立代理审阅单行文本",
+    ],
+  ],
   ["rename", ["Session title", "会话名称"]],
   ["color", ["Session color", "会话颜色"]],
   ["goal", ["Goal · status, clear or run", "查看、清除或运行目标"]],

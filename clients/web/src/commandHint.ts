@@ -2,6 +2,22 @@ import type { claudeSession } from "./claudeSession";
 import type { Copy } from "./Access";
 import { agents, type turn } from "./structured";
 
+export function reviewUnavailable(
+  resumed: boolean | undefined,
+  idle: boolean,
+  t: Copy,
+) {
+  return idle && resumed === false
+    ? t(
+        "New session · Send a Claude message first, then check /status.",
+        "新会话 · 先发送 Claude 消息，收到回复后用 /status 检查。",
+      )
+    : t(
+        "Review unavailable. When idle, recheck /status for this session.",
+        "审阅不可用。空闲时用 /status 复查本会话。",
+      );
+}
+
 export function commandHint(
   mode: string,
   info: ReturnType<typeof claudeSession>,
@@ -11,6 +27,11 @@ export function commandHint(
   draft = "",
 ) {
   const mcp = info.listing?.kind === "mcp" ? info.listing.tools : [];
+  if (["init", "skill", "code-review"].includes(mode) && draft.includes("@"))
+    return t(
+      "Remove @ to prevent automatic file inclusion. Paste the text to send.",
+      "请移除 @，避免自动附加文件。请粘贴要发送的文字。",
+    );
   switch (mode) {
     case "read-state":
       return t(
@@ -46,8 +67,8 @@ export function commandHint(
           );
         case "code-review":
           return t(
-            "This skill starts a separate review agent. Choose a text skill or /delegate for an explicit delegation.",
-            "此技能会另起审阅代理。请选择文本技能，或用 /delegate 明确委派。",
+            "This skill starts a separate review agent. Use /code-review text after a Claude reply if listed, or choose another skill.",
+            "此技能会另起审阅代理。收到 Claude 回复后，若列表提供 /code-review text 可用它审阅，或换一个技能。",
           );
         case "update-config":
           return t(
@@ -171,6 +192,11 @@ export function commandHint(
       return t(
         "Remove the current native history tag.",
         "移除当前原生历史标签。",
+      );
+    case "code-review":
+      return t(
+        "/code-review text snippet · Sends that line to a separate Claude review agent · Model call, no tools or files · 1–2000 ASCII or Chinese characters, start with a letter or digit, single spaces, no backticks or @",
+        "/code-review text 片段 · 将这一行交给独立 Claude 审阅代理 · 调用模型，无工具和文件 · 1–2000 个 ASCII 或汉字，以字母、数字或汉字开头，单空格，不含反引号或 @",
       );
     case "rename":
       return t(

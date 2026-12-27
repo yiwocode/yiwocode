@@ -18,6 +18,8 @@ pub enum Local {
     Rename(String),
     /// Set the native session color.
     Color(String),
+    /// User-directed, foreground Claude review of explicit inline text only.
+    Review(String),
     /// Request a one-line account of the current work from the bound model.
     Recap,
     /// Inspect the native peer list without exposing other session names.
@@ -38,6 +40,7 @@ impl Local {
             Self::Title(_) => "native-title",
             Self::Tag(_) => "native-tag",
             Self::Untag => "native-untag",
+            Self::Review(_) => "code-review",
             Self::Recap => "recap",
             Self::ListAgents => "list-agents",
             Self::Rename(_) => "rename",
@@ -53,6 +56,7 @@ impl Local {
             Self::Tag(_) | Self::Untag => "session.metadata.update",
             Self::Rename(_) | Self::Title(_) => "session.name.set",
             Self::Color(_) => "display.theme",
+            Self::Review(_) => "command.review",
             Self::Recap => "nativeCommands.invoke",
             Self::ListAgents => "agent.list",
             Self::Goal => "session.goal.get",
@@ -64,6 +68,7 @@ impl Local {
     pub fn argument(&self) -> &str {
         match self {
             Self::Archive | Self::Unarchive | Self::Untag => "",
+            Self::Review(s) => s,
             Self::Title(s) | Self::Tag(s) | Self::Rename(s) | Self::Color(s) | Self::RunGoal(s) => {
                 s
             }
@@ -115,6 +120,20 @@ impl Local {
                 color.as_str(),
                 "red" | "blue" | "green" | "yellow" | "purple" | "orange" | "pink" | "cyan"
             ),
+            Self::Review(value) => value.strip_prefix("text ").is_some_and(|text| {
+                text.chars().count() <= 2000
+                    && text
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || ('一'..='鿿').contains(&c))
+                    && !text.ends_with(' ')
+                    && !text.contains("  ")
+                    && text.chars().all(|c| {
+                        c == ' '
+                            || ('一'..='鿿').contains(&c)
+                            || c.is_ascii_graphic() && !matches!(c, '`' | '@')
+                    })
+            }),
             Self::RunGoal(condition) => {
                 !condition.is_empty()
                     && condition.chars().count() <= 4000
@@ -152,6 +171,7 @@ impl Local {
             ("native-untag", None) => Self::Untag,
             ("rename", Some(s)) => Self::Rename(s.into()),
             ("color", Some(s)) => Self::Color(s.into()),
+            ("code-review", Some(s)) => Self::Review(s.into()),
             ("recap", None) => Self::Recap,
             ("list-agents", None) => Self::ListAgents,
             ("goal", None) => Self::Goal,
@@ -182,6 +202,7 @@ impl Local {
 #[test]
 fn only_explicit_valid_commands_round_trip() {
     for (name, arg) in [
+        ("code-review", Some("text Python: n = 3 - 1")),
         ("recap", None),
         ("list-agents", None),
         ("goal", None),
@@ -195,6 +216,19 @@ fn only_explicit_valid_commands_round_trip() {
     }
     for s in ["", " bad", "bad\n", "/command", "-flag", "title\u{202e}"] {
         assert!(Local::parse("rename", Some(s)).is_none());
+    }
+    for text in [
+        "text ",
+        "other",
+        "text  two",
+        "text /goal",
+        "text a @example.txt",
+        "text a  b",
+        "text a`b",
+        "text a\nb",
+        "text a ",
+    ] {
+        assert!(Local::parse("code-review", Some(text)).is_none());
     }
     assert!(Local::parse("goal", Some("set")).is_none());
     assert!(Local::part(&json!({"type":"native_command","name":"goal","argument":null})).is_none());

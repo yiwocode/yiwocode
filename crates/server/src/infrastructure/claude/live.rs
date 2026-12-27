@@ -125,6 +125,40 @@ pub(crate) enum Purpose {
     Transfer,
 }
 
+fn prompt_frame(session: &str, purpose: Purpose, text: &str) -> Value {
+    let mut frame = json!({"type":"user","session_id":session,
+    "parent_tool_use_id":null,"message":{"role":"user","content":text}});
+    // CLI 2.1.353 expands file mentions before tool approval. Preserve ordinary
+    // startup context on other turns. Native slash arguments exclude @ above.
+    if purpose == Purpose::Transfer || text.contains('@') {
+        frame["client_composed"] = Value::Bool(true);
+    }
+    frame
+}
+
+#[test]
+fn claude_literal_at_and_transfer_keep_text_without_implicit_file_expansion() {
+    let ordinary = Purpose::Conversation { resume: false };
+    let resumed = Purpose::Conversation { resume: true };
+    for (purpose, text, literal) in [
+        (ordinary, "please explain @example.txt", true),
+        (resumed, "example@example.invalid", true),
+        (Purpose::Transfer, "one prior note", true),
+        (Purpose::Transfer, "/doctor @example.txt", true),
+        (resumed, "/doctor help", false),
+        (resumed, "/code-review text print(4)", false),
+        (ordinary, "hello", false),
+        (Purpose::Compact, "/compact", false),
+    ] {
+        let frame = prompt_frame("id", purpose, text);
+        assert_eq!(frame["message"]["content"], text);
+        assert_eq!(
+            frame.get("client_composed"),
+            literal.then_some(&Value::Bool(true))
+        );
+    }
+}
+
 type Proof = tokio::task::JoinHandle<Result<(Report, Option<String>, Option<String>)>>;
 
 pub(crate) struct Live {
@@ -399,11 +433,8 @@ impl Live {
         } else {
             text
         };
-        let mut wire = Zeroizing::new(
-            serde_json::to_vec(&json!({"type":"user","session_id":self.rpc.session,
-            "parent_tool_use_id":null,"message":{"role":"user","content":text}}))
-            .map_err(ClaudeError::from)?,
-        );
+        let frame = prompt_frame(&self.rpc.session, self.purpose, text);
+        let mut wire = Zeroizing::new(serde_json::to_vec(&frame).map_err(ClaudeError::from)?);
         wire.push(b'\n');
         self.send(&wire).await
     }
@@ -776,7 +807,9 @@ impl Live {
                 && (!running || self.goal.reading())
             {
                 let op = if running { &Local::Goal } else { op };
-                if frame["type"] == "system" {
+                if frame["type"] == "system"
+                    || (matches!(op, Local::Review(_)) && frame["type"] == "result")
+                {
                     identity::verify(
                         &frame,
                         &self.workspace,

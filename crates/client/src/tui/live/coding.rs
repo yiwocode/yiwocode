@@ -588,6 +588,11 @@ impl Room {
                 Key::Char('@')
                     if press
                         && (ordinary || key.modifiers == KeyModifiers::SHIFT)
+                        && !(claude(self.snapshot())
+                            && matches!(
+                                self.draft.split_whitespace().next(),
+                                Some("/skill" | "/init" | "/code-review")
+                            ))
                         && self.draft[..self.caret()]
                             .chars()
                             .next_back()
@@ -982,6 +987,36 @@ mod tests {
     use crossterm::event::KeyEvent;
     use serde_json::json;
     use yiwocode_protocol::events::{Replay, Stream};
+
+    #[test]
+    fn claude_text_only_commands_keep_typed_at_for_correction() {
+        for prefix in ["/skill doctor ", "/init project ", "/code-review text x "] {
+            let mut room = room_with(1, "", |s| {
+                s["binding"]["profileId"] = json!("claude");
+                s["binding"]["provider"] = json!("claude");
+            });
+            room.insert_coding(prefix);
+            let event = Event::Key(KeyEvent::new(Key::Char('@'), KeyModifiers::NONE));
+            assert!(matches!(room.edit_coding(event, false), Command::Stay));
+            assert_eq!(room.draft, format!("{prefix}@"));
+        }
+    }
+
+    #[test]
+    fn claude_review_hint_requires_available_resumed_command() {
+        for draft in ["/code-review", "/code-review text x"] {
+            let mut room = room_with(1, "", |s| {
+                s["binding"]["profileId"] = json!("claude");
+                s["binding"]["provider"] = json!("claude");
+            });
+            room.insert_coding(draft);
+            let hint = room.slash_hint().unwrap_or_default();
+            assert!(
+                hint.contains("/status") && !hint.contains("Claude message"),
+                "{hint}"
+            );
+        }
+    }
 
     pub(super) fn room(through: u64, reply: &str) -> Room {
         room_with(through, reply, |_| {})
