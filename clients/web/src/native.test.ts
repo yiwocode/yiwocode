@@ -1,5 +1,9 @@
 import { textOnlyCommand } from "./structured";
-import { commandHint, reviewUnavailable } from "./commandHint";
+import {
+  commandHint,
+  reviewUnavailable,
+  fetchUnavailable,
+} from "./commandHint";
 import { expect, test } from "vitest";
 import { available, parseNative } from "./native";
 
@@ -17,6 +21,23 @@ test("review guidance never suggests another call on a resumed or unknown bindin
       expect(hint).toContain("/status");
       expect(hint.includes("Claude message")).toBe(resumed === false && idle);
     }
+});
+
+test("Claude unregistered fetch offers recovery only on a ready idle session", () => {
+  const hint = (draft: string, idle = true, page?: string) =>
+    fetchUnavailable(draft, idle, page, (en) => en);
+  for (const draft of [
+    "/fetch",
+    " /fetch ",
+    "/fetch https://example.com/ title",
+  ]) {
+    expect(hint(draft)).toContain("Ask the host");
+    expect(hint(draft)).toContain("/status");
+    expect(hint(draft, false)).toBeUndefined();
+    expect(hint(draft, true, "https://example.com/")).toBeUndefined();
+  }
+  for (const draft of ["/fetching", "make /fetch", "//fetch", "/other"])
+    expect(hint(draft)).toBeUndefined();
 });
 
 const workspaceId = "b".repeat(32);
@@ -367,6 +388,28 @@ test("selected tools can narrow a turn without enabling shell access", () => {
   });
   expect(turn("/wake ", scope)).toBeUndefined();
   expect(turn("/report ", scope)).toBeUndefined();
+  const page = "https://example.com/";
+  const text = page + " test";
+  expect(turn("/fetch " + text, { ...scope, fetchPage: page })).toEqual({
+    prompt: text,
+    choice: { webFetch: page },
+  });
+  expect(turn("/fetch " + text, scope)).toBeUndefined();
+  expect(
+    turn("/fetch " + text, { ...scope, fetchPage: "https://other.com/" }),
+  ).toBeUndefined();
+  for (const fetchPage of [
+    "https://a/",
+    "https://127.0.0.1/",
+    "http://example.com/",
+    "https://user@example.com/",
+    "https://example.com/?id=1",
+    "https://example.com/../x",
+  ]) {
+    expect(
+      turn("/fetch " + fetchPage + " test", { ...scope, fetchPage }),
+    ).toBeUndefined();
+  }
   expect(turn("/monitor shell task", scope, true)?.choice).toEqual({
     monitorShell: true,
   });
@@ -944,6 +987,16 @@ test("history is limited to native aggregate records on a resumed binding", () =
   }
   delete legacy.historyProbe;
   expect(claudeSession(legacy).resumed).toBe(true);
+  const fetchPage = "https://example.com/guide/index.html";
+  expect(claudeSession({ ...legacy, fetchPage }).fetchPage).toBe(fetchPage);
+  for (const bad of [
+    null,
+    false,
+    "https://127.0.0.1/",
+    "http://example.com/",
+    "https://example.com/?secret",
+  ])
+    expect(() => claudeSession({ ...legacy, fetchPage: bad })).toThrow();
   expect(claudeSession(legacy).historyProbe).toBe(false);
   const listing = {
     kind: "history",

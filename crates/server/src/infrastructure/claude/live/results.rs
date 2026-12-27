@@ -117,7 +117,9 @@ impl Live {
                             | Choice::Delegate(_)
                     )
                 );
-                if background && (ordinal != 1 || !self.rpc.waiting.is_empty()) {
+                if (background || name == "WebFetch")
+                    && (ordinal != 1 || !self.rpc.waiting.is_empty())
+                {
                     return Err(Error::Identity);
                 }
                 let stage = match name.as_str() {
@@ -130,6 +132,7 @@ impl Live {
                     n if super::search::supported(n) => "Search",
                     "Edit" | "Write" | "NotebookEdit" => "File change",
                     "Agent" if background => "Subagent",
+                    "WebFetch" => "WebFetch",
                     "Monitor" if background => "Monitor command",
                     "Bash" if background => "Background command",
                     "Bash" => "Command",
@@ -301,6 +304,16 @@ impl Live {
                                 visible(&text, &self.workspace)
                             ),
                         )
+                    } else if ticket.name == "WebFetch" {
+                        let text = result["result"].as_str().ok_or(Error::Identity)?;
+                        let bytes = result["bytes"].as_u64().ok_or(Error::Identity)?;
+                        (
+                            ToolStage::Completed(None),
+                            format!(
+                                "WebFetch · HTTP 200 · {bytes} bytes\n{}",
+                                visible(text, &self.workspace)
+                            ),
+                        )
                     } else if ticket.name == "Bash" {
                         let output = format!(
                             "{}\n{}",
@@ -314,6 +327,8 @@ impl Live {
                     } else {
                         (ToolStage::Completed(None), "Answer received".into())
                     }
+                } else if !denied && ticket.name == "WebFetch" {
+                    (ToolStage::Failed,"WebFetch failed. Check site availability and native policy before requesting another fetch.".into())
                 } else if denied {
                     (ToolStage::Failed, format!("{} denied", ticket.name))
                 } else {

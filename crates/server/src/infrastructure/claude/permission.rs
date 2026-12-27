@@ -107,6 +107,7 @@ impl Tool {
                     | "Write"
                     | "NotebookEdit"
                     | "Edit"
+                    | "WebFetch"
                     | "Monitor"
                     | "Bash"
                     | "Agent"
@@ -228,6 +229,18 @@ impl Tool {
                     && identifier(&result["agentId"]).is_ok() =>
             {
                 json!([result["description"], result["prompt"]])
+            }
+            "WebFetch"
+                if result.as_object().is_some_and(|o| o.len() == 6)
+                    && result["code"] == 200
+                    && result["codeText"].is_string()
+                    && result["durationMs"].is_u64()
+                    && result["bytes"].is_u64()
+                    && result["result"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty()) =>
+            {
+                result["url"].clone()
             }
             "Monitor"
                 if identifier(&result["taskId"]).is_ok()
@@ -420,6 +433,7 @@ impl Claude {
             }
             tool.expected = match tool.name.as_str() {
                 "Agent" => Some(fingerprint(&json!([input["description"], input["prompt"]]))),
+                "WebFetch" => Some(fingerprint(&input["url"])),
                 "Monitor" => Some(fingerprint(&input["timeout_ms"])),
                 "Bash" if input["run_in_background"] == true => {
                     Some(fingerprint(&Value::Bool(true)))
@@ -550,6 +564,7 @@ impl Claude {
             }
             if block.get("is_error").is_some_and(|v| v != false)
                 || !tool.verifies(result)
+                || (tool.name == "WebFetch" && block["content"] != result["result"])
                 || (tool.name.starts_with("mcp__") && block["content"] != *result)
             {
                 return Err(ClaudeError::Protocol);
@@ -629,4 +644,27 @@ fn claude_monitor_binds_only_the_documented_default_timeout() {
     current["timeout_ms"] = json!(300000);
     current["command"] = json!("echo other");
     assert_ne!(tool.input_digest(&input), tool.input_digest(&current));
+}
+
+#[test]
+fn claude_fetch_requires_the_exact_approved_page_and_successful_receipt() {
+    let mut tool = Tool::new(&json!({"name":"WebFetch","id":"call","input":{}})).unwrap();
+    let url = "https://example.com/";
+    let mut result = json!({"bytes":577,"durationMs":100,"code":200,"codeText":"OK","result":"Example","url":url});
+    assert!(!tool.verifies(&result));
+    tool.expected = Some(fingerprint(&json!(url)));
+    assert!(tool.verifies(&result));
+    for (key, bad) in [
+        ("code", json!(302)),
+        ("code", json!(500)),
+        ("url", json!("https://other.org/")),
+        ("bytes", json!(-1)),
+        ("result", json!("")),
+        ("headers", json!({})),
+    ] {
+        let original = result.clone();
+        result[key] = bad;
+        assert!(!tool.verifies(&result));
+        result = original;
+    }
 }

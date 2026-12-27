@@ -1,4 +1,8 @@
-import { commandHint, reviewUnavailable } from "./commandHint";
+import {
+  commandHint,
+  reviewUnavailable,
+  fetchUnavailable,
+} from "./commandHint";
 import { turn, choices, textOnlyCommand } from "./structured";
 import { describeCommand } from "./commandCopy";
 import { inspections } from "./claudeSession";
@@ -293,11 +297,25 @@ export function NativeComposer({
   const output = mode
     ? turn(draft, info, availability.has("tools.shell"), mcp)
     : undefined;
+  const unavailableFetch = fetchUnavailable(
+    draft,
+    !mode &&
+      target.provider === "claude" &&
+      idle &&
+      !availability.loading &&
+      !availability.denied &&
+      availability.report?.status === "ready" &&
+      !!info &&
+      !info.pending,
+    info?.fetchPage,
+    t,
+  );
   const unavailableReview =
     target.provider === "claude" &&
     textOnlyCommand(draft) === "code-review" &&
     !mode;
   const outputBlocked =
+    !!unavailableFetch ||
     unavailableReview ||
     (!!mode &&
       (!output ||
@@ -1127,6 +1145,9 @@ export function NativeComposer({
               );
             })}
           </div>
+        )}
+        {!readOnly && unavailableFetch && (
+          <div role="status">{unavailableFetch}</div>
         )}
         {!readOnly && unavailableReview && (
           <div role="status">

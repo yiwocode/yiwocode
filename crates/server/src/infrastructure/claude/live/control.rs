@@ -55,6 +55,7 @@ pub(super) async fn inspect(
     let mut levels = Vec::new();
     let mut details = resume.map(|resumed| ClaudeSession {
         resumed,
+        fetch_page: None,
         history_probe: false,
         thinking_off: false,
         session_actions: Vec::new(),
@@ -317,6 +318,9 @@ pub(super) async fn inspect(
                 }
                 (Choice::ToolSet(names), "get_settings") if !names.is_empty() => {
                     data["effective"]["permissions"]["ask"] == json!(names)
+                }
+                (Choice::WebFetch(_), "get_settings") => {
+                    data["effective"]["permissions"]["ask"] == json!(["WebFetch"])
                 }
                 (Choice::MonitorShell(true), "get_settings") => {
                     data["effective"]["permissions"]["ask"] == json!(["Monitor"])

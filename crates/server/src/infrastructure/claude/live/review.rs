@@ -86,6 +86,51 @@ fn questions(input: &Value) -> Option<(String, u8)> {
     (detail.len() <= 16384).then_some((detail, qs.len() as u8))
 }
 
+fn web_fetch(input: &Value, page: &str, root: &Path) -> Option<String> {
+    let prompt = label(&input["prompt"])?;
+    if input.as_object()?.len() != 2
+        || input["url"] != page
+        || !yiwocode_protocol::native::turn::fetch_page(page)
+        || prompt.len() > 1024
+        || prompt.contains(|c| matches!(c, '\u{2028}' | '\u{2029}' | '\u{206a}'..='\u{206f}'))
+        || prompt.contains(root.to_string_lossy().as_ref())
+    {
+        return None;
+    }
+    Some(format!(
+        "Claude Code · WebFetch · Public page\n{page}\nQuestion: {prompt}\nThe host may contact this site and Claude's URL check service. Page content goes to the model and may trigger another model call."
+    ))
+}
+
+#[test]
+fn claude_fetch_binds_one_page_and_one_visible_question() {
+    let page = "https://example.com/";
+    let root = Path::new("/project");
+    let ask = json!({"url":page,"prompt":"Page title"});
+    let text = web_fetch(&ask, page, root).unwrap();
+    assert!(text.contains(page) && text.contains("Page title"));
+    assert!(web_fetch(&ask, "https://other.org/", root).is_none());
+    for (key, v) in [
+        ("url", json!("https://example.com/?a=1")),
+        ("prompt", json!("private /project")),
+        ("prompt", json!("a\nb")),
+        ("prompt", json!("a\u{2028}b")),
+        ("prompt", json!("a\u{2029}b")),
+        ("prompt", json!("a\u{206a}b")),
+        ("prompt", json!("a\u{206b}b")),
+        ("prompt", json!("a\u{206c}b")),
+        ("prompt", json!("a\u{206d}b")),
+        ("prompt", json!("a\u{206e}b")),
+        ("prompt", json!("a\u{206f}b")),
+        ("offset", json!(0)),
+        ("headers", json!({})),
+    ] {
+        let mut extra = ask.clone();
+        extra[key] = v;
+        assert!(web_fetch(&extra, page, root).is_none());
+    }
+}
+
 fn monitor(input: &Value) -> Option<String> {
     // Only the command variant is reviewable. No socket or persistent watch.
     let args = input.as_object()?;
@@ -200,6 +245,10 @@ pub(super) fn inspect(
     input: Value,
     (choice, planning, cron): (Option<&super::Choice>, bool, &super::cron::State),
 ) -> Inspection {
+    let page = match choice {
+        Some(super::Choice::WebFetch(p)) => Some(p.clone()),
+        _ => None,
+    };
     let watch = matches!(choice, Some(super::Choice::MonitorShell(true)));
     let background = matches!(
         choice,
@@ -252,6 +301,8 @@ pub(super) fn inspect(
                     ticket.name
                 )
             })
+        } else if ticket.name == "WebFetch" {
+            page.as_ref().and_then(|p| web_fetch(&input, p, &root))
         } else if ticket.name == "ScheduleWakeup" {
             super::wake::preview(&input, &root, key)
         } else if ticket.name == "ReportFindings" {
@@ -282,6 +333,8 @@ pub(super) fn inspect(
         let detail = if let Some(preview) = preview.filter(|s| s.len() <= 16000) {
             ticket.input = Some(input);
             format!("{preview}\n{destination}")
+        } else if ticket.name == "WebFetch" {
+            "Claude Code · WebFetch · Deny this request. Ask for the exact registered URL with a short, single-line question and no extra options.".into()
         } else if ticket.name == "NotebookEdit" {
             "Claude Code · NotebookEdit · Cannot verify this edit. Deny it. Check the workspace path and unique cell IDs. Try a smaller notebook with safe text. Each escaped file copy must fit within 48 KiB.".to_owned()
         } else if timer_selected {

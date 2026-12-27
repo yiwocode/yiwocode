@@ -359,6 +359,7 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
         if let (Some(t), Some(info)) = (target, levels.1.as_mut()) {
             let runtime = super::history::Runtime::configured();
             let resumed = t.resume && t.fork.is_none() && info.resumed;
+            info.fetch_page = fetch_page(&t.directory);
             info.history_probe = resumed && runtime.is_some();
             if matches!(t.context, Lookup::History | Lookup::Records) {
                 let runtime = runtime.filter(|_| resumed).ok_or(Error::Identity)?;
@@ -495,6 +496,18 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
     )
 }
 
+// An operator-enrolled page is public to every authorized session in this
+// exact workspace. No user-provided host, URL suffix or network override.
+pub(super) fn fetch_page(workspace: &Path) -> Option<String> {
+    if !workspace.is_absolute()
+        || env::var_os("YIWOCODE_CLAUDE_FETCH_WORKSPACE").as_deref() != Some(workspace.as_os_str())
+    {
+        return None;
+    }
+    let page = env::var("YIWOCODE_CLAUDE_FETCH_PAGE").ok()?;
+    yiwocode_protocol::native::turn::fetch_page(&page).then_some(page)
+}
+
 pub(crate) async fn shell_available() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -541,6 +554,9 @@ pub(super) fn tools(purpose: Purpose, shell: bool, choice: Option<&Choice>) -> V
         Some(Choice::ProjectGuide(_) | Choice::FileCheckpoint(_))
     ) {
         return vec!["Edit", "Read", "Write"];
+    }
+    if matches!(choice, Some(Choice::WebFetch(_))) {
+        return vec!["WebFetch"];
     }
     if matches!(choice, Some(Choice::MonitorShell(true))) {
         return if shell { vec!["Monitor"] } else { vec![] };
@@ -607,6 +623,12 @@ pub(super) async fn launch(
     static SLOTS: Semaphore = Semaphore::const_new(32);
     let (mut cmd, permit) = verified(&SLOTS).await?;
     let choice = options.output.as_ref();
+    if let Some(Choice::WebFetch(page)) = choice
+        && (!matches!(purpose, Purpose::Conversation { .. })
+            || fetch_page(workspace).as_ref() != Some(page))
+    {
+        return Err(Error::Identity);
+    }
     let edit = match choice {
         Some(Choice::Local(op)) if op.history_edit() => Some(op),
         _ => None,
@@ -823,6 +845,8 @@ pub(super) fn configure(
             settings["permissions"]["ask"] = serde_json::json!(names);
         } else if let Some(Choice::McpTool(item) | Choice::McpCall(item)) = choice {
             settings["permissions"]["ask"] = serde_json::json!([item.name]);
+        } else if matches!(choice, Some(Choice::WebFetch(_))) {
+            settings["permissions"]["ask"] = serde_json::json!(["WebFetch"]);
         } else if matches!(choice, Some(Choice::MonitorShell(true))) {
             settings["permissions"]["ask"] = serde_json::json!(["Monitor"]);
         } else if matches!(choice, Some(Choice::Delegate(_))) {
@@ -935,6 +959,9 @@ fn claude_explicit_tool_selection_cannot_add_permissions() {
         tools(chat, true, Some(&plan)),
         ["EnterPlanMode", "ExitPlanMode"]
     );
+    let page = Choice::WebFetch("https://example.com/".into());
+    assert_eq!(tools(chat, false, Some(&page)), ["WebFetch"]);
+    assert_eq!(tools(chat, true, Some(&page)), ["WebFetch"]);
     let watch = Choice::MonitorShell(true);
     assert!(watch.requires_shell());
     assert_eq!(tools(chat, true, Some(&watch)), ["Monitor"]);

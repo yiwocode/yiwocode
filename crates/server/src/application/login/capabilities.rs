@@ -482,6 +482,9 @@ impl Scope {
                 if claude.as_ref().is_some_and(|c| c.thinking_off) {
                     observations.push("thinking.level.set");
                 }
+                if claude.as_ref().is_some_and(|c| c.fetch_page.is_some()) {
+                    observations.push("tools.webFetch");
+                }
                 if workspace_tools {
                     observations.extend(["tools.shell.background", "tools.process"]);
                 }
@@ -765,6 +768,26 @@ mod tests {
             .features
             .get(key)
             .is_some_and(|v| v.effective == Decision::Available)
+    }
+
+    #[test]
+    fn claude_fetch_requires_enrollment_and_uses_the_current_page() {
+        use yiwocode_protocol::native::turn::Choice;
+        let page = "https://example.com/guide/index.html";
+        for enrolled in [true, false] {
+            let mut input = reading(Status::Ready);
+            let mut details: ClaudeSession = serde_json::from_value(serde_json::json!({
+                "resumed":false,"forkPending":false,"style":"default","styles":["default"],
+                "appliedEffort":"low","agents":[],"mcpServers":0,"commands":0,"settings":[]
+            }))
+            .unwrap();
+            details.fetch_page = enrolled.then(|| page.into());
+            assert_eq!(Choice::WebFetch(page.into()).available(&details), enrolled);
+            assert!(!Choice::WebFetch("https://other.com/".into()).available(&details));
+            input.claude = Some(details);
+            let report = scope(Provider::Claude).report(input);
+            assert_eq!(yes(&report, "tools.webFetch"), enrolled);
+        }
     }
 
     #[test]

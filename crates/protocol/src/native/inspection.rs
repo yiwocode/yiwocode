@@ -16,6 +16,13 @@ pub struct ClaudeSession {
     pub history_probe: bool,
     /// This private branch loads the pinned source until its first send.
     pub fork_pending: bool,
+    /// Exact public page enrolled by the host for this workspace.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "super::listing::present"
+    )]
+    pub fetch_page: Option<String>,
     /// The selected model explicitly advertises turning thinking off.
     #[serde(default)]
     pub thinking_off: bool,
@@ -66,6 +73,7 @@ impl ClaudeSession {
             self.applied_effort.as_str(),
             "low" | "medium" | "high" | "xhigh" | "max"
         ) && !(self.resumed && self.fork_pending)
+            && self.fetch_page.as_deref().is_none_or(super::turn::fetch_page)
             && (!self.history_probe || self.resumed)
             && (self.history_probe || !matches!(self.listing, Some(super::listing::Listing::History{..} | super::listing::Listing::HistoryUnavailable {} | super::listing::Listing::Records {..} | super::listing::Listing::RecordsUnavailable {})))
             && self.session_actions.iter().enumerate().all(|(i, n)| {

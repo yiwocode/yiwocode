@@ -6,6 +6,40 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Public page spelling. The host must separately enroll a trusted, public
+/// destination for this workspace. Syntax cannot establish network trust.
+pub fn fetch_page(page: &str) -> bool {
+    let Some((host, path)) = page
+        .strip_prefix("https://")
+        .and_then(|s| s.split_once('/'))
+    else {
+        return false;
+    };
+    let Some((domain, suffix)) = host.rsplit_once('.') else {
+        return false;
+    };
+    page.len() <= 200
+        && (2..=63).contains(&suffix.len())
+        && suffix.bytes().all(|b| b.is_ascii_lowercase())
+        && domain.split('.').all(|s| {
+            (1..=63).contains(&s.len())
+                && !s.starts_with('-')
+                && !s.ends_with('-')
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        && (path.is_empty()
+            || path
+                .strip_suffix('/')
+                .unwrap_or(path)
+                .split(['/', '.'])
+                .all(|s| {
+                    !s.is_empty()
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                }))
+}
+
 /// Known built-in output styles. Do not enumerate installed custom files.
 pub const STYLES: &[&str] = &["default", "Concise", "Proactive", "Explanatory", "Learning"];
 /// Built-in roles selectable without loading a user-supplied definition.
@@ -92,6 +126,8 @@ pub enum Choice {
     BackgroundShell(bool),
     /// Review one native Monitor command with a time limit.
     MonitorShell(bool),
+    /// Request the one exact host-enrolled public page for this turn.
+    WebFetch(String),
     /// Observe session lifecycle callbacks for one explicitly selected turn.
     HookEvents(bool),
     /// Restrict the tools on this turn, with no change to approval requirements.
@@ -154,6 +190,7 @@ impl Choice {
                 | "mcpCall"
                 | "mcpTool"
                 | "hookEvents"
+                | "webFetch"
                 | "monitorShell"
                 | "backgroundShell"
                 | "useModel"
@@ -183,6 +220,7 @@ impl Choice {
             Self::UseModel(_) => "model.set",
             Self::PermissionMode(_) => "permission.mode",
             Self::ThinkingBudget(_) => "thinking.level.set",
+            Self::WebFetch(_) => "tools.webFetch",
             Self::MonitorShell(_) => "tools.process",
             Self::BackgroundShell(_) => "tools.shell.background",
             Self::HookEvents(_) => "hooks.events",
@@ -225,6 +263,7 @@ impl Choice {
             Self::UseModel(s) => s == "current",
             Self::PermissionMode(mode) => mode == "plan",
             Self::ThinkingBudget(n) => *n == 0,
+            Self::WebFetch(page) => fetch_page(page),
             Self::MonitorShell(enabled)
             | Self::BackgroundShell(enabled)
             | Self::HookEvents(enabled) => *enabled,
@@ -284,6 +323,7 @@ impl Choice {
                     .context
                     .as_ref()
                     .is_none_or(|c| *n <= c.limit && c.auto_compact),
+                Self::WebFetch(page) => info.fetch_page.as_ref() == Some(page),
                 Self::ThinkingBudget(_) => info.thinking_off,
                 Self::ProjectGuide(_) => info.project_guide,
                 Self::Skill(name) => info.builtin_skills.contains(name),
@@ -352,7 +392,11 @@ impl Choice {
     pub fn read_only(&self) -> bool {
         matches!(
             self,
-            Self::RepoRoot(_) | Self::Skill(_) | Self::PermissionMode(_) | Self::RewindFiles(_)
+            Self::WebFetch(_)
+                | Self::RepoRoot(_)
+                | Self::Skill(_)
+                | Self::PermissionMode(_)
+                | Self::RewindFiles(_)
         ) || matches!(self,Self::Agent(name) if matches!(name.as_str(),"Explore"|"Plan"))
     }
 }
@@ -418,6 +462,7 @@ pub fn parse(text: &str) -> Option<(Choice, &str)> {
         "/use-model" => Choice::UseModel(arg.into()),
         "/mode" => Choice::PermissionMode(arg.into()),
         "/thinking" if arg == "off" => Choice::ThinkingBudget(0),
+        "/fetch" if fetch_page(arg) => return Some((Choice::WebFetch(arg.into()), rest)),
         "/monitor" if arg == "shell" => Choice::MonitorShell(true),
         "/job" if arg == "shell" => Choice::BackgroundShell(true),
         "/watch" if arg == "hooks" => Choice::HookEvents(true),
@@ -434,6 +479,11 @@ pub fn parse(text: &str) -> Option<(Choice, &str)> {
 
 #[test]
 fn turn_settings_require_explicit_values_and_one_task() {
+    let (choice, text) = parse("/fetch https://example.com/ test").unwrap();
+    assert_eq!(text, "https://example.com/ test");
+    assert_eq!(choice.feature(), "tools.webFetch");
+    let value = serde_json::json!({"webFetch":"https://example.com/"});
+    assert!(choice == serde_json::from_value(value).unwrap());
     for example in [
         "/delegate general-purpose test",
         "/language Chinese test",
@@ -531,6 +581,21 @@ fn turn_settings_require_explicit_values_and_one_task() {
         "/mode acceptEdits task",
         "/use-model unknown task",
         "/thinking on task",
+        "/fetch https://example.com task",
+        "/fetch http://example.com/ task",
+        "/fetch https://localhost/ task",
+        "/fetch https://127.0.0.1/ task",
+        "/fetch https://a.test:888/ task",
+        "/fetch https://john@site.com/ task",
+        "/fetch https://site.com/?key=X task",
+        "/fetch https://site.com/#x task",
+        "/fetch https://site.com/../x task",
+        "/fetch https://site.com/%2e task",
+        "/fetch https://site.com.evil/./ task",
+        "/fetch https://-site.com/ task",
+        "/fetch https://site-.com/ task",
+        "/fetch https://site.com//a task",
+        "/fetch https://site.com/a/../b task",
         "/monitor ws task",
         "/monitor shell",
         "/job auto task",

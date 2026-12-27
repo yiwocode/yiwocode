@@ -887,6 +887,7 @@ impl Room {
                 ("session.goal.get", "goal"),
                 ("permission.mode", "mode"),
                 ("thinking.level.set", "thinking"),
+                ("tools.webFetch", "fetch"),
                 ("tools.process", "monitor"),
                 ("tools.shell.background", "job"),
                 ("hooks.events", "watch"),
@@ -1003,6 +1004,7 @@ impl Room {
                 "/use-model"=>return Some(tr("Claude · /use-model current task · Apply the authorized model for this turn","Claude · /use-model current 任务 · 本轮显式选择已授权的模型").into()),
                 "/mode"=>return Some(tr("Claude · /mode plan task · Read requests and questions only","Claude · /mode plan 任务 · 只可申请读取和提问").into()),
                 "/thinking"=>return Some(tr("Claude · /thinking off task · Ask to omit extended thinking","Claude · /thinking off 任务 · 请求关闭本轮扩展思考").into()),
+                "/fetch"=>return Some(info.fetch_page.as_ref().map(|p|format!("/fetch {p} {}",tr("task · Review URL and prompt before the host contacts the site","任务 · 主机访问站点前核对网址和提问"))).unwrap_or_else(||tr("No public page enrolled. Ask the host, then refresh.","主机尚未登记公开页面，请联系管理员后刷新。").into())),
                 "/monitor"=>return Some(tr("/monitor shell task · Approve one host command, 1–300 s. Output may trigger model calls. Stop ends this turn.","/monitor shell 任务 · 审批一条主机命令，1–300 秒。输出可能触发模型调用。停止会结束本轮。").into()),
                 "/job"=>return Some(tr("Claude · /job shell task · Approve one background command. May call model again.","Claude · /job shell 任务 · 审批一条后台命令。可能再次调用模型。").into()),
                 "/watch" => {
@@ -1149,6 +1151,10 @@ impl Room {
                     | "delegate" | "receipt" | "language" | "use-model" | "mode" | "thinking" => {
                         tr("Claude · option and task", "Claude · 选项和任务")
                     }
+                    "fetch" => tr(
+                        "Claude · Read a registered public page",
+                        "Claude · 读取主机登记的公开网页",
+                    ),
                     "monitor" => tr(
                         "Claude · Monitor one command · shell task",
                         "Claude · 监控一条命令 · shell 任务",
@@ -1305,6 +1311,7 @@ impl Room {
                             | "mcp-call"
                             | "mcp-tool"
                             | "watch"
+                            | "fetch"
                             | "monitor"
                             | "job"
                             | "read-state"
@@ -1520,6 +1527,7 @@ impl Room {
                     | "/mcp-call"
                     | "/mcp-tool"
                     | "/watch"
+                    | "/fetch"
                     | "/monitor"
                     | "/job"
                     | "/read-state"

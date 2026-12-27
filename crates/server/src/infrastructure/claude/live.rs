@@ -454,6 +454,7 @@ impl Live {
     }
 
     fn selected_tool(&self) -> impl Future<Output = bool> + Send + Sync + use<> {
+        let page_valid = !matches!(&self.choice,Some(Choice::WebFetch(page)) if process::fetch_page(&self.workspace).as_ref()!=Some(page));
         let timer_valid = !self.timer()
             || self.wake.management_open()
                 && self.ticket.as_ref().is_some_and(|t| {
@@ -474,7 +475,7 @@ impl Live {
             _ => None,
         };
         async move {
-            if !timer_valid {
+            if !timer_valid || !page_valid {
                 return false;
             }
             if background {

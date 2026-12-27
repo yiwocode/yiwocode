@@ -111,6 +111,7 @@ export const choices = [
   ["use-model", "model.set"],
   ["mode", "permission.mode"],
   ["thinking", "thinking.level.set"],
+  ["fetch", "tools.webFetch"],
   ["monitor", "tools.process"],
   ["job", "tools.shell.background"],
   ["watch", "hooks.events"],
@@ -148,6 +149,7 @@ export type Choice =
   | { useModel: "current" }
   | { permissionMode: "plan" }
   | { thinkingBudget: 0 }
+  | { webFetch: string }
   | { monitorShell: true }
   | { backgroundShell: true }
   | { hookEvents: true }
@@ -169,6 +171,15 @@ function cron(names: string[]) {
   );
 }
 
+export function fetchPage(page: unknown): page is string {
+  return (
+    typeof page === "string" &&
+    page.length <= 200 &&
+    /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\/(?:[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*(?:\/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)*\/?)?$/u.test(
+      page,
+    )
+  );
+}
 export function validChoice(value: object): boolean {
   if (Object.keys(value).length !== 1) return false;
   if ("fileCheckpoint" in value) return value.fileCheckpoint === true;
@@ -192,6 +203,7 @@ export function validChoice(value: object): boolean {
   if ("useModel" in value) return value.useModel === "current";
   if ("permissionMode" in value) return value.permissionMode === "plan";
   if ("thinkingBudget" in value) return value.thinkingBudget === 0;
+  if ("webFetch" in value) return fetchPage(value.webFetch);
   if ("monitorShell" in value) return value.monitorShell === true;
   if ("backgroundShell" in value) return value.backgroundShell === true;
   if ("hookEvents" in value) return value.hookEvents === true;
@@ -353,6 +365,7 @@ export function validLocal(part: LocalPart) {
 type Discovery = {
   listing?: { kind: string; archived?: boolean; tagged?: boolean } | undefined;
   projectGuide?: boolean;
+  fetchPage?: string;
   builtinSkills?: string[];
   sessionActions?: string[];
   resumed?: boolean;
@@ -481,7 +494,7 @@ export function turn(
   if (json)
     return { prompt: json.prompt, choice: { outputFields: json.fields } };
   const parts =
-    /^\/(agent|style|autocompact|tools|mcp-call|mcp-tool|watch|job|monitor|read-state|root|init|skill|suggest|deny-tools|checkpoint|budget|bare|dynamic|system|append|prompts|delegate|language|receipt|use-model|mode|thinking) ([^\s]+)\s([\s\S]+)$/u.exec(
+    /^\/(agent|style|autocompact|tools|mcp-call|mcp-tool|watch|job|fetch|monitor|read-state|root|init|skill|suggest|deny-tools|checkpoint|budget|bare|dynamic|system|append|prompts|delegate|language|receipt|use-model|mode|thinking) ([^\s]+)\s([\s\S]+)$/u.exec(
       draft.trimStart(),
     );
   if (!parts?.[2] || !parts[3]?.trim()) return;
@@ -559,6 +572,8 @@ export function turn(
     return { prompt, choice: { permissionMode: "plan" } };
   if (parts[1] === "thinking" && value === "off" && scope.thinkingOff)
     return { prompt, choice: { thinkingBudget: 0 } };
+  if (parts[1] === "fetch" && fetchPage(value) && scope.fetchPage === value)
+    return { prompt: draft.trimStart().slice(7), choice: { webFetch: value } };
   if (parts[1] === "monitor" && value === "shell" && shell)
     return { prompt, choice: { monitorShell: true } };
   if (parts[1] === "job" && value === "shell" && shell)

@@ -1,7 +1,7 @@
 import { builtins } from "./claudeBuiltins";
 import { guide } from "./claudeGuide";
 import { settings } from "./claudeSettings";
-import { skills, styles, validMcp } from "./structured";
+import { fetchPage, skills, styles, validMcp } from "./structured";
 import { record, text } from "./api";
 import { check } from "./sessions";
 import type { Copy } from "./Access";
@@ -35,6 +35,7 @@ export function claudeSession(value: unknown) {
   check(
     (data.projectGuide === undefined ||
       typeof data.projectGuide === "boolean") &&
+      (data.fetchPage === undefined || fetchPage(data.fetchPage)) &&
       (data.thinkingOff === undefined ||
         typeof data.thinkingOff === "boolean") &&
       (data.historyProbe === undefined ||
@@ -42,6 +43,7 @@ export function claudeSession(value: unknown) {
       !(ctx && data.listing !== undefined) &&
       Object.keys(data).length ===
         (ctx || data.listing !== undefined ? 10 : 9) +
+          (data.fetchPage === undefined ? 0 : 1) +
           (data.historyProbe === undefined ? 0 : 1) +
           (data.thinkingOff === undefined ? 0 : 1) +
           (data.projectGuide === undefined ? 0 : 1) +
@@ -97,6 +99,7 @@ export function claudeSession(value: unknown) {
     thinkingOff: data.thinkingOff === true,
     level,
     limit,
+    ...(fetchPage(data.fetchPage) ? { fetchPage: data.fetchPage } : {}),
     historyProbe: data.historyProbe === true,
     resumed: data.resumed,
     pending: data.forkPending,

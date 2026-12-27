@@ -2,6 +2,22 @@ import type { claudeSession } from "./claudeSession";
 import type { Copy } from "./Access";
 import { agents, type turn } from "./structured";
 
+function enrollPage(t: Copy) {
+  return t(
+    "No public page enrolled. Ask the host, then check /status. Draft kept.",
+    "主机尚未登记公开页面，请联系管理员后用 /status 复查。草稿已保留。",
+  );
+}
+export function fetchUnavailable(
+  draft: string,
+  ready: boolean,
+  page: string | undefined,
+  t: Copy,
+) {
+  if (ready && !page && draft.trimStart().split(/\s/u, 1)[0] === "/fetch")
+    return enrollPage(t);
+}
+
 export function reviewUnavailable(
   resumed: boolean | undefined,
   idle: boolean,
@@ -222,6 +238,15 @@ export function commandHint(
         "/thinking off task · Ask Claude Code to omit extended thinking this turn",
         "/thinking off 任务 · 请 Claude Code 本轮关闭扩展思考",
       );
+    case "fetch":
+      return info.fetchPage
+        ? "/fetch " +
+            info.fetchPage +
+            t(
+              " task · Review URL and prompt before the host contacts the site",
+              " 任务 · 主机访问站点前核对网址和提问",
+            )
+        : enrollPage(t);
     case "monitor":
       return t(
         "/monitor shell task · Approve one host command, 1–300 s. Output may trigger model calls. Stop ends this turn.",
