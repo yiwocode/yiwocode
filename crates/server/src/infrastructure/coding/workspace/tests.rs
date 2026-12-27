@@ -273,3 +273,156 @@ async fn pi_bash_bounds_short_lines_before_the_sdk_can_spool_to_disk() {
     assert!(output.starts_with("a\n") && output.contains("[output truncated]"));
     assert!(output.contains("[stderr]") && output.trim_end().ends_with("last"));
 }
+
+#[test]
+fn pi_search_previews_cover_the_actual_tool_arguments() {
+    let action = |args| {
+        serde_json::from_value::<Action>(serde_json::json!({"name":"search","args":args})).ok()
+    };
+    for tool in ["ls", "find", "grep"] {
+        let mut args = serde_json::json!({"tool":tool,"path":".","limit":7});
+        if tool != "ls" {
+            args["pattern"] = serde_json::json!("marker");
+        }
+        let (kind, preview) = action(args.clone())
+            .and_then(|a| a.preview())
+            .expect("search");
+        assert_eq!(kind, "Search");
+        assert!(preview.contains(tool) && preview.contains('7'));
+        for path in [
+            "../outside",
+            "/abs",
+            ".git/config",
+            "path\nother",
+            "a/../b",
+            "~/home",
+        ] {
+            args["path"] = serde_json::json!(path);
+            assert!(action(args.clone()).and_then(|a| a.preview()).is_none());
+        }
+    }
+    for args in [
+        serde_json::json!({"tool":"grep","path":".","pattern":"x","context":999999}),
+        serde_json::json!({"tool":"find","path":".","pattern":"x","program":"other"}),
+        serde_json::json!({"tool":"ls","path":".","limit":0}),
+    ] {
+        assert!(action(args).and_then(|a| a.preview()).is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_direct_pi_command_cannot_request_a_different_operation() {
+    let path = env::temp_dir().join(format!("shell-{}", getrandom::u64().unwrap()));
+    data::create_directory(&path).unwrap();
+    let dir = Directory(path);
+    for command in ["printf approved", "printf changed"] {
+        let Some(mut w) = Workspace::open(&dir.0, &dir.0, "Pi").unwrap() else {
+            return;
+        };
+        w.direct_shell("printf approved");
+        let fd = fs::File::open(w.directory()).unwrap();
+        let mut peer = UnixStream::connect(format!("/proc/self/fd/{}/call", fd.as_raw_fd()))
+            .await
+            .unwrap();
+        let line = serde_json::json!({"name":"bash","args":{"command":command}});
+        peer.write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        if command.ends_with("changed") {
+            assert!(w.next().await.is_err());
+        } else {
+            assert!(matches!(w.next().await, Ok(Event::Tool { .. })));
+            assert!(
+                matches!(w.next().await, Ok(Event::Approval{detail,allow:true,..}) if detail.contains("Excluded from model context") && detail.contains(command))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn host_tool_decisions_are_bound_to_one_pi_call() {
+    let path = env::temp_dir().join(format!("host-{}", getrandom::u64().unwrap()));
+    data::create_directory(&path).unwrap();
+    let dir = Directory(path);
+    let Some(mut w) = Workspace::open(&dir.0, &dir.0, "Pi").unwrap() else {
+        return;
+    };
+    for allow in [false, true] {
+        let fd = fs::File::open(w.directory()).unwrap();
+        let mut peer = UnixStream::connect(format!("/proc/self/fd/{}/call", fd.as_raw_fd()))
+            .await
+            .unwrap();
+        peer.write_all(b"{\"name\":\"host\",\"args\":{\"tool\":\"mcp__atlas__color\",\"input\":{\"key\":\"blue\"}}}\n").await.unwrap();
+        assert!(matches!(w.next().await, Ok(Event::Tool { .. })));
+        let Event::Approval {
+            key,
+            detail,
+            allow: true,
+        } = w.next().await.unwrap()
+        else {
+            panic!("missing host decision")
+        };
+        assert!(
+            detail.contains("Host access")
+                && detail.contains("mcp__atlas__color")
+                && detail.contains("\"key\":\"blue\"")
+        );
+        w.decide(key, allow).await.unwrap();
+        assert!(w.decide(key, true).await.is_err());
+        assert!(matches!(w.next().await, Ok(Event::Resolved(_))));
+        let receipt = async {
+            let mut reader = BufReader::new(peer);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(line, if allow { "allow\n" } else { "deny\n" });
+            if allow {
+                reader.get_mut().write_all(b"ok\n").await.unwrap();
+            }
+        };
+        let (out, ()) = tokio::join!(w.next(), receipt);
+        assert!(
+            matches!(
+                out,
+                Ok(Event::Tool {
+                    stage: ToolStage::Completed(None),
+                    ..
+                })
+            ) == allow
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_extension_decisions_require_exact_command_and_source() {
+    let path = env::temp_dir().join(format!("extension-{}", getrandom::u64().unwrap()));
+    data::create_directory(&path).unwrap();
+    let dir = Directory(path);
+    for (expected, actual, source, valid) in [
+        ("list", "list", "notes.ts", false),
+        ("/note blue", "/note blue", "", false),
+        ("/note blue", "/note red", "notes.ts", false),
+        ("/note blue", "/note blue", "notes.ts", true),
+    ] {
+        let Some(mut w) = Workspace::open(&dir.0, &dir.0, "Pi").unwrap() else {
+            return;
+        };
+        w.direct_extension(expected);
+        let fd = fs::File::open(w.directory()).unwrap();
+        let mut peer = UnixStream::connect(format!("/proc/self/fd/{}/call", fd.as_raw_fd()))
+            .await
+            .unwrap();
+        let line = serde_json::json!({"name":"host","args":{"tool":"extension","input":{"command":actual,"source":source}}});
+        peer.write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        if valid {
+            assert!(matches!(w.next().await, Ok(Event::Tool { .. })));
+            assert!(
+                matches!(w.next().await,Ok(Event::Approval{detail,allow:true,..})
+                if detail.contains("future turns") && detail.contains(actual) && detail.contains(source))
+            );
+        } else {
+            assert!(w.next().await.is_err());
+        }
+    }
+}

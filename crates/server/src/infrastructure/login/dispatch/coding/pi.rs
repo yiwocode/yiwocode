@@ -9,16 +9,41 @@ use crate::{
 use sqlx::SqliteConnection;
 use zeroize::Zeroizing;
 
-pub(super) async fn prepare(store: &mut Store, target: &Target) -> ProjectResult<Task> {
+pub(super) async fn prepare(
+    store: &mut Store,
+    target: &Target,
+    draft: Option<Zeroizing<String>>,
+) -> ProjectResult<Task> {
     let subagent = target.subagent;
+    let compact = target.compact;
+    use yiwocode_protocol::native::{local::Local, tree::Navigation, turn::Choice};
+    let extension = matches!(&target.output, Some(Choice::Local(Local::Extension(_))));
+    let shell = matches!(&target.output, Some(Choice::Local(Local::Bash(_))));
+    let report = matches!(&target.output, Some(Choice::Local(Local::BugSummary(_))));
+    let (rename, navigate) = match &target.output {
+        None | Some(Choice::Local(Local::Extension(_) | Local::Bash(_) | Local::BugSummary(_))) => {
+            (false, None)
+        }
+        Some(Choice::Local(Local::Rename(_))) => (true, None),
+        Some(Choice::Local(Local::Navigate(arg))) => {
+            (false, Some(Navigation::parse(arg).ok_or(Error::Invalid)?))
+        }
+        _ => return Err(Error::Invalid),
+    };
     let directory = store
         .2
         .as_ref()
         .ok_or(Error::Missing)?
         .pi_sessions(target.storage);
+    let resource = target.resource.clone();
+    if resource.is_some() != draft.is_some() {
+        return Err(Error::Invalid);
+    }
+    let service = target.profile_revision;
+    let bound = target.model.clone();
     let (cwd, model, effort, id) = (
         target.directory.clone(),
-        target.model.clone(),
+        target.turn_model.as_ref().unwrap_or(&bound).clone(),
         target.effort.clone(),
         target.thread.clone(),
     );
@@ -30,9 +55,22 @@ pub(super) async fn prepare(store: &mut Store, target: &Target) -> ProjectResult
          LEFT JOIN pi_history h ON h.command_id=a.command_id
          WHERE n.namespace='pi-native' AND n.native_id=? ORDER BY a.generation DESC LIMIT 1")
         .bind(&id).fetch_optional(&mut store.0).await?;
+    // Only the very first generation can resume the seal captured at
+    // private branch creation. A missing later receipt remains uncertain.
+    let initial = if prior.is_none() {
+        sqlx::query_scalar::<_, String>(
+            "SELECT f.digest FROM pi_branches f JOIN active_bindings b USING(session_id)
+             WHERE b.namespace='pi-native' AND b.native_id=? AND b.since_revision=1",
+        )
+        .bind(&id)
+        .fetch_optional(&mut store.0)
+        .await?
+    } else {
+        None
+    };
     Ok(Box::pin(async move {
         let (generation, history) = match prior {
-            None => (1, None),
+            None => (1, initial),
             Some((n, Some(hash))) => (n.checked_add(1).ok_or(Error::Conflict)?, Some(hash)),
             _ => return Err(Error::Conflict),
         };
@@ -41,6 +79,15 @@ pub(super) async fn prepare(store: &mut Store, target: &Target) -> ProjectResult
             &model,
             &effort,
             Prior {
+                service,
+                resource: resource.as_ref().zip(draft.as_ref().map(|s| s.as_str())),
+                bound: &bound,
+                shell,
+                extension,
+                report,
+                rename,
+                navigate,
+                compact,
                 subagent,
                 directory: &directory,
                 id: &id,
@@ -94,7 +141,7 @@ pub(super) async fn finish(
             .execute(&mut *db)
             .await?;
     }
-    if let Some((key, mode)) = peer.removed() {
+    for (key, mode) in peer.removed() {
         let id: String = sqlx::query_scalar(
             "SELECT c.command_id FROM turns t JOIN commands c USING(session_id,turn_id)
              JOIN dispatch_attempts a ON a.command_id=c.command_id
@@ -105,9 +152,9 @@ pub(super) async fn finish(
     }
     let dispatched=sqlx::query_scalar::<_,String>(
         "SELECT c.command_id FROM turns t JOIN commands c USING(session_id,turn_id)
-         JOIN outbox o ON o.command_id=c.command_id WHERE t.command_id=? AND c.operation='turn.follow_up' AND o.state='dispatched'")
-        .bind(parent).fetch_optional(&mut *db).await?;
-    if let Some(id) = dispatched {
+         JOIN outbox o ON o.command_id=c.command_id WHERE t.command_id=? AND c.operation='turn.follow_up' AND o.state='dispatched' ORDER BY c.revision")
+        .bind(parent).fetch_all(&mut *db).await?;
+    for id in dispatched {
         follow_up::transition(
             db,
             &id,
@@ -120,9 +167,9 @@ pub(super) async fn finish(
     follow_up::recover(db, parent, now).await
 }
 
-#[test]
-fn persisted_delegation_requires_a_bounded_nonblank_task() {
-    let target = Target {
+#[cfg(test)]
+fn test_target() -> Target {
+    Target {
         compact: false,
         output: None,
         subagent: true,
@@ -130,11 +177,39 @@ fn persisted_delegation_requires_a_bounded_nonblank_task() {
         storage: 1.into(),
         thread: "one".into(),
         namespace: "pi-native".into(),
+        resource: None,
+        turn_model: None,
         model: "model".into(),
         effort: "low".into(),
         directory: "repo".into(),
         turn: "turn".into(),
-    };
+    }
+}
+
+#[test]
+fn only_a_matching_rename_command_can_edit_a_pi_title() {
+    use yiwocode_protocol::native::{local::Local, turn::Choice};
+    for (op, allowed) in [
+        (Local::Rename("Atlas 蓝".into()), true),
+        (Local::Archive, false),
+        (Local::Title("Atlas".into()), false),
+    ] {
+        let raw =
+            serde_json::to_vec(&serde_json::json!({"type":"turn.start","payload":op.payload()}))
+                .unwrap();
+        let target = Target {
+            output: Some(Choice::Local(op)),
+            subagent: false,
+            ..test_target()
+        };
+        assert_eq!(super::admitted(&target, &raw).unwrap(), (false, allowed));
+        assert!(!super::admitted(&target,br#"{"type":"turn.start","payload":{"content":[{"type":"text","text":"/rename Atlas"}]}}"#).unwrap().1);
+    }
+}
+
+#[test]
+fn persisted_delegation_requires_a_bounded_nonblank_task() {
+    let target = test_target();
     for (task, allowed) in [
         ("\u{feff}\u{85} ", false),
         ("x\0", false),

@@ -26,7 +26,8 @@ pub(super) enum Panel {
     },
     Pick(Box<picker::Picker>),
     Effort {
-        choices: Vec<String>,
+        models: Vec<(String, Vec<String>)>,
+        current: usize,
         index: usize,
     },
     Manage {
@@ -94,8 +95,10 @@ impl Room {
         if super::project_only(access.state)
             && !matches!(key, '@' | 'm')
             && !(key == 'h'
-                && super::claude(access.state)
-                && self.coding.capabilities.has("reasoning"))
+                && (super::claude(access.state) || super::pi(access.state))
+                && (self.coding.capabilities.has("reasoning")
+                    || self.coding.capabilities.cycle().len() > 1
+                    || self.position.context.turn_model.is_some()))
         {
             self.notice = tr("Use @ to include project text.", "使用 @ 发送项目文本。").into();
             return Ok(());
@@ -107,20 +110,47 @@ impl Room {
                 delete: false,
             },
             'h' => {
-                let ws = workspace(&access).await?;
-                let mut model = capabilities(&access, &ws, prompts).await?;
-                if super::claude(access.state) {
-                    model.efforts.retain(|v| {
-                        Some(v.as_str()) != access.state.binding.effort.as_ref().map(|s| s.as_str())
-                    });
+                let mut models: Vec<_> = if super::pi(access.state) {
+                    self.coding
+                        .capabilities
+                        .cycle()
+                        .iter()
+                        .map(|r| (r.id.clone(), r.efforts.clone()))
+                        .collect()
+                } else {
+                    let ws = workspace(&access).await?;
+                    capabilities(&access, &ws, prompts)
+                        .await?
+                        .into_iter()
+                        .take(1)
+                        .map(|m| (m.id, m.efforts))
+                        .collect()
+                };
+                if models.is_empty() {
+                    return Err(Error::Status(422));
                 }
-                let index = model
-                    .efforts
+                if super::claude(access.state) || super::pi(access.state) {
+                    let current = access.state.binding.effort.as_ref().map(|s| s.as_str());
+                    let levels = &mut models[0].1;
+                    if super::pi(access.state)
+                        && let Some(at) = levels.iter().position(|v| Some(v.as_str()) == current)
+                    {
+                        levels.rotate_left(at);
+                    }
+                    levels.retain(|v| Some(v.as_str()) != current);
+                }
+                let current = models
+                    .iter()
+                    .position(|(id, _)| Some(id) == ctx.turn_model.as_ref())
+                    .unwrap_or(0);
+                let index = models[current]
+                    .1
                     .iter()
                     .position(|s| Some(s) == ctx.reasoning.as_ref())
                     .map_or(0, |v| v + 1);
                 Panel::Effort {
-                    choices: model.efforts,
+                    models,
+                    current,
                     index,
                 }
             }
@@ -190,15 +220,44 @@ impl Room {
                     return Ok(Command::Back);
                 }
             }
-            Panel::Effort { choices, index } => match key {
+            Panel::Effort {
+                models,
+                current,
+                index,
+            } => match key {
+                Key::Left | Key::Right => {
+                    let step = if key == Key::Left {
+                        models.len() - 1
+                    } else {
+                        1
+                    };
+                    *current = (*current + step) % models.len();
+                    *index = usize::from(*current != 0);
+                }
+                Key::Up | Key::Down if super::pi(self.replay.snapshot()) => {
+                    let first = usize::from(*current != 0);
+                    let last = models[*current].1.len();
+                    *index = if key == Key::Down {
+                        if *index >= last { first } else { *index + 1 }
+                    } else if *index <= first {
+                        last
+                    } else {
+                        *index - 1
+                    };
+                }
                 Key::Up => *index = index.saturating_sub(1),
-                Key::Down => *index = (*index + 1).min(choices.len()),
+                Key::Down => *index = (*index + 1).min(models[*current].1.len()),
                 Key::Enter => {
-                    if super::claude(self.replay.snapshot()) && self.draft.trim() == "/effort" {
+                    if (super::claude(self.replay.snapshot()) || super::pi(self.replay.snapshot()))
+                        && matches!(self.draft.trim(), "/model" | "/effort")
+                    {
                         self.draft.clear();
                         self.position.caret = None;
                     }
+                    let (name, choices) = &models[*current];
                     ctx.reasoning = index.checked_sub(1).and_then(|i| choices.get(i).cloned());
+                    ctx.turn_model =
+                        (*current != 0 && ctx.reasoning.is_some()).then(|| name.clone());
                     return Ok(Command::Back);
                 }
                 _ => (),
@@ -342,7 +401,26 @@ impl Room {
             return Ok(None);
         }
         let ws = workspace(&access).await?;
-        let model = capabilities(&access, &ws, prompts).await?;
+        let models = capabilities(&access, &ws, prompts).await?;
+        let model = if let Some(id) = &ctx.turn_model {
+            if !super::pi(state)
+                || !self
+                    .coding
+                    .capabilities
+                    .cycle()
+                    .iter()
+                    .skip(1)
+                    .any(|r| &r.id == id)
+            {
+                return Err(Error::Status(422));
+            }
+            models
+                .iter()
+                .find(|m| &m.id == id)
+                .ok_or(Error::Status(422))?
+        } else {
+            &models[0]
+        };
         if ctx
             .reasoning
             .as_ref()
@@ -507,6 +585,7 @@ mod tests {
         let mut room = room(4, "A long answer\nLatest answer");
         room.activity.history.entries.push(Entry::Outcome {
             rate_limited: false,
+            context_overflow: false,
             permission_denied: false,
             turn: "turn".into(),
             kind: "turn.completed".into(),

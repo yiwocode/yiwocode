@@ -31,7 +31,9 @@ export function report(
           binding.provider === "codex"
             ? ready
             : { reported: yes, integration: missing, effective: missing },
-        ...(binding.provider === "pi" ? { "agent.delegate": ready } : {}),
+        ...(binding.provider === "pi"
+          ? { "agent.delegate": ready, reasoning: ready }
+          : {}),
       },
     },
   };

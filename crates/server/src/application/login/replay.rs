@@ -12,6 +12,7 @@ pub(crate) struct Page {
 }
 
 pub(crate) struct Origin {
+    pub turn_model: Option<String>,
     pub actor: String,
     pub client: String,
     pub execution: Option<Execution>,
@@ -35,6 +36,7 @@ pub(crate) enum Activity {
     Interaction(String, bool),
     PermissionDenied,
     RateLimited,
+    ContextOverflow,
     UnsupportedQuestion,
     ToolName(String),
     ModelRetry,
@@ -111,7 +113,7 @@ pub(crate) struct CodingTarget {
 
 pub(crate) enum Data {
     Snapshot {
-        follow_up: Option<Box<super::dispatch::Attempt>>,
+        follow_ups: Vec<super::dispatch::Attempt>,
         prompts: Vec<Prompt>,
         coding: Option<Box<CodingTarget>>,
         queue: Vec<Queued>,

@@ -7,6 +7,7 @@ use crate::application::{
     login::playback::{Output, PlaybackStore},
     stream::StreamEvent,
 };
+use crate::infrastructure::pi::live::LimitFailure;
 use serde_json::{Value, json};
 use sqlx::{Connection, Sqlite, Transaction};
 use zeroize::Zeroizing;
@@ -164,8 +165,9 @@ impl PlaybackStore for Store {
         }
         let context = Context {
             permission_denied: false,
+            pi_limit: None,
             native_usage: None,
-            extra: false,
+            live_input: 0,
             mock: namespace == "mock-local",
             correlated: stream.native_queue().is_some(),
             steer: stream.native_queue().is_some_and(|q| q.supports_steer()),
@@ -204,8 +206,9 @@ impl PlaybackStore for Store {
 
 pub(super) struct Context<'a> {
     pub(super) permission_denied: bool,
+    pub(super) pi_limit: Option<LimitFailure>,
     pub(super) native_usage: Option<crate::infrastructure::coding::NativeTotals>,
-    pub(super) extra: bool,
+    pub(super) live_input: u8,
     mock: bool,
     pub(super) correlated: bool,
     pub(super) steer: bool,
@@ -217,18 +220,19 @@ pub(super) struct Context<'a> {
 
 impl<'a> Context<'a> {
     fn item(&self, role: &str) -> String {
-        if self.extra {
-            format!("{}-native-{role}", self.turn)
-        } else {
-            format!("{}-{role}", self.turn)
+        match self.live_input {
+            0 => format!("{}-{role}", self.turn),
+            1 => format!("{}-native-{role}", self.turn),
+            n => format!("{}-native-{n}-{role}", self.turn),
         }
     }
 
     pub(super) fn coding(session: &'a str, turn: &'a str, command: &'a str, now: i64) -> Self {
         Self {
             permission_denied: false,
+            pi_limit: None,
             native_usage: None,
-            extra: false,
+            live_input: 0,
             mock: false,
             correlated: false,
             steer: false,
@@ -451,7 +455,14 @@ impl<'a> Context<'a> {
             .bind(self.command)
             .execute(&mut **tx)
             .await?;
-        let payload = if self.permission_denied {
+        let payload = if let Some(limit) = self.pi_limit
+            && state == "failed"
+        {
+            match limit {
+                LimitFailure::Rate => json!({"rateLimited":true}),
+                LimitFailure::Context => json!({"contextOverflow":true}),
+            }
+        } else if self.permission_denied {
             json!({"permissionDenied":true})
         } else if self.mock && state == "completed" {
             super::super::replay::display::completion(tx, self.session, self.command).await?

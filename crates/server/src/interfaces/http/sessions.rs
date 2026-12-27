@@ -14,6 +14,8 @@ use yiwocode_protocol::{error::ErrorCode::*, http};
 struct Origin {
     #[serde(default)]
     clear: bool,
+    #[serde(default, deserialize_with = "present")]
+    position: Option<u32>,
     session_id: String,
     binding_id: String,
     revision: i64,
@@ -131,7 +133,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
         }
         (&Method::POST, "sessions") => {
             let input: Input = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
-            if (input.fork_from.is_some() && input.profile_id != "claude")
+            if (input.fork_from.is_some() && !matches!(input.profile_id.as_str(), "claude" | "pi"))
                 || input.profile_id.is_empty()
                 || input
                     .profile_revision
@@ -165,6 +167,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
                                             .ok_or(InvalidArgument)?,
                                         binding: source.binding_id,
                                         clear: source.clear,
+                                        position: source.position,
                                         revision: source.revision,
                                     },
                                 )

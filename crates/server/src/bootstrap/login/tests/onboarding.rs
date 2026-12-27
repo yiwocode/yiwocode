@@ -32,6 +32,7 @@ async fn observe(
         status: Status::Ready,
         version: Some("0.179.0".into()),
         models: vec![Model {
+            service_revision: None,
             id: "test-model".into(),
             inputs: vec!["text"],
             efforts: vec!["low".into(), "high".into()],

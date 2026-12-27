@@ -41,6 +41,14 @@ function slot(key: string) {
 }
 function title(key: string, t: Copy) {
   const names = new Map([
+    ["ext.pi.status", t("Pi status", "Pi 状态")],
+    ["ext.pi.widget", t("Pi widget", "Pi 组件")],
+    ["ext.pi.title", t("Pi title", "Pi 标题")],
+    ["ext.pi.notification", t("Pi notice", "Pi 通知")],
+    ["ext.pi.retry", t("Pi retry", "Pi 重试")],
+    ["ext.pi.queue.steering", t("Pi steering", "Pi 引导")],
+    ["ext.pi.queue.follow_up", t("Pi follow-up", "Pi 后续消息")],
+    ["ext.pi.editor.0", t("Pi draft suggestion", "Pi 草稿建议")],
     ["ext.agy.step_index", t("AGY step", "AGY 步骤")],
     ["usage.reasoning", t("Reasoning", "推理")],
     ["usage.cache_read", t("Cache read", "缓存读取")],
@@ -60,7 +68,10 @@ function title(key: string, t: Copy) {
     ["context.part.tools", t("Context · Tools", "上下文 · 工具")],
     ["context.state", t("Context", "上下文")],
   ]);
-  return names.get(key) ?? key;
+  const slot = /^(ext\.pi\.(?:status|widget|title|notification))\.\d+$/u.exec(
+    key,
+  );
+  return names.get(slot?.[1] ?? key) ?? key;
 }
 function scope(item: Reading, t: Copy, active?: string | null) {
   if (active !== undefined) {
@@ -121,7 +132,9 @@ export function DisplayPanel({
   view,
   t,
   active,
+  suggestion,
 }: {
+  suggestion?: { empty: boolean; copy: (draft: string) => void } | undefined;
   view: Display;
   t: Copy;
   active?: string | null;
@@ -149,6 +162,11 @@ export function DisplayPanel({
     })
     .sort((a, b) => a.rank - b.rank);
   const visible = rows.filter((r) => !r.hidden);
+  const hasDraft =
+    !!suggestion &&
+    visible.some(
+      ({ item }) => item.kind === "widget" && item.key === "ext.pi.editor.0",
+    );
   const count = active !== undefined ? 1 : 3;
   const coverage = composition(
     visible.map((r) => r.item),
@@ -191,27 +209,35 @@ export function DisplayPanel({
               : t("Unknown · awaiting readings", "未知 · 等待读数")}
           </span>
         )}
-        {visible.slice(0, count).map(({ item }) => (
-          <span
-            className={item.value === undefined ? "display-excerpt" : undefined}
-            key={identity(item)}
-          >
-            {item.key === "ext.agy.step_index" &&
-            item.source === "native" &&
-            item.unit === "index" &&
-            item.value !== undefined ? (
-              <>
-                {title(item.key, t)} <bdi>{item.value}</bdi> ·{" "}
-                {scope(item, t, active)} · {t("Native", "原生")}
-              </>
-            ) : (
-              <>
-                {scope(item, t, active)} · {title(item.key, t)} ·{" "}
-                <bdi>{reading(item, t)}</bdi>
-              </>
-            )}
-          </span>
-        ))}
+        {hasDraft && <span>{t("Pi draft suggestion", "Pi 草稿建议")}</span>}
+        {!hasDraft &&
+          visible.slice(0, count).map(({ item }) => (
+            <span
+              className={
+                item.value === undefined ? "display-excerpt" : undefined
+              }
+              key={identity(item)}
+            >
+              {item.key === "ext.agy.step_index" &&
+              item.source === "native" &&
+              item.unit === "index" &&
+              item.value !== undefined ? (
+                <>
+                  {title(item.key, t)} <bdi>{item.value}</bdi> ·{" "}
+                  {scope(item, t, active)} · {t("Native", "原生")}
+                </>
+              ) : item.key.startsWith("ext.pi.") ? (
+                <>
+                  {title(item.key, t)} · <bdi>{reading(item, t)}</bdi>
+                </>
+              ) : (
+                <>
+                  {scope(item, t, active)} · {title(item.key, t)} ·{" "}
+                  <bdi>{reading(item, t)}</bdi>
+                </>
+              )}
+            </span>
+          ))}
         {visible.length > count && <span>+{visible.length - count}</span>}
       </summary>
       <p>
@@ -241,9 +267,32 @@ export function DisplayPanel({
                 {!hidden && (
                   <>
                     <bdi>{reading(item, t)}</bdi>
+                    {suggestion &&
+                      item.kind === "widget" &&
+                      item.key === "ext.pi.editor.0" &&
+                      item.text &&
+                      (suggestion.empty ? (
+                        <button
+                          type="button"
+                          onClick={() => suggestion.copy(item.text)}
+                        >
+                          {item.text.trimStart().startsWith("/")
+                            ? t("Copy as text (//)", "按原文复制 (//)")
+                            : t("Copy to draft", "复制到草稿")}
+                        </button>
+                      ) : (
+                        <small>
+                          {t(
+                            "Clear text, files and turn settings before copying.",
+                            "请先清空文字、文件和本轮设置再复制。",
+                          )}
+                        </small>
+                      ))}
                     <small>
                       {item.turnId && item.turnId + " · "}
-                      {item.kind} · {item.key}
+                      {item.key.startsWith("ext.pi.")
+                        ? t("Native", "原生")
+                        : item.kind + " · " + item.key}
                       {item.value !== undefined && item.text
                         ? " · " + item.text
                         : ""}

@@ -187,7 +187,13 @@ impl Review {
                             "Sends the request above to an external service.",
                             "会将上方请求发送给外部服务。",
                         )
-                    } else if super::rpi(state) && operation.as_str().contains("\nHost access · ")
+                    } else if (super::rpi(state) && operation.as_str().contains("\nHost access · "))
+                        || (super::pi(state)
+                            && operation
+                                .as_str()
+                                .lines()
+                                .nth(1)
+                                .is_some_and(|line| line.starts_with("Host access · ")))
                     {
                         tr(
                             "! Runs on the host. May access other files and the network.",
@@ -206,6 +212,14 @@ impl Review {
                         tr(
                             "! Shares the requested file content with this model.",
                             "! 将向当前模型发送所请求的文件内容。",
+                        )
+                    } else if super::pi(state)
+                        && operation.as_str().lines().nth(1)
+                            == Some("Search the workspace (read-only)")
+                    {
+                        tr(
+                            "! Shares search results with this model.",
+                            "! 将搜索结果发送给当前模型。",
                         )
                     } else {
                         tr(
@@ -377,6 +391,30 @@ mod tests {
         state.shared = false;
         state.binding.profile_id = String::from("rpi-history").try_into().unwrap();
         assert!(!super::super::enabled(&state));
+    }
+
+    #[test]
+    fn pi_search_explains_disclosure_without_suggesting_write_access() {
+        let mut state = pending();
+        state.binding.profile_id = String::from("pi").try_into().unwrap();
+        state.binding.provider = Some(String::from("pi").try_into().unwrap());
+        state.approvals[0].detail = Some(
+            String::from("Pi · atlas\nSearch the workspace (read-only)\n{}")
+                .try_into()
+                .unwrap(),
+        );
+        let mut frame = Frame {
+            width: 80,
+            height: 24,
+            rows: vec![],
+            title: String::new(),
+            keys: String::new(),
+        };
+        let mut review = Review::open(&state, Kind::Approve).unwrap();
+        assert!(review.render(&mut frame, &state));
+        let text = frame.rows.join("\n");
+        assert!(text.contains("Shares search results"));
+        assert!(!text.contains("change files"));
     }
 
     #[test]

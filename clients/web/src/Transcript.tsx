@@ -15,6 +15,8 @@ function result(event: Stream, t: Copy, agent: string) {
       "AGY denied an operation. Check host permissions and review changes before continuing.",
       "AGY 已拒绝操作。继续前请检查主机权限并核对变更。",
     );
+  if (event.permissionDenied && agent === "Pi")
+    return t("Command denied. Nothing ran.", "已拒绝，命令未执行。");
   if (event.permissionDenied && agent === "Grok")
     return event.type === "turn.interrupted"
       ? t(
@@ -75,13 +77,27 @@ function result(event: Stream, t: Copy, agent: string) {
           "Grok interrupted. Review partial changes and start a new session for new work.",
           "Grok 已中断。请核对已产生的变更，新任务请新建会话。",
         );
-      if (agent === "RPi" || agent === "Pi")
-        return t("Turn interrupted.", "轮次已中断。");
+      if (agent === "Pi")
+        return t(
+          "Turn interrupted. Check for partial changes.",
+          "轮次已中断。请检查已产生的变更。",
+        );
+      if (agent === "RPi") return t("Turn interrupted.", "轮次已中断。");
       return t(
         "Turn interrupted. Check for partial changes.",
         "轮次已中断。请检查已产生的变更。",
       );
     case "turn.failed":
+      if (agent === "Pi" && event.contextOverflow)
+        return t(
+          "Pi context full. Check changes. Shorten input or start a new session.",
+          "Pi 上下文已满。请核对变更，缩短输入或新建会话。",
+        );
+      if (agent === "Pi" && event.rateLimited)
+        return t(
+          "Pi reached the provider rate limit. Review changes and wait before sending again.",
+          "Pi 已达到提供方的请求频率限制。请检查变更，稍后再发送。",
+        );
       if (agent === "ACP")
         return event.refusedRequest
           ? t(
@@ -132,7 +148,12 @@ function result(event: Stream, t: Copy, agent: string) {
           `Message not sent to ${agent}. Check the model and session history on the host before sending again.`,
           `消息未发送给 ${agent}。请在主机上核对模型和会话历史后再发送。`,
         );
-      if (agent === "RPi" || agent === "Pi")
+      if (agent === "Pi")
+        return t(
+          "Turn failed. Check any command output, host login and model.",
+          "轮次失败。请检查命令输出、主机登录和模型。",
+        );
+      if (agent === "RPi")
         return t(
           `Turn failed. Check the ${agent} model and access on the host before continuing.`,
           `轮次失败。请核对主机上的 ${agent} 模型和访问权限后再继续。`,
@@ -176,6 +197,7 @@ type Tool = {
   start: Stream;
   output: string;
   finish?: Stream;
+  interrupted?: boolean;
   omitted?: boolean;
 };
 type Row = { seq: number; timestamp: string } & (
@@ -193,6 +215,7 @@ function bodies(messages: Message[], activity: Stream[]) {
     if (all.has(itemId) || !e.type.startsWith("message.")) continue;
     if (e.type === "message.started") {
       pending.set(itemId, {
+        turnModel: e.turnModel,
         itemId,
         turnId,
         source,
@@ -206,6 +229,7 @@ function bodies(messages: Message[], activity: Stream[]) {
     if (
       !m ||
       m.source !== source ||
+      m.turnModel !== e.turnModel ||
       m.turnId !== turnId ||
       e.length !== e.fragment.length
     ) {
@@ -288,7 +312,16 @@ function transcript(messages: Message[], activity: Stream[]) {
         output.push(entry);
         agents.set(id, entry);
       }
-    } else output.push(row);
+    } else {
+      if (e.type === "turn.interrupted") {
+        for (const [key, tool] of tools) {
+          if (tool.start.turnId !== e.turnId) continue;
+          if (tool.start.detail === "Command") tool.interrupted = true;
+          tools.delete(key);
+        }
+      }
+      output.push(row);
+    }
   }
   return output;
 }
@@ -298,12 +331,14 @@ type Composer = RefObject<HTMLTextAreaElement | null>;
 function ToolResult({
   tool,
   active,
+  awaitingApproval,
   t,
   saved,
   composer,
 }: {
   tool: Tool;
   active: boolean;
+  awaitingApproval: boolean;
   t: Copy;
   saved: SessionDraft;
   composer: Composer;
@@ -330,8 +365,15 @@ function ToolResult({
           ? t("Completed", "已完成")
           : started
             ? active
-              ? t("Running…", "运行中…")
-              : t("Outcome unknown", "结果未知")
+              ? awaitingApproval
+                ? t("Awaiting approval", "等待审批")
+                : t("Running…", "运行中…")
+              : tool.interrupted
+                ? t(
+                    "Turn interrupted · Exit unknown",
+                    "轮次已中断 · 退出码未知",
+                  )
+                : t("Outcome unknown", "结果未知")
             : "";
   return (
     <details
@@ -450,6 +492,7 @@ export const Messages = memo(function Messages({
   agent,
   t,
   activeTurn,
+  awaitingApproval,
   model,
   origin,
   saved,
@@ -458,6 +501,7 @@ export const Messages = memo(function Messages({
   agent: string;
   t: Copy;
   activeTurn: string | undefined;
+  awaitingApproval: boolean;
   model: string;
   origin: string;
   saved: SessionDraft;
@@ -482,6 +526,7 @@ export const Messages = memo(function Messages({
               key={seq}
               tool={row.tool}
               active={activeTurn === row.tool.start.turnId}
+              awaitingApproval={awaitingApproval}
               t={t}
               saved={saved}
               composer={composer}
@@ -561,7 +606,9 @@ export const Messages = memo(function Messages({
                     {clock.format(new Date(timestamp))}
                   </time>
                 )}
-                {m.source?.endsWith(origin) && <small>{model}</small>}
+                {m.source?.endsWith(origin) && (
+                  <small>{m.turnModel ?? model}</small>
+                )}
               </div>
             )}
             {own ? (

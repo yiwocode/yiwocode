@@ -28,6 +28,11 @@ use zeroize::Zeroizing;
     deny_unknown_fields
 )]
 pub(super) enum Action {
+    Search(super::search::Search),
+    Host {
+        tool: String,
+        input: serde_json::Value,
+    },
     Load {
         path: String,
     },
@@ -121,6 +126,22 @@ pub(crate) async fn available() -> bool {
 impl Action {
     pub(super) fn preview(&self) -> Option<(&'static str, String)> {
         let (kind, path, preview) = match self {
+            Self::Search(search) => return search.preview(),
+            Self::Host { tool, input } => {
+                if !(1..=128).contains(&tool.len())
+                    || !tool
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                    || !input.is_object()
+                {
+                    return None;
+                }
+                let args = serde_json::to_string(input).ok()?;
+                if !safe_label(&args) || args.contains(['\u{2028}', '\u{2029}']) {
+                    return None;
+                }
+                return Some(("Host tool", format!("Host access · {tool}\n{args}")));
+            }
             Self::Load { path } => ("File read", path, format!("Read {path} for Pi")),
             Self::Save {
                 path,
@@ -222,7 +243,10 @@ impl Action {
         let cwd = std::path::PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
         let mut cmd = command();
         cmd.current_dir(&cwd).args([
-            if matches!(self, Self::Read { .. } | Self::Load { .. }) {
+            if matches!(
+                self,
+                Self::Read { .. } | Self::Load { .. } | Self::Search(_)
+            ) {
                 "--ro-bind"
             } else {
                 "--bind"
@@ -245,6 +269,7 @@ impl Action {
             Err(e) => return Err(e),
         }
         let body = Zeroizing::new(match self {
+            Self::Search(search) => search.configure(&mut cmd)?,
             Self::Run { command } | Self::Bash { command, .. } => {
                 cmd.args([
                     "--",
@@ -278,7 +303,7 @@ impl Action {
                     Self::Write { path, content } => {
                         serde_json::json!({"path":path,"content":content})
                     }
-                    Self::Run { .. } | Self::Bash { .. } => {
+                    Self::Run { .. } | Self::Bash { .. } | Self::Search(_) | Self::Host { .. } => {
                         return Err(io::ErrorKind::InvalidInput.into());
                     }
                 })?
@@ -318,6 +343,40 @@ async fn read(mut stream: impl AsyncRead + Unpin) -> io::Result<String> {
         value.push_str("\n[output truncated]");
     }
     Ok(value)
+}
+
+pub(super) fn search_failure() -> (Option<i32>, String) {
+    (
+        None,
+        "Search failed. Check the relative path, pattern and host tools.".into(),
+    )
+}
+
+// Sandbox and SDK diagnostics may name host paths. Drain them privately,
+// including on success. A partial result cannot stand in for a failed search.
+pub(super) async fn search(child: Owned) -> (Option<i32>, String) {
+    let Some(mut err) = child.diagnostic else {
+        return search_failure();
+    };
+    let result = timeout(Duration::from_secs(120), async {
+        let status = async { child.guard.tool_status().await.map_err(io::Error::other) };
+        let mut sink = tokio::io::sink();
+        tokio::try_join!(
+            status,
+            read(child.output),
+            tokio::io::copy(&mut err, &mut sink)
+        )
+    })
+    .await;
+    let Ok(Ok((Some(0), mut text, _))) = result else {
+        return search_failure();
+    };
+    if text.len() > 8192 {
+        let suffix = "\n[output truncated]";
+        text.truncate(text.floor_char_boundary(8192 - suffix.len()));
+        text.push_str(suffix);
+    }
+    (Some(0), text)
 }
 
 pub(super) async fn finish(child: Owned) -> io::Result<(Option<i32>, String)> {
@@ -428,5 +487,27 @@ async fn cancellation_and_deadline_hold_capacity_until_reaped() {
             ),
             Err(Errno::CHILD)
         ));
+    }
+}
+
+#[tokio::test]
+async fn search_never_forwards_worker_diagnostics_or_oversized_text() {
+    static SLOT: Semaphore = Semaphore::const_new(1);
+    for code in [0, 1] {
+        let mut cmd = Command::new("/usr/bin/python3");
+        cmd.env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .args(["-I","-B","-c",&format!("import sys;print('host-marker'*65536,file=sys.stderr);print('界'*10000);sys.exit({code})")]);
+        let child = Owned::launch(cmd, SLOT.acquire().await.unwrap())
+            .await
+            .unwrap();
+        let (status, text) = search(child).await;
+        assert!(!text.contains("host-marker") && text.len() <= 8192);
+        if code == 0 {
+            assert_eq!(status, Some(0));
+            assert!(text.starts_with('界') && text.ends_with("[output truncated]"));
+        } else {
+            assert_ne!(status, Some(0));
+            assert!(text.starts_with("Search failed") && !text.contains('界'));
+        }
     }
 }

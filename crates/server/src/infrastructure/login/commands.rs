@@ -244,7 +244,7 @@ impl CommandStore for Store {
                 Intent::Queue(Queue::Add { .. })
                     | Intent::TextStart(_)
                     | Intent::Subagent
-                    | Intent::Claude(_)
+                    | Intent::NativeChoice(_)
                     | Intent::Composed(_)
                     | Intent::NativeEffort
             ) {
@@ -290,7 +290,7 @@ impl CommandStore for Store {
                 Intent::Composed(_)
                 | Intent::NativeEffort
                 | Intent::Subagent
-                | Intent::Claude(_) => None,
+                | Intent::NativeChoice(_) => None,
                 _ => return Err(Error::Unsupported),
             };
             let expected = input.expected_revision;
@@ -310,8 +310,17 @@ impl CommandStore for Store {
             .ok_or(Error::Unsupported)?;
             let coding = super::coding::namespace(&profile).is_some();
             let mut uploads = Vec::new();
-            if matches!(input.intent, Intent::Claude(_)) && profile != "claude" {
-                return Err(Error::Unsupported);
+            if let Intent::NativeChoice(choice) = &input.intent {
+                use yiwocode_protocol::native::turn::Choice;
+                let allowed = match (profile.as_str(), choice) {
+                    ("pi", Choice::Local(op)) => op.pi_local(),
+                    ("claude", Choice::Local(op)) => !op.pi_only(),
+                    ("claude", _) => true,
+                    _ => false,
+                };
+                if !allowed {
+                    return Err(Error::Unsupported);
+                }
             }
             if matches!(input.intent, Intent::Subagent) {
                 if profile != "pi" {
@@ -347,7 +356,7 @@ impl CommandStore for Store {
                 && !matches!(
                     input.intent,
                     Intent::Subagent
-                        | Intent::Claude(yiwocode_protocol::native::turn::Choice::Local(_))
+                        | Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::Local(_))
                 )
             {
                 let text = super::dispatch::command_text(body)?;
@@ -364,7 +373,7 @@ impl CommandStore for Store {
             if coding
                 && matches!(
                     input.intent,
-                    Intent::TextStart(None) | Intent::Subagent | Intent::Claude(_)
+                    Intent::TextStart(None) | Intent::Subagent | Intent::NativeChoice(_)
                 )
             {
                 require_checked(input, &binding)?;

@@ -132,6 +132,7 @@ pub(super) fn inspect(frame: &Value) -> Result<Model> {
         return Err(RpiError::Protocol.into());
     }
     Ok(Model {
+        service_revision: None,
         id,
         efforts: vec![effort.to_owned()],
         default_effort: effort.to_owned(),

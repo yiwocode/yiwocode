@@ -315,6 +315,7 @@ impl Choice {
         self.valid()
             && match self {
                 _ if self.cron() => info.resumed,
+                Self::Local(op) if op.pi_only() => false,
                 Self::Local(op) if op.history_edit() => {
                     info.resumed
                         && info.history_probe

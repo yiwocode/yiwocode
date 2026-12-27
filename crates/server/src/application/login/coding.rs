@@ -10,6 +10,7 @@ use crate::domain::native::{rpi_target, valid_effort, valid_model};
 
 pub(crate) struct Origin {
     pub clear: bool,
+    pub position: Option<u32>,
     pub session: crate::domain::authorization::SessionId,
     pub binding: String,
     pub revision: i64,
@@ -25,14 +26,15 @@ impl Selection {
     pub fn validate(&self) -> ProjectResult<()> {
         let c = &self.input;
         let valid = match c.profile.as_str() {
-            "codex" | "rpi" | "claude" | "pi" | "agy" | "grok" => c.profile_revision == Some(1),
-            "acp" | "codex-1" | "codex-2" => c
+            "codex" | "rpi" | "claude" | "agy" | "grok" => c.profile_revision == Some(1),
+            "pi" | "acp" | "codex-1" | "codex-2" => c
                 .profile_revision
                 .is_some_and(|r| (1..=9_007_199_254_740_991).contains(&r)),
             _ => false,
         };
         if self.origin.as_ref().is_some_and(|source| {
-            c.profile != "claude"
+            !(c.profile == "claude" && source.position.is_none()
+                || c.profile == "pi" && !source.clear && source.position != Some(0))
                 || !(1..=9_007_199_254_740_991).contains(&source.revision)
                 || source.binding.len() != 32
                 || !source

@@ -7,11 +7,13 @@ import {
   sequence,
   parseSnapshot,
   source,
+  turnModel,
   type Snapshot,
 } from "./sessions";
 
 type Data = Record<string, unknown>;
 export type Activity = {
+  turnModel?: string | undefined;
   seq: number;
   timestamp: string;
   label: string;
@@ -32,6 +34,7 @@ export type Timeline = Snapshot & {
     fragment: string;
     permissionDenied?: boolean;
     rateLimited?: boolean;
+    contextOverflow?: boolean;
     unsupportedQuestion?: boolean;
     toolBytes?: number;
     omitted?: boolean;
@@ -179,6 +182,7 @@ function frame(item: Data, sid: string) {
     detail,
     payload,
     actor,
+    turnModel: turnModel(item.attribution),
     requestId,
     turnId,
     itemId,
@@ -253,12 +257,18 @@ function project(next: Timeline, event: ReturnType<typeof frame>) {
       itemId,
       turnId,
       source: actor,
+      turnModel: event.turnModel,
       text: "",
       role: text(payload.role),
       open: true,
     });
   } else {
-    check(found?.open && found.turnId === turnId && found.source === actor);
+    check(
+      found?.open &&
+        found.turnId === turnId &&
+        found.source === actor &&
+        found.turnModel === event.turnModel,
+    );
     if (type === "message.delta") {
       found.text += text(payload.text);
       check(found.text.length <= 1048576);
@@ -298,7 +308,8 @@ function appendActivity(
     !prior ||
     prior.itemId !== entry.itemId ||
     prior.turnId !== entry.turnId ||
-    prior.source !== entry.source
+    prior.source !== entry.source ||
+    prior.turnModel !== entry.turnModel
   ) {
     items.push(entry);
     return;
@@ -374,6 +385,7 @@ export function applyPage(
     }
     const entry = {
       seq: last,
+      turnModel: event.turnModel,
       timestamp: event.timestamp,
       label: event.label,
       type: event.type,
@@ -416,12 +428,17 @@ export function applyPage(
           toolBytes: new TextEncoder().encode(entry.detail).length,
         }),
         fragment,
-        ...(entry.type === "dispatch.unknown" &&
-          next.native.provider === "grok" &&
+        ...(entry.type === "turn.failed" &&
+          next.native.provider === "pi" &&
+          event.payload.contextOverflow === true && { contextOverflow: true }),
+        ...(((entry.type === "dispatch.unknown" &&
+          next.native.provider === "grok") ||
+          (entry.type === "turn.failed" && next.native.provider === "pi")) &&
           event.payload.rateLimited === true && { rateLimited: true }),
         ...((next.native.provider === "acp" ||
           next.native.provider === "agy" ||
-          next.native.provider === "grok") &&
+          next.native.provider === "grok" ||
+          (next.native.provider === "pi" && entry.type === "turn.failed")) &&
           event.payload.permissionDenied === true && {
             permissionDenied: true,
           }),
@@ -594,7 +611,9 @@ export async function advance(
       JSON.stringify(visible.native) !== JSON.stringify(next.native) ||
       visible.messages.some((m) =>
         next.messages.some(
-          (old) => old.itemId === m.itemId && old.source !== m.source,
+          (old) =>
+            old.itemId === m.itemId &&
+            (old.source !== m.source || old.turnModel !== m.turnModel),
         ),
       ) ||
       (visible.active &&

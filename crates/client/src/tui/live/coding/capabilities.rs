@@ -5,7 +5,12 @@ use super::{
     wrap,
 };
 use serde_json::Value;
-use yiwocode_protocol::native::{listing::Lookup, shortcuts};
+use yiwocode_protocol::native::{
+    cycle::{self, Choice as CycleChoice},
+    listing::Lookup,
+    resource::{Kind as ResourceKind, Resource},
+    shortcuts,
+};
 mod listing;
 use tokio::{sync::oneshot, task::JoinHandle};
 use yiwocode_protocol::{
@@ -40,6 +45,11 @@ impl Drop for Pending {
     }
 }
 struct Report {
+    resources: Vec<Resource>,
+    cycle: Vec<CycleChoice>,
+    branch_points: Vec<u32>,
+    summary_points: Vec<u32>,
+    current: Option<u32>,
     claude: Option<yiwocode_protocol::native::inspection::ClaudeSession>,
     notices: Vec<String>,
     details: Vec<String>,
@@ -136,6 +146,14 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
             "Install on the server host, then recheck.",
             "请在服务主机上安装后重新检查。",
         ),
+        "unsupported" if pi(state) => tr(
+            "Pi unverified. Restore API and URL, then Ctrl+R, or start a new session.",
+            "无法核实 Pi 服务。请恢复原 API 和地址后复查，或新建会话。",
+        ),
+        "signedOut" | "unsupportedLogin" | "missingModel" if pi(state) => tr(
+            "Check Pi host login, API key and model. Never paste keys here.",
+            "请在主机检查 Pi 登录、API 密钥和模型。不要在此粘贴密钥。",
+        ),
         "signedOut" | "unsupportedLogin" if super::claude(state) => tr(
             "Have the host operator check claude auth status and the service token or API key, then recheck. Never paste the key.",
             "请主机管理员核对 claude auth status 和服务令牌或 API 密钥后重新检查。请勿粘贴密钥。",
@@ -187,6 +205,137 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
     }
     let mut notices = Vec::new();
     let mut details = Vec::new();
+    if let Some(value) = data.get("turnDefaults") {
+        use yiwocode_protocol::native::defaults::{DeliveryMode, TurnDefaults};
+        if !pi(state) || data["status"] != "ready" || data["state"] != "idle" {
+            return None;
+        }
+        let policy: TurnDefaults = serde_json::from_value(value.clone()).ok()?;
+        if !policy.valid() {
+            return None;
+        }
+        let mode = |v| {
+            if v == DeliveryMode::All {
+                "all"
+            } else {
+                "one-at-a-time"
+            }
+        };
+        let toggle = |v| if v { tr("on", "开") } else { tr("off", "关") };
+        details.push(
+            tr(
+                "Host defaults · Next turn · Edit Pi settings.json on host and recheck",
+                "主机设置 · 下个普通轮次生效 · 主机修改 Pi settings.json 后复查",
+            )
+            .into(),
+        );
+        details.push(ui_format!(
+            "Host · Retry {} · Auto compaction {}",
+            "主机 · 重试 {} · 自动压缩 {}",
+            toggle(policy.retry),
+            toggle(policy.auto_compact)
+        ));
+        details.push(ui_format!(
+            "Host · Steer {} · Follow-up {}",
+            "主机 · 引导 {} · 后续输入 {}",
+            mode(policy.steer),
+            mode(policy.follow_up)
+        ));
+        details.push(
+            tr(
+                "Host · Cache warming off · No background model requests",
+                "主机 · 缓存预热关闭 · 无后台预热请求",
+            )
+            .into(),
+        );
+        for name in &policy.host_tools {
+            details.push(ui_format!(
+                "Host tools · {name} · Check during turn · Approval required",
+                "主机工具 · {name} · 运行时核对 · 需要审批"
+            ));
+        }
+    }
+    let mut branch_points = Vec::new();
+    let mut summary_points = Vec::new();
+    let mut current = None;
+    if let Some(raw) = data.get("sessionTree") {
+        use yiwocode_protocol::native::tree::{Kind, Tree};
+        let tree: Tree = serde_json::from_value(raw.clone()).ok()?;
+        if !pi(state)
+            || data["state"] != "idle"
+            || !entries.contains(&("session.tree", State::Available))
+            || !entries.contains(&("session.stats", State::Available))
+            || !tree.valid()
+        {
+            return None;
+        }
+        details.push(ui_format!(
+            "/tree  Filter by tree · Current #{} · Latest {} of {} entries",
+            "/tree  输入 tree 查看 · 当前 #{} · 最近 {} 项，共 {} 项",
+            tree.current,
+            tree.nodes.len(),
+            tree.total
+        ));
+        current = Some(tree.current);
+        if entries.contains(&("session.tree.navigate", State::Available)) {
+            details.push(tr("/tree N · Continue here from answer #N. Add summary to summarize the previous branch with this model.","/tree N · 在原会话从回复 #N 继续。追加 summary 可让当前模型总结离开的分支。").into());
+        }
+        if let Some(name) = &tree.name {
+            details.push(ui_format!(
+                "/tree Pi name · {name}",
+                "/tree Pi 名称 · {name}"
+            ));
+        }
+        let counts = &tree.stats;
+        details.push(ui_format!(
+            "/tree Stats · All {} messages · User {} · Assistant {}",
+            "/tree 统计 · 全部 {} 条消息 · 用户 {} · 助手 {}",
+            counts.messages,
+            counts.users,
+            counts.assistants
+        ));
+        details.push(ui_format!(
+            "/tree Stats · Tool calls {} · Results {} · Tokens {} incl. cache",
+            "/tree 统计 · 工具调用 {} · 结果 {} · 含缓存共 {} 个 Token",
+            counts.calls,
+            counts.results,
+            counts.tokens
+        ));
+        for (i, node) in tree.nodes.iter().rev().enumerate() {
+            let position = tree.total - i as u32;
+            let kind = match node.kind {
+                Kind::ModelChange => tr("Model", "模型"),
+                Kind::ThinkingLevelChange => tr("Reasoning level", "推理强度"),
+                Kind::System => tr("System", "系统"),
+                Kind::User => tr("User", "用户"),
+                Kind::Step => tr("Assistant step", "助手步骤"),
+                Kind::Assistant => {
+                    branch_points.push(position);
+                    if node.can_summarize {
+                        summary_points.push(position);
+                    }
+                    tr("Assistant", "助手")
+                }
+                Kind::ToolResult => tr("Tool result", "工具结果"),
+                Kind::Compaction => tr("Compaction", "压缩"),
+                Kind::BranchSummary => tr("Branch summary", "分支摘要"),
+                Kind::Navigation => tr("Branch switch", "分支切换"),
+                Kind::SessionInfo => tr("Session name", "会话名称"),
+                Kind::Other => tr("Other", "其他"),
+            };
+            let parent = if node.parent == 0 {
+                tr("Root", "根节点").to_owned()
+            } else {
+                ui_format!("Parent #{}", "父节点 #{}", node.parent)
+            };
+            let marker = if tree.current == position {
+                tr("Current · ", "当前 · ")
+            } else {
+                ""
+            };
+            details.push(format!("/tree #{position}  {marker}{kind} · {parent}"));
+        }
+    }
     let mut claude = None;
     if let Some(value) = data.get("claudeSession") {
         let info: yiwocode_protocol::native::inspection::ClaudeSession =
@@ -305,7 +454,54 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         }
         claude = Some(info);
     }
+    let resources = if let Some(raw) = data.get("promptResources") {
+        let entries_from_host: Vec<Resource> = serde_json::from_value(raw.clone()).ok()?;
+        if !pi(state)
+            || data["state"] != "idle"
+            || data["status"] != "ready"
+            || !Resource::catalog(&entries_from_host)
+            || entries_from_host.iter().any(|r| {
+                let name = match r.kind {
+                    ResourceKind::Skill => "skills.invoke",
+                    ResourceKind::Template => "prompt.template",
+                };
+                !entries.contains(&(name, State::Available))
+            })
+        {
+            return None;
+        }
+        entries_from_host
+    } else {
+        vec![]
+    };
+    let cycle = if let Some(value) = data.get("turnCycle") {
+        let rows: Vec<CycleChoice> = serde_json::from_value(value.clone()).ok()?;
+        let current = b.model.as_ref()?.as_str();
+        let level = b.effort.as_ref()?.as_str();
+        if !pi(state)
+            || data["state"] != "idle"
+            || data["status"] != "ready"
+            || !cycle::valid(&rows, current)
+            || !rows[0].efforts.iter().any(|s| s == level)
+            || (rows.len() > 1
+                && !["model.set", "model.cycle"]
+                    .iter()
+                    .all(|k| entries.contains(&(*k, State::Available))))
+            || (rows[0].efforts.len() > 1
+                && !entries.contains(&("thinking.level.cycle", State::Available)))
+        {
+            return None;
+        }
+        rows
+    } else {
+        vec![]
+    };
     Some(Report {
+        resources,
+        cycle,
+        current,
+        branch_points,
+        summary_points,
         notices,
         claude,
         details,
@@ -323,6 +519,21 @@ impl Menu {
         self.report = Some(Report {
             claude: None,
             ready: true,
+            resources: vec![],
+            cycle: if feature == "model.set" {
+                ["local/test", "local/other"]
+                    .into_iter()
+                    .map(|id| CycleChoice {
+                        id: id.into(),
+                        efforts: vec!["low".into()],
+                    })
+                    .collect()
+            } else {
+                vec![]
+            },
+            current: None,
+            branch_points: vec![],
+            summary_points: vec![],
             notices: vec![],
             details: vec![],
             observed: vec![],
@@ -343,6 +554,15 @@ impl Menu {
         text: &'a str,
     ) -> Option<(yiwocode_protocol::native::turn::Choice, &'a str)> {
         use yiwocode_protocol::native::{listing::Listing, turn};
+        if let Some((entry, arg)) = shortcuts::pi_arguments(text)
+            && entry.action.is_some()
+        {
+            if entry.kind == shortcuts::PiKind::Tree && self.navigation(text).is_none() {
+                return None;
+            }
+            return yiwocode_protocol::native::local::Local::parse(entry.name, Some(arg))
+                .map(|op| (turn::Choice::Local(op), arg));
+        }
         if matches!(
             text.trim(),
             "/recap" | "/list-agents" | "/native-archive" | "/native-unarchive" | "/native-untag"
@@ -353,7 +573,7 @@ impl Menu {
         if let Some((command, arg)) = text.trim_start().split_once(' ')
             && matches!(
                 command,
-                "/code-review" | "/rename" | "/color" | "/goal" | "/native-tag" | "/native-title"
+                "/code-review" | "/color" | "/goal" | "/native-tag" | "/native-title"
             )
         {
             let arg_value = if command == "/goal" && arg == "status" {
@@ -396,15 +616,70 @@ impl Menu {
         }
         turn::parse(text)
     }
+    pub(super) fn navigation(
+        &self,
+        text: &str,
+    ) -> Option<yiwocode_protocol::native::tree::Navigation> {
+        let (entry, argument) = shortcuts::pi_arguments(text)?;
+        if entry.kind != shortcuts::PiKind::Tree {
+            return None;
+        }
+        let nav = yiwocode_protocol::native::tree::Navigation::parse(argument)?;
+        (self.has(entry.required(argument))
+            && self.branch_points().contains(&nav.position)
+            && self.report.as_ref()?.current != Some(nav.position)
+            && (!nav.summarize || self.report.as_ref()?.summary_points.contains(&nav.position)))
+        .then_some(nav)
+    }
+
+    pub(super) fn empty_summary(&self, text: &str) -> bool {
+        text.strip_suffix(" summary")
+            .and_then(|direct| self.navigation(direct))
+            .is_some_and(|n| !n.summarize && self.navigation(text).is_none())
+    }
+
+    pub(super) fn branch_points(&self) -> &[u32] {
+        self.report.as_ref().map_or(&[], |r| &r.branch_points)
+    }
+    pub(super) fn branch_available(&self, branch: super::Branch, pi: bool) -> bool {
+        if pi {
+            !branch.clear
+                && match branch.position {
+                    None => self.has("session.clone"),
+                    Some(pos) => self.has("session.fork") && self.branch_points().contains(&pos),
+                }
+        } else {
+            self.has("session.fork") && (!branch.clear || self.has("display.clear"))
+        }
+    }
     pub(super) fn branch_pending(&self) -> bool {
         self.claude().is_some_and(|s| s.fork_pending)
     }
+    fn resources(&self) -> &[Resource] {
+        self.report.as_ref().map_or(&[], |r| &r.resources)
+    }
+
+    pub(super) fn resource(&self, text: &str) -> Option<&Resource> {
+        self.resources().iter().find(|r| r.matches(text))
+    }
+
+    pub(super) fn cycle(&self) -> &[CycleChoice] {
+        self.report.as_ref().map_or(&[], |r| &r.cycle)
+    }
+
     pub(super) fn has(&self, name: &str) -> bool {
         self.report
             .as_ref()
             .is_some_and(|r| r.entries.contains(&(name, State::Available)))
     }
 
+    pub(super) fn resource_refused(&mut self) {
+        self.refusal = true;
+    }
+    pub(super) fn resource_expired(&mut self) {
+        self.resource_refused();
+        self.invalidate();
+    }
     pub(super) fn invalidate(&mut self) {
         self.scoped = None;
     }
@@ -423,7 +698,7 @@ impl Menu {
         self.filter.clear();
         self.cursor = None;
     }
-    fn inspect(&mut self, name: &str) {
+    pub(super) fn inspect(&mut self, name: &str) {
         self.open();
         self.filter = name.into();
         self.lookup = Lookup::shortcut(name);
@@ -569,7 +844,8 @@ impl Menu {
             .map(|name| (name.as_str(), None))
             .chain(report.entries.iter().map(|(key, kind)| (*key, Some(kind))))
             .filter(|(key, kind)| {
-                (!history || kind.is_none())
+                (!key.starts_with("/tree #") || !self.filter.trim().is_empty())
+                    && (!history || kind.is_none())
                     && key.to_ascii_lowercase().contains(self.filter.trim())
             });
         let shown: Vec<_> = report
@@ -630,6 +906,15 @@ impl Menu {
                     "Current session · A reply can have multiple records. Ctrl+R to recheck.",
                     "当前会话 · 一次回复可能包含多条记录，按 Ctrl+R 复查。",
                 )
+            } else if super::pi(state)
+                && report.ready
+                && shown.is_empty()
+                && !self.filter.trim().is_empty()
+            {
+                tr(
+                    "No match. Clear the filter or check the host and press Ctrl+R.",
+                    "没有匹配结果。清空筛选或检查主机后按 Ctrl+R。",
+                )
             } else if super::grok(state) && report.ready {
                 if host_tools {
                     tr(
@@ -676,26 +961,29 @@ impl Menu {
                 break;
             }
             if let Some(kind) = kind {
-                let label = if policy
-                    && matches!(
-                        key,
-                        "tools.read" | "tools.edit" | "tools.write" | "tools.shell"
-                    ) {
-                    match kind {
-                        _ if !host_tools => State::NotIntegrated.label(),
-                        State::Busy => {
-                            tr("Listed · host policy applies", "已列出 · 受主机权限约束")
+                let label =
+                    if super::pi(state) && *kind == State::Unsupported && key.starts_with("tools.")
+                    {
+                        tr("Off · Check Pi tools on host", "未启用 · 检查主机 Pi 工具")
+                    } else if policy
+                        && matches!(
+                            key,
+                            "tools.read" | "tools.edit" | "tools.write" | "tools.shell"
+                        )
+                    {
+                        match kind {
+                            _ if !host_tools => State::NotIntegrated.label(),
+                            State::Busy => {
+                                tr("Listed · host policy applies", "已列出 · 受主机权限约束")
+                            }
+                            State::Unknown => tr("Check during a turn", "运行时可查"),
+                            _ => kind.label(),
                         }
-                        State::Unknown => tr("Check during a turn", "运行时可查"),
-                        _ => kind.label(),
-                    }
-                } else {
-                    kind.label()
-                };
+                    } else {
+                        kind.label()
+                    };
                 frame.rows.push(format!("{label} · {key}"));
-            } else if key.starts_with('/') {
-                wrap(&mut frame.rows, key, frame.width.max(1));
-            } else {
+            } else if report.observed.iter().any(|tool| tool == key) {
                 wrap(
                     &mut frame.rows,
                     &format!(
@@ -704,6 +992,8 @@ impl Menu {
                     ),
                     frame.width.max(1),
                 );
+            } else {
+                wrap(&mut frame.rows, key, frame.width.max(1));
             }
         }
     }
@@ -765,6 +1055,11 @@ impl Room {
                 ),
                 ready: false,
                 literal: false,
+                resources: vec![],
+                cycle: vec![],
+                current: None,
+                branch_points: vec![],
+                summary_points: vec![],
                 notices: vec![],
                 details: vec![],
                 observed: vec![],
@@ -778,6 +1073,28 @@ impl Room {
         true
     }
 
+    fn resource_completion(&self) -> Option<&Resource> {
+        if !pi(self.snapshot())
+            || (self.caret() < self.draft.len() && !self.draft[self.caret()..].starts_with(' '))
+            || !(self.draft.starts_with("/skill ") || self.draft.starts_with("/template "))
+        {
+            return None;
+        }
+        let prefix = &self.draft[..self.caret()];
+        if !prefix.contains(' ') {
+            return None;
+        }
+        self.coding
+            .capabilities
+            .resources()
+            .iter()
+            .find(|r| r.command().starts_with(prefix))
+    }
+
+    pub(in crate::tui) fn completes_on_tab(&self) -> bool {
+        self.slash_open() || self.resource_completion().is_some()
+    }
+
     pub(in crate::tui) fn slash_open(&self) -> bool {
         let menu = &self.coding.capabilities;
         menu.details
@@ -786,8 +1103,25 @@ impl Room {
                 && slash::query(&self.draft, self.caret()).is_some())
     }
 
+    pub(super) fn can_copy_pi(&self) -> bool {
+        let state = self.snapshot();
+        pi(state)
+            && !state.shared
+            && state.active_turn.is_none()
+            && state.state.as_str() != "archived"
+            && self.position.delivery.is_none()
+            && self.position.uncertain.is_none()
+            && self.coding.capabilities.has("session.clone")
+    }
+
     pub(super) fn can_branch(&self, clear: bool) -> bool {
         let state = self.snapshot();
+        if pi(state) {
+            return !clear
+                && self.can_copy_pi()
+                && self.coding.capabilities.has("session.fork")
+                && !self.coding.capabilities.branch_points().is_empty();
+        }
         super::claude(state)
             && !state.shared
             && state.active_turn.is_none()
@@ -819,10 +1153,21 @@ impl Room {
             && self.position.uncertain.is_none()
             && self.snapshot().active_turn.is_none()
         {
-            if super::claude(self.snapshot()) && self.coding.capabilities.has("reasoning") {
+            if (super::claude(self.snapshot()) || pi(self.snapshot()))
+                && self.coding.capabilities.has("reasoning")
+            {
                 items.push("effort");
             }
             let menu = &self.coding.capabilities;
+            if pi(self.snapshot()) {
+                for entry in shortcuts::pi_commands() {
+                    if menu.has(entry.feature)
+                        && (entry.kind != shortcuts::PiKind::Cycle || menu.cycle().len() > 1)
+                    {
+                        items.push(entry.name);
+                    }
+                }
+            }
             if super::claude(self.snapshot())
                 && let Some(info) = menu.claude()
             {
@@ -842,8 +1187,8 @@ impl Room {
                     }
                 }
             }
-            if pi(self.snapshot()) && menu.has("agent.delegate") {
-                items.push("subagent");
+            if self.can_copy_pi() {
+                items.push("clone");
             }
             for (feature, name) in [
                 ("session.fork", "fork"),
@@ -868,7 +1213,124 @@ impl Room {
         items
     }
 
+    pub(super) fn export_format(&self) -> Option<yiwocode_protocol::native::export::Format> {
+        use yiwocode_protocol::native::export::Format;
+        let format = match self.draft.trim_start() {
+            "/export html" => Format::Html,
+            "/export jsonl" => Format::Jsonl,
+            _ => return None,
+        };
+        (self.menu_flags().pi_export
+            && !self.position.context.active()
+            && self
+                .coding
+                .capabilities
+                .has(&format!("session.export.{}", format.extension())))
+        .then_some(format)
+    }
+
     pub(super) fn slash_hint(&self) -> Option<String> {
+        if self.editor_active()
+            && pi(self.snapshot())
+            && let Some((entry, _)) = shortcuts::pi_arguments(&self.draft)
+            && let Some(hint) = &entry.hint
+        {
+            return Some(tr(hint.en, hint.zh).into());
+        }
+        if self.editor_active()
+            && pi(self.snapshot())
+            && self.draft.trim_start().starts_with("/tree ")
+        {
+            return Some(
+                if let Some(nav) = self.coding.capabilities.navigation(&self.draft) {
+                    let n = nav.position;
+                    if nav.summarize {
+                        ui_format!(
+                            "Switch to #{n} · This model summarizes the old branch · Files stay",
+                            "转到 #{n} · 由当前模型总结离开的分支 · 文件不回退"
+                        )
+                    } else {
+                        ui_format!(
+                            "Continue from #{n} · No summary · History and files stay",
+                            "从 #{n} 继续 · 不作摘要 · 保留历史和文件"
+                        )
+                    }
+                } else if self.coding.capabilities.empty_summary(&self.draft) {
+                    tr(
+                        "There is no content to summarize on the branch you are leaving.",
+                        "要离开的分支没有可供总结的内容。",
+                    )
+                    .into()
+                } else {
+                    tr(
+                        "/tree N [summary] · Choose another answer number from /tree",
+                        "/tree N [summary] · 从 /tree 选择其他回复编号",
+                    )
+                    .into()
+                },
+            );
+        }
+        if self.editor_active()
+            && pi(self.snapshot())
+            && self.draft.trim_start().starts_with("/rename ")
+        {
+            return Some(
+                if self.coding.capabilities.has("session.name.set") {
+                    tr(
+                        "Pi history only · 1–80 letters, digits, spaces, _ or - · No model call",
+                        "仅 Pi 历史 · 限 1–80 个中英文字、数字、空格、_ 或 - · 不请求模型",
+                    )
+                } else {
+                    tr(
+                        "Pi needs saved history. Check /tree after a reply.",
+                        "Pi 需要已保存的历史。收到回复后用 /tree 查看。",
+                    )
+                }
+                .into(),
+            );
+        }
+        if pi(self.snapshot())
+            && self.editor_active()
+            && (self.draft.starts_with("/template ") || self.draft.starts_with("/skill "))
+        {
+            let menu = &self.coding.capabilities;
+            if let Some(r) = menu.resource(&self.draft) {
+                let revision = &r.revision[..8];
+                return Some(if self.position.context.active() {
+                    tr(
+                        "Remove turn settings and files first.",
+                        "请先移除本轮设置和附件。",
+                    )
+                    .into()
+                } else {
+                    ui_format!(
+                        "Pi · {revision} · Send host instructions and arguments to this model",
+                        "Pi · {revision} · 将主机指令和参数发送给当前模型"
+                    )
+                });
+            }
+            let prefix = if self.resource_completion().is_some() {
+                &self.draft[..self.caret()]
+            } else {
+                &self.draft
+            };
+            let choices = menu
+                .resources()
+                .iter()
+                .filter(|r| r.command().starts_with(prefix))
+                .take(4)
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            return Some(if choices.is_empty() {
+                tr("No match · /status to recheck", "未匹配 · 用 /status 复查").into()
+            } else {
+                ui_format!(
+                    "Host · {choices} · Tab complete",
+                    "主机 · {choices} · Tab 补全"
+                )
+            });
+        }
         if self.editor_active()
             && super::claude(self.snapshot())
             && self.draft.split_whitespace().next() == Some("/code-review")
@@ -1039,6 +1501,8 @@ impl Room {
             .take(3)
             .map(|(i, n)| {
                 let description = match *n {
+                    "template" => tr("Pi · host prompt", "Pi · 主机提示模板"),
+                    "skill" if pi(self.snapshot()) => tr("Pi · host skill", "Pi · 主机技能"),
                     "status" => tr("YiwoCode · capabilities", "YiwoCode · 能力"),
                     "plugins" => tr(
                         "Claude · refresh and check enrolled manifests",
@@ -1065,6 +1529,7 @@ impl Room {
                         "Claude · host status, setup and CLI help",
                         "Claude · 主机状态、设置与 CLI 帮助",
                     ),
+                    "model" if pi(self.snapshot()) => tr("Pi · model this turn", "Pi · 本轮模型"),
                     "commands" | "version" | "history" | "cost" | "models" | "usage" | "model"
                     | "context" | "config" | "agents" | "permissions" | "hooks" => {
                         tr("Claude · inspect", "Claude · 查看")
@@ -1087,6 +1552,9 @@ impl Room {
                         "Claude · Review inline text via a separate agent",
                         "Claude · 由独立代理审阅单行文本",
                     ),
+                    "rename" if pi(self.snapshot()) => {
+                        tr("Pi · native history title", "Pi · 原生历史名称")
+                    }
                     "rename" => tr("Claude · session title", "Claude · 会话名称"),
                     "color" => tr("Claude · session color", "Claude · 会话颜色"),
                     "recap" => tr("Claude · recap · calls model", "Claude · 摘要 · 调用模型"),
@@ -1124,9 +1592,34 @@ impl Room {
                     ),
                     "json" => tr("Claude · fields and task", "Claude · 字段和任务"),
                     "clear" => tr("Claude · empty private context", "Claude · 空白私有会话"),
+                    "clone" => tr("Pi · copy private history", "Pi · 复制私有历史"),
+                    "fork" if pi(self.snapshot()) => {
+                        tr("Pi · branch at an answer", "Pi · 从回复处分叉")
+                    }
                     "fork" => tr("Claude · private branch", "Claude · 私有分支"),
+                    "effort" if pi(self.snapshot()) => tr("Pi · this turn", "Pi · 仅本轮"),
                     "effort" => tr("Claude · this turn", "Claude · 仅本轮"),
                     "subagent" => tr("Pi · task", "Pi · 任务"),
+                    "extension" => tr(
+                        "Host commands · list or /name args",
+                        "主机扩展命令 · list 或 /名称 参数",
+                    ),
+                    "bug-summary" => tr(
+                        "Pi · private bug summary · current model",
+                        "Pi · 私有故障摘要 · 当前模型",
+                    ),
+                    "bash" => tr("Pi · review workspace shell command", "Pi · 核对工作区命令"),
+                    "export" => tr(
+                        "Pi · save branch text · html or jsonl",
+                        "Pi · 保存分支文本 · html 或 jsonl",
+                    ),
+                    "tree" => tr(
+                        "Pi · session tree and current entry",
+                        "Pi · 会话树与当前位置",
+                    ),
+                    "compact" if pi(self.snapshot()) => {
+                        tr("Pi · compress context", "Pi · 压缩上下文")
+                    }
                     "compact" if super::claude(self.snapshot()) => {
                         tr("Claude · compress context", "Claude · 压缩上下文")
                     }
@@ -1197,6 +1690,23 @@ impl Room {
         if k.kind != KeyEventKind::Press || !k.modifiers.is_empty() {
             return None;
         }
+        if k.code == Key::Tab
+            && let Some(r) = self.resource_completion()
+        {
+            let suffix = &self.draft[self.caret()..];
+            let next = format!(
+                "{}{}",
+                r.command(),
+                if suffix.is_empty() { " " } else { suffix }
+            );
+            if next.len() <= 8192 {
+                self.draft = next;
+                self.position.caret = None;
+            } else {
+                self.notice = tr("Draft limit reached", "已达草稿长度上限").into();
+            }
+            return Some(Command::Stay);
+        }
         if self.slash_open() {
             let items = self.slash_items();
             let menu = &mut self.coding.capabilities;
@@ -1221,7 +1731,9 @@ impl Room {
                         return Some(Command::Stay);
                     };
                     if k.code == Key::Enter
-                        && shortcuts::inspections().iter().any(|i| i.name == name)
+                        && (name == "tree"
+                            || (menu.claude().is_some()
+                                && shortcuts::inspections().iter().any(|i| i.name == name)))
                         && !self.draft.trim().contains(char::is_whitespace)
                     {
                         menu.inspect(name);
@@ -1232,16 +1744,26 @@ impl Room {
                         return Some(Command::Stay);
                     }
                     if k.code == Key::Enter
-                        && matches!(name, "fork" | "clear")
+                        && matches!(name, "clone" | "fork" | "clear")
                         && !self.draft.trim().contains(char::is_whitespace)
                     {
                         menu.cursor = None;
                         return Some(Command::PreviewFork(super::Branch {
                             clear: name == "clear",
+                            position: if name == "fork" {
+                                menu.branch_points().first().copied()
+                            } else {
+                                None
+                            },
                             consume_draft: true,
                         }));
                     }
-                    if k.code == Key::Enter && name == "effort" && self.draft.trim() == "/effort" {
+                    if k.code == Key::Enter
+                        && ((name == "effort" && self.draft.trim() == "/effort")
+                            || (name == "model"
+                                && self.draft.trim() == "/model"
+                                && pi(self.replay.snapshot())))
+                    {
                         menu.cursor = None;
                         return Some(Command::Open('h'));
                     }
@@ -1281,6 +1803,7 @@ impl Room {
                             | "root"
                             | "init"
                             | "skill"
+                            | "template"
                             | "suggest"
                             | "deny-tools"
                             | "checkpoint"
@@ -1300,6 +1823,10 @@ impl Room {
                             | "native-title"
                             | "native-tag"
                             | "code-review"
+                            | "extension"
+                            | "bug-summary"
+                            | "bash"
+                            | "export"
                             | "rename"
                             | "color"
                             | "goal"
@@ -1359,33 +1886,51 @@ impl Room {
         let clear = branch.clear;
         prompts.check().await?;
         let state = self.snapshot();
-        if !self.can_branch(clear) {
+        if !self.coding.capabilities.branch_available(branch, pi(state))
+            || !(if pi(state) {
+                self.can_copy_pi()
+            } else {
+                self.can_branch(clear)
+            })
+        {
             return Err(Error::Conflict);
         }
         let source = wire.session_summary(token, self.id()).await?;
         let binding = &state.binding;
         let selected = crate::sessions::Selection {
-            fork: Some((state, clear)),
+            fork: Some(crate::sessions::Source {
+                snapshot: state,
+                clear,
+                position: branch.position,
+            }),
             model: binding.model.as_ref().ok_or(Error::Protocol)?.as_str(),
             revision: binding.profile_revision,
             effort: Some(binding.effort.as_ref().ok_or(Error::Protocol)?.as_str()),
         };
         let title = format!(
             "{} · {:.8} · {}",
-            if clear {
+            if pi(state) && branch.position.is_none() {
+                tr("Copy", "副本")
+            } else if clear {
                 tr("Fresh session", "新会话")
             } else {
                 tr("Branch", "分支")
             },
             self.id(),
-            state.revision
+            if !pi(state) {
+                state.revision.to_string()
+            } else if let Some(pos) = branch.position {
+                ui_format!("Through #{pos}", "截至 #{pos}")
+            } else {
+                tr("Full history", "全部历史").to_owned()
+            }
         );
         let key = super::command_id()?;
         let result = wire
             .create(
                 token,
                 &source.workspace_id,
-                "claude",
+                if pi(state) { "pi" } else { "claude" },
                 Some(selected),
                 Some(&title),
                 &key,
@@ -1422,6 +1967,14 @@ impl Room {
         }
         Ok(())
     }
+    pub(super) fn turn_settings_command(&self) -> bool {
+        match self.draft.trim() {
+            "/effort" => self.slash_items().contains(&"effort"),
+            "/model" => pi(self.snapshot()) && self.slash_items().contains(&"model"),
+            _ => false,
+        }
+    }
+
     pub(super) fn slash_submit(&mut self, action: Command) -> Command {
         if !matches!(action, Command::Send) {
             return action;
@@ -1430,27 +1983,59 @@ impl Room {
             return Command::Stay;
         }
         if let Some(name) = self.draft.trim().strip_prefix('/')
-            && shortcuts::inspections().iter().any(|i| i.name == name)
+            && (name == "tree"
+                || (self.coding.capabilities.claude().is_some()
+                    && shortcuts::inspections().iter().any(|i| i.name == name)))
             && self.slash_items().contains(&name)
         {
             let menu = &mut self.coding.capabilities;
             menu.inspect(name);
             return Command::Stay;
         }
+        if self.draft.trim() == "/clone" && self.slash_items().contains(&"clone") {
+            return Command::PreviewFork(super::Branch {
+                clear: false,
+                position: None,
+                consume_draft: true,
+            });
+        }
         if self.draft.trim() == "/fork" && self.slash_items().contains(&"fork") {
             return Command::PreviewFork(super::Branch {
                 clear: false,
+                position: self.coding.capabilities.branch_points().first().copied(),
                 consume_draft: true,
             });
         }
         if self.draft.trim() == "/clear" && self.slash_items().contains(&"clear") {
             return Command::PreviewFork(super::Branch {
                 clear: true,
+                position: None,
                 consume_draft: true,
             });
         }
-        if self.draft.trim() == "/effort" && self.slash_items().contains(&"effort") {
+        if self.turn_settings_command() {
             return Command::Open('h');
+        }
+        if pi(self.snapshot())
+            && let Some(op @ ("/bash" | "/bug-summary" | "/extension")) =
+                self.draft.split_whitespace().next()
+        {
+            let flags = self.menu_flags();
+            if (if op == "/extension" {
+                flags.pi_extension
+            } else if op == "/bash" {
+                flags.pi_shell
+            } else {
+                flags.pi_report
+            }) && !self.position.context.active()
+                && self.coding.capabilities.choice(&self.draft).is_some()
+            {
+                return action;
+            }
+            return Command::Stay;
+        }
+        if pi(self.snapshot()) && self.draft.split_whitespace().next() == Some("/export") {
+            return self.export_format().map_or(Command::Stay, Command::Export);
         }
         let menu = &mut self.coding.capabilities;
         let draft = self.draft.trim();
@@ -1465,6 +2050,40 @@ impl Room {
             self.notice = format!("{} · /status", report.message);
             return Command::Stay;
         }
+        if pi(self.replay.snapshot()) && menu.resource(&self.draft).is_some() {
+            if self.position.context.active()
+                || self.position.delivery.is_some()
+                || self.replay.snapshot().active_turn.is_some()
+            {
+                self.notice = tr(
+                    "Use an idle turn without files or overrides.",
+                    "请在空闲轮次中移除文件和本轮设置。",
+                )
+                .into();
+                return Command::Stay;
+            }
+            return action;
+        }
+        if pi(self.replay.snapshot()) && draft.starts_with("/tree ") {
+            if menu.navigation(&self.draft).is_some()
+                && self.position.delivery.is_none()
+                && !self.position.context.active()
+                && self.replay.snapshot().active_turn.is_none()
+            {
+                return action;
+            }
+            menu.refusal = true;
+            self.notice = if menu.empty_summary(&self.draft) {
+                tr("Draft kept. Nothing sent.", "已保留草稿，未发送。")
+            } else {
+                tr(
+                    "Choose another answer in /tree without files or overrides.",
+                    "请从 /tree 选择其他回复并移除文件和本轮设置。",
+                )
+            }
+            .into();
+            return Command::Stay;
+        }
         if draft == "/compact" && menu.has("session.compact.start") {
             menu.refusal = true;
             self.notice = tr(
@@ -1476,7 +2095,8 @@ impl Room {
         }
         if let Some(name) = action_name(&self.draft)
             && name.strip_prefix('/').and_then(shortcuts::action).is_some()
-            && super::claude(self.replay.snapshot())
+            && (super::claude(self.replay.snapshot())
+                || (pi(self.replay.snapshot()) && name == "/rename"))
             && self.position.delivery.is_none()
             && self.replay.snapshot().active_turn.is_none()
         {
@@ -1484,12 +2104,15 @@ impl Room {
                 && let Some((choice, _)) = menu.choice(&self.draft)
                 && menu.has(choice.feature())
                 && (!choice.requires_shell() || menu.has("tools.shell"))
-                && menu.claude().is_some_and(|info| choice.available(info))
+                && (pi(self.replay.snapshot())
+                    || menu.claude().is_some_and(|info| choice.available(info)))
             {
                 return action;
             }
             menu.refusal = true;
-            self.notice = if name == "/native-title" && menu.choice(&self.draft).is_none() {
+            self.notice = if name == "/rename" && pi(self.replay.snapshot()) && !menu.has("session.name.set") {
+                tr("Check /tree after the first Pi reply. Nothing sent.", "请在 Pi 首次回复后核对 /tree。未发送。")
+            } else if matches!(name,"/rename"|"/native-title") && menu.choice(&self.draft).is_none() {
                 tr(
                     "Start with a letter/digit. 1–80 letters, digits, spaces, _ or -. Trim ends.",
                     "标题限 1–80 个中英文字、数字、空格、_ 或 -。首字符用文字或数字，末尾不能有空格。",
@@ -1679,6 +2302,118 @@ mod tests {
         menu.open();
         assert_eq!(menu.scoped, Some(scope));
         assert!(menu.has("extension.ui.select"));
+    }
+
+    #[test]
+    fn read_only_settings_do_not_request_approval() {
+        let room = super::super::tests::room(1, "");
+        let mut menu = Menu::default();
+        menu.enable("session.stats");
+        let report = menu.report.as_mut().unwrap();
+        report.details.push("Host · Retry off".into());
+        report.observed.push("mcp__atlas__color".into());
+        let mut frame = Frame {
+            width: 80,
+            height: 24,
+            rows: vec![],
+            title: String::new(),
+            keys: String::new(),
+        };
+        menu.filter = "retry".into();
+        menu.render(&mut frame, room.snapshot());
+        assert!(frame.rows.iter().any(|row| row == "Host · Retry off"));
+        menu.filter = "atlas".into();
+        frame.rows.clear();
+        menu.render(&mut frame, room.snapshot());
+        assert!(
+            frame
+                .rows
+                .iter()
+                .any(|row| row.ends_with(" · mcp__atlas__color"))
+        );
+    }
+
+    #[test]
+    fn pi_export_action_prepares_a_local_save_without_dispatch() {
+        let mut room = super::super::tests::room_with(1, "", |state| {
+            state["binding"]["profileId"] = json!("pi");
+            state["binding"]["provider"] = json!("pi");
+            state["binding"]["model"] = json!("local/test");
+            state["binding"]["effort"] = json!("low");
+            state["activeTurn"] = json!(null);
+        });
+        room.coding.capabilities.enable("session.export");
+        room.coding
+            .capabilities
+            .report
+            .as_mut()
+            .unwrap()
+            .entries
+            .push(("session.export.html", State::Available));
+        room.open_menu();
+        assert!(matches!(
+            room.edit_coding(key(Key::Char('X')), true),
+            Command::Back
+        ));
+        room.coding.focus = super::super::Focus::Draft;
+        assert_eq!(room.draft, "/export ");
+        assert!(matches!(room.slash_submit(Command::Send), Command::Stay));
+        room.insert_coding("html");
+        assert!(matches!(
+            room.slash_submit(Command::Send),
+            Command::Export(yiwocode_protocol::native::export::Format::Html)
+        ));
+        room.insert_coding(" extra");
+        assert!(matches!(room.slash_submit(Command::Send), Command::Stay));
+    }
+
+    #[test]
+    fn pi_resource_completion_claims_tab_before_the_action_palette() {
+        let mut room = super::super::tests::room_with(1, "", |state| {
+            state["binding"]["profileId"] = json!("pi");
+            state["binding"]["provider"] = json!("pi");
+            state["binding"]["model"] = json!("local/test");
+            state["binding"]["effort"] = json!("low");
+            state["activeTurn"] = json!(null);
+        });
+        room.coding.capabilities.enable("prompt.template");
+        room.coding
+            .capabilities
+            .report
+            .as_mut()
+            .unwrap()
+            .resources
+            .push(Resource {
+                kind: ResourceKind::Template,
+                name: "atlas".into(),
+                revision: "a".repeat(64),
+            });
+        room.insert_coding("蓝  two");
+        assert!(room.menu_flags().pi_template);
+        room.open_menu();
+        assert!(matches!(
+            room.edit_coding(key(Key::Char('P')), true),
+            Command::Back
+        ));
+        room.coding.focus = super::super::Focus::Draft;
+        assert!(room.completes_on_tab());
+        assert!(matches!(
+            room.slash_key(&key(Key::Tab)),
+            Some(Command::Stay)
+        ));
+        assert_eq!(room.draft, "/template atlas 蓝  two");
+        room.draft.clear();
+        room.position.caret = None;
+        room.insert_coding("/template a");
+        assert!(room.completes_on_tab());
+        assert!(matches!(
+            room.slash_key(&key(Key::Tab)),
+            Some(Command::Stay)
+        ));
+        assert_eq!(room.draft, "/template atlas ");
+        assert!(!room.completes_on_tab());
+        room.insert_coding("蓝");
+        assert!(matches!(room.slash_submit(Command::Send), Command::Send));
     }
 
     #[test]

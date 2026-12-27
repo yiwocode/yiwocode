@@ -158,7 +158,7 @@ async fn authenticate<S: AuthorizationStore>(
         let server = state.flow.server_id(&actor).await?;
         (actor, server)
     };
-    let response = json!({"type":"auth.authenticated", "version":http::VERSION,"displayKinds":["metric","status","widget","progress","thinking"],
+    let response = json!({"type":"auth.authenticated", "version":http::VERSION,"displayKinds":["metric","status","widget","progress","thinking","badge","notification"],
         "connectionId":hex(&random::<16>().map_err(|_|End::Rejected)?), "serverId":server, "heartbeatMs":HEARTBEAT.as_millis()});
     ws.send(Message::text(response.to_string())).await?;
     Ok(actor)

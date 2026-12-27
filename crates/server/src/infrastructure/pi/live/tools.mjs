@@ -2,7 +2,23 @@
 // line selection and shell result handling. Only their I/O is remote.
 import { relative, isAbsolute } from "node:path";
 
-function sdkTools(directory, root) {
+// Apply the native host selection before constructing any tool. A host
+// setting cannot grant extra tools or replace workspace authorization.
+function selectedTools(search) {
+  const enabled = settings.getDefaultTools();
+  return [
+    ["read", createReadToolDefinition],
+    ["edit", createEditToolDefinition],
+    ["write", createWriteToolDefinition],
+    ["bash", createBashToolDefinition],
+    ["ls", search.includes("ls") && createLsToolDefinition],
+    ["find", search.includes("find") && createFindToolDefinition],
+    ["grep", search.includes("grep") && createGrepToolDefinition],
+  ].filter(([name, factory]) => typeof factory === "function" &&
+    (enabled === undefined || enabled.includes(name))).map(([name]) => name);
+}
+
+function sdkTools(directory, root, allowed) {
   if (!directory) return [];
   const images = new Map();
   const local = (file) => {
@@ -34,9 +50,25 @@ function sdkTools(directory, root) {
     await request("save", { path, before, content });
     images.set(path, content);
   }
+  const definitions = new Map([
+    ["ls", createLsToolDefinition],
+    ["find", createFindToolDefinition],
+    ["grep", createGrepToolDefinition],
+  ]);
   return [
-    createReadToolDefinition(root, { operations: { access, readFile } }),
-    createEditToolDefinition(root, {
+    ...allowed.filter(name => definitions.has(name)).map((name) => ({
+      ...definitions.get(name)(root),
+      async execute(_id, args, signal) {
+        const { content } = await request(
+          "search",
+          { ...args, path: args.path ?? ".", tool: name },
+          signal,
+        );
+        return { content };
+      },
+    })),
+    allowed.includes("read") && createReadToolDefinition(root, { operations: { access, readFile } }),
+    allowed.includes("edit") && createEditToolDefinition(root, {
       operations: {
         access,
         async readFile(file) {
@@ -46,14 +78,14 @@ function sdkTools(directory, root) {
         writeFile,
       },
     }),
-    createWriteToolDefinition(root, {
+    allowed.includes("write") && createWriteToolDefinition(root, {
       operations: {
         // The server opens every ancestor without following symlinks.
         async mkdir() {},
         writeFile,
       },
     }),
-    createBashToolDefinition(root, {
+    allowed.includes("bash") && createBashToolDefinition(root, {
       operations: {
         async exec(command, cwd, { timeout, onData, signal }) {
           if (cwd !== root) throw Error("Unrecognized working directory");
@@ -70,5 +102,5 @@ function sdkTools(directory, root) {
         },
       },
     }),
-  ];
+  ].filter(Boolean);
 }

@@ -123,7 +123,7 @@ pub(super) async fn submit<S: CommandStore>(
             command.intent,
             Intent::TextStart(None)
                 | Intent::Subagent
-                | Intent::Claude(_)
+                | Intent::NativeChoice(_)
                 | Intent::Queue(Queue::Add { .. } | Queue::Update { .. })
         )
     {
@@ -138,17 +138,17 @@ pub(super) async fn submit<S: CommandStore>(
                 .inspect(
                     if matches!(
                         command.intent,
-                        Intent::Claude(yiwocode_protocol::native::turn::Choice::AutoCompactTokens(
+                        Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::AutoCompactTokens(
                             _
                         ))
                     ) {
                         yiwocode_protocol::native::listing::Lookup::Context
                     } else if matches!(
                         command.intent,
-                        Intent::Claude(ref choice) if choice.mcp().is_some()
+                        Intent::NativeChoice(ref choice) if choice.mcp().is_some()
                     ) {
                         yiwocode_protocol::native::listing::Lookup::Mcp
-                    } else if matches!(&command.intent,Intent::Claude(yiwocode_protocol::native::turn::Choice::Local(op)) if op.history_edit()) {
+                    } else if matches!(&command.intent,Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::Local(op)) if op.history_edit()) {
                         yiwocode_protocol::native::listing::Lookup::History
                     } else {
                         Default::default()

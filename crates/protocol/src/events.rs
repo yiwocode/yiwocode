@@ -113,6 +113,15 @@ fn origin(value: &Value) -> Result<(), ReplayError> {
         }
         if let Some(exec) = source.get("execution") {
             check(exec.is_object())?;
+            if let Some(model) = exec.get("turnModel") {
+                check(
+                    exec["provider"] == "pi"
+                        && model
+                            .as_str()
+                            .and_then(crate::native::provider_model)
+                            .is_some(),
+                )?;
+            }
         }
     }
     Ok(())

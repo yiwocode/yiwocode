@@ -37,7 +37,7 @@ impl Desk {
             {
                 Some(Overlay::Sessions(Box::default()))
             }
-            (Key::Tab, KeyModifiers::NONE) if editor.is_some_and(|r| !r.slash_open()) => {
+            (Key::Tab, KeyModifiers::NONE) if editor.is_some_and(|r| !r.completes_on_tab()) => {
                 Some(Overlay::Actions(Palette::for_turn(
                     editor.is_some_and(|r| r.menu_flags().active),
                 )))
@@ -195,7 +195,7 @@ impl Desk {
         prompts: &mut Prompts,
     ) -> Result<bool, Error> {
         // Never move a highlighted action under the user as the turn changes.
-        let original = match &self.panel {
+        let mut original = match &self.panel {
             Panel::Room(room) => Some(room.action_target()),
             _ => None,
         };
@@ -223,6 +223,16 @@ impl Desk {
             self.render_overlay(&mut overlay)?;
             loop {
                 prompts.check().await?;
+                if let Overlay::Actions(menu) = &mut overlay
+                    && let Panel::Room(room) = &mut self.panel
+                    && let Some((_, flags)) = &original
+                    && original.as_ref() == Some(&room.action_target())
+                    && room.poll_capabilities()
+                {
+                    menu.discovered(*flags, room.menu_flags());
+                    original = Some(room.action_target());
+                    break;
+                }
                 if self.due() && self.live(None, false, prompts).await? {
                     // Close the picker before a menu action can become text.
                     let actions = matches!(overlay, Overlay::Actions(_));

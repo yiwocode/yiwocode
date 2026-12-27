@@ -108,7 +108,15 @@ export function parseNative(
       efforts.includes(defaultEffort) &&
         new Set(efforts).size === efforts.length,
     );
-    return { id: safeText(row.id), inputs, efforts, defaultEffort };
+    const serviceRevision =
+      provider === "pi" ? sequence(row.serviceRevision) : undefined;
+    return {
+      id: safeText(row.id),
+      inputs,
+      efforts,
+      defaultEffort,
+      serviceRevision,
+    };
   });
   check(
     new Set(models.map((m) => m.id)).size === models.length &&
@@ -127,7 +135,18 @@ export function parseNative(
     };
   });
   check(new Set(profiles.map((p) => p.slot)).size === profiles.length);
-  if (provider !== "codex") {
+  if (provider === "pi") {
+    check(profiles.length === 0 && models.length <= 512);
+    check(status === "ready" || models.length === 0);
+    for (const model of models) {
+      check(
+        (model.serviceRevision ?? 0) > 1 &&
+          !model.inputs.includes("audio") &&
+          model.efforts.length <= 64,
+      );
+      for (const level of model.efforts) checkRpiTarget(model.id, level);
+    }
+  } else if (provider !== "codex") {
     check(
       profiles.length === 0 && models.length === (status === "ready" ? 1 : 0),
     );
@@ -137,7 +156,7 @@ export function parseNative(
         model.inputs.length === 1 &&
           (provider === "claude" || model.efforts.length === 1),
       );
-      if (provider === "rpi" || provider === "pi") {
+      if (provider === "rpi") {
         checkRpiTarget(model.id, model.defaultEffort);
       } else if (provider === "acp") {
         checkAcpTarget(model.id, model.defaultEffort);
@@ -162,7 +181,7 @@ export function parseNative(
     canManage,
     models,
     profiles,
-    version: data.version === null ? null : safeText(data.version),
+    version: data.version == null ? null : safeText(data.version),
   } as const;
 }
 
@@ -183,7 +202,9 @@ export async function createNative(
   );
   const id = profile.slot ? "codex-" + profile.slot : native.provider;
   const revision =
-    profile.slot || native.provider === "acp" ? profile.revision : 1;
+    profile.slot || native.provider === "acp" || native.provider === "pi"
+      ? profile.revision
+      : 1;
   const { model, effort } = profile;
   const project = Array.from(target.name).slice(0, 100).join("");
   const started = new Date().toISOString().slice(0, 19).replace("T", " ");
@@ -216,7 +237,10 @@ export function available(native: Native, profile: Profile) {
     native.status === "ready" &&
     (native.provider !== "acp" || native.revision === profile.revision) &&
     native.models.some(
-      (m) => m.id === profile.model && m.efforts.includes(profile.effort),
+      (m) =>
+        m.id === profile.model &&
+        (native.provider !== "pi" || m.serviceRevision === profile.revision) &&
+        m.efforts.includes(profile.effort),
     )
   );
 }

@@ -1,9 +1,17 @@
+import { downloadBranch } from "./branchExport";
 import {
   commandHint,
   reviewUnavailable,
   fetchUnavailable,
 } from "./commandHint";
-import { turn, choices, textOnlyCommand } from "./structured";
+import {
+  turn,
+  choices,
+  textOnlyCommand,
+  piCommands,
+  piPart,
+} from "./structured";
+import { matchesResource } from "./promptResource";
 import { describeCommand } from "./commandCopy";
 import { inspections } from "./claudeSession";
 import { CapabilityDetails, reason, type Availability } from "./Capabilities";
@@ -53,10 +61,12 @@ import {
 } from "./turnInputs";
 
 const compactHint = Symbol();
+const piStatusHint = Symbol();
 
 export type BranchPreview = {
   generation: string;
-  name: "fork" | "clear";
+  name: "fork" | "clear" | "clone";
+  position?: number;
   source: "palette" | "draft";
 };
 type Props = {
@@ -64,8 +74,11 @@ type Props = {
   availability: Availability;
   branches: BranchPreview["name"][];
   fork: BranchPreview | undefined;
+  details: boolean | string;
+  inspect: (value: boolean | string) => void;
   previewFork: (request: BranchPreview | undefined) => void;
   queueNotice: ReactNode;
+  onModelRepair: (() => void) | undefined;
   user: Identity;
   t: Copy;
   state: Snapshot;
@@ -86,8 +99,11 @@ export function NativeComposer({
   branches,
   fork,
   previewFork,
+  details,
+  inspect,
   title,
   queueNotice,
+  onModelRepair,
   user,
   t,
   state,
@@ -146,10 +162,10 @@ export function NativeComposer({
           type: choice.type,
           payload: { turnId: choice.turnId, ...content(draft) },
         });
-  const [details, inspect] = useState<boolean | string>(false);
   const [caret, move] = useState<number>();
   const [dismissed, dismiss] = useState<string>();
   const [selection, select] = useState<{ scope: string; index: number }>();
+  const waitingForPi = !!submitted?.admitted && choice?.type === "queue.add";
   const choiceScope = JSON.stringify([
     state.bindingId,
     state.revision,
@@ -199,22 +215,33 @@ export function NativeComposer({
         if (visible)
           offered.push({ id: name, name, generation, source: "native" });
       }
-    if (target.provider === "claude" && availability.has("reasoning"))
+    if (
+      (target.provider === "claude" || target.provider === "pi") &&
+      availability.has("reasoning")
+    )
       offered.push({
         id: "effort",
         name: "effort",
         source: "native",
         generation,
       });
-    if (target.provider === "pi" && availability.has("agent.delegate"))
-      offered.push({
-        id: "subagent",
-        name: "subagent",
-        source: "native",
-        generation,
-      });
+    if (target.provider === "pi") {
+      for (const { name, feature, kind } of piCommands) {
+        if (!availability.has(feature)) continue;
+        if (kind === "cycle" && !availability.report?.turnCycle) continue;
+        if (kind === "tree" && !availability.report?.tree) continue;
+        if (
+          kind === "resource" &&
+          !availability.report?.resources?.some((r) => r.kind === name)
+        )
+          continue;
+        offered.push({ id: name, name, source: "native", generation });
+      }
+    }
     if (
-      (target.provider === "claude" || target.provider === "codex") &&
+      (target.provider === "claude" ||
+        target.provider === "codex" ||
+        target.provider === "pi") &&
       availability.has("session.compact.start")
     )
       offered.push({
@@ -244,7 +271,9 @@ export function NativeComposer({
   const upload = items.some((p) => "key" in p && p.upload === null);
   const [audience, show] = useState<Audience>();
   const [retry, refresh] = useState(0);
-  const [notice, warn] = useState<string | typeof compactHint>("");
+  const [notice, warn] = useState<
+    string | typeof compactHint | typeof piStatusHint
+  >("");
   const stale = t(
     "Project file changed. Remove it and select it again.",
     "项目文件已更改，请移除后重新选择。",
@@ -257,6 +286,10 @@ export function NativeComposer({
     else if (draft.trim() !== "/compact")
       warn((current) => (current === compactHint ? "" : current));
   }, [submitted?.compact, draft]);
+  useEffect(() => {
+    if (availability.report?.status === "ready")
+      warn((current) => (current === piStatusHint ? "" : current));
+  }, [availability.report]);
   const { busy, wait } = workState;
   const work = useRef<AbortController | null>(null);
   const enter = useContext(EnterSends);
@@ -271,16 +304,74 @@ export function NativeComposer({
     draft.startsWith("/subagent ") &&
     !active &&
     !delivery;
+  const blockedDelegation =
+    child && (hasItems || !!inputs.effort || !delegation(draft));
+  const resources =
+    target.provider === "pi" && route.kind === "action"
+      ? availability.report?.resources?.filter(
+          (r) => r.kind === route.entry.name,
+        )
+      : undefined;
+  const resource = resources?.find((r) => matchesResource(r, draft));
+  const unavailableCommand = t(
+    "Command unavailable here. Check /status or edit the draft. Nothing sent.",
+    "此处无法执行该命令。请用 /status 核对或修改草稿。未发送。",
+  );
+  useEffect(() => {
+    if (resource)
+      warn((current) => (current === unavailableCommand ? "" : current));
+  }, [resource, unavailableCommand]);
   const mode =
+    target.provider === "claude" &&
     route.kind === "action" &&
     choices.some(({ name }) => name === route.entry.id)
       ? route.entry.id
       : undefined;
   const info = availability.report?.claude;
   const mcp = info?.listing?.kind === "mcp" ? info.listing.tools : [];
-  const output = mode
-    ? turn(draft, info, availability.has("tools.shell"), mcp)
-    : undefined;
+  const piRoute =
+    target.provider === "pi" && route.kind === "action"
+      ? piCommands.find((item) => item.name === route.entry.id)
+      : undefined;
+  const selected = piRoute && piPart(piRoute.name, draft);
+  const argument = route.kind === "action" ? route.arguments.slice(1) : "";
+  const shell = piRoute?.action === "bash";
+  const report = piRoute?.action === "bugSummary";
+  const extension = piRoute?.action === "extension";
+  const listing = extension && argument === "list";
+  const exporting = piRoute?.kind === "export";
+  const format =
+    exporting && draft.trimStart() === "/export html"
+      ? "html"
+      : exporting && draft.trimStart() === "/export jsonl"
+        ? "jsonl"
+        : undefined;
+  const naming = piRoute?.action === "rename";
+  const navigating =
+    piRoute?.kind === "tree" &&
+    route.kind === "action" &&
+    !!route.arguments.trim();
+  const permitted =
+    selected &&
+    (!piRoute?.invoke || listing || availability.has(piRoute.invoke));
+  const tree = availability.report?.tree;
+  const destination =
+    navigating &&
+    permitted &&
+    tree?.nodes.find(
+      (n) =>
+        n.kind === "assistant" &&
+        n.position === parseInt(argument, 10) &&
+        n.position !== tree.current,
+    );
+  const emptySummary =
+    destination && argument.endsWith(" summary") && !destination.canSummarize;
+  const output =
+    selected && permitted && (!navigating || (destination && !emptySummary))
+      ? { native: selected }
+      : mode
+        ? turn(draft, info, availability.has("tools.shell"), mcp)
+        : undefined;
   const unavailableFetch = fetchUnavailable(
     draft,
     !mode &&
@@ -306,10 +397,16 @@ export function NativeComposer({
       ? draft.trimStart().slice(1).split(/\s/u)[0]
       : undefined;
   const outputBlocked =
+    (exporting &&
+      (!format ||
+        !availability.has("session.export." + format) ||
+        hasItems ||
+        !!inputs.effort)) ||
+    (!!resources?.length && (!resource || hasItems || !!inputs.effort)) ||
     !!unavailableName ||
     !!unavailableFetch ||
     unavailableReview ||
-    (!!mode &&
+    ((!!mode || extension || report || shell || naming || navigating) &&
       (!output ||
         hasItems ||
         !!inputs.effort ||
@@ -321,21 +418,35 @@ export function NativeComposer({
               ? "session.goal.clear"
               : "session.goal.set",
           ))));
-  const payload = output
-    ? "native" in output
-      ? { content: [output.native] }
-      : { ...content(output.prompt), overrides: output.choice }
-    : child
-      ? { ...content(draft), overrides: { subagent: true as const } }
-      : content(draft);
+  const payload = resource
+    ? { ...content(draft), overrides: { resource } }
+    : output
+      ? "native" in output
+        ? { content: [output.native] }
+        : { ...content(output.prompt), overrides: output.choice }
+      : child
+        ? { ...content(draft), overrides: { subagent: true as const } }
+        : content(draft);
   const oversized =
     !readOnly &&
     !!draft &&
-    (child || output
+    (child || resource || output
       ? !fitsCommand(state, { type: "turn.start", payload })
       : !fitsTurn(state, draft, inputs));
   const [query, choose] = useState<string>();
+  const [pickerModels, listModels] = useState<
+    { id: string; efforts: string[] }[]
+  >([]);
+  const [picked, chooseModel] = useState("");
   const [efforts, options] = useState<string[]>();
+  const activeLevel =
+    picked === (inputs.modelForTurn ?? target.model)
+      ? inputs.effort
+      : undefined;
+  const selectedLevel = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (efforts) selectedLevel.current?.focus({ preventScroll: true });
+  }, [efforts]);
   const [deletion, confirmDelete] = useState<Device>();
   const [deleted, reportDelete] = useState("");
   function focus() {
@@ -367,11 +478,34 @@ export function NativeComposer({
       {t("Choose delivery", "选择发送方式")}
     </button>
   );
+  function chooseTurnModel(id: string) {
+    const next = pickerModels.find((m) => m.id === id);
+    if (next) {
+      chooseModel(next.id);
+      options(next.efforts);
+    }
+  }
+  function turnLevels(levels: string[]) {
+    if (picked !== target.model) return levels;
+    const at = target.provider === "pi" ? levels.indexOf(target.effort) : -1;
+    return at < 0
+      ? ["", ...levels.filter((e) => e !== target.effort)]
+      : ["", ...levels.slice(at + 1), ...levels.slice(0, at)];
+  }
   function configure() {
     void run(async (signal) => {
-      const model = await capabilities(user, project, state, signal);
+      const candidates =
+        target.provider === "pi"
+          ? (await availability.recheck(signal)).turnCycle
+          : [await capabilities(user, project, state, signal)];
       signal.throwIfAborted();
-      options(model.efforts);
+      const initial =
+        candidates?.find((m) => m.id === inputs.modelForTurn) ??
+        candidates?.[0];
+      if (!candidates || !initial) throw new Failure(422);
+      listModels(candidates);
+      chooseModel(initial.id);
+      options(initial.efforts);
     });
   }
 
@@ -467,7 +601,8 @@ export function NativeComposer({
   function add(files: File[]) {
     void run(async (signal) => {
       save({ ...inputs, invalid: true });
-      if (target.provider !== "codex") throw new Failure(422);
+      if (target.provider !== "codex" && target.provider !== "pi")
+        throw new Failure(422);
       const next = await addDevice(items, files);
       signal.throwIfAborted();
       save({ ...inputs, items: next, invalid: false });
@@ -508,11 +643,21 @@ export function NativeComposer({
       }
     });
   }
+  const branchPoints =
+    availability.report?.tree?.nodes.filter((n) => n.kind === "assistant") ??
+    [];
+  const position =
+    target.provider === "pi" && fork?.name === "fork"
+      ? (fork.position ?? branchPoints[0]?.position)
+      : undefined;
   function branch() {
     previewFork(undefined);
     if (
       !project ||
       !fork ||
+      (target.provider === "pi" &&
+        fork.name === "fork" &&
+        !branchPoints.some((n) => n.position === position)) ||
       fork.generation !== generation ||
       !offered.some((entry) => entry.name === fork.name)
     ) {
@@ -530,21 +675,28 @@ export function NativeComposer({
           user,
           project.workspaceId,
           {
-            id: "claude",
+            id: target.provider === "pi" ? "pi" : "claude",
             model: target.model,
             revision: state.profileRevision,
           },
           {
             effort: target.effort,
             title:
-              (fork.name === "clear"
-                ? t("Fresh session", "新会话")
-                : t("Branch", "分支")) +
+              (fork.name === "clone"
+                ? t("Copy", "副本")
+                : fork.name === "clear"
+                  ? t("Fresh session", "新会话")
+                  : t("Branch", "分支")) +
               " · " +
               state.sid.slice(0, 8) +
               " · " +
-              state.revision,
+              (target.provider === "pi"
+                ? position
+                  ? t(`Through #${position}`, `截至 #${position}`)
+                  : t("Full history", "全部历史")
+                : state.revision),
             forkFrom: {
+              ...(position ? { position } : {}),
               ...(fork.name === "clear" ? { clear: true } : {}),
               sessionId: state.sid,
               bindingId: state.bindingId,
@@ -586,7 +738,9 @@ export function NativeComposer({
     warn("");
     if (
       !completeOnly &&
-      (entry.name === "fork" || entry.name === "clear") &&
+      (entry.name === "clone" ||
+        entry.name === "fork" ||
+        entry.name === "clear") &&
       !/\s/u.test(draft.trim())
     ) {
       previewFork({ generation, name: entry.name, source: "draft" });
@@ -594,7 +748,8 @@ export function NativeComposer({
     }
     if (
       !completeOnly &&
-      entry.name === "effort" &&
+      (entry.name === "effort" ||
+        (target.provider === "pi" && entry.name === "model")) &&
       !draft.trim().match(/\s/u)
     ) {
       configure();
@@ -602,10 +757,12 @@ export function NativeComposer({
     }
     if (
       !completeOnly &&
-      inspections.some(({ name }) => name === entry.name) &&
+      (entry.name === "tree" ||
+        (target.provider === "claude" &&
+          inspections.some(({ name }) => name === entry.name))) &&
       !/\s/u.test(draft.trim())
     ) {
-      availability.inspect(entry.name);
+      if (entry.name !== "tree") availability.inspect(entry.name);
       inspect(entry.name);
       return;
     }
@@ -634,6 +791,12 @@ export function NativeComposer({
           "/" +
           entry.name +
           ((entry.name === "subagent" ||
+            entry.name === "extension" ||
+            entry.name === "bug-summary" ||
+            entry.name === "bash" ||
+            entry.name === "export" ||
+            entry.name === "template" ||
+            (entry.name === "skill" && target.provider === "pi") ||
             choices.some(({ name }) => name === entry.name)) &&
           !tail.startsWith(" ")
             ? " "
@@ -646,7 +809,9 @@ export function NativeComposer({
   function send() {
     if (
       route.kind === "action" &&
-      (route.entry.id === "fork" || route.entry.id === "clear") &&
+      (route.entry.id === "clone" ||
+        route.entry.id === "fork" ||
+        route.entry.id === "clear") &&
       !route.arguments.trim()
     ) {
       previewFork({ generation, name: route.entry.id, source: "draft" });
@@ -654,10 +819,12 @@ export function NativeComposer({
     }
     if (
       route.kind === "action" &&
-      inspections.some(({ name }) => name === route.entry.id) &&
+      (route.entry.id === "tree" ||
+        (target.provider === "claude" &&
+          inspections.some(({ name }) => name === route.entry.id))) &&
       !route.arguments.trim()
     ) {
-      availability.inspect(route.entry.name);
+      if (route.entry.id !== "tree") availability.inspect(route.entry.name);
       inspect(route.entry.name);
       return;
     }
@@ -671,19 +838,44 @@ export function NativeComposer({
     }
     if (
       route.kind === "action" &&
-      route.entry.id === "effort" &&
+      (route.entry.id === "effort" ||
+        (target.provider === "pi" && route.entry.id === "model")) &&
       !route.arguments.trim()
     ) {
       configure();
       return;
     }
     if (grokDraftOnly || outputBlocked) return;
+    if (exporting) {
+      if (format)
+        void run(async (signal) => {
+          try {
+            await downloadBranch(user, state, format, signal);
+            if (saved.data.composition.draft === draft) edit("");
+          } catch (error) {
+            if (!signal.aborted)
+              warn(
+                error instanceof Failure && error.status === 413
+                  ? t(
+                      "Export exceeds the 3 MiB download limit.",
+                      "导出内容超过约 3 MiB 的下载限制。",
+                    )
+                  : t(
+                      "Download failed. Check access and refresh /status before retrying.",
+                      "下载失败。请检查权限并刷新 /status 后重试。",
+                    ),
+              );
+          }
+        });
+      return;
+    }
     if (draft.trim() === "/compact" && route.kind === "action") {
       warn(compactHint);
       return;
     }
     if (
       !ordinary &&
+      !resource &&
       !output &&
       !(child && route.kind === "action" && route.entry.id === "subagent")
     ) {
@@ -698,10 +890,7 @@ export function NativeComposer({
                 "Literal delivery is unavailable here. Nothing sent.",
                 "此处无法保证按原文发送，未发送。",
               )
-            : t(
-                "Command unavailable here. Check /status or edit the draft. Nothing sent.",
-                "此处无法执行该命令。请用 /status 核对或修改草稿。未发送。",
-              ),
+            : unavailableCommand,
       );
       return;
     }
@@ -710,11 +899,15 @@ export function NativeComposer({
       return;
     }
     if (availability.report && availability.report.status !== "ready") {
-      warn(reason(availability.report.status, t, agent));
+      warn(
+        target.provider === "pi"
+          ? piStatusHint
+          : reason(availability.report.status, t, agent),
+      );
       return;
     }
 
-    if (oversized || (child && (hasItems || !delegation(draft)))) return;
+    if (oversized || blockedDelegation) return;
     if (!hasItems && !inputs.effort) {
       reportDelete("");
       warn("");
@@ -794,7 +987,8 @@ export function NativeComposer({
       {query !== undefined && (
         <ContextPicker
           claude={target.provider === "claude"}
-          projectOnly={target.provider !== "codex"}
+          projectOnly={target.provider !== "codex" && target.provider !== "pi"}
+          recipient={`${agent} · ${inputs.modelForTurn ?? target.model}`}
           user={user}
           sid={sid}
           t={t}
@@ -866,7 +1060,9 @@ export function NativeComposer({
           label={
             fork.name === "clear"
               ? t("Clear context", "清空上下文")
-              : t("New private branch", "新建私有分支")
+              : fork.name === "clone"
+                ? t("New private copy", "新建私有副本")
+                : t("New private branch", "新建私有分支")
           }
           cancel={() => {
             previewFork(undefined);
@@ -875,27 +1071,61 @@ export function NativeComposer({
         >
           <div className="palette-content">
             <h2>
-              {fork.name === "clear"
-                ? t("Start with empty context?", "使用空白上下文开始？")
-                : t(
-                    "Branch from the last completed turn?",
-                    "从上次完成的轮次分叉？",
-                  )}
+              {target.provider === "pi"
+                ? fork.name === "clone"
+                  ? t("Copy all Pi history?", "复制全部 Pi 历史？")
+                  : t("Branch from a Pi answer?", "从 Pi 回复处分叉？")
+                : fork.name === "clear"
+                  ? t("Start with empty context?", "使用空白上下文开始？")
+                  : t(
+                      "Branch from the last completed turn?",
+                      "从上次完成的轮次分叉？",
+                    )}
             </h2>
             <p>
               <bdi>{title}</bdi> · {agent} · {target.model} · {target.host} /{" "}
               {target.root}
             </p>
+            {target.provider === "pi" && fork.name === "fork" && (
+              <label>
+                {t("Through session tree entry", "截至会话树节点")}
+                <select
+                  value={position}
+                  onChange={(e) =>
+                    previewFork({ ...fork, position: Number(e.target.value) })
+                  }
+                >
+                  {branchPoints.map((n, index) => (
+                    <option key={n.position} value={n.position}>
+                      {index === 0
+                        ? t("Latest answer", "最近回复")
+                        : index === 1
+                          ? t("Previous answer", "上一条回复")
+                          : t(
+                              `${index} replies earlier`,
+                              `往前 ${index} 条回复`,
+                            )}{" "}
+                      · #{n.position}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <p>
-              {fork.name === "clear"
+              {target.provider === "pi"
                 ? t(
-                    "Claude Code will run /clear on a private copy of the last completed turn. Your original session and files stay available. The new session shares the worktree. No draft or files will be sent.",
-                    "Claude Code 将在上次完成轮次的私有副本中执行 /clear。原会话和文件保留，新会话共用工作树。本次不发送草稿或文件。",
+                    "The new private session shares this worktree and model. Pi copies history locally. Your original, draft and files stay unchanged.",
+                    "新私有会话共用当前工作树和模型。Pi 在本地复制历史。原会话、草稿和文件保持不变。",
                   )
-                : t(
-                    "Claude Code will use this history in a new private session on the same worktree. Files stay shared. The first message saves the native branch. Your draft and files are not sent.",
-                    "Claude Code 将在同一工作树的新私有会话中使用此处的历史。工作文件仍共用。发送首条消息时保存原生分支。本次不发送草稿或文件。",
-                  )}
+                : fork.name === "clear"
+                  ? t(
+                      "Claude Code will run /clear on a private copy of the last completed turn. Your original session and files stay available. The new session shares the worktree. No draft or files will be sent.",
+                      "Claude Code 将在上次完成轮次的私有副本中执行 /clear。原会话和文件保留，新会话共用工作树。本次不发送草稿或文件。",
+                    )
+                  : t(
+                      "Claude Code will use this history in a new private session on the same worktree. Files stay shared. The first message saves the native branch. Your draft and files are not sent.",
+                      "Claude Code 将在同一工作树的新私有会话中使用此处的历史。工作文件仍共用。发送首条消息时保存原生分支。本次不发送草稿或文件。",
+                    )}
             </p>
             <button
               onClick={() => {
@@ -913,9 +1143,11 @@ export function NativeComposer({
                 !offered.some((e) => e.name === fork.name)
               }
             >
-              {fork.name === "clear"
-                ? t("Clear in new session", "在新会话中清空")
-                : t("Create private branch", "创建私有分支")}
+              {fork.name === "clone"
+                ? t("Create private copy", "创建私有副本")
+                : fork.name === "clear"
+                  ? t("Clear in new session", "在新会话中清空")
+                  : t("Create private branch", "创建私有分支")}
             </button>
             {fork.generation !== generation && (
               <p role="status">
@@ -927,6 +1159,14 @@ export function NativeComposer({
             )}
           </div>
         </Modal>
+      )}
+      {availability.report?.tree && state.through === 0 && (
+        <p role="status">
+          {t("Pi history copied.", "已复制 Pi 历史。")}{" "}
+          <button type="button" onClick={() => inspect("tree")}>
+            {t("View tree", "查看会话树")}
+          </button>
+        </p>
       )}
       {availability.report?.claude?.pending && (
         <p role="status">
@@ -945,22 +1185,104 @@ export function NativeComposer({
           }}
         >
           <div className="palette-content">
-            <h2>{t("Reasoning for this turn", "本轮推理强度")}</h2>
+            <h2>
+              {pickerModels.length > 1
+                ? t("Model and reasoning for this turn", "本轮模型与推理强度")
+                : t("Reasoning for this turn", "本轮推理强度")}
+            </h2>
+            {pickerModels.length > 1 && (
+              <label>
+                {t("Model", "模型")}
+                <select
+                  value={picked}
+                  onChange={(ev) => chooseTurnModel(ev.target.value)}
+                >
+                  {pickerModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {pickerModels.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const at = pickerModels.findIndex((m) => m.id === picked);
+                  chooseTurnModel(
+                    pickerModels[(at + 1) % pickerModels.length]!.id,
+                  );
+                }}
+              >
+                {t("Next model", "下一个模型")}
+              </button>
+            )}
             <p>
               {agent} · {target.model} · {target.host} / {target.root}
             </p>
-            <div id="palette-results">
-              {["", ...efforts.filter((e) => e !== target.effort)].map((e) => (
+            {picked !== target.model && (
+              <p>
+                {t(
+                  "On send, this model receives your message and current Pi context, including tool results. The next turn returns to the session model with the updated history. Select a reasoning level to apply.",
+                  "发送时，所选模型将收到消息及当前 Pi 上下文，含工具结果。下一轮由会话模型接续更新后的历史。选择推理强度以应用。",
+                )}
+              </p>
+            )}
+            {target.provider === "pi" && efforts.length > 1 && (
+              <p>
+                {t(
+                  "↑↓ Cycle reasoning · Enter to apply",
+                  "↑↓ 循环选择推理强度 · Enter 应用",
+                )}
+              </p>
+            )}
+            <div
+              id="palette-results"
+              onKeyDown={(event) => {
+                if (
+                  target.provider !== "pi" ||
+                  !["ArrowDown", "ArrowUp"].includes(event.key)
+                )
+                  return;
+                const buttons = Array.from(
+                  event.currentTarget.querySelectorAll("button"),
+                );
+                const at = buttons.findIndex((b) => b === event.target);
+                if (at < 0) return;
+                event.preventDefault();
+                buttons[
+                  (at + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) %
+                    buttons.length
+                ]?.focus();
+              }}
+            >
+              {turnLevels(efforts).map((e, index) => (
                 <button
                   key={e}
-                  aria-pressed={e === inputs.effort}
-                  data-selected={e === inputs.effort}
+                  ref={
+                    e === activeLevel ||
+                    (index === 0 &&
+                      pickerModels.length === 1 &&
+                      !efforts.includes(activeLevel ?? ""))
+                      ? selectedLevel
+                      : undefined
+                  }
+                  aria-pressed={e === activeLevel}
+                  data-selected={e === activeLevel}
                   onClick={() => {
                     save(
-                      { ...inputs, effort: e },
-                      target.provider === "claude" &&
-                        draft.trim() === "/effort",
+                      {
+                        ...inputs,
+                        effort: e,
+                        modelForTurn:
+                          picked === target.model ? undefined : picked,
+                      },
+                      (target.provider === "claude" ||
+                        target.provider === "pi") &&
+                        ["/effort", "/model"].includes(draft.trim()),
                     );
+                    onModelRepair?.();
                     options(undefined);
                     focus();
                   }}
@@ -971,7 +1293,7 @@ export function NativeComposer({
                       t("Session default", "会话默认值") +
                         " · " +
                         target.effort}
-                  {e === inputs.effort ? " ✓" : ""}
+                  {e === activeLevel ? " ✓" : ""}
                 </button>
               ))}
             </div>
@@ -1035,8 +1357,9 @@ export function NativeComposer({
         {hasItems && (
           <div className="turn-preview">
             <div>
-              {location.host} → {target.host} · {agent} · {target.model} ·{" "}
-              {items.length} {t("selected", "项已选")}
+              {location.host} → {target.host} · {agent} ·{" "}
+              {inputs.modelForTurn ?? target.model} · {items.length}{" "}
+              {t("selected", "项已选")}
             </div>
             <div>
               {items.some((p) => "key" in p)
@@ -1170,6 +1493,94 @@ export function NativeComposer({
             )}
           </div>
         )}
+        {!readOnly && navigating && (
+          <div role="status">
+            {hasItems || inputs.effort
+              ? t(
+                  "Remove files and turn settings first.",
+                  "请先移除附件和本轮设置。",
+                )
+              : emptySummary
+                ? t(
+                    "No content to summarize. Remove summary to switch directly.",
+                    "没有可用的摘要内容。移除 summary 即可直接切换。",
+                  )
+                : !output
+                  ? t(
+                      "/tree N [summary] · Choose another answer number from /tree.",
+                      "/tree N [summary] · 从 /tree 选择其他回复编号。",
+                    )
+                  : argument.endsWith(" summary")
+                    ? t(
+                        "The current model will summarize the branch you leave. History and files stay intact.",
+                        "当前模型将总结离开的分支。保留历史和文件。",
+                      )
+                    : t(
+                        "Continue from this answer in the same session. No model call. History and files stay intact.",
+                        "在原会话从此回复继续，不请求模型。保留历史和文件。",
+                      )}
+          </div>
+        )}
+        {extension && (
+          <div role="status">
+            {t(
+              "Use /extension list to load trusted host extensions and show commands. Use /extension /name args to review a command. Host code can access files and the network. Saved messages may reach the model on later turns.",
+              "输入 /extension list 加载受信主机扩展并查看命令。用 /extension /名称 参数 核对操作。主机代码可访问文件和网络，保存的消息可能在后续轮次发送给模型。",
+            )}
+            {!selected &&
+              t(
+                " One line up to 4096 bytes. No hidden marks or edge spaces.",
+                " 单行最多 4096 字节，请去掉隐藏字符和首尾空格。",
+              )}
+          </div>
+        )}
+        {report && (
+          <div role="status">
+            {t(
+              "Describe the issue in one line. Pi sends the hint and this branch’s conversation text, including expanded prompts and file text, to the current model. Uses quota. Nothing is published.",
+              "请用一行描述问题。Pi 会将提示和当前分支对话文本（含展开提示和文件文字）发给当前模型。消耗额度，不会发布。",
+            )}
+            {!selected &&
+              t(
+                " Enter up to 4096 bytes without hidden marks or edge spaces.",
+                " 最多 4096 字节，请去掉隐藏字符和首尾空格。",
+              )}
+          </div>
+        )}
+        {shell && (
+          <div role="status">
+            {!selected && !["/bash", "/bash "].includes(draft.trimStart())
+              ? t(
+                  "Retype the command on one line up to 4096 bytes. Remove hidden characters and spaces at either end.",
+                  "请重输单行命令，最多 4096 字节，去掉隐藏字符和首尾空格。",
+                )
+              : t(
+                  "/bash command · Review one line before allowing workspace changes. Pi saves the result locally and excludes it from model context.",
+                  "/bash 命令 · 审批前请核对单行命令，可更改工作区。Pi 本地记录结果，不带入模型上下文。",
+                )}
+          </div>
+        )}
+        {exporting && (
+          <div role="status">
+            {t(
+              "/export html or /export jsonl · Download this branch’s conversation text, including expanded instructions and file text. Excludes tools and thinking. Usage and cost are omitted.",
+              "/export html 或 /export jsonl · 下载此分支对话文本，包含展开的指令和文件文字，排除工具记录和思考，不含用量与费用。",
+            )}
+          </div>
+        )}
+        {!readOnly && naming && (
+          <div role="status">
+            {hasItems || inputs.effort
+              ? t(
+                  "Remove files and turn settings first.",
+                  "请先移除附件和本轮设置。",
+                )
+              : t(
+                  "Pi history only · No model call. Start with a letter or digit. Use 1–80 letters, digits, spaces, _ or -. No trailing space.",
+                  "仅改 Pi 历史，不请求模型。限 1–80 个中英文字、数字、空格、_ 或 -。首字符用文字或数字，末尾不能有空格。",
+                )}
+          </div>
+        )}
         {!readOnly && mode && info && (
           <div role="status">
             {hasItems || inputs.effort
@@ -1195,7 +1606,67 @@ export function NativeComposer({
             )}
           </div>
         )}
-        {!readOnly && child && !hasItems && (
+        {!readOnly && child && inputs.effort && (
+          <div role="alert">
+            {t(
+              "Pi subagents use the session’s reasoning level.",
+              "Pi 子任务使用会话默认推理强度。",
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                save({ ...inputs, effort: "", modelForTurn: undefined });
+                focus();
+              }}
+            >
+              {t("Use session default", "恢复会话默认值")}
+            </button>
+          </div>
+        )}
+        {!readOnly && !!resources?.length && (
+          <div role="status">
+            {inputs.effort || hasItems
+              ? t(
+                  "Remove attachments and turn overrides to use a Pi resource.",
+                  "请先移除附件和本轮设置再使用 Pi 资源。",
+                )
+              : resource
+                ? t(
+                    "Pi sends the expanded host instructions and your arguments to this model.",
+                    "Pi 会把展开的主机指令和参数发送给当前模型。",
+                  )
+                : t(
+                    "Choose a host resource, then add arguments. Nothing sent.",
+                    "选择主机资源后可追加参数。尚未发送。",
+                  )}
+            {resource && <code> · {resource.revision.slice(0, 8)}</code>}
+            {!resource && !inputs.effort && !hasItems && (
+              <div className="pi-resources">
+                {resources.map((r) => (
+                  <button
+                    key={r.name}
+                    onClick={() => {
+                      const parts = draft.split(" ");
+                      edit(
+                        "/" +
+                          r.kind +
+                          " " +
+                          r.name +
+                          " " +
+                          parts.slice(2).join(" "),
+                      );
+                      focus();
+                    }}
+                  >
+                    {r.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {!readOnly && child && !hasItems && !inputs.effort && (
           <div role="status">
             {t(
               "Allow one Pi subagent to receive this task only. Uses additional model quota.",
@@ -1213,7 +1684,14 @@ export function NativeComposer({
                 )}
               </div>
             )
-          : notice && <div role="alert">{notice}</div>}
+          : notice === piStatusHint
+            ? availability.report &&
+              availability.report.status !== "ready" && (
+                <div role="alert">
+                  {reason(availability.report.status, t, agent)}
+                </div>
+              )
+            : notice && <div role="alert">{notice}</div>}
         {oversized && (
           <div role="alert">
             {t(
@@ -1225,14 +1703,12 @@ export function NativeComposer({
         {deleted && <div role="status">{deleted}</div>}
         {inputs.invalid && !busy && (
           <div role="alert">
-            {target.provider === "claude" ||
-            target.provider === "pi" ||
-            target.provider === "rpi"
+            {target.provider === "claude" || target.provider === "rpi"
               ? t(
                   "Use @ to include project text. Device files are unavailable.",
                   "用 @ 引用项目文本。当前不可添加设备文件。",
                 )
-              : target.provider !== "codex"
+              : target.provider !== "codex" && target.provider !== "pi"
                 ? t(
                     `${agent} accepts text messages only.`,
                     `${agent} 仅支持文本消息。`,
@@ -1258,6 +1734,14 @@ export function NativeComposer({
             {t(
               "Turn or delivery options changed. Your draft was kept.",
               "轮次或发送方式已变化，草稿已保留。",
+            )}
+          </div>
+        )}
+        {waitingForPi && (
+          <div role="status">
+            {t(
+              "Wait for Pi to confirm the live input before adding to the platform queue. You can still steer or send a follow-up.",
+              "请等 Pi 确认本轮输入后再加入平台队列。仍可引导本轮或发送后续输入。",
             )}
           </div>
         )}
@@ -1288,7 +1772,13 @@ export function NativeComposer({
                 onClick={() => selectCommand(entry)}
               >
                 <b>/{entry.name}</b>
-                <span>{describeCommand(entry.name, draft, t)}</span>
+                <span>
+                  {target.provider === "pi" && entry.name === "skill"
+                    ? t("Use a host skill", "使用主机技能")
+                    : entry.name === "template"
+                      ? t("Expand a host prompt", "展开主机提示模板")
+                      : describeCommand(entry.name, draft, t)}
+                </span>
                 <small>
                   {entry.source === "platform" ? "YiwoCode" : agent}
                 </small>
@@ -1342,7 +1832,7 @@ export function NativeComposer({
           }}
           onKeyDown={(e) => {
             if (
-              typed !== undefined &&
+              (typed !== undefined || e.key === "Tab") &&
               !e.nativeEvent.isComposing &&
               !composing.current &&
               e.nativeEvent.keyCode !== 229 &&
@@ -1351,6 +1841,33 @@ export function NativeComposer({
               !e.metaKey &&
               !e.shiftKey
             ) {
+              if (
+                e.key === "Tab" &&
+                resources?.length &&
+                !resource &&
+                !inputs.effort &&
+                !hasItems
+              ) {
+                const { selectionStart: at, selectionEnd: end } =
+                  e.currentTarget;
+                const prefix = draft.slice(0, at);
+                const suffix = draft.slice(at);
+                const match = resources.find((r) =>
+                  ("/" + r.kind + " " + r.name).startsWith(prefix),
+                );
+                if (
+                  match &&
+                  prefix.includes(" ") &&
+                  at === end &&
+                  (!suffix || suffix.startsWith(" "))
+                ) {
+                  e.preventDefault();
+                  if (!e.repeat)
+                    edit("/" + match.kind + " " + match.name + (suffix || " "));
+                  return;
+                }
+              }
+              if (typed === undefined) return;
               if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
@@ -1439,6 +1956,9 @@ export function NativeComposer({
                 input.value = text.slice(0, start) + text.slice(caret);
                 input.setSelectionRange(start, start);
                 edit(input.value);
+                // End the native edit before the dialog takes focus. Chrome
+                // can otherwise restore focus without a live text selection.
+                input.blur();
                 choose(token[1]);
                 return;
               }
@@ -1484,7 +2004,7 @@ export function NativeComposer({
                 >
                   @
                 </button>
-                {target.provider === "codex" && (
+                {(target.provider === "codex" || target.provider === "pi") && (
                   <button
                     className="device-pick"
                     aria-label={t("Add from this device", "从此设备添加")}
@@ -1526,30 +2046,36 @@ export function NativeComposer({
           </div>
           <small>
             {(target.provider === "codex" ||
-              (target.provider === "claude" &&
-                availability.has("reasoning"))) &&
+              ((target.provider === "claude" || target.provider === "pi") &&
+                (availability.has("reasoning") ||
+                  (target.provider === "pi" &&
+                    (availability.has("model.set") ||
+                      !!inputs.modelForTurn))))) &&
             !readOnly ? (
               <button
+                id="turn-effort"
                 className="turn-effort"
                 aria-label={t("Turn settings", "本轮参数")}
                 aria-haspopup="dialog"
                 disabled={busy}
                 onClick={configure}
               >
-                {agent} · {target.model} · {inputs.effort || target.effort}
+                {agent} · {inputs.modelForTurn ?? target.model} ·{" "}
+                {inputs.effort || target.effort}
                 {inputs.effort && t(" · This turn", " · 仅本轮")} ▾
               </button>
             ) : (
               <>
                 {agent} · {target.model} · {target.effort}
-                {target.provider === "pi" ||
-                target.provider === "rpi" ||
-                target.provider === "claude" ||
-                target.provider === "agy" ||
-                target.provider === "grok"
-                  ? t(" · Text input", " · 文本输入")
-                  : target.provider !== "codex" &&
-                    t(" · Text only", " · 仅文本")}
+                {target.provider === "pi"
+                  ? t(" · Files with @", " · 使用 @ 添加文件")
+                  : target.provider === "rpi" ||
+                      target.provider === "claude" ||
+                      target.provider === "agy" ||
+                      target.provider === "grok"
+                    ? t(" · Text input", " · 文本输入")
+                    : target.provider !== "codex" &&
+                      t(" · Text only", " · 仅文本")}
               </>
             )}
           </small>
@@ -1583,7 +2109,12 @@ export function NativeComposer({
                 key={choice.type + "-" + choice.turnId}
                 className="primary"
                 disabled={
-                  !ready || blocked || busy || inputs !== emptyInputs || !valid
+                  !ready ||
+                  blocked ||
+                  waitingForPi ||
+                  busy ||
+                  inputs !== emptyInputs ||
+                  !valid
                 }
                 onClick={() => {
                   submit(action);
@@ -1610,16 +2141,41 @@ export function NativeComposer({
                 missing ||
                 (hasItems && !audience) ||
                 !draft.trim() ||
-                (child && (hasItems || !delegation(draft))) ||
+                blockedDelegation ||
                 state.controls.blocksStart
               }
               onClick={send}
             >
-              {upload
-                ? t("Upload and send", "上传并发送")
-                : delivery
-                  ? t("Send as new turn", "作为新轮次发送")
-                  : t("Send", "发送")}
+              {extension
+                ? listing
+                  ? t("List commands", "查看命令")
+                  : t("Review command", "核对命令")
+                : report
+                  ? t("Draft summary", "生成摘要")
+                  : shell
+                    ? t("Review command", "核对命令")
+                    : exporting
+                      ? t("Download branch", "下载分支")
+                      : navigating
+                        ? argument.endsWith(" summary")
+                          ? t("Switch and summarize", "切换并总结")
+                          : t("Switch branch", "切换分支")
+                        : naming
+                          ? t("Rename Pi history", "更改 Pi 历史名称")
+                          : route.kind === "action" &&
+                              route.entry.name === "tree" &&
+                              !route.arguments.trim()
+                            ? t("View tree", "查看会话树")
+                            : route.kind === "action" &&
+                                route.entry.name === "model" &&
+                                target.provider === "pi" &&
+                                !route.arguments.trim()
+                              ? t("Choose model", "选择模型")
+                              : upload
+                                ? t("Upload and send", "上传并发送")
+                                : delivery
+                                  ? t("Send as new turn", "作为新轮次发送")
+                                  : t("Send", "发送")}
             </button>
           )}
         </footer>

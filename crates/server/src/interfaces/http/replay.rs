@@ -53,6 +53,9 @@ fn attribution(origin: &Origin) -> Value {
     if let Some(exec) = &origin.execution {
         let mut info = binding(exec);
         info["provider"] = json!(exec.provider);
+        if let Some(model) = &origin.turn_model {
+            info["turnModel"] = json!(model);
+        }
         result["execution"] = info;
     }
     result
@@ -97,6 +100,7 @@ pub(super) fn event(id: &str, e: &Event) -> Result<Value> {
         }
         if let Some(activity) = &body.activity {
             match activity {
+                Activity::ContextOverflow => result["payload"]["contextOverflow"] = json!(true),
                 Activity::RateLimited => result["payload"]["rateLimited"] = json!(true),
                 Activity::PermissionDenied => result["payload"]["permissionDenied"] = json!(true),
                 Activity::UnsupportedQuestion => {
@@ -179,7 +183,7 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                 Value::Array(items.iter().map(|e| event(&id, e)).collect::<Result<_>>()?);
         }
         Data::Snapshot {
-            follow_up,
+            follow_ups,
             prompts,
             coding,
             queue,
@@ -215,7 +219,7 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
                     .as_ref()
                     .and_then(|t| t.attempt.as_ref())
                     .into_iter()
-                    .chain(follow_up.as_deref())
+                    .chain(&follow_ups)
                     .map(super::commands::attempt)
                     .collect(),
             );

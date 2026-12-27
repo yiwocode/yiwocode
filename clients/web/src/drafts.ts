@@ -19,6 +19,7 @@ export type Reading = {
 };
 
 type Submission = {
+  admitted?: boolean;
   delivery?: Delivery;
   inputs?: TurnInputs;
   compact?: boolean;
@@ -30,6 +31,7 @@ type Submission = {
 };
 
 type Composition = {
+  earlier?: Submission[];
   delivery?: Delivery | undefined;
   inputs?: TurnInputs | undefined;
   draft: string;
@@ -131,7 +133,11 @@ function restore(raw: string, scope: string, room: Snapshot): Saved {
         ...delivery(copy.delivery),
       };
     }),
+    ...(body.earlier !== undefined && {
+      earlier: restoreEarlier(body.earlier, sent),
+    }),
     submitted: sent && {
+      ...(sent.admitted === true && { admitted: true }),
       ...delivery(sent.delivery),
       ...(sent.inputs !== undefined && { inputs: restoreInputs(sent.inputs) }),
       ...(sent.compact === true && {
@@ -169,10 +175,62 @@ function restore(raw: string, scope: string, room: Snapshot): Saved {
     : switched(previous, room, saved.composition);
 }
 
+function restoreEarlier(
+  value: unknown,
+  current: ReturnType<typeof record> | null,
+) {
+  check(current && Array.isArray(value) && value.length < 64);
+  const turn = delivery(current.delivery).delivery?.turnId;
+  const seen = new Set([text(current.command)]);
+  return value.map((v) => {
+    const row = record(v);
+    const target = delivery(row.delivery).delivery;
+    const command = text(row.command);
+    check(
+      target &&
+        target.type !== "queue.add" &&
+        target.turnId === turn &&
+        !seen.has(command),
+    );
+    seen.add(command);
+    return {
+      command,
+      delivery: target,
+      admitted: true,
+      revision: sequence(row.revision),
+      turnId: null,
+      value: message(row.value),
+    };
+  });
+}
+
+export function anotherInput(body: Composition, turn: string | undefined) {
+  const sent = body.submitted;
+  return (
+    !!turn &&
+    sent?.admitted === true &&
+    !sent.turnId &&
+    sent.delivery?.turnId === turn &&
+    sent.delivery.type !== "queue.add" &&
+    (body.earlier?.length ?? 0) < 63
+  );
+}
+
+// Only the current receipt is polled. Return to the previous accepted
+// input after a terminal result, a refusal or explicit local discard.
+export function retire(body: Composition): Composition {
+  if (!body.earlier?.length) return { ...body, submitted: null };
+  const earlier = body.earlier.slice();
+  const submitted = earlier.pop()!;
+  const next: Composition = { ...body, earlier, submitted };
+  if (!earlier.length) delete next.earlier;
+  return next;
+}
+
 export function recover(body: Composition): Partial<Saved> {
   const sent = body.submitted;
   if (!sent) return {};
-  const composition = { ...body, submitted: null };
+  const composition = retire(body);
   if (sent.compact) return { composition };
   if (!body.draft && !body.inputs && !body.delivery)
     return {
@@ -319,8 +377,17 @@ export class Drafts {
         sent.delivery &&
         sent.delivery.type !== "queue.add" &&
         !ack.consumed
-      )
+      ) {
+        if (!sent.admitted && ack.turnId === sent.delivery.turnId)
+          entry.save({
+            composition: { ...body, submitted: { ...sent, admitted: true } },
+          });
         return;
+      }
+      if (ack.consumed) {
+        entry.save({ composition: retire(body) });
+        return;
+      }
       // Keep the most recent file labels in memory for the matching native
       // timeline item. An acknowledgement by itself cannot prove delivery.
       if (ack.turnId && sent.inputs?.items.length)
@@ -335,7 +402,10 @@ export class Drafts {
       const submitted =
         !sent.delivery &&
         room.native &&
-        !(sent.compact && ["codex", "claude"].includes(room.native.provider)) &&
+        !(
+          sent.compact &&
+          ["codex", "claude", "pi"].includes(room.native.provider)
+        ) &&
         ack.turnId
           ? { ...sent, turnId: ack.turnId, revision: ack.revision }
           : null;

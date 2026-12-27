@@ -13,6 +13,8 @@ struct Draft {
     saved: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pi_delivery: Option<Box<super::PiDelivery>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier_pi: Vec<super::PiDelivery>,
 }
 
 impl Session<'_> {
@@ -56,6 +58,15 @@ impl Session<'_> {
             position.pi_delivery = draft
                 .pi_delivery
                 .filter(|pending| pending.text.len() <= 4096);
+            if let Some(active) = &position.pi_delivery
+                && draft.earlier_pi.len() < 64
+                && draft
+                    .earlier_pi
+                    .iter()
+                    .all(|p| p.admitted && p.turn == active.turn && p.text.len() <= 4096)
+            {
+                position.earlier_pi = draft.earlier_pi;
+            }
             position.scope = Some(draft.scope);
         }
         Ok(true)
@@ -123,6 +134,7 @@ impl Connections {
                     drafts.push(Draft {
                         scope: scope.clone(),
                         pi_delivery: position.pi_delivery.clone(),
+                        earlier_pi: position.earlier_pi.clone(),
                         text,
                         saved,
                     });

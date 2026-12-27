@@ -411,6 +411,7 @@ where
             (&Method::POST, path)
                 if path.starts_with("sessions/")
                     && (path.ends_with("/commands")
+                        || path.ends_with("/export")
                         || native::session(path).is_some()
                         || path.ends_with("/parameters")
                         || path.ends_with("/attachments/lookup")
@@ -612,6 +613,35 @@ where
                 }
                 if path == "settings" {
                     return state.settings(&session, &request, &data).await;
+                }
+                if method == Method::POST
+                    && let Some(key) = path
+                        .strip_prefix("sessions/")
+                        .and_then(|v| v.strip_suffix("/export"))
+                {
+                    let id =
+                        crate::domain::authorization::SessionId::decode(key).ok_or(NotFound)?;
+                    let request: yiwocode_protocol::native::export::Request =
+                        http::decode(http::VERSION, &data).map_err(|_| InvalidArgument)?;
+                    let mut plan = state
+                        .flow
+                        .capability_plan(&session, id)
+                        .await
+                        .map_err(projects::error)?;
+                    drop(state);
+                    let bytes = plan.export(&request).await.map_err(projects::error)?;
+                    let mut state = service.lock().await;
+                    let current = state
+                        .flow
+                        .capability_plan(&session, id)
+                        .await
+                        .map_err(projects::error)?;
+                    plan.verify_export(current).map_err(projects::error)?;
+                    drop(state);
+                    return Ok(Response::new(serde_json::json!({
+                        "sessionId":key,"bindingId":request.binding_id,"revision":request.expected_revision,
+                        "format":request.format,"content":data_encoding::BASE64.encode(&bytes)
+                    }).to_string()));
                 }
                 if method == Method::GET
                     && let Some(key) = path

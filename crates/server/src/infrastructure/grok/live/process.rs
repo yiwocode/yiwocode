@@ -119,6 +119,7 @@ pub(crate) async fn probe() -> Probe {
         version,
         models: if status == Status::Ready {
             vec![Model {
+                service_revision: None,
                 id: crate::infrastructure::models::grok()
                     .unwrap_or_default()
                     .into(),

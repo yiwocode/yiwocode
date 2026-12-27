@@ -1,6 +1,7 @@
 //! Each key can start at most one thread. The durable attempt precedes the
 //! native write. A lost response cannot create an executable binding.
 pub(super) mod forks;
+mod pi;
 use super::{Store, authorization::current_authority, locations, step_up::one};
 use crate::{
     application::login::{
@@ -33,6 +34,7 @@ use std::{path::PathBuf, time::Instant};
 #[derive(PartialEq, Eq)]
 pub(crate) struct Target {
     fork: Option<forks::Source>,
+    pi_branch: Option<pi::Source>,
     server: String,
     project: Option<ProjectId>,
     pub(super) path: PathBuf,
@@ -49,6 +51,7 @@ pub(crate) enum Prepared {
     Rpi(std::path::PathBuf),
     Acp(Box<Acp>),
     Pi,
+    PiBranch(Box<crate::infrastructure::pi::live::Branch>),
     Agy,
     Grok,
     Claude,
@@ -153,8 +156,17 @@ pub(super) async fn target(
     let path = parent
         .coding_path(&location.root, &identity)
         .map_err(Error::Worktree)?;
+    let (fork, pi_branch) = if input.profile == "pi" {
+        (
+            None,
+            pi::resolve(db, actor, selection, parent, &path).await?,
+        )
+    } else {
+        (forks::resolve(db, actor, selection).await?, None)
+    };
     Ok(Target {
-        fork: forks::resolve(db, actor, selection).await?,
+        fork,
+        pi_branch,
         server,
         project: location.managed.map(|_| project),
         path,
@@ -252,15 +264,21 @@ impl CodingStore for Store {
             Provider::Codex => probe().await,
         };
         if result.status != crate::domain::native::Status::Ready
-            || !result
-                .models
-                .iter()
-                .any(|m| m.id == t.model && m.efforts.contains(&t.effort))
+            || !result.models.iter().any(|m| {
+                m.id == t.model
+                    && m.efforts.contains(&t.effort)
+                    && (t.provider != Provider::Pi || m.service_revision == Some(t.revision))
+            })
         {
             return Err(Error::Conflict);
         }
         match t.provider {
             Provider::Acp => Err(Error::Conflict),
+            Provider::Pi if t.pi_branch.is_some() => Ok(Prepared::PiBranch(Box::new(
+                crate::infrastructure::pi::live::Branch::prepare()
+                    .await
+                    .map_err(native_error)?,
+            ))),
             Provider::Pi => Ok(Prepared::Pi),
             Provider::Agy => Ok(Prepared::Agy),
             Provider::Grok => Ok(Prepared::Grok),
@@ -349,6 +367,13 @@ impl CodingStore for Store {
                 live.open(slot).await.map_err(native_error)?;
             }
             Prepared::Clear(live) => live.send().await.map_err(native_error)?,
+            Prepared::PiBranch(copy) => {
+                let source = expected.pi_branch.as_ref().ok_or(Failure::InvalidState)?;
+                let destination = self.2.as_ref().ok_or(Error::Missing)?.pi_sessions(id);
+                copy.send(&source.branch, source.position, &destination)
+                    .await
+                    .map_err(native_error)?;
+            }
             Prepared::Pi | Prepared::Grok | Prepared::Agy | Prepared::Claude => (),
             Prepared::Rpi(dir) => *dir = self.2.as_ref().ok_or(Error::Missing)?.rpi_sessions(id),
         }
@@ -364,9 +389,17 @@ impl CodingStore for Store {
         let thread = match &mut attempt.process {
             Prepared::Codex(live) => live.opened().await.map_err(native_error)?,
             Prepared::Acp(live) => live.opened().await.map_err(native_error)?,
-            Prepared::Pi => crate::infrastructure::pi::live::create(&t.path, &t.model, &t.effort)
-                .await
-                .map_err(native_error)?,
+            Prepared::PiBranch(copy) => {
+                let source = t.pi_branch.as_ref().ok_or(Failure::InvalidState)?;
+                copy.observe(&source.branch.id)
+                    .await
+                    .map_err(native_error)?
+            }
+            Prepared::Pi => {
+                crate::infrastructure::pi::live::create(&t.path, &t.model, &t.effort, t.revision)
+                    .await
+                    .map_err(native_error)?
+            }
             Prepared::Grok => crate::infrastructure::grok::live::create(&t.path)
                 .await
                 .map_err(native_error)?,
@@ -432,6 +465,15 @@ impl CodingStore for Store {
         one(sqlx::query("INSERT INTO bindings(binding_id,session_id,profile_id,profile_revision,model,namespace,native_id)
             SELECT lower(hex(randomblob(16))),session_id,profile_id,profile_revision,model,?,?
             FROM sessions WHERE session_id=?").bind(namespace(&selection.input.profile).ok_or(Error::Invalid)?).bind(thread).bind(id.encode()).execute(&mut *tx).await?.rows_affected())?;
+        if let Some(source) = expected.pi_branch {
+            let Prepared::PiBranch(ref copy) = process else {
+                return Err(Failure::InvalidState.into());
+            };
+            let digest = copy.digest.as_ref().ok_or(Failure::InvalidState)?;
+            sqlx::query("INSERT INTO pi_branches(session_id,command_id,source_revision,position,digest) VALUES(?,?,?,?,?)")
+                .bind(id.encode()).bind(source.command).bind(source.revision)
+                .bind(source.position).bind(digest).execute(&mut *tx).await?;
+        }
         if let Some(source) = expected.fork {
             sqlx::query(
                 "INSERT INTO claude_forks(session_id,command_id,source_revision,cleared) VALUES(?,?,?,?)",

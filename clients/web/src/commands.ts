@@ -1,9 +1,11 @@
 import {
   validLocal,
+  piLocal,
   type LocalPart,
   validChoice,
   type Choice,
 } from "./structured";
+import { matchesResource, type PromptResource } from "./promptResource";
 import { resolveSlash } from "./slash";
 import { current, Failure, record, request, text, type Identity } from "./api";
 import {
@@ -43,7 +45,12 @@ export type Action =
       type: "turn.start";
       payload: {
         content: TurnPart[];
-        overrides?: TurnOptions | { subagent: true } | Choice;
+        overrides?:
+          | TurnOptions
+          | { modelForTurn: string; reasoning: string }
+          | { resource: PromptResource }
+          | { subagent: true }
+          | Choice;
       };
     }
   | { type: "turn.interrupt"; payload: { turnId: string } }
@@ -171,14 +178,19 @@ export async function sendCommand(
     check(!state.shared && !state.archived && fitsCommand(state, action));
     if (state.native.provider !== "codex")
       check(
-        (state.native.provider === "claude" &&
+        ((state.native.provider === "claude" ||
+          state.native.provider === "pi") &&
           action.type === "turn.start" &&
           !state.active &&
           !action.payload.overrides &&
           action.payload.content.length === 1 &&
           action.payload.content[0]?.type === "native_command" &&
           (action.payload.content[0].name === "compact" ||
-            validLocal(action.payload.content[0]))) ||
+            ((state.native.provider === "claude"
+              ? !piLocal(action.payload.content[0].name) ||
+                piLocal(action.payload.content[0].name)?.action === "rename"
+              : !!piLocal(action.payload.content[0].name)) &&
+              validLocal(action.payload.content[0])))) ||
           (state.native.provider === "pi" &&
             (action.type === "turn.steer" ||
               action.type === "turn.follow_up")) ||
@@ -188,6 +200,16 @@ export async function sendCommand(
             (action.type === "input.respond" ||
               (action.type === "turn.start" &&
                 (!action.payload.overrides ||
+                  (state.native.provider === "pi" &&
+                    "reasoning" in action.payload.overrides &&
+                    ("modelForTurn" in action.payload.overrides
+                      ? Object.keys(action.payload.overrides).length === 2 &&
+                        action.payload.overrides.modelForTurn.split("/")[0] ===
+                          state.native.model.split("/")[0]
+                      : Object.keys(action.payload.overrides).length === 1) &&
+                    /^[a-zA-Z0-9-]{1,32}$/.test(
+                      action.payload.overrides.reasoning ?? "",
+                    )) ||
                   (state.native.provider === "claude" &&
                     "reasoning" in action.payload.overrides &&
                     Object.keys(action.payload.overrides).length === 1 &&
@@ -205,6 +227,8 @@ export async function sendCommand(
                   .every(
                     (part) =>
                       part.type === "line_reference" ||
+                      (state.native?.provider === "pi" &&
+                        (part.type === "file" || part.type === "image")) ||
                       part.type === "file_reference",
                   )))) ||
           (["claude", "pi", "rpi"].includes(state.native.provider) &&
@@ -215,6 +239,13 @@ export async function sendCommand(
             (!action.payload.overrides ||
               (state.native.provider === "claude" &&
                 validChoice(action.payload.overrides)) ||
+              (state.native.provider === "pi" &&
+                "resource" in action.payload.overrides &&
+                action.payload.content[0]?.type === "text" &&
+                matchesResource(
+                  action.payload.overrides.resource,
+                  action.payload.content[0].text,
+                )) ||
               (state.native.provider === "pi" &&
                 "subagent" in action.payload.overrides &&
                 action.payload.overrides.subagent === true)) &&

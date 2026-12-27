@@ -568,3 +568,23 @@ fn malformed_system_pair_seals_the_reader() {
         assert!(send(&mut pi, system("message_end")).is_err());
     }
 }
+
+#[test]
+fn pi_editor_suggestions_are_private_replaceable_text() {
+    let mut pi = start();
+    let editor = |id: &str, text: &str| json!({"type":"extension_ui_request","method":"set_editor_text","id":id,"text":text});
+    send(&mut pi, json!({"type":"extension_ui_request","method":"setWidget","id":"widget","widgetKey":"set_editor_text","widgetLines":["title"]})).unwrap();
+    for (id, text) in [("one", "Draft"), ("two", "Changed")] {
+        send(&mut pi, editor(id, text)).unwrap();
+        let items = pi.extensions().unwrap().items;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].key, "ext.pi.editor.0");
+        assert!(
+            matches!(&items[1].content,crate::display::Content::Text { text: value, .. } if value==text)
+        );
+    }
+    for (id, text) in [("three", ""), ("four", "Authorization: private")] {
+        send(&mut pi, editor(id, text)).unwrap();
+        assert_eq!(pi.extensions().unwrap().items.len(), 1);
+    }
+}

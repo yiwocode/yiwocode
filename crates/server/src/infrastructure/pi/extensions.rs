@@ -28,7 +28,7 @@ impl Pi {
     pub fn extension_kind(method: &str) -> Result<Kind> {
         match method {
             "setStatus" => Ok(Kind::Status),
-            "setWidget" => Ok(Kind::Widget),
+            "setWidget" | "set_editor_text" => Ok(Kind::Widget),
             _ => Err(PiError::Unsupported),
         }
     }
@@ -51,6 +51,31 @@ impl Pi {
 }
 
 impl Entries {
+    pub(super) fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub(super) fn display(&mut self, request: &Value) -> Result<()> {
+        if request["type"] != "extension_ui_request" {
+            return Err(PiError::Protocol);
+        }
+        let id = request["id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .ok_or(PiError::Protocol)?;
+        match request["method"].as_str() {
+            Some("notify") => self.update(id, Kind::Notification, request),
+            Some("setTitle") => self.update(id, Kind::Badge, request),
+            Some(method) => self.update(id, Pi::extension_kind(method)?, request),
+            None => Err(PiError::Protocol),
+        }?;
+        // Leave room for context and historical usage in the same private frame.
+        if self.bytes > 48 * 1024 || self.items.len() > 96 {
+            return Err(PiError::Limit);
+        }
+        Ok(())
+    }
+
     pub(super) fn contains(&self, id: &str) -> bool {
         self.receipts.contains_key(id)
     }
@@ -76,7 +101,18 @@ impl Entries {
                     .map(|s| s.as_str().map(str::to_owned).ok_or(PiError::Protocol))
                     .transpose()?,
             ),
+            Kind::Widget if v["method"] == "set_editor_text" => (
+                "method",
+                "editor",
+                Some(v["text"].as_str().ok_or(PiError::Protocol)?.to_owned()),
+            ),
             Kind::Widget => ("widgetKey", "widget", widget(v)?),
+            Kind::Notification => (
+                "method",
+                "notification",
+                v["message"].as_str().map(str::to_owned),
+            ),
+            Kind::Badge => ("method", "title", v["title"].as_str().map(str::to_owned)),
             _ => return Err(PiError::Unsupported),
         };
         let native = v[field]
@@ -84,7 +120,10 @@ impl Entries {
             .filter(|k| k.len() <= 128 && !k.trim().is_empty() && !k.chars().any(char::is_control))
             .ok_or(PiError::Protocol)?;
         // Keep the native name private and never recycle a slot after a clear.
-        let slot = if let Some(index) = self
+        let slot = if name == "editor" {
+            // One editor per submission, independent of named widget keys.
+            0
+        } else if let Some(index) = self
             .keys
             .iter()
             .position(|(k, s)| *k == kind && s == native)

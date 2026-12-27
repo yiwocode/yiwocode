@@ -16,6 +16,14 @@ pub enum Local {
     Untag,
     /// Set the native session title.
     Rename(String),
+    /// Select the active branch in the current Pi history.
+    Navigate(String),
+    /// An isolated Pi workspace command, excluded from model context.
+    Bash(String),
+    /// Generate a private draft from branch text without publishing.
+    BugSummary(String),
+    /// Discover or request an installed Pi extension command.
+    Extension(String),
     /// Set the native session color.
     Color(String),
     /// User-directed, foreground Claude review of explicit inline text only.
@@ -31,7 +39,28 @@ pub enum Local {
     /// Drop the active goal.
     ClearGoal,
 }
+fn valid_line(command: &str) -> bool {
+    !command.is_empty()
+        && command.len() <= 4096
+        && command.trim_matches(super::slash::space) == command
+        && !command.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
 impl Local {
+    /// Operations that must never be dispatched to a different provider.
+    pub fn pi_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Navigate(_) | Self::Extension(_) | Self::Bash(_) | Self::BugSummary(_)
+        )
+    }
+    /// Explicit local actions supported by the Pi bridge.
+    pub fn pi_local(&self) -> bool {
+        self.pi_only() || matches!(self, Self::Rename(_))
+    }
+
     /// Exact built-in command name.
     pub fn name(&self) -> &'static str {
         match self {
@@ -44,6 +73,10 @@ impl Local {
             Self::Recap => "recap",
             Self::ListAgents => "list-agents",
             Self::Rename(_) => "rename",
+            Self::Bash(_) => "bash",
+            Self::Extension(_) => "extension",
+            Self::BugSummary(_) => "bug-summary",
+            Self::Navigate(_) => "tree",
             Self::Color(_) => "color",
             Self::Goal | Self::RunGoal(_) | Self::ClearGoal => "goal",
         }
@@ -54,7 +87,14 @@ impl Local {
             Self::Archive => "session.archive",
             Self::Unarchive => "session.unarchive",
             Self::Tag(_) | Self::Untag => "session.metadata.update",
-            Self::Rename(_) | Self::Title(_) => "session.name.set",
+            Self::Bash(_)
+            | Self::Extension(_)
+            | Self::BugSummary(_)
+            | Self::Navigate(_)
+            | Self::Rename(_) => super::shortcuts::pi_command(self.name())
+                .expect("bundled Pi command")
+                .required(self.argument()),
+            Self::Title(_) => "session.name.set",
             Self::Color(_) => "display.theme",
             Self::Review(_) => "command.review",
             Self::Recap => "nativeCommands.invoke",
@@ -68,7 +108,11 @@ impl Local {
     pub fn argument(&self) -> &str {
         match self {
             Self::Archive | Self::Unarchive | Self::Untag => "",
-            Self::Review(s) => s,
+            Self::Review(s)
+            | Self::Extension(s)
+            | Self::BugSummary(s)
+            | Self::Bash(s)
+            | Self::Navigate(s) => s,
             Self::Title(s) | Self::Tag(s) | Self::Rename(s) | Self::Color(s) | Self::RunGoal(s) => {
                 s
             }
@@ -106,6 +150,18 @@ impl Local {
     pub fn valid(&self) -> bool {
         match self {
             Self::Archive | Self::Unarchive | Self::Untag => true,
+            Self::Extension(command) => {
+                let name = command.split(' ').next().and_then(|s| s.strip_prefix('/'));
+                command == "list"
+                    || (valid_line(command)
+                        && name.is_some_and(|s| {
+                            (1..=128).contains(&s.len())
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b".:_-".contains(&b))
+                        }))
+            }
+            Self::Bash(command) | Self::BugSummary(command) => valid_line(command),
+            Self::Navigate(argument) => super::tree::Navigation::parse(argument).is_some(),
             Self::Title(title) | Self::Tag(title) | Self::Rename(title) => {
                 !title.is_empty()
                     && title.chars().count() <= 80
@@ -169,7 +225,6 @@ impl Local {
             ("native-title", Some(s)) => Self::Title(s.into()),
             ("native-tag", Some(s)) => Self::Tag(s.into()),
             ("native-untag", None) => Self::Untag,
-            ("rename", Some(s)) => Self::Rename(s.into()),
             ("color", Some(s)) => Self::Color(s.into()),
             ("code-review", Some(s)) => Self::Review(s.into()),
             ("recap", None) => Self::Recap,
@@ -177,6 +232,16 @@ impl Local {
             ("goal", None) => Self::Goal,
             ("goal", Some("clear")) => Self::ClearGoal,
             ("goal", Some(s)) => Self::RunGoal(s.strip_prefix("run ")?.into()),
+            (name, Some(s)) => {
+                use super::shortcuts::{PiAction, pi_command};
+                match pi_command(name)?.action? {
+                    PiAction::Navigate => Self::Navigate(s.into()),
+                    PiAction::Extension => Self::Extension(s.into()),
+                    PiAction::BugSummary => Self::BugSummary(s.into()),
+                    PiAction::Bash => Self::Bash(s.into()),
+                    PiAction::Rename => Self::Rename(s.into()),
+                }
+            }
             _ => return None,
         };
         op.valid().then_some(op)
@@ -257,5 +322,54 @@ fn claude_history_writes_are_distinct_exact_commands() {
         ("native-delete", None),
     ] {
         assert!(Local::parse(name, arg).is_none());
+    }
+}
+
+#[test]
+fn direct_bash_requires_an_exact_explicit_command() {
+    let command = Local::parse("bash", Some("printf hello")).unwrap();
+    assert!(command.pi_only());
+    assert!(Local::part(&command.payload()["content"][0]) == Some(command));
+    for text in [
+        "",
+        " hi",
+        "ls ",
+        "echo\ncmd",
+        "\u{feff}printf hello",
+        "pwd\u{feff}",
+        "printf\u{2028}hello",
+        "printf\u{2029}hello",
+        "h\u{202e}i",
+        &"字".repeat(1366),
+    ] {
+        assert!(Local::parse("bash", Some(text)).is_none());
+        assert!(Local::parse("bug-summary", Some(text)).is_none());
+        assert!(Local::parse("extension", Some(text)).is_none());
+    }
+}
+
+#[test]
+fn extension_commands_preserve_explicit_arguments_and_scope() {
+    for (arg, feature) in [
+        ("list", "extension.list"),
+        ("/note:2 \"two words\" 中文", "extension.invoke"),
+        ("/list", "extension.invoke"),
+    ] {
+        let cmd = Local::parse("extension", Some(arg)).unwrap();
+        assert!(cmd.pi_only());
+        assert_eq!(cmd.feature(), feature);
+        assert_eq!(cmd.argument(), arg);
+        assert!(Local::part(&cmd.payload()["content"][0]) == Some(cmd));
+    }
+    for invalid in [
+        "list now",
+        "/",
+        "//note",
+        "/note\targ",
+        "/note \u{2066}",
+        "/note ",
+        &format!("/{}", "a".repeat(129)),
+    ] {
+        assert!(Local::parse("extension", Some(invalid)).is_none());
     }
 }

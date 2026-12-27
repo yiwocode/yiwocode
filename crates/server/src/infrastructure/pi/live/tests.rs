@@ -15,7 +15,7 @@ fn consumption_requires_a_distinct_entry_on_the_exact_live_attempt() {
         turn: "t".into(),
         generation: 2,
     };
-    receipt.pending = Some((key.clone(), LiveAction::FollowUp));
+    receipt.pending.push((key.clone(), LiveAction::FollowUp));
     for (field, value) in [
         ("entry", json!("ffffeeee")),
         ("entry", json!("invalid!")),
@@ -49,52 +49,76 @@ fn malformed_driver_frames_are_private() {
 
 #[test]
 fn interruption_requires_a_verified_removal_or_freezes_the_whole_run() {
-    let mut receipt = Receipt {
-        pending: Some((
-            Key {
-                attempt: "child".into(),
-                generation: 7,
-                turn: "parent".into(),
-            },
-            LiveAction::FollowUp,
-        )),
-        consumed: false,
+    let item = |attempt: &str| Key {
+        attempt: attempt.into(),
+        generation: 7,
+        turn: "parent".into(),
     };
-    let removed = || Removed {
-        attempt: "child".into(),
+    let mut receipt = Receipt {
+        pending: vec![
+            (item("first"), LiveAction::FollowUp),
+            (item("next"), LiveAction::FollowUp),
+            (item("urgent"), LiveAction::Steer),
+        ],
+        entries: vec![],
+    };
+    let removed = |attempt: &str| Removed {
+        attempt: attempt.into(),
         generation: 7,
         turn: "parent".into(),
         mode: "follow_up".into(),
     };
-    assert!(receipt.verify_end(None).is_err());
+    let accept = |attempt: &str, mode: &str, entry: &str| Frame::Consumed {
+        attempt: attempt.into(),
+        generation: 7,
+        turn: "parent".into(),
+        mode: mode.into(),
+        entry: entry.into(),
+    };
+    let parent = Some("abcd0011");
     assert!(
         receipt
-            .verify_end(Some(Removed {
-                generation: 8,
-                ..removed()
-            }))
+            .consume(parent, accept("next", "follow_up", "abcd0012"))
             .is_err()
     );
+    receipt
+        .consume(parent, accept("urgent", "steer", "abcd0012"))
+        .unwrap();
     assert!(
         receipt
-            .verify_end(Some(Removed {
-                mode: "steer".into(),
-                ..removed()
-            }))
+            .consume(parent, accept("first", "follow_up", "abcd0012"))
             .is_err()
     );
+    assert!(receipt.verify_end(&[]).is_err());
+    for invalid in [
+        Removed {
+            generation: 8,
+            ..removed("first")
+        },
+        Removed {
+            mode: "steer".into(),
+            ..removed("first")
+        },
+        Removed {
+            turn: "other".into(),
+            ..removed("first")
+        },
+        removed("next"),
+    ] {
+        assert!(receipt.verify_end(&[invalid, removed("next")]).is_err());
+    }
+    receipt
+        .verify_end(&[removed("first"), removed("next")])
+        .unwrap();
+    receipt
+        .consume(parent, accept("first", "follow_up", "abcd0013"))
+        .unwrap();
     assert!(
         receipt
-            .verify_end(Some(Removed {
-                attempt: "other".into(),
-                ..removed()
-            }))
+            .verify_end(&[removed("first"), removed("next")])
             .is_err()
     );
-    receipt.verify_end(Some(removed())).unwrap();
-    receipt.consumed = true;
-    assert!(receipt.verify_end(Some(removed())).is_err());
-    receipt.verify_end(None).unwrap();
+    receipt.verify_end(&[removed("next")]).unwrap();
 }
 
 #[test]
@@ -128,4 +152,80 @@ fn one_subagent_requires_opt_in_and_matching_native_identifiers() {
     ));
     assert!(child.accept(parent, end("k")).is_err());
     assert!(child.accept(parent, start()).is_err());
+}
+
+#[test]
+fn catalog_preserves_custom_ids_and_rejects_ambiguous_targets() {
+    let choice = |id: &str, level: &str| Choice {
+        service: 9,
+        image: true,
+        id: id.into(),
+        efforts: vec!["off".into(), "high".into()],
+        default_effort: level.into(),
+    };
+    let a = || choice("host/org/name:1", "high");
+    let models = catalog(vec![a(), choice("other/live", "off")]).unwrap();
+    assert_eq!(models[0].inputs, ["text", "image"]);
+    assert_eq!(models[0].id, "host/org/name:1");
+    assert_eq!(models[1].efforts, ["off", "high"]);
+    assert!(catalog(vec![a(), a()]).is_err());
+    assert!(catalog(vec![choice("host/unknown", "max")]).is_err());
+    assert!(matches!(
+        catalog(vec![choice("-option", "off")]),
+        Err(Error::Model)
+    ));
+    let mut duplicate = a();
+    duplicate.efforts.push("high".into());
+    assert!(catalog(vec![duplicate]).is_err());
+}
+
+#[test]
+fn passive_extension_frames_replace_clear_and_never_answer_questions() {
+    use crate::domain::display::{Content, Kind};
+    use crate::infrastructure::pi::extensions::Entries;
+    let mut display = Entries::default();
+    let widget = |id: &str, lines: &[&str]| {
+        json!({
+            "type":"extension_ui_request","method":"setWidget","id":id,
+            "widgetKey":"internal-key","widgetLines":lines
+        })
+    };
+    display.display(&widget("a", &["first", "second"])).unwrap();
+    let item = &display.items()[0];
+    assert_eq!(item.key, "ext.pi.widget.0");
+    assert!(
+        matches!(&item.content, Content::Text {kind: Kind::Widget, text} if text == "first\nsecond")
+    );
+    display.display(&widget("b", &["changed"])).unwrap();
+    assert_eq!(display.items().len(), 1);
+    display
+        .display(&widget("c", &["password: synthetic"]))
+        .unwrap();
+    assert!(display.items().is_empty());
+    for (method, kind) in [
+        ("notify", Kind::Notification),
+        ("setTitle", Kind::Badge),
+        ("setStatus", Kind::Status),
+    ] {
+        display
+            .display(&json!({
+                "type":"extension_ui_request","method":method,"id":method,
+                "title":"Heading","message":"Notice","statusKey":"internal","statusText":"Ready"
+            }))
+            .unwrap();
+        assert!(
+            display
+                .items()
+                .last()
+                .is_some_and(|i| i.kind() == kind && !i.key.contains("internal"))
+        );
+    }
+    display.display(&json!({"type":"extension_ui_request","method":"setStatus","statusKey":"internal","id":"clear"})).unwrap();
+    assert_eq!(display.items().len(), 2);
+    assert!(
+        display
+            .display(&json!({"type":"extension_ui_request","method":"confirm","id":"fake"}))
+            .is_err()
+    );
+    assert!(display.display(&widget("a", &["different"])).is_err());
 }

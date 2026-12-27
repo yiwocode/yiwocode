@@ -1,9 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Failure, request, record, text, type Identity } from "./api";
-import { check, type Snapshot } from "./sessions";
+import {
+  check,
+  checkRpiTarget,
+  rows as parseRows,
+  type Snapshot,
+} from "./sessions";
 import type { Copy } from "./Access";
 import { Modal } from "./Navigator";
 import "./capabilities.css";
+import { promptResources, type PromptResource } from "./promptResource";
+import { sessionTree, treeRows } from "./sessionTree";
 import {
   claudeSession,
   claudeRows,
@@ -12,7 +19,18 @@ import {
 } from "./claudeSession";
 
 type Feature = { reported: string; integration: string; effective: string };
+type TurnDefaults = {
+  hostTools?: string[] | undefined;
+  retry: boolean;
+  autoCompact: boolean;
+  steer: "one-at-a-time" | "all";
+  followUp: "one-at-a-time" | "all";
+};
 type Report = {
+  defaults?: TurnDefaults | undefined;
+  resources?: PromptResource[] | undefined;
+  turnCycle?: { id: string; efforts: string[] }[] | undefined;
+  tree?: ReturnType<typeof sessionTree> | undefined;
   claude?: ReturnType<typeof claudeSession> | undefined;
   observed?: string[] | undefined;
   status: string;
@@ -75,6 +93,92 @@ export function parseReport(
         data.state === "idle" &&
         data.status === "ready",
     );
+  if (data.sessionTree !== undefined)
+    check(
+      state.native.provider === "pi" &&
+        data.state === "idle" &&
+        data.status === "ready" &&
+        features.get("session.tree")?.effective === "available" &&
+        features.get("session.stats")?.effective === "available",
+    );
+  let defaults: TurnDefaults | undefined;
+  if (data.turnDefaults !== undefined) {
+    const row = record(data.turnDefaults);
+    const { retry, autoCompact, steer, followUp, hostTools } = row;
+    check(
+      state.native.provider === "pi" &&
+        data.state === "idle" &&
+        data.status === "ready" &&
+        Object.keys(row).length === (hostTools === undefined ? 4 : 5) &&
+        (hostTools === undefined ||
+          (Array.isArray(hostTools) &&
+            hostTools.length <= 64 &&
+            new Set(hostTools).size === hostTools.length &&
+            hostTools.every(
+              (n) =>
+                typeof n === "string" && /^[a-zA-Z0-9_.-]{1,128}$/u.test(n),
+            ))) &&
+        typeof retry === "boolean" &&
+        typeof autoCompact === "boolean" &&
+        (steer === "all" || steer === "one-at-a-time") &&
+        (followUp === "all" || followUp === "one-at-a-time"),
+    );
+    defaults = { retry, autoCompact, steer, followUp, hostTools };
+  }
+  const resources =
+    data.promptResources === undefined
+      ? undefined
+      : promptResources(data.promptResources);
+  if (resources)
+    check(
+      state.native.provider === "pi" &&
+        data.status === "ready" &&
+        data.state === "idle" &&
+        resources.every(
+          (r) =>
+            features.get(
+              r.kind === "template" ? "prompt.template" : "skills.invoke",
+            )?.effective === "available",
+        ),
+    );
+  const turnCycle =
+    data.turnCycle === undefined
+      ? undefined
+      : parseRows(data.turnCycle).map((row) => {
+          const id = text(row.id);
+          check(
+            Array.isArray(row.efforts) &&
+              row.efforts.length > 0 &&
+              row.efforts.length <= 64 &&
+              new Set(row.efforts).size === row.efforts.length,
+          );
+          const efforts = row.efforts.map((e) => {
+            const level = text(e);
+            checkRpiTarget(id, level);
+            return level;
+          });
+          return { id, efforts };
+        });
+  if (turnCycle) {
+    const first = turnCycle[0];
+    const source = state.native.model.split("/")[0];
+    check(
+      state.native.provider === "pi" &&
+        data.status === "ready" &&
+        data.state === "idle" &&
+        first &&
+        first.id === state.native.model &&
+        first.efforts.includes(state.native.effort) &&
+        (first.efforts.length === 1 ||
+          features.get("thinking.level.cycle")?.effective === "available") &&
+        (turnCycle.length === 1 ||
+          (features.get("model.set")?.effective === "available" &&
+            features.get("model.cycle")?.effective === "available")) &&
+        turnCycle.length <= 512 &&
+        new Set(turnCycle.map((m) => m.id)).size === turnCycle.length &&
+        turnCycle.every((m) => m.id.split("/")[0] === source),
+    );
+  }
   const observed = data.observedMcpTools;
   if (observed !== undefined)
     check(
@@ -89,17 +193,43 @@ export function parseReport(
         ),
     );
   return {
+    defaults,
+    resources,
+    turnCycle,
+    tree:
+      data.sessionTree === undefined
+        ? undefined
+        : sessionTree(data.sessionTree),
     claude:
       data.claudeSession === undefined
         ? undefined
         : claudeSession(data.claudeSession),
     observed: observed as string[] | undefined,
     status: text(data.status),
-    version: data.version === null ? "" : text(data.version),
+    version: data.version == null ? "" : text(data.version),
     literal: data.literal,
     generation: text(data.generation),
     features,
   };
+}
+
+async function fetchReport(
+  user: Identity,
+  state: Snapshot,
+  query: string,
+  signal: AbortSignal,
+) {
+  return parseReport(
+    await request(
+      "sessions/" + state.sid + "/capabilities" + query,
+      user,
+      undefined,
+      undefined,
+      undefined,
+      signal,
+    ),
+    state,
+  );
 }
 
 export function useCapabilities(
@@ -149,15 +279,7 @@ export function useCapabilities(
     const { user, state } = latest.current;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      request(
-        "sessions/" + state.sid + "/capabilities" + query,
-        user,
-        undefined,
-        undefined,
-        undefined,
-        controller.signal,
-      )
-        .then((data) => parseReport(data, state))
+      fetchReport(user, state, query, controller.signal)
         .then((report) => {
           if (!controller.signal.aborted) setAnswer({ scope, report });
         })
@@ -190,6 +312,20 @@ export function useCapabilities(
       setAttempt(attempt + 1);
     },
     refresh: () => setAttempt((n) => n + 1),
+    // The host can change the cycle without changing the session revision.
+    recheck: async (signal: AbortSignal) => {
+      const report = await fetchReport(user, state, "", signal);
+      signal.throwIfAborted();
+      if (
+        !live ||
+        latest.current.state.bindingId !== state.bindingId ||
+        latest.current.state.revision !== state.revision ||
+        latest.current.state.sid !== state.sid
+      )
+        throw new Failure(409);
+      setAnswer({ scope, report });
+      return report;
+    },
     has: (name: string) =>
       report?.features.get(name)?.effective === "available",
   };
@@ -236,6 +372,19 @@ export function reason(
   agent?: string,
   inspection?: string,
 ) {
+  if (agent === "Pi" && status === "unsupported")
+    return t(
+      "Pi service unverified. Restore the original API and address, then recheck, or start a new session.",
+      "无法核实 Pi 服务。请恢复原 API 和地址后复查，或新建会话。",
+    );
+  if (
+    agent === "Pi" &&
+    ["signedOut", "unsupportedLogin", "missingModel"].includes(status ?? "")
+  )
+    return t(
+      "On the host, check the model and run pi auth check --provider <provider>. Restore the login or API key there, then check again. Never paste keys here.",
+      "请在主机核对模型，运行 pi auth check --provider <提供方>。在主机恢复登录或 API 密钥后复查。不要在此粘贴密钥。",
+    );
   if (
     status === "unavailable" &&
     agent === "Claude Code" &&
@@ -325,6 +474,46 @@ export function CapabilityDetails({
       pinned !== inspection);
   const details = report?.claude
     ? claudeRows(report.claude, model, t, search)
+    : report?.tree
+      ? treeRows(
+          report.tree,
+          t,
+          search,
+          report.features.get("session.tree.navigate")?.effective ===
+            "available",
+        )
+      : [];
+  const defaults = report?.defaults;
+  const toggle = (on: boolean) => (on ? t("on", "开") : t("off", "关"));
+  const hostRows = defaults
+    ? [
+        t(
+          "Host settings · Next ordinary turn · Edit Pi settings.json on the host and check again.",
+          "主机设置 · 下个普通轮次生效 · 在主机修改 Pi settings.json 后复查。",
+        ),
+        t(
+          `Retry ${toggle(defaults.retry)} · Auto compaction ${toggle(defaults.autoCompact)}`,
+          `重试 ${toggle(defaults.retry)} · 自动压缩 ${toggle(defaults.autoCompact)}`,
+        ),
+        t(
+          `Steer ${defaults.steer} · Follow-up ${defaults.followUp}`,
+          `引导 ${defaults.steer} · 后续输入 ${defaults.followUp}`,
+        ),
+        t(
+          "Cache warming off · No background model requests",
+          "缓存预热关闭 · 无后台预热请求",
+        ),
+        ...(defaults.hostTools ?? []).map((name) =>
+          t(
+            `Host tools · ${name} · Check during turn · Approval required`,
+            `主机工具 · ${name} · 运行时核对 · 需要审批`,
+          ),
+        ),
+      ].filter((row) =>
+        ("host settings " + row.toLowerCase()).includes(
+          search.trim().toLowerCase(),
+        ),
+      )
     : [];
   const policy =
     (agent === "AGY" || agent === "Grok") && report?.status === "ready";
@@ -436,9 +625,10 @@ export function CapabilityDetails({
                       )}
         </small>
         <ul tabIndex={0}>
-          {report?.claude &&
-            report.status === "ready" &&
+          {(report?.claude || defaults) &&
+            report?.status === "ready" &&
             !loading &&
+            !hostRows.length &&
             search.trim() &&
             !details.length &&
             !rows.length &&
@@ -451,10 +641,22 @@ export function CapabilityDetails({
                 )}
               </li>
             )}
-          {report?.claude &&
+          {hostRows.map((row) => (
+            <li key={row}>
+              <code>Pi</code>
+              <span>{row}</span>
+            </li>
+          ))}
+          {(report?.claude || report?.tree) &&
             details.map(([name, value]) => (
               <li key={name + value}>
-                <code>/{name}</code>
+                {name === "tree" && !search.trim() ? (
+                  <button onClick={() => filter("tree")}>
+                    {t("View tree", "查看会话树")}
+                  </button>
+                ) : (
+                  <code>{name.startsWith("#") ? name : "/" + name}</code>
+                )}
                 <span>{value}</span>
               </li>
             ))}
@@ -498,7 +700,14 @@ export function CapabilityDetails({
               ) : row.reported === "unknown" ? (
                 t("Not verified", "尚未核实")
               ) : row.reported === "unavailable" ? (
-                t("Unsupported", "原生不支持")
+                agent === "Pi" && name.startsWith("tools.") ? (
+                  t(
+                    "Off · Check Pi tools on the host and check again",
+                    "未启用 · 请检查主机 Pi 工具后重新核实",
+                  )
+                ) : (
+                  t("Unsupported", "原生不支持")
+                )
               ) : row.integration !== "available" ? (
                 t("Not integrated", "尚未接入")
               ) : (

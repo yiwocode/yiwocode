@@ -25,6 +25,7 @@ pub(crate) enum Status {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Model {
+    pub service_revision: Option<i64>,
     pub id: String,
     pub efforts: Vec<String>,
     pub inputs: Vec<&'static str>,

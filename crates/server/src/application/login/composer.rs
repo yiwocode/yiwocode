@@ -19,6 +19,7 @@ static READERS: Semaphore = Semaphore::const_new(2);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Scope {
+    pub profile_revision: i64,
     pub provider: crate::domain::native::Provider,
     pub binding: String,
     pub root: String,
@@ -213,6 +214,8 @@ pub(crate) enum Action {
     Message {
         prompt: Zeroizing<String>,
         parts: Vec<Selection>,
+        resource: Option<yiwocode_protocol::native::resource::Resource>,
+        model: Option<String>,
         effort: Option<String>,
     },
 }

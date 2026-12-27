@@ -97,6 +97,7 @@ pub(crate) async fn probe() -> Probe {
                 None => live.host.name,
             });
             result.models.push(Model {
+                service_revision: None,
                 id: live.host.model,
                 efforts: vec!["default".into()],
                 default_effort: "default".into(),

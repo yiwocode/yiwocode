@@ -1,4 +1,4 @@
-"""Check the isolated mount before giving the approved command write access."""
+"""Check the isolated mount before starting an approved search or command."""
 import os
 import stat
 import sys
@@ -30,4 +30,6 @@ try:
 except (ValueError, OSError):
     print("Command blocked. Check for linked files, nested repositories, special files or a large workspace.")
     sys.exit(1)
+if len(sys.argv) == 2:
+    os.execv("/opt/node", ["node", "--input-type=module", "--eval", sys.argv[1]])
 os.execv("/usr/bin/bash", ["bash", "--noprofile", "--norc", "-s"])

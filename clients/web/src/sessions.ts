@@ -197,6 +197,7 @@ export async function create(
     effort: string;
     title: string;
     forkFrom?: {
+      position?: number;
       clear?: boolean;
       sessionId: string;
       bindingId: string;
@@ -322,9 +323,21 @@ export function source(value: unknown) {
     token(exec.bindingId),
   ].join(" · ");
 }
+export function turnModel(value: unknown): string | undefined {
+  if (value === undefined) return;
+  const group = record(value).execution;
+  if (group === undefined) return;
+  const exec = record(group);
+  if (exec.turnModel === undefined) return;
+  check(exec.provider === "pi");
+  const model = text(exec.turnModel);
+  checkProviderModel(model);
+  return model;
+}
 function message(data: Data, open: boolean) {
   check(data.kind === "message" && typeof data.text === "string");
   return {
+    turnModel: turnModel(data.attribution),
     itemId: text(data.itemId),
     turnId: text(data.turnId),
     role: text(data.role),
@@ -341,6 +354,9 @@ function resolution(data: Data, active: Data | null, binding: string) {
     return null;
   const dispatches = rows(data.dispatches ?? []);
   if (!dispatches.length) return null;
+  // A Pi writer can have several live inputs. Only the mock runtime
+  // supports manual reconciliation of a frozen dispatch.
+  if (record(data.binding).profileId === "pi") return null;
   check(dispatches.length <= 2);
   const seen = new Set<string>();
   let root = false;
@@ -548,15 +564,19 @@ export function checkClaudeTarget(model: string, effort: string) {
   );
 }
 
-export function checkRpiTarget(model: string, effort: string) {
+function checkProviderModel(model: string) {
   const parts = model.split("/");
   check(
     model.length <= 128 &&
       parts.length >= 2 &&
       /^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(parts[0] ?? "") &&
-      parts.slice(1).every(nativeModel) &&
-      /^[A-Za-z0-9][A-Za-z0-9-]{0,31}$/.test(effort),
+      parts.slice(1).every(nativeModel),
   );
+}
+
+export function checkRpiTarget(model: string, effort: string) {
+  checkProviderModel(model);
+  check(/^[A-Za-z0-9][A-Za-z0-9-]{0,31}$/.test(effort));
 }
 
 function nativeTarget(binding: Data) {
@@ -582,7 +602,7 @@ function nativeTarget(binding: Data) {
   const revision = sequence(binding.profileRevision);
   check(
     binding.provider === provider &&
-      (provider === "codex" || provider === "acp"
+      (provider === "codex" || provider === "acp" || provider === "pi"
         ? revision > 0
         : revision === 1),
   );

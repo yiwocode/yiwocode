@@ -116,6 +116,7 @@ impl Room {
                 &mut rows,
                 self.snapshot(),
                 &self.activity.history,
+                0..0,
                 77,
                 false,
             );
@@ -197,7 +198,18 @@ impl Room {
         let width = frame.width.max(5);
         if let Focus::Fork(revision, branch) = self.coding.focus {
             let clear = branch.clear;
-            frame.keys = (if clear {
+            let pi = super::pi(state);
+            frame.keys = (if pi && branch.position.is_some() {
+                tr(
+                    " ↑↓ answer   y create branch   Esc cancel ",
+                    " ↑↓ 选择回复   y 创建分支   Esc 取消 ",
+                )
+            } else if pi {
+                tr(
+                    " y create private copy   Esc cancel ",
+                    " y 创建私有副本   Esc 取消 ",
+                )
+            } else if clear {
                 tr(
                     " y clear in new session  Esc cancel ",
                     " y 在新会话中清空  Esc 取消 ",
@@ -211,12 +223,21 @@ impl Room {
             .into();
             wrap(
                 &mut frame.rows,
-                &format!("Claude Code · {} · {target}", model.as_str()),
+                &format!(
+                    "{} · {} · {target}",
+                    if pi { "Pi" } else { "Claude Code" },
+                    model.as_str()
+                ),
                 width,
             );
             wrap(
                 &mut frame.rows,
-                if clear {
+                if pi {
+                    tr(
+                        "Copy Pi history to a new private session on the same model and worktree. The original, draft and files stay unchanged.",
+                        "复制 Pi 历史到新私有会话。沿用当前模型和工作树，原会话、草稿和文件保持不变。",
+                    )
+                } else if clear {
                     tr(
                         "Start with empty context? Claude Code runs /clear on a private copy of the last completed turn. The original session and files stay available. Both sessions share the worktree. No draft or files will be sent.",
                         "使用空白上下文开始？Claude Code 将在上次完成轮次的私有副本中执行 /clear。原会话和文件保留，新会话共用工作树。本次不发送草稿或文件。",
@@ -229,10 +250,32 @@ impl Room {
                 },
                 width,
             );
+            if pi {
+                let scope = if let Some(pos) = branch.position {
+                    let points = self.coding.capabilities.branch_points();
+                    match points.iter().position(|p| *p == pos) {
+                        Some(0) => ui_format!(
+                            "Through latest answer · /tree #{pos}",
+                            "截至最近回复 · /tree #{pos}"
+                        ),
+                        Some(1) => ui_format!(
+                            "Through previous answer · /tree #{pos}",
+                            "截至上一条回复 · /tree #{pos}"
+                        ),
+                        Some(index) => ui_format!(
+                            "Through answer {index} replies earlier · /tree #{pos}",
+                            "往前 {index} 条回复 · /tree #{pos}"
+                        ),
+                        None => tr("Unavailable", "不可用").to_owned(),
+                    }
+                } else {
+                    tr("All entries", "全部节点").to_owned()
+                };
+                wrap(&mut frame.rows, &scope, width);
+            }
             let ready = revision == state.revision
                 && !active
-                && self.coding.capabilities.has("session.fork")
-                && (!clear || self.coding.capabilities.has("display.clear"));
+                && self.coding.capabilities.branch_available(branch, pi);
             if !ready {
                 frame.keys = tr(
                     " Session changed · Esc to return ",
@@ -346,6 +389,19 @@ impl Room {
         if let Some(hint) = self.coding.size_hint {
             wrap(&mut footer, hint, width);
         }
+        if super::pi(state)
+            && state.through_seq == 0
+            && self.coding.capabilities.has("session.tree")
+        {
+            wrap(
+                &mut footer,
+                tr(
+                    "Pi history copied. Inspect /tree before continuing.",
+                    "已复制 Pi 历史。继续前可用 /tree 查看。",
+                ),
+                width,
+            );
+        }
         if self.coding.capabilities.branch_pending() {
             wrap(
                 &mut footer,
@@ -372,6 +428,13 @@ impl Room {
                 ),
                 width,
             );
+        }
+        if !self.position.earlier_pi.is_empty() && super::pi(state) && !self.read_only() {
+            let count = self.position.earlier_pi.len() + 1;
+            footer.push(ui_format!(
+                "  {count} inputs awaiting receipts · Tab → u details",
+                "  {count} 条输入待核对 · Tab → u 详情"
+            ));
         }
         if self.saved_drafts() > 0 {
             footer.push(tr("  Tab → d   Swap drafts", "  Tab → d   切换草稿").into());
@@ -540,8 +603,8 @@ impl Room {
             format!("ACP / {}", model.as_str())
         } else if super::pi(state) {
             ui_format!(
-                "Pi / {} / {} · @ project files",
-                "Pi / {} / {} · @ 项目文件",
+                "Pi / {} / {} · @ files · Tab source",
+                "Pi / {} / {} · @ 文件 · Tab 切换来源",
                 model.as_str(),
                 effort.as_str()
             )
@@ -599,6 +662,17 @@ impl Room {
                 .into();
             }
         }
+        if super::pi(state)
+            && self.draft.trim() == "/tree"
+            && self.menu_flags().pi_tree
+            && mode.is_none()
+        {
+            frame.keys = tr(
+                " Enter view tree   Tab actions ",
+                " Enter 查看会话树   Tab 操作 ",
+            )
+            .into();
+        }
         let ctx = &self.position.context;
         if ctx.active() && !self.composer_open() {
             let rows = composer::view::preview(ctx, state, width);
@@ -627,6 +701,152 @@ impl Room {
                     " {label}   Tab /manage   Ctrl+J 换行"
                 );
             }
+        }
+        if !super::frozen(state)
+            && super::pi(state)
+            && mode.is_none()
+            && self.draft.split_whitespace().next() == Some("/extension")
+        {
+            frame.keys = if !self.menu_flags().pi_extension || self.position.context.active() {
+                tr(
+                    " Need idle Pi without files or overrides · /status",
+                    " 需要空闲 Pi 会话，移除附件和本轮设置后复查 /status",
+                )
+            } else if self.coding.capabilities.choice(&self.draft).is_some() {
+                if self.draft.trim_start() == "/extension list" {
+                    tr(" Enter list commands", " Enter 查看命令")
+                } else {
+                    tr(" Enter review command", " Enter 核对命令")
+                }
+            } else {
+                tr(
+                    " /extension list or /extension /name args · One line ≤4096 bytes",
+                    " /extension list 或 /extension /名称 参数 · 单行最多 4096 字节",
+                )
+            }
+            .into();
+        }
+        if !super::frozen(state)
+            && super::pi(state)
+            && self.draft.split_whitespace().next() == Some("/bug-summary")
+            && mode.is_none()
+        {
+            frame.keys = if !self.menu_flags().pi_report || self.position.context.active() {
+                tr(
+                    " Need idle Pi conversation without files or overrides · /status",
+                    " 需要空闲 Pi 对话，移除附件和本轮设置后复查 /status",
+                )
+            } else if self.coding.capabilities.choice(&self.draft).is_some() {
+                tr(
+                    " Enter draft summary · No publication",
+                    " Enter 生成摘要 · 不发布",
+                )
+            } else {
+                tr(
+                    " Describe the issue on one line ≤4096 bytes · No edge spaces",
+                    " 单行描述问题，最多 4096 字节，去掉首尾空格",
+                )
+            }
+            .into();
+        }
+        if !super::frozen(state)
+            && super::pi(state)
+            && self.draft.split_whitespace().next() == Some("/bash")
+            && mode.is_none()
+        {
+            frame.keys = if !self.menu_flags().pi_shell || self.position.context.active() {
+                tr(
+                    " Check /status · Need idle shell without files or overrides",
+                    " 请用 /status 复查，需空闲并移除文件和本轮设置",
+                )
+            } else if self.coding.capabilities.choice(&self.draft).is_some() {
+                tr(
+                    " Enter review command   Tab actions",
+                    " Enter 核对命令   Tab 操作",
+                )
+            } else if !matches!(self.draft.trim_start(), "/bash" | "/bash ") {
+                tr(
+                    " Retype one line ≤4096 bytes · Remove hidden marks and edge spaces",
+                    " 请重输单行命令，最多 4096 字节，去掉隐藏字符和首尾空格",
+                )
+            } else {
+                tr(
+                    " /bash command · One line up to 4096 bytes",
+                    " /bash 命令 · 单行最多 4096 字节",
+                )
+            }
+            .into();
+        }
+        if !super::frozen(state)
+            && super::pi(state)
+            && self.draft.split_whitespace().next() == Some("/export")
+            && mode.is_none()
+        {
+            frame.keys = if self.export_format().is_some() {
+                tr(
+                    " Enter save in current folder   Tab actions",
+                    " Enter 保存至当前目录   Tab 操作",
+                )
+            } else if !self.menu_flags().pi_export || self.position.context.active() {
+                tr(
+                    " Need idle Pi history without files or overrides · /status",
+                    " 需要空闲 Pi 历史，请移除文件和本轮设置 · /status",
+                )
+            } else {
+                tr(
+                    " Use /export html or /export jsonl",
+                    " 使用 /export html 或 /export jsonl",
+                )
+            }
+            .into();
+        }
+        if !super::frozen(state)
+            && super::pi(state)
+            && self.coding.capabilities.has("session.name.set")
+            && self.draft.trim_start().starts_with("/rename ")
+        {
+            frame.keys = tr(
+                " Enter rename Pi history   Tab actions",
+                " Enter 更改 Pi 历史名称   Tab 操作",
+            )
+            .into();
+        }
+        if !super::frozen(state)
+            && super::pi(state)
+            && self.draft.trim_start().starts_with("/tree ")
+        {
+            frame.keys = if self.position.delivery.is_some()
+                || self.position.context.active()
+                || state.active_turn.is_some()
+            {
+                tr(
+                    " Wait for idle and remove files and turn settings",
+                    " 请等本轮结束并移除文件和本轮设置",
+                )
+            } else {
+                match self.coding.capabilities.navigation(&self.draft) {
+                    Some(nav) if nav.summarize => {
+                        tr(" Enter switch and summarize", " Enter 切换并生成摘要")
+                    }
+                    Some(_) => tr(" Enter switch branch", " Enter 切换分支"),
+                    None if self.coding.capabilities.empty_summary(&self.draft) => tr(
+                        " Remove summary for a direct switch",
+                        " 移除 summary 可直接切换",
+                    ),
+                    None => tr(
+                        " Edit the answer number · /tree lists answers",
+                        " 请修改回复编号 · /tree 查看回复",
+                    ),
+                }
+            }
+            .into();
+        }
+        if !super::frozen(state) && self.turn_settings_command() {
+            frame.keys = tr(
+                " Enter settings   Tab complete   Esc dismiss ",
+                " Enter 本轮设置   Tab 补全   Esc 收起 ",
+            )
+            .into();
         }
         if self.position.uncertain.is_some() {
             frame.keys = tr(
@@ -1039,12 +1259,13 @@ impl Message<'_> {
         rows: &mut Rows,
         state: &Snapshot,
         log: &history::History,
+        activities: std::ops::Range<usize>,
         width: usize,
         expanded: bool,
     ) {
         let ordered = !self.user && self.ordered(log);
         let mut offset = 0;
-        for entry in &log.entries {
+        for (index, entry) in log.entries.iter().enumerate() {
             match entry {
                 Entry::Message { turn, id, text, .. }
                     if ordered && turn == self.turn && id == self.id =>
@@ -1057,7 +1278,9 @@ impl Message<'_> {
                     offset += text.len();
                     markdown::message(rows, self.id, section, width, offset - section.len());
                 }
-                Entry::Tool { turn, .. } | Entry::Agent { turn, .. } if turn == self.turn => {
+                Entry::Tool { turn, .. } | Entry::Agent { turn, .. }
+                    if turn == self.turn && activities.contains(&index) =>
+                {
                     tool(rows, state, entry, width, expanded);
                 }
                 _ => (),
@@ -1114,6 +1337,7 @@ fn timeline(
     expanded: bool,
 ) {
     let mut messages = messages(state, log).into_iter().peekable();
+    let mut start = 0;
     while let Some(m) = messages.next() {
         let last = messages.peek().is_none_or(|next| next.turn != m.turn);
         let mut heading = Line::new(m.id, 0);
@@ -1124,8 +1348,21 @@ fn timeline(
                 lines(rows, m.id, 1 + i, text, width);
             }
         }
-        if last || !m.user {
-            m.body(rows, state, log, width, expanded);
+        // A follow-up may create another exchange within the same turn.
+        // Consume receipts up to the next message boundary only once. If
+        // the log page lacks that boundary, retain the first placement.
+        if last || !m.user || messages.peek().is_some_and(|next| next.user) {
+            let end = messages
+                .peek()
+                .filter(|_| !last)
+                .and_then(|next| {
+                    log.entries[start..].iter().position(|e| {
+                    matches!(e, Entry::Message { turn, id, .. } if turn == m.turn && id == next.id)
+                }).map(|offset| start + offset)
+                })
+                .unwrap_or(log.entries.len());
+            m.body(rows, state, log, start..end, width, expanded);
+            start = if last { 0 } else { end };
         }
         if last {
             for entry in &log.entries {
@@ -1150,6 +1387,7 @@ fn timeline(
                 usage,
                 permission_denied,
                 rate_limited,
+                context_overflow,
                 ..
             }) = log
                 .entries
@@ -1158,8 +1396,19 @@ fn timeline(
                 .find(|e| matches!(e,Entry::Outcome{turn,..} if turn==m.turn))
         {
             let mut text = outcome(Some(kind)).to_string();
-            if *rate_limited && super::grok(state) {
+            if *rate_limited && super::pi(state) {
+                text = tr("Pi reached the provider rate limit. Review changes and wait before sending again.",
+                          "Pi 已达到提供方的请求频率限制。请检查变更，稍后再发送。").into();
+            } else if *context_overflow && super::pi(state) {
+                text = tr(
+                    "Pi context full. Check changes. Shorten input or start a new session.",
+                    "Pi 上下文已满。请核对变更，缩短输入或新建会话。",
+                )
+                .into();
+            } else if *rate_limited && super::grok(state) {
                 text=tr("Grok reported a usage limit. Check history and changes. Wait for access before new work.", "Grok 已达到用量限制。请核对历史和变更，等待恢复后再开始新任务。").into();
+            } else if *permission_denied && super::pi(state) {
+                text = tr("Command denied. Nothing ran.", "已拒绝，命令未执行。").into();
             } else if *permission_denied && super::grok(state) {
                 text=if *kind=="turn.interrupted" {tr("Grok stopped without approval. Review changes and host permissions, then start a new session.","Grok 未获得审批，已停止。请核对变更和主机权限，再新建会话。")}else{tr("Grok denied an operation. Check host permissions and review changes before continuing.","Grok 已拒绝操作。继续前请检查主机权限并核对变更。")}.into();
             } else if super::grok(state) && kind == "turn.interrupted" {

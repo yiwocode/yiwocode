@@ -23,6 +23,7 @@ fn plan(file: File, binding: &str) -> Plan {
         picker: None,
         reader: Arc::new(file),
         scope: Scope {
+            profile_revision: 1,
             provider: Provider::Codex,
             binding: binding.into(),
             root: "atlas".into(),
@@ -257,4 +258,46 @@ async fn claude_suggestions_never_authorize_paths_or_replace_project_bytes() {
         p.native_preview("same.txt".into()).await,
         Err(Error::Expired)
     ));
+}
+
+#[test]
+fn model_for_turn_is_explicit_and_limited_to_pi() {
+    let message = |fields: Value| {
+        serde_json::to_vec(&json!({"type":"turn.start","payload":{
+        "content":[{"type":"text","text":"hello"}],"overrides":fields}}))
+        .unwrap()
+    };
+    let raw = message(json!({"modelForTurn":"fixture/two","reasoning":"high"}));
+    assert!(action("pi-native", &raw).is_ok());
+    assert!(description(&raw).unwrap().contains("fixture/two"));
+    for other in ["claude-native", "rpi-native", "codex-native"] {
+        assert!(action(other, &raw).is_err());
+    }
+    for invalid in [
+        json!({"modelForTurn":"fixture/two"}),
+        json!({"modelForTurn":"two","reasoning":"medium"}),
+        json!({"modelForTurn":"","reasoning":"high"}),
+        json!({"modelForTurn":"fixture/two","reasoning":"high","subagent":true}),
+    ] {
+        assert!(action("pi-native", &message(invalid)).is_err());
+    }
+}
+
+#[test]
+fn prompt_resource_must_match_an_explicit_pi_selection_without_other_inputs() {
+    let raw = |text: &str, extra: bool| {
+        let mut payload = json!({"content":[{"type":"text","text":text}],"overrides":{"resource":{
+            "kind":"template","name":"atlas","revision":"a".repeat(64)}}});
+        if extra {
+            payload["overrides"]["reasoning"] = json!("high");
+        }
+        serde_json::to_vec(&json!({"type":"turn.start","payload":payload})).unwrap()
+    };
+    let text = "/template atlas \"a b\"  蓝\nnext";
+    let selected = raw(text, false);
+    assert!(action("pi-native", &selected).is_ok());
+    assert_eq!(description(&selected).unwrap().as_str(), text);
+    assert!(action("claude-native", &selected).is_err());
+    assert!(action("pi-native", &raw("/skill atlas", false)).is_err());
+    assert!(action("pi-native", &raw(text, true)).is_err());
 }

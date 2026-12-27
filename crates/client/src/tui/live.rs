@@ -561,6 +561,13 @@ impl Room {
                     .active_turn
                     .as_ref()
                     .map(|t| t.turn_id.as_str()),
+                self.position
+                    .earlier_pi
+                    .iter()
+                    .chain(self.position.pi_delivery.as_deref())
+                    .filter(|_| {
+                        !self.read_only() && self.snapshot().binding.profile_id.as_str() == "pi"
+                    }),
             );
         }
         if self.conversation() && self.tools.is_none() && self.transfer.is_none() {
@@ -985,7 +992,49 @@ impl Room {
             if let Event::Key(key) = event
                 && key.kind == crossterm::event::KeyEventKind::Press
             {
-                self.readings.input(key.code, &mut self.position.display);
+                if key.code == Key::Char('d')
+                    && key.modifiers.is_empty()
+                    && !self.offline
+                    && !self.invalidated
+                    && !self.read_only()
+                    && self.snapshot().binding.profile_id.as_str() == "pi"
+                    && self.snapshot().active_turn.is_some()
+                    && let Some(text) = self.readings.suggestion(&self.position.display)
+                {
+                    if !self.draft.is_empty()
+                        || self.position.uncertain.is_some()
+                        || self.position.delivery.is_some()
+                        || self.position.context.active()
+                    {
+                        self.notice = tr(
+                            "Keep your draft. Clear text and turn settings before copying.",
+                            "已保留草稿。请先清空文字和本轮设置。",
+                        )
+                        .into();
+                    } else {
+                        let draft = yiwocode_protocol::native::slash::literal_draft(text);
+                        let escaped = draft.len() != text.len();
+                        if draft.len() <= 8192 {
+                            self.position.caret = Some(draft.len());
+                            self.draft = draft;
+                            self.notice = if escaped {
+                                tr(
+                                    "Copied as text (//). Nothing sent.",
+                                    "已按原文复制 (//)，未发送。",
+                                )
+                            } else {
+                                tr("Copied to draft. Nothing sent.", "已复制到草稿，未发送。")
+                            }
+                            .into();
+                        } else {
+                            self.notice = tr("Draft limit reached", "已达草稿长度上限").into();
+                        }
+                    }
+                    self.readings.open = false;
+                    self.drain_input = true;
+                } else {
+                    self.readings.input(key.code, &mut self.position.display);
+                }
             }
             return Ok(());
         }

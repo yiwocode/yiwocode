@@ -80,7 +80,7 @@ impl Pi {
         if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
             return Err(PiError::Protocol);
         }
-        if matches!(method, "setStatus" | "setWidget") {
+        if matches!(method, "setStatus" | "setWidget" | "set_editor_text") {
             if !self.aborting {
                 if self.seen.contains(id) {
                     return Err(PiError::Protocol);
@@ -90,7 +90,7 @@ impl Pi {
             }
             return Ok(None);
         }
-        if matches!(method, "notify" | "setTitle" | "set_editor_text") {
+        if matches!(method, "notify" | "setTitle") {
             return Ok(None);
         }
         if self.aborting

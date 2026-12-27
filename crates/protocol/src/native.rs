@@ -42,13 +42,18 @@ fn native_model_ids_are_not_a_catalog() {
     }
 }
 
+pub mod cycle;
+pub mod defaults;
+pub mod export;
 pub mod inspection;
 pub mod listing;
 /// Explicit built-in command selections.
 pub mod local;
 pub mod output;
+pub mod resource;
 pub mod shortcuts;
 pub mod slash;
+pub mod tree;
 pub mod turn;
 
 mod family;

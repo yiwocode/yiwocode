@@ -47,6 +47,7 @@ pub(crate) struct Position {
     pub selected: Option<String>,
     pub delivery: Option<(String, Delivery)>,
     pub pi_delivery: Option<Box<PiDelivery>>,
+    pub earlier_pi: Vec<PiDelivery>,
     pub answer: Option<DeferredReply>,
     pub drafts: Option<Box<SessionDrafts>>,
     pub context: crate::inputs::composer::Context,
@@ -117,6 +118,8 @@ pub(crate) enum Delivery {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PiDelivery {
+    #[serde(default)]
+    pub admitted: bool,
     pub request: String,
     pub turn: String,
     pub revision: u64,

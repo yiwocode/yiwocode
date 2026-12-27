@@ -220,12 +220,13 @@ impl Picker {
             let sample = if info.media_type == "text/plain" {
                 sample(std::str::from_utf8(&file.data).map_err(|_| Error::FileUsage)?)
             } else {
+                let models = capabilities(access, &self.workspace, prompts).await?;
+                let model = match &self.staged.turn_model {
+                    Some(id) => models.iter().find(|m| &m.id == id),
+                    None => models.first(),
+                };
                 if info.media_type != "image/png"
-                    || !capabilities(access, &self.workspace, prompts)
-                        .await?
-                        .inputs
-                        .iter()
-                        .any(|s| s == "image")
+                    || !model.is_some_and(|m| m.inputs.iter().any(|s| s == "image"))
                 {
                     return Err(Error::Status(422));
                 }

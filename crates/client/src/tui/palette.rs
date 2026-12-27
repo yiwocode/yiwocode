@@ -35,7 +35,18 @@ pub(super) struct Flags {
     pub plain_native: bool,
     pub project_only: bool,
     pub compact: bool,
+    pub pi_idle: bool,
+    pub pi_tree: bool,
+    pub pi_export: bool,
+    pub pi_extension: bool,
+    pub pi_report: bool,
+    pub pi_shell: bool,
+    pub pi_skill: bool,
+    pub pi_template: bool,
+    pub pi_rename: bool,
+    pub pi_effort: bool,
     pub fork: bool,
+    pub pi_copy: bool,
     pub clear: bool,
     pub subagent: bool,
     pub question: bool,
@@ -86,6 +97,14 @@ impl Action {
             Self::Editor('m') => "manage",
             Self::Editor('@') => "reference",
             Self::Editor('h') => "reasoning",
+            Self::Editor('Z') => "host extension commands 主机 扩展 命令",
+            Self::Editor('G') => "bug report summary 故障 摘要",
+            Self::Editor('J') => "bash command shell 命令",
+            Self::Editor('X') => "export save download html jsonl 保存 下载",
+            Self::Editor('T') => "tree stats statistics",
+            Self::Editor('K') => "skill",
+            Self::Editor('N') => "rename",
+            Self::Editor('P') => "template",
             Self::Editor('g') => "subagent",
             Self::Editor('z') => "status capabilities",
             Self::Editor('c') => "compact",
@@ -195,6 +214,16 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
     }
     push(Inbox, "b", tr("Notifications and requests", "通知与待办"));
     push(New, "Ctrl+N", tr("New session", "新建会话"));
+    if flags.pi_tree {
+        push(
+            Editor('T'),
+            "",
+            tr(
+                "Pi  /tree · Session tree and statistics",
+                "Pi  /tree · 会话树与统计",
+            ),
+        );
+    }
     push(Worktrees, "t", tr("Worktrees and branches", "工作树与分支"));
     push(
         Diff,
@@ -205,8 +234,92 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
     push(
         Editor('z'),
         "",
-        tr("/status · Session capabilities", "/status · 会话能力"),
+        if flags.pi_idle {
+            tr(
+                "/status · Session capabilities and host settings",
+                "/status · 会话能力和主机设置",
+            )
+        } else {
+            tr("/status · Session capabilities", "/status · 会话能力")
+        },
     );
+    if flags.pi_effort {
+        push(
+            Editor('h'),
+            "",
+            tr(
+                "Pi  /effort · Model and thinking this turn",
+                "Pi  /effort · 本轮模型与思考级别",
+            ),
+        );
+    }
+    if flags.pi_extension {
+        push(
+            Editor('Z'),
+            "",
+            tr(
+                "Pi  /extension · List or run host commands",
+                "Pi  /extension · 列出或运行主机扩展命令",
+            ),
+        );
+    }
+    if flags.pi_report {
+        push(
+            Editor('G'),
+            "",
+            tr(
+                "Pi  /bug-summary · Draft a private bug report summary",
+                "Pi  /bug-summary · 起草私有故障摘要",
+            ),
+        );
+    }
+    if flags.pi_shell {
+        push(
+            Editor('J'),
+            "",
+            tr(
+                "Pi  /bash · Review workspace shell command",
+                "Pi  /bash · 核对工作区命令",
+            ),
+        );
+    }
+    if flags.pi_export {
+        push(
+            Editor('X'),
+            "",
+            tr(
+                "Pi  /export · Save branch text · HTML or JSONL",
+                "Pi  /export · 保存分支文本 · HTML 或 JSONL",
+            ),
+        );
+    }
+    if flags.pi_rename {
+        push(
+            Editor('N'),
+            "",
+            tr(
+                "Pi /rename · Name native history",
+                "Pi /rename · 命名原生历史",
+            ),
+        );
+    }
+    if flags.pi_template {
+        push(
+            Editor('P'),
+            "",
+            tr(
+                "Pi  /template · Host prompt template",
+                "Pi  /template · 主机提示模板",
+            ),
+        );
+    }
+    if flags.pi_skill {
+        push(
+            Editor('K'),
+            "",
+            tr("Pi  /skill · Host skill", "Pi  /skill · 主机技能"),
+        );
+    }
     if flags.subagent {
         push(
             Editor('g'),
@@ -270,6 +383,16 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
     push(Members, "", tr("Project members", "项目成员"));
     push(Audit, "", tr("Audit", "审计"));
     push(Help, "?", tr("Keyboard help", "键盘帮助"));
+    if flags.pi_copy {
+        push(
+            Editor('C'),
+            "",
+            tr(
+                "Pi  /clone · Copy private history",
+                "Pi  /clone · 复制私有历史",
+            ),
+        );
+    }
     if flags.fork {
         push(
             Editor('b'),
@@ -311,6 +434,22 @@ impl Palette {
         }
     }
 
+    /// Background discovery may finish while filtering. Never reinterpret
+    /// an existing selection as a different action at the same index.
+    pub(super) fn discovered(&mut self, before: Flags, after: Flags) {
+        if let Some(selected) = self.choices(before).get(self.index) {
+            if let Some(index) = self
+                .choices(after)
+                .iter()
+                .position(|item| item.action == selected.action)
+            {
+                self.index = index;
+            } else {
+                self.invalidate();
+            }
+        }
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.stale = true;
     }
@@ -335,6 +474,8 @@ impl Palette {
             .filter(|item| {
                 item.label.to_lowercase().contains(&filter)
                     || item.action.keyword().contains(&filter)
+                    || (flags.pi_idle && item.action == Action::Editor('z')
+                        && "pi settings host settings host defaults host tools mcp extension tools retry auto compaction steer follow-up cache 主机设置 主机工具 扩展工具 默认 重试 自动压缩 引导 后续输入 缓存".contains(&filter))
             })
             .collect()
     }
@@ -487,9 +628,21 @@ impl Palette {
             frame.rows.push(label);
         }
         if choices.is_empty() {
-            frame
-                .rows
-                .push(tr("  No matching action", "  未找到操作").into())
+            let hint = if flags.pi_idle
+                && self
+                    .filter
+                    .trim()
+                    .trim_start_matches('/')
+                    .eq_ignore_ascii_case("compact")
+            {
+                tr(
+                    "  Pi needs earlier messages. Continue chatting, then check again.",
+                    "  Pi 需要足够的早期消息才能压缩。请继续对话后再检查。",
+                )
+            } else {
+                tr("  No matching action", "  未找到操作")
+            };
+            frame.rows.push(hint.into());
         }
         frame.keys = if self.help {
             tr(
@@ -633,6 +786,31 @@ mod tests {
         }
     }
     #[test]
+    fn discovery_populates_an_empty_search_and_preserves_an_existing_highlight() {
+        let old = Flags::default();
+        let new = Flags {
+            compact: true,
+            subagent: true,
+            ..old
+        };
+        let mut menu = Palette::new(true);
+        for c in "compact".chars() {
+            assert_eq!(menu.input(&key(Key::Char(c)), old), None);
+        }
+        assert_eq!(menu.input(&key(Key::Enter), old), None);
+        menu.discovered(old, new);
+        assert_eq!(menu.input(&key(Key::Enter), new), Some(Action::Editor('c')));
+        menu.discovered(new, old);
+        assert_eq!(menu.input(&key(Key::Enter), old), None);
+
+        let mut menu = Palette::default();
+        menu.index = menu.choices(old).len() - 1;
+        let selected = menu.choices(old)[menu.index].action;
+        menu.discovered(old, new);
+        assert_eq!(menu.choices(new)[menu.index].action, selected);
+    }
+
+    #[test]
     fn keyboard_help_can_open_actions_without_inserting_search_text() {
         let mut palette = Palette::default();
         let flags = Flags {
@@ -647,6 +825,67 @@ mod tests {
         }
         assert!(palette.full_screen());
         assert_eq!(palette.input(&key(Key::Enter), flags), Some(Action::Switch));
+    }
+
+    #[test]
+    fn pi_host_defaults_are_searchable_on_ready_sessions() {
+        for term in [
+            "pi settings",
+            "host tools",
+            "host settings",
+            "defaults",
+            "retry",
+            "steer",
+            "follow-up",
+            "compaction",
+        ] {
+            let palette = Palette {
+                filter: term.into(),
+                ..Palette::default()
+            };
+            for pi_idle in [true, false] {
+                let flags = Flags {
+                    pi_idle,
+                    ..Flags::default()
+                };
+                assert_eq!(
+                    palette
+                        .choices(flags)
+                        .iter()
+                        .any(|item| item.action == Action::Editor('z')),
+                    pi_idle
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pi_turn_level_is_searchable_only_when_available() {
+        let mut flags = Flags {
+            project_only: true,
+            pi_idle: true,
+            ..Default::default()
+        };
+        for term in ["effort", "reasoning", "thinking"] {
+            let mut palette = Palette::new(true);
+            palette.filter = term.into();
+            flags.pi_effort = false;
+            assert!(
+                !palette
+                    .choices(flags)
+                    .iter()
+                    .any(|item| item.action == Action::Editor('h'))
+            );
+            flags.pi_effort = true;
+            assert_eq!(
+                palette
+                    .choices(flags)
+                    .iter()
+                    .filter(|item| item.action == Action::Editor('h'))
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]

@@ -1,10 +1,15 @@
 //! One supervised Pi SDK run per durable delivery. No transcript leaves the
-//! native directory except authorized answer and display deltas and validated usage.
+//! native directory except authorized projections and explicit text exports.
+mod branch;
+mod export;
+pub(crate) use branch::Branch;
+pub(crate) use export::export;
 pub(crate) mod dialogs;
 mod process;
 #[cfg(test)]
 mod tests;
 
+use crate::application::login::capabilities::PiReading;
 use crate::{
     application::login::follow_up::{Key, LiveAction, Submission},
     domain::{
@@ -25,7 +30,10 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{io, path::Path, time::Duration};
 use tokio::time::timeout;
+use yiwocode_protocol::native::tree::Navigation;
 
+#[cfg(target_os = "linux")]
+pub(crate) use process::agent_dir;
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(thiserror::Error)]
@@ -36,6 +44,8 @@ pub(crate) enum Error {
     Model,
     #[error("inconsistent Pi SDK observation")]
     Protocol,
+    #[error("Pi export exceeds the download limit")]
+    ExportSize,
     #[error("Pi SDK transport failed")]
     Io(#[from] io::Error),
     #[error("Pi SDK frame failed")]
@@ -58,19 +68,57 @@ impl std::fmt::Debug for Error {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Frame {
+    Branched {
+        id: String,
+        hash: String,
+    },
+    Exported {
+        history: String,
+        format: yiwocode_protocol::native::export::Format,
+    },
+    Catalog {
+        defaults: Option<yiwocode_protocol::native::defaults::TurnDefaults>,
+        tools: Vec<String>,
+        version: Option<String>,
+        #[serde(rename = "invalidResource")]
+        invalid_resource: bool,
+        resources: Vec<yiwocode_protocol::native::resource::Resource>,
+        cycle: Vec<yiwocode_protocol::native::cycle::Choice>,
+        models: Vec<Choice>,
+        compactable: bool,
+        reportable: bool,
+        tree: Option<yiwocode_protocol::native::tree::Tree>,
+    },
     Missing,
     Ready {
-        version: String,
+        #[serde(rename = "version")]
+        _version: Option<String>,
         id: String,
         model: String,
         effort: String,
         used: Option<u64>,
         limit: u64,
     },
+    ShellStarted,
+    ExtensionStarted,
+    Navigating {
+        parent: String,
+    },
+    Compacting {
+        parent: String,
+    },
     Started {
         entry: String,
     },
     Withdrawn,
+    DisplayClosed,
+    Retry {
+        attempt: u32,
+    },
+    Compressing,
+    Display {
+        request: serde_json::Value,
+    },
     Extension {
         request: serde_json::Value,
     },
@@ -108,10 +156,11 @@ enum Frame {
     },
     End {
         reason: String,
-        removed: Option<Removed>,
+        #[serde(default)]
+        removed: Vec<Removed>,
         hash: String,
-        inputs: u64,
-        outputs: u64,
+        inputs: Option<u64>,
+        outputs: Option<u64>,
     },
 }
 
@@ -124,21 +173,182 @@ fn valid_id(id: &str) -> bool {
 }
 
 pub(crate) struct Prior<'a> {
+    pub service: i64,
+    pub resource: Option<ResourceCheck<'a>>,
+    pub bound: &'a str,
     pub subagent: bool,
+    pub compact: bool,
+    pub shell: bool,
+    pub extension: bool,
+    pub rename: bool,
+    pub report: bool,
+    pub navigate: Option<Navigation>,
     pub directory: &'a Path,
     pub id: &'a str,
     pub history: Option<&'a str>,
     pub generation: i64,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    service: i64,
+    image: bool,
+    id: String,
+    efforts: Vec<String>,
+    default_effort: String,
+}
+
+fn catalog(choices: Vec<Choice>) -> Result<Vec<Model>> {
+    let mut models = Vec::<Model>::new();
+    for choice in choices {
+        if rpi_target(&choice.id, &choice.default_effort).is_none() {
+            continue;
+        }
+        if !(2..=9_007_199_254_740_991).contains(&choice.service)
+            || models.len() >= 512
+            || models.iter().any(|m| m.id == choice.id)
+            || !choice.efforts.contains(&choice.default_effort)
+            || choice.efforts.len() > 64
+            || choice.efforts.iter().enumerate().any(|(i, e)| {
+                rpi_target(&choice.id, e).is_none() || choice.efforts[..i].contains(e)
+            })
+        {
+            return Err(Error::Protocol);
+        }
+        models.push(Model {
+            service_revision: Some(choice.service),
+            id: choice.id,
+            efforts: choice.efforts,
+            default_effort: choice.default_effort,
+            inputs: if choice.image {
+                vec!["text", "image"]
+            } else {
+                vec!["text"]
+            },
+        });
+    }
+    if models.is_empty() {
+        return Err(Error::Model);
+    }
+    Ok(models)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct SealedBranch {
+    pub service: i64,
+    pub cwd: std::path::PathBuf,
+    pub directory: std::path::PathBuf,
+    pub id: String,
+    pub history: String,
+    pub model: String,
+    pub effort: String,
+}
+
+fn search_tools() -> Vec<&'static str> {
+    #[cfg(target_os = "linux")]
+    return crate::infrastructure::coding::workspace::search_tools();
+    #[cfg(not(target_os = "linux"))]
+    vec![]
+}
+
+type ResourceCheck<'a> = (&'a yiwocode_protocol::native::resource::Resource, &'a str);
+
+async fn discover(
+    branch: Option<SealedBranch>,
+    bound: Option<&str>,
+    check: Option<ResourceCheck<'_>>,
+) -> Result<(Vec<Model>, PiReading, Option<String>)> {
+    let mut pipe = process::Pipe::launch(branch.as_ref().map(|b| b.directory.clone())).await?;
+    let mut request = match branch {
+        Some(b) => json!({"probe":true, "cwd":b.cwd, "directory":b.directory, "id":b.id,
+            "history":b.history, "model":b.model, "effort":b.effort}),
+        None => json!({"probe":true,"model":bound}),
+    };
+    if let Some((entry, text)) = check {
+        request["resource"] = json!(entry);
+        request["draft"] = json!(text);
+    }
+    let current = request["model"].as_str().unwrap_or_default().to_owned();
+    let mut offered = search_tools();
+    request["search"] = json!(offered);
+    pipe.send(request).await?;
+    let Frame::Catalog {
+        defaults,
+        tools,
+        version,
+        invalid_resource,
+        resources,
+        cycle,
+        models,
+        compactable,
+        reportable,
+        tree,
+    } = pipe.read().await?
+    else {
+        return Err(Error::Protocol);
+    };
+    pipe.finish().await?;
+    offered.extend(["read", "edit", "write", "bash"]);
+    offered.retain(|name| tools.iter().any(|n| n == name));
+    if offered.len() != tools.len()
+        || !yiwocode_protocol::native::resource::Resource::catalog(&resources)
+        || tree.as_ref().is_some_and(|t| !t.valid())
+        || (compactable && tree.is_none())
+    {
+        return Err(Error::Protocol);
+    }
+    let models = catalog(models)?;
+    let cycle: Vec<_> = cycle
+        .into_iter()
+        .filter(|r| models.iter().any(|m| m.id == r.id))
+        .collect();
+    if defaults.as_ref().is_some_and(|v| !v.valid()) {
+        return Err(Error::Protocol);
+    }
+    if (!cycle.is_empty() || models.iter().any(|m| m.id == current))
+        && !yiwocode_protocol::native::cycle::valid(&cycle, &current)
+        || cycle.iter().any(|r| {
+            !models.iter().any(|m| {
+                m.id == r.id
+                    && m.efforts.len() == r.efforts.len()
+                    && r.efforts.iter().all(|e| m.efforts.contains(e))
+            })
+        })
+    {
+        return Err(Error::Protocol);
+    }
+    Ok((
+        models,
+        PiReading {
+            defaults,
+            invalid_resource,
+            resources,
+            cycle,
+            compactable,
+            reportable,
+            tree,
+            tools: offered,
+        },
+        version
+            .as_deref()
+            .and_then(super::super::agent_version::label),
+    ))
+}
+
 async fn initialize(
+    service: i64,
     cwd: &Path,
     prior: Option<&Prior<'_>>,
-) -> Result<(Live, Model, Option<String>)> {
+    selected: &str,
+    level: &str,
+) -> Result<Live> {
+    rpi_target(selected, level).ok_or(Error::Model)?;
     let directory = prior.map(|p| p.directory.to_owned());
     let mut pipe = process::Pipe::launch(directory.clone()).await?;
     #[cfg(target_os = "linux")]
-    let tools = if let Some(prior) = prior.filter(|p| !p.subagent)
+    let tools = if let Some(prior) = prior
+        .filter(|p| !p.subagent && !p.compact && !p.rename && !p.report && p.navigate.is_none())
         && crate::infrastructure::coding::workspace::sandbox_available().await
     {
         crate::infrastructure::coding::workspace::Workspace::open(
@@ -153,13 +363,28 @@ async fn initialize(
     let workspace = tools.as_ref().map(|tools| tools.directory());
     #[cfg(not(target_os = "linux"))]
     let workspace: Option<&Path> = None;
-    pipe.send(json!({"workspace":workspace,"subagent":prior.is_some_and(|p|p.subagent),"cwd":cwd,"directory":directory,"id":prior.map(|p|p.id),"history":prior.and_then(|p|p.history)})).await?;
+    pipe.send(json!({
+        "service":service,
+        "navigate":prior.and_then(|p|p.navigate),
+        "extension":prior.is_some_and(|p|p.extension),
+        "shell":prior.is_some_and(|p|p.shell),
+        "report":prior.is_some_and(|p|p.report),
+        "rename":prior.is_some_and(|p|p.rename),
+        "compact":prior.is_some_and(|p|p.compact),
+        "resource":prior.and_then(|p|p.resource.map(|(entry,_)|entry)),
+        "draft":prior.and_then(|p|p.resource.map(|(_,text)|text)),
+        "bound":prior.map(|p| p.bound), "model":selected,"effort":level,"workspace":workspace, "search": workspace.map(|_| search_tools()).unwrap_or_default(),
+        "subagent":prior.is_some_and(|p|p.subagent),
+        "cwd":cwd,"directory":directory,"id":prior.map(|p|p.id),
+        "history":prior.and_then(|p|p.history)
+    }))
+    .await?;
     let frame = pipe.read().await?;
     if matches!(frame, Frame::Missing) {
         return Err(Error::Model);
     }
     let Frame::Ready {
-        version,
+        _version: _,
         id,
         model,
         effort,
@@ -169,9 +394,11 @@ async fn initialize(
     else {
         return Err(Error::Protocol);
     };
+    if model != selected || effort != level {
+        return Err(Error::Model);
+    }
     if !valid_id(&id)
         || prior.is_some_and(|p| p.id != id)
-        || rpi_target(&model, &effort).is_none()
         || limit == 0
         || limit > MAX
         || used.is_some_and(|n| n > MAX)
@@ -181,68 +408,86 @@ async fn initialize(
     if prior.is_none() {
         pipe.finish().await?
     }
-    let target = Model {
-        id: model,
-        efforts: vec![effort.clone()],
-        default_effort: effort,
-        inputs: vec!["text"],
-    };
-    Ok((
-        Live {
-            #[cfg(target_os = "linux")]
-            tools,
-            pipe,
-            child: if prior.is_some_and(|p| p.subagent) {
-                Child::Ready
-            } else {
-                Child::Disabled
-            },
-            id,
-            generation: prior.map_or(0, |p| p.generation),
-            turn: None,
-            entry: None,
-            dialogs: dialogs::Dialogs::new(prior.map_or(0, |p| p.generation as u64)),
-            receipt: Receipt::default(),
-            interrupted: false,
-            revision: 1,
-            used,
-            limit,
-            bytes: 0,
-            terminal: None,
-            history: None,
+    Ok(Live {
+        #[cfg(target_os = "linux")]
+        tools,
+        pipe,
+        child: if prior.is_some_and(|p| p.subagent) {
+            Child::Ready
+        } else {
+            Child::Disabled
         },
-        target,
-        super::super::agent_version::label(&version),
-    ))
+        id,
+        generation: prior.map_or(0, |p| p.generation),
+        retry: 0,
+        denied: false,
+        limit_failure: None,
+        compressing: false,
+        navigate: prior.and_then(|p| p.navigate),
+        extension: prior.is_some_and(|p| p.extension),
+        shell: prior.is_some_and(|p| p.shell),
+        report: prior.is_some_and(|p| p.report),
+        rename: prior.is_some_and(|p| p.rename),
+        compact: prior.is_some_and(|p| p.compact),
+        turn: None,
+        entry: None,
+        dialogs: dialogs::Dialogs::new(prior.map_or(0, |p| p.generation as u64)),
+        extensions: Some(super::extensions::Entries::default()),
+        receipt: Receipt::default(),
+        interrupted: false,
+        revision: 1,
+        used,
+        limit,
+        bytes: 0,
+        terminal: None,
+        history: None,
+    })
 }
 
 pub(crate) async fn probe() -> Probe {
-    let root = if cfg!(windows) {
-        Path::new(r"C:\")
-    } else {
-        Path::new("/")
-    };
+    probe_session(None, None, None).await.0
+}
+
+pub(crate) async fn probe_session(
+    branch: Option<SealedBranch>,
+    bound: Option<&str>,
+    check: Option<ResourceCheck<'_>>,
+) -> (Probe, PiReading) {
+    let mut reading = PiReading::default();
     let (status, version, models) =
-        match timeout(Duration::from_millis(3800), initialize(root, None)).await {
-            Ok(Ok((_, model, version))) => (Status::Ready, version, vec![model]),
+        match timeout(Duration::from_millis(3800), discover(branch, bound, check)).await {
+            Ok(Ok((models, ready, label))) => {
+                reading = ready;
+                (Status::Ready, label, models)
+            }
             Ok(Err(Error::Missing)) => (Status::Missing, None, vec![]),
             Ok(Err(Error::Model)) => (Status::MissingModel, None, vec![]),
             _ => (Status::Unavailable, None, vec![]),
         };
-    Probe {
-        profile_revision: None,
-        status,
-        version,
-        models,
-    }
+    (
+        Probe {
+            profile_revision: None,
+            status,
+            version,
+            models,
+        },
+        reading,
+    )
 }
 
-pub(crate) async fn create(cwd: &Path, model: &str, effort: &str) -> Result<String> {
-    let (live, target, _) = timeout(Duration::from_secs(5), initialize(cwd, None)).await??;
-    if target.id != model || target.default_effort != effort {
-        return Err(Error::Model);
-    }
+pub(crate) async fn create(cwd: &Path, model: &str, effort: &str, service: i64) -> Result<String> {
+    let live = timeout(
+        Duration::from_secs(5),
+        initialize(service, cwd, None, model, effort),
+    )
+    .await??;
     Ok(live.id)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LimitFailure {
+    Rate,
+    Context,
 }
 
 pub(crate) struct Live {
@@ -253,8 +498,19 @@ pub(crate) struct Live {
     pipe: process::Pipe,
     id: String,
     pub generation: i64,
+    compact: bool,
+    shell: bool,
+    extension: bool,
+    rename: bool,
+    report: bool,
+    navigate: Option<Navigation>,
+    compressing: bool,
+    retry: u32,
+    pub(crate) denied: bool,
+    pub(crate) limit_failure: Option<LimitFailure>,
     turn: Option<String>,
     entry: Option<String>,
+    extensions: Option<super::extensions::Entries>,
     receipt: Receipt,
     interrupted: bool,
     revision: u16,
@@ -275,14 +531,34 @@ impl Live {
         if !valid_id(prior.id) || prior.generation <= 0 {
             return Err(Error::Protocol);
         }
-        let (live, target, _) =
-            timeout(Duration::from_secs(6), initialize(cwd, Some(&prior))).await??;
-        if target.id != model || target.default_effort != effort {
-            return Err(Error::Model);
-        }
-        Ok(live)
+        timeout(
+            Duration::from_secs(6),
+            initialize(prior.service, cwd, Some(&prior), model, effort),
+        )
+        .await?
     }
+    pub(crate) fn display(&self) -> Vec<crate::domain::display::Item> {
+        use crate::domain::display::{Content, Item, Kind};
+        let mut items = self
+            .extensions
+            .as_ref()
+            .map_or_else(Vec::new, |entries| entries.items().to_vec());
+        if self.retry > 0 {
+            items.push(Item {
+                key: "ext.pi.retry".into(),
+                content: Content::Text {
+                    kind: Kind::Status,
+                    text: format!("Pi · Retry {}", self.retry),
+                },
+            });
+        }
+        items
+    }
+
     pub(crate) fn reading(&self) -> (u16, ContextUpdate<'static>) {
+        if self.compressing || (self.compact && self.entry.is_some()) {
+            return (self.revision, ContextUpdate::Compressing);
+        }
         let count = |tokens| Count {
             tokens,
             source: Native,
@@ -301,19 +577,114 @@ impl Live {
             }),
         )
     }
-    pub(crate) async fn start(&mut self, text: &str, turn: &str, attempt: &str) -> Result<()> {
-        if self.turn.is_some() || !crate::infrastructure::coding::valid_prompt(text) {
+    pub(crate) async fn compact(&mut self, turn: &str) -> Result<()> {
+        if self.turn.is_some() || !self.compact || self.generation < 2 {
             return Err(Error::Protocol);
         }
         self.turn = Some(turn.into());
-        self.pipe.send(json!({"type":"start","text":text,"turn":turn,"attempt":attempt,"generation":self.generation})).await
+        self.pipe
+            .send(json!({"type":"compact","turn":turn,"generation":self.generation}))
+            .await
+    }
+    pub(crate) async fn start(
+        &mut self,
+        delivery: &crate::infrastructure::coding::Delivery,
+        turn: &str,
+        attempt: &str,
+    ) -> Result<()> {
+        use crate::infrastructure::coding::{Delivery, Input};
+        let Delivery::Message(parts) = delivery else {
+            return Err(Error::Protocol);
+        };
+        let mut body = zeroize::Zeroizing::new(String::new());
+        let mut images = Vec::new();
+        for part in parts {
+            match part {
+                Input::Text(s) => body.push_str(s),
+                Input::Png(bytes) => images.push(data_encoding::BASE64.encode(bytes)),
+            }
+        }
+        let text = body.as_str();
+        if self.compact
+            || self.turn.is_some()
+            || text.trim().is_empty()
+            || text.contains('\0')
+            || (!images.is_empty()
+                && (self.extension
+                    || self.shell
+                    || self.report
+                    || self.rename
+                    || self.navigate.is_some()))
+        {
+            return Err(Error::Protocol);
+        }
+        if self.extension {
+            let command = text.strip_prefix("/extension ").ok_or(Error::Protocol)?;
+            if !yiwocode_protocol::native::local::Local::Extension(command.into()).valid() {
+                return Err(Error::Protocol);
+            }
+            #[cfg(target_os = "linux")]
+            self.tools
+                .as_mut()
+                .ok_or(Error::Protocol)?
+                .direct_extension(command);
+            self.turn = Some(turn.into());
+            return self.pipe.send(json!({"type":"extension","command":command,"turn":turn,"generation":self.generation})).await;
+        }
+        if self.shell {
+            let command = text.strip_prefix("/bash ").ok_or(Error::Protocol)?;
+            if !yiwocode_protocol::native::local::Local::Bash(command.into()).valid() {
+                return Err(Error::Protocol);
+            }
+            #[cfg(target_os = "linux")]
+            self.tools
+                .as_mut()
+                .ok_or(Error::Protocol)?
+                .direct_shell(command);
+            self.turn = Some(turn.into());
+            return self.pipe.send(json!({"type":"shell","command":command,"turn":turn,"generation":self.generation})).await;
+        }
+        if let Some(nav) = self.navigate {
+            if text.strip_prefix("/tree ").and_then(Navigation::parse) != Some(nav) {
+                return Err(Error::Protocol);
+            }
+            self.turn = Some(turn.into());
+            return self.pipe.send(json!({"type":"navigate","navigate":nav,"turn":turn,"generation":self.generation})).await;
+        }
+        if self.report {
+            let hint = text.strip_prefix("/bug-summary ").ok_or(Error::Protocol)?;
+            if !yiwocode_protocol::native::local::Local::BugSummary(hint.into()).valid() {
+                return Err(Error::Protocol);
+            }
+            self.turn = Some(turn.into());
+            return self
+                .pipe
+                .send(json!({"type":"report","hint":hint,"turn":turn,"generation":self.generation}))
+                .await;
+        }
+        if self.rename {
+            let name = text.strip_prefix("/rename ").ok_or(Error::Protocol)?;
+            if !yiwocode_protocol::native::local::Local::Rename(name.into()).valid() {
+                return Err(Error::Protocol);
+            }
+            self.turn = Some(turn.into());
+            return self
+                .pipe
+                .send(
+                    json!({"type":"rename","title":name,"turn":turn,"generation":self.generation}),
+                )
+                .await;
+        }
+        self.turn = Some(turn.into());
+        self.pipe.send(json!({"type":"start","text":text,"images":images,"turn":turn,"attempt":attempt,"generation":self.generation})).await
     }
     // Only used after an SDK end, history validation and process exit.
-    pub(crate) fn removed(&self) -> Option<&(Key, LiveAction)> {
-        self.receipt
-            .pending
-            .as_ref()
-            .filter(|_| !self.receipt.consumed && self.history.is_some())
+    pub(crate) fn removed(&self) -> &[(Key, LiveAction)] {
+        if self.history.is_some() {
+            &self.receipt.pending
+        } else {
+            &[]
+        }
     }
 
     pub(crate) async fn interrupt(&mut self, _native: &str) -> Result<()> {
@@ -335,8 +706,16 @@ impl Live {
     }
 
     pub(crate) fn accepts_input(&self) -> bool {
-        self.entry.is_some()
-            && self.receipt.pending.is_none()
+        !self.compact
+            && !self.rename
+            && !self.report
+            && !self.extension
+            && !self.shell
+            && self.navigate.is_none()
+            && !self.compressing
+            && self.retry == 0
+            && self.entry.is_some()
+            && self.receipt.pending.len() + self.receipt.entries.len() < 64
             && !self.interrupted
             && self.terminal.is_none()
     }
@@ -353,7 +732,7 @@ impl Live {
             LiveAction::FollowUp => "follow_up",
         };
         let frame = json!({"type":op,"turn":input.key.turn,"generation":input.key.generation,"attempt":input.key.attempt,"text":input.text.as_str()});
-        self.receipt.pending = Some((input.key, mode));
+        self.receipt.pending.push((input.key, mode));
         self.pipe.send(frame).await
     }
     #[cfg(target_os = "linux")]
@@ -363,6 +742,7 @@ impl Live {
             .ok_or(Error::Protocol)?
             .decide(key, allow)
             .await?;
+        self.denied = (self.shell || self.extension) && !allow;
         Ok(())
     }
 
@@ -402,23 +782,124 @@ impl Live {
         }
     }
 
+    fn advance_reading(&mut self) -> Result<()> {
+        if self.revision >= 1024 {
+            return Err(Error::Protocol);
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
     fn observe(&mut self, frame: Frame) -> Result<Option<Event>> {
         use crate::domain::display::thinking::Signal;
         match frame {
-            Frame::Started { entry } if self.entry.is_none() && valid_entry(&entry) => {
-                let native = format!("{}-{entry}", self.id);
+            Frame::ExtensionStarted if self.extension && self.entry.is_none() => {
+                let native = format!("{}-extension-{}", self.id, self.generation);
+                self.entry = Some(native.clone());
+                return Ok(Some(Event::Started(native)));
+            }
+            Frame::ShellStarted if self.shell && self.entry.is_none() => {
+                let native = format!("{}-shell-{}", self.id, self.generation);
+                self.entry = Some(native.clone());
+                return Ok(Some(Event::Started(native)));
+            }
+            Frame::Navigating { parent }
+                if self.navigate.is_some() && self.entry.is_none() && valid_entry(&parent) =>
+            {
+                let native = format!("{}-tree-{}-{parent}", self.id, self.generation);
+                self.entry = Some(parent);
+                return Ok(Some(Event::Started(native)));
+            }
+            Frame::Compacting { parent }
+                if self.compact && self.entry.is_none() && valid_entry(&parent) =>
+            {
+                let native = format!("{}-compact-{}-{parent}", self.id, self.generation);
+                self.entry = Some(parent);
+                return Ok(Some(Event::Started(native)));
+            }
+            Frame::Started { entry }
+                if !self.compact
+                    && !self.extension
+                    && !self.shell
+                    && self.navigate.is_none()
+                    && self.entry.is_none()
+                    && valid_entry(&entry) =>
+            {
+                let native = if self.report {
+                    format!("{}-report-{}", self.id, self.generation)
+                } else {
+                    format!("{}-{entry}", self.id)
+                };
                 self.entry = Some(entry);
                 return Ok(Some(Event::Started(native)));
             }
             _ if self.entry.is_none() => return Err(Error::Protocol),
+            _ if self.extension
+                && !matches!(
+                    frame,
+                    Frame::Text { .. }
+                        | Frame::End { .. }
+                        | Frame::Extension { .. }
+                        | Frame::Answered { .. }
+                        | Frame::Withdrawn
+                        | Frame::Display { .. }
+                        | Frame::DisplayClosed
+                ) =>
+            {
+                return Err(Error::Protocol);
+            }
+            _ if self.report && !matches!(frame, Frame::End { .. } | Frame::Text { .. }) => {
+                return Err(Error::Protocol);
+            }
+            _ if (self.compact || self.rename || self.shell || self.navigate.is_some())
+                && !matches!(frame, Frame::End { .. })
+                && !(matches!(frame, Frame::Retry { .. })
+                    && (self.compact || self.navigate.is_some_and(|n| n.summarize))) =>
+            {
+                return Err(Error::Protocol);
+            }
+            Frame::Retry { attempt }
+                if matches!(self.child, Child::Disabled)
+                    && ((attempt == 0 && self.retry > 0)
+                        || self.retry.checked_add(1) == Some(attempt)) =>
+            {
+                self.retry = attempt;
+                self.advance_reading()?;
+            }
+            Frame::DisplayClosed if matches!(self.child, Child::Disabled) => {
+                if self.extensions.take().is_some() {
+                    self.advance_reading()?;
+                }
+            }
+            Frame::Compressing if !self.compressing && matches!(self.child, Child::Disabled) => {
+                self.compressing = true;
+                self.advance_reading()?;
+            }
             Frame::Context { used, limit }
                 if limit == self.limit && used.is_none_or(|n| n <= MAX) =>
             {
                 self.used = used;
-                self.revision = self.revision.checked_add(1).ok_or(Error::Protocol)?;
+                self.compressing = false;
+                self.advance_reading()?;
             }
             Frame::Withdrawn if self.dialogs.pending() => {
                 return Ok(Some(Event::UnsupportedQuestion));
+            }
+            Frame::Display { request } if matches!(self.child, Child::Disabled) => {
+                // Reserve revision space for context readings between durable
+                // events. Invalid or excessive passive output clears only the
+                // display channel. A pending decision remains answerable.
+                if !self.interrupted && self.extensions.is_some() {
+                    self.advance_reading()?;
+                    if self.revision >= 768
+                        || self
+                            .extensions
+                            .as_mut()
+                            .is_some_and(|entries| entries.display(&request).is_err())
+                    {
+                        self.extensions = None;
+                    }
+                }
             }
             Frame::Extension { request } if matches!(self.child, Child::Disabled) => {
                 if !self.interrupted {
@@ -456,9 +937,16 @@ impl Live {
                 && hash
                     .bytes()
                     .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-                && inputs <= MAX
-                && outputs <= MAX =>
+                && !self.compressing
+                && self.retry == 0 =>
             {
+                let totals = match (inputs, outputs) {
+                    (Some(input), Some(output)) if input <= MAX && output <= MAX => {
+                        Some(NativeTotals::Pi { input, output })
+                    }
+                    (None, None) => None,
+                    _ => return Err(Error::Protocol),
+                };
                 if matches!(self.child, Child::Running { .. })
                     || (self.dialogs.pending() && !self.interrupted)
                 {
@@ -468,17 +956,46 @@ impl Live {
                 if self.tools.as_ref().is_some_and(|tools| !tools.idle()) {
                     return Err(Error::Protocol);
                 }
-                self.receipt.verify_end(removed)?;
-                self.history = Some(hash);
-                self.terminal = Some(match reason.as_str() {
-                    "stop" if self.bytes > 0 => Event::Completed(Some(NativeTotals::Pi {
-                        input: inputs,
-                        output: outputs,
-                    })),
+                self.receipt.verify_end(&removed)?;
+                let ordinary = !self.compact
+                    && !self.extension
+                    && !self.shell
+                    && !self.rename
+                    && !self.report
+                    && self.navigate.is_none();
+                let terminal = match reason.as_str() {
+                    "navigated"
+                        if self.navigate.is_some_and(|nav| !nav.summarize) && totals.is_none() =>
+                    {
+                        Event::Completed(None)
+                    }
+                    "summarized" if self.navigate.is_some_and(|nav| nav.summarize) => {
+                        Event::Completed(totals)
+                    }
+                    "extension" if self.extension && !self.denied && totals.is_none() => {
+                        Event::Completed(None)
+                    }
+                    "shell" if self.shell && totals.is_none() => Event::Completed(None),
+                    "reported" if self.report && self.bytes > 0 && totals.is_none() => {
+                        Event::Completed(None)
+                    }
+                    "renamed" if self.rename && totals.is_none() => Event::Completed(None),
+                    "compacted" if self.compact => Event::Completed(totals),
+                    "stop" if ordinary && self.bytes > 0 => Event::Completed(totals),
                     "aborted" if self.interrupted => Event::Interrupted,
+                    "limited" if ordinary => {
+                        self.limit_failure = Some(LimitFailure::Rate);
+                        Event::Failed
+                    }
+                    "overflow" if ordinary => {
+                        self.limit_failure = Some(LimitFailure::Context);
+                        Event::Failed
+                    }
                     "error" => Event::Failed,
                     _ => return Err(Error::Protocol),
-                })
+                };
+                self.history = Some(hash);
+                self.terminal = Some(terminal);
             }
             _ => return Err(Error::Protocol),
         }
@@ -540,27 +1057,48 @@ struct Removed {
 
 #[derive(Default)]
 struct Receipt {
-    pending: Option<(Key, LiveAction)>,
-    consumed: bool,
+    pending: Vec<(Key, LiveAction)>,
+    entries: Vec<String>,
 }
 
 impl Receipt {
-    fn verify_end(&self, removed: Option<Removed>) -> Result<()> {
-        match (&self.pending, self.consumed, removed) {
-            (None, false, None) | (Some(_), true, None) => Ok(()),
-            (Some((key, action)), false, Some(r))
-                if key.attempt == r.attempt
-                    && key.generation == r.generation
-                    && key.turn == r.turn
-                    && matches!(
-                        (action, r.mode.as_str()),
-                        (LiveAction::Steer, "steer") | (LiveAction::FollowUp, "follow_up")
-                    ) =>
-            {
-                Ok(())
-            }
-            _ => Err(Error::Protocol),
+    // Steering may overtake a follow-up. Within each native queue the
+    // receipts must be FIFO. No queued item can silently disappear.
+    fn next(&self, mode: &str) -> Option<usize> {
+        self.pending.iter().position(|(_, action)| {
+            matches!(
+                (action, mode),
+                (LiveAction::Steer, "steer") | (LiveAction::FollowUp, "follow_up")
+            )
+        })
+    }
+
+    fn verify_end(&self, removed: &[Removed]) -> Result<()> {
+        if self.pending.len() != removed.len() {
+            return Err(Error::Protocol);
         }
+        let queues = self
+            .pending
+            .iter()
+            .filter(|(_, a)| matches!(a, LiveAction::Steer))
+            .chain(
+                self.pending
+                    .iter()
+                    .filter(|(_, a)| matches!(a, LiveAction::FollowUp)),
+            );
+        for ((key, action), item) in queues.zip(removed) {
+            if key.attempt != item.attempt
+                || key.generation != item.generation
+                || key.turn != item.turn
+                || !matches!(
+                    (action, item.mode.as_str()),
+                    (LiveAction::Steer, "steer") | (LiveAction::FollowUp, "follow_up")
+                )
+            {
+                return Err(Error::Protocol);
+            }
+        }
+        Ok(())
     }
 
     fn consume(&mut self, parent: Option<&str>, frame: Frame) -> Result<Event> {
@@ -574,21 +1112,19 @@ impl Receipt {
         else {
             return Err(Error::Protocol);
         };
-        let (key, action) = self.pending.as_ref().ok_or(Error::Protocol)?;
-        if self.consumed
-            || !valid_entry(&entry)
+        let index = self.next(&mode).ok_or(Error::Protocol)?;
+        let (key, _) = &self.pending[index];
+        if !valid_entry(&entry)
             || parent.is_none_or(|id| id == entry)
+            || self.entries.contains(&entry)
             || key.turn != turn
             || key.generation != generation
             || key.attempt != attempt
-            || !matches!(
-                (action, mode.as_str()),
-                (LiveAction::Steer, "steer") | (LiveAction::FollowUp, "follow_up")
-            )
         {
             return Err(Error::Protocol);
         }
-        self.consumed = true;
-        Ok(Event::Consumed(key.clone(), *action))
+        self.entries.push(entry);
+        let (key, action) = self.pending.remove(index);
+        Ok(Event::Consumed(key, action))
     }
 }

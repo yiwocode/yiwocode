@@ -302,7 +302,7 @@ test("ACP only accepts its host-bound text target", () => {
     expect(() => read(changes)).toThrow();
 });
 
-test("Pi SDK accepts one pinned text target and no extension inputs", () => {
+test("Pi SDK validates each available text target and thinking level", () => {
   const target = {
     ...report,
     version: "1.11.0",
@@ -310,17 +310,43 @@ test("Pi SDK accepts one pinned text target and no extension inputs", () => {
     models: [
       {
         id: "host/alpha",
+        serviceRevision: 9,
         inputs: ["text"],
         efforts: ["medium"],
         defaultEffort: "medium",
       },
     ],
   };
-  expect(
-    parseNative({ ...target, version: "1.10.0" }, workspaceId, "pi").models,
-  ).toEqual(target.models);
-  expect(parseNative(target, workspaceId, "pi").provider).toBe("pi");
-  for (const change of [{ models: [model] }, { profiles: [profile] }]) {
+  const alternative = {
+    ...target.models[0],
+    id: "local/org/id:1",
+    serviceRevision: 10,
+    inputs: ["text", "image"],
+    efforts: ["medium", "low"],
+  };
+  const models = [...target.models, alternative];
+  for (const version of [undefined, null, "1.10.0", "preview-unknown"]) {
+    expect(
+      parseNative({ ...target, version, models }, workspaceId, "pi").models,
+    ).toEqual(models);
+  }
+  expect(parseNative({ ...target, models }, workspaceId, "pi").models).toEqual(
+    models,
+  );
+  for (const change of [
+    { models: [...models, alternative] },
+    {
+      models: [
+        ...target.models,
+        { ...alternative, efforts: ["medium", "-bad"] },
+      ],
+    },
+    {
+      models: [...target.models, { ...alternative, inputs: ["text", "audio"] }],
+    },
+    { models: [model] },
+    { profiles: [profile] },
+  ]) {
     expect(() =>
       parseNative({ ...target, ...change }, workspaceId, "pi"),
     ).toThrow();
@@ -1248,7 +1274,21 @@ test("Claude checks keep the selected operation regardless of the filter", () =>
   );
 });
 
-import { choices } from "./structured";
+import { choices, piCommands, piPart } from "./structured";
+
+test("Pi routes share one entry and preserve exact local arguments", () => {
+  expect(new Set(piCommands.map((row) => row.name)).size).toBe(10);
+  for (const entry of piCommands) {
+    const arg = entry.kind === "tree" ? "3 summary" : "list";
+    expect(piPart(entry.name, "/" + entry.name + " " + arg)).toEqual(
+      entry.action
+        ? { type: "native_command", name: entry.name, argument: arg }
+        : undefined,
+    );
+    for (const suffix of ["", " ", "  list", " list\nmore"])
+      expect(piPart(entry.name, "/" + entry.name + suffix)).toBeUndefined();
+  }
+});
 import { inspections, lookupQuery } from "./claudeSession";
 
 test("bundled selectors preserve prompts and bind only exact arguments", () => {

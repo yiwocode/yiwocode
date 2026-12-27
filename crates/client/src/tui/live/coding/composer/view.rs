@@ -71,7 +71,7 @@ pub(in crate::tui::live::coding) fn preview(
             add(format!(
                 "  {} / {}   #{}",
                 b.profile_id.as_str(),
-                model.as_str(),
+                ctx.turn_model.as_deref().unwrap_or(model.as_str()),
                 state.session_id.as_str()
             ));
             let mut names = a.owner.clone();
@@ -88,6 +88,12 @@ pub(in crate::tui::live::coding) fn preview(
                 .into());
             }
         }
+    }
+    if let Some(id) = &ctx.turn_model {
+        add(ui_format!(
+            "This turn only · Model {id}",
+            "仅本轮 · 模型 {id}"
+        ));
     }
     if let Some(effort) = &ctx.reasoning {
         add(ui_format!(
@@ -313,21 +319,43 @@ impl Panel {
                     tr(" Esc back", " Esc 返回")
                 }
             }
-            Self::Effort { choices, index } => {
+            Self::Effort {
+                models,
+                current,
+                index,
+            } => {
                 let b = &state.binding;
-                let model = b.model.as_ref().map_or("", |s| s.as_str());
+                let (model, choices) = &models[*current];
                 let effort = b.effort.as_ref().map_or("", |s| s.as_str());
                 wrap(
                     &mut rows,
                     &ui_format!("─  {model} · This turn only", "─  {model} · 仅本轮"),
                     w,
                 );
+                if *current != 0 {
+                    wrap(
+                        &mut rows,
+                        tr(
+                            "On send, this model gets your message and current Pi context including tool results. The next turn returns to the session model with the updated history.",
+                            "发送时，所选模型将收到消息及当前 Pi 上下文，含工具结果。下一轮由会话模型接续更新后的历史。",
+                        ),
+                        w,
+                    );
+                }
                 let n = frame.height.saturating_sub(rows.len() + 6).clamp(1, 8);
-                let default = ui_format!("Session default ({effort})", "会话默认值（{effort}）");
+                let normal = &models[0].0;
+                let default = ui_format!(
+                    "Session default ({normal} · {effort})",
+                    "会话默认值（{normal} · {effort}）"
+                );
                 for (i, choice) in std::iter::once(&default)
                     .chain(choices.iter())
                     .enumerate()
-                    .skip((*index + 1).saturating_sub(n))
+                    .skip(
+                        (*index + 1)
+                            .saturating_sub(n)
+                            .max(usize::from(*current != 0)),
+                    )
                     .take(n)
                 {
                     let mark = if i == *index { ">" } else { " " };
@@ -338,10 +366,17 @@ impl Panel {
                     };
                     rows.push(format!("{mark} {label}"));
                 }
-                tr(
-                    " ↑↓ reasoning   Enter apply   Esc cancel",
-                    " ↑↓ 推理强度   Enter 选用   Esc 取消",
-                )
+                if models.len() > 1 {
+                    tr(
+                        " ←→ model   ↑↓ reasoning   Enter apply   Esc cancel",
+                        " ←→ 模型   ↑↓ 推理强度   Enter 选用   Esc 取消",
+                    )
+                } else {
+                    tr(
+                        " ↑↓ reasoning   Enter apply   Esc cancel",
+                        " ↑↓ 推理强度   Enter 选用   Esc 取消",
+                    )
+                }
             }
             Self::Review {
                 start,

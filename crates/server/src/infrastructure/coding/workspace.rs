@@ -1,5 +1,10 @@
 //! A private single-run channel for native Pi SDK tools. Neither the model nor a client supplies a program.
 mod sandbox;
+mod search;
+
+pub(crate) fn search_tools() -> Vec<&'static str> {
+    search::available()
+}
 
 use super::{
     Event, ToolStage,
@@ -51,12 +56,17 @@ enum Effect {
 }
 type Outcome = (Event, Option<Effect>);
 type Operation = Pin<Box<dyn Future<Output = io::Result<Outcome>> + Send + Sync>>;
+enum Direct {
+    Shell(Zeroizing<String>),
+    Extension(Zeroizing<String>),
+}
 pub(crate) struct Workspace {
     directory: Directory,
     listener: UnixListener,
     cwd: PathBuf,
     root: fs::File,
     provider: &'static str,
+    direct: Option<Direct>,
     reading: Option<BufReader<UnixStream>>,
     buffer: Zeroizing<Vec<u8>>,
     waiting: Option<(UnixStream, Option<Action>)>,
@@ -90,6 +100,7 @@ impl Workspace {
             cwd: cwd.to_owned(),
             root: fs::File::open(cwd)?,
             provider,
+            direct: None,
             reading: None,
             buffer: Zeroizing::default(),
             waiting: None,
@@ -99,6 +110,14 @@ impl Workspace {
             changes: Report::default(),
             patches: Some(String::new()),
         }))
+    }
+
+    pub(crate) fn direct_shell(&mut self, command: &str) {
+        self.direct = Some(Direct::Shell(Zeroizing::new(command.to_owned())));
+    }
+
+    pub(crate) fn direct_extension(&mut self, command: &str) {
+        self.direct = Some(Direct::Extension(Zeroizing::new(command.to_owned())));
     }
 
     pub(crate) fn directory(&self) -> &Path {
@@ -174,8 +193,29 @@ impl Workspace {
             Action::Save { .. } | Action::Load { .. } | Action::Bash { .. } => {
                 self.provider == "Pi"
             }
+            Action::Search(_) | Action::Host { .. } => self.provider == "Pi" && line.len() < 16384,
             _ => line.len() < 16384,
         });
+        let recipient = if let Some(Direct::Extension(command)) = &self.direct {
+            if self.ordinal != 0
+                || !matches!(&action,Some(Action::Host{tool,input})
+                if tool=="extension" && command.as_str()!="list"
+                && input.get("command").and_then(serde_json::Value::as_str)==Some(command.as_str())
+                && input.get("source").and_then(serde_json::Value::as_str).is_some_and(|s|!s.is_empty()))
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            "Runs on the host with file and network access. Saved messages can reach the model on future turns."
+        } else if let Some(Direct::Shell(command)) = &self.direct {
+            if self.ordinal != 0
+                || !matches!(&action,Some(Action::Bash{command:actual,timeout:None}) if actual == command.as_str())
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            "Pi records the result locally. Excluded from model context."
+        } else {
+            "Tool results are sent to this model."
+        };
         let preview = action
             .as_ref()
             .and_then(Action::preview)
@@ -192,7 +232,7 @@ impl Workspace {
             .ok_or(io::ErrorKind::InvalidData)?;
         self.waiting = Some((peer, action.filter(|_| allow)));
         let detail = format!(
-            "{} · {}\n{}\nTool results are sent to this model.",
+            "{} · {}\n{}\n{recipient}",
             self.provider,
             self.cwd
                 .file_name()
@@ -226,6 +266,11 @@ impl Workspace {
         ) {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
+        if matches!(action, Some(Action::Host { .. })) {
+            self.events.push_back(Event::Resolved(key));
+            self.running = Some(Box::pin(host_call(peer, ordinal, allow)));
+            return Ok(());
+        }
         let load = matches!(action, Some(Action::Load { .. }));
         let bash = match &action {
             Some(Action::Bash { timeout, .. }) => {
@@ -233,17 +278,20 @@ impl Workspace {
             }
             _ => None,
         };
+        let search = matches!(action, Some(Action::Search(_)));
         let child = if allow {
-            Some(
-                action
-                    .as_ref()
-                    .ok_or(io::ErrorKind::InvalidInput)?
-                    .launch(Path::new(&format!(
-                        "/proc/self/fd/{}",
-                        self.root.as_raw_fd()
-                    )))
-                    .await?,
-            )
+            let operation = action.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+            match operation
+                .launch(Path::new(&format!(
+                    "/proc/self/fd/{}",
+                    self.root.as_raw_fd()
+                )))
+                .await
+            {
+                Ok(child) => Some(child),
+                Err(_) if search => None,
+                Err(e) => return Err(e),
+            }
         } else {
             None
         };
@@ -254,15 +302,20 @@ impl Workspace {
                     biased;
                     closed=peer.readable()=>{closed?;return Err(io::ErrorKind::BrokenPipe.into())},
                     result=async {
-                        if load {sandbox::load(child).await}
+                        if search {Ok(sandbox::search(child).await)}
+                        else if load {sandbox::load(child).await}
                         else if let Some(limit) = bash {sandbox::complete(child,limit).await}
                         else {sandbox::finish(child).await}
                     }=>result?,
                 },
+                None if allow && search => sandbox::search_failure(),
                 None => (None, "Request denied. Do not retry.".to_owned()),
             };
             let ok = status == Some(0);
-            let file_io = matches!(action, Some(Action::Load { .. } | Action::Save { .. }));
+            let file_io = matches!(
+                action,
+                Some(Action::Load { .. } | Action::Save { .. } | Action::Search(_))
+            );
             let mut native = None;
             let patch = match action {
                 Some(Action::Save {
@@ -317,6 +370,32 @@ impl Workspace {
         }));
         Ok(())
     }
+}
+
+// The approved native handler runs on the host. No data from the socket
+// can select a program, grant another call or stand in for its completion.
+async fn host_call(mut peer: UnixStream, ordinal: u16, allow: bool) -> io::Result<Outcome> {
+    let (stage, text) = if allow {
+        peer.write_all(b"allow\n").await?;
+        let mut result = [0u8; 3];
+        peer.read_exact(&mut result).await?;
+        match &result {
+            b"ok\n" => (ToolStage::Completed(None), "Host tool completed"),
+            b"no\n" => (ToolStage::Failed, "Host tool failed"),
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+    } else {
+        peer.write_all(b"deny\n").await?;
+        (ToolStage::Failed, "Host tool denied")
+    };
+    Ok((
+        Event::Tool {
+            ordinal,
+            stage,
+            text: text.to_owned(),
+        },
+        None,
+    ))
 }
 
 #[cfg(test)]
