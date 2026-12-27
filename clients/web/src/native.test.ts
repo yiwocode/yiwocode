@@ -531,6 +531,19 @@ test("skills require a live built-in and preserve unambiguous arguments", () => 
     prompt: "task",
     choice: { projectGuide: true },
   });
+  for (const skill of ["doctor", "update-config", "loop", "run"]) {
+    const entry = "/skill " + skill + " task";
+    expect(turn(entry, { ...scope, builtinSkills: [skill] })).toEqual({
+      prompt: "task",
+      choice: { skill },
+    });
+    expect(turn(entry, scope)).toBeUndefined();
+  }
+  for (const skill of ["debug", "code-review"]) {
+    expect(
+      turn("/skill " + skill + " task", { ...scope, builtinSkills: [skill] }),
+    ).toBeUndefined();
+  }
   const prefix = "/skill dataviz ";
   const prompt = 'A  "line"\nsecond';
   expect(turn(prefix + prompt, scope)).toEqual({
@@ -764,6 +777,27 @@ test("history is limited to native aggregate records on a resumed binding", () =
     mcpServers: 0,
     settings: [],
   };
+  const skillHint = (name: string, builtinSkills: string[] = []) =>
+    commandHint(
+      "skill",
+      claudeSession({ ...session, builtinSkills }),
+      undefined,
+      false,
+      (en) => en,
+      "/skill " + name + " task",
+    );
+  for (const name of ["update-config", "doctor", "loop", "run"]) {
+    expect(skillHint(name, ["dataviz"])).toContain("/status");
+    expect(skillHint(name)).toContain("Unavailable");
+  }
+  expect(skillHint("debug")).toContain("logs on the host");
+  expect(skillHint("code-review")).toContain("separate review agent");
+  expect(skillHint("update-config", ["update-config"])).toContain(
+    "large settings schema",
+  );
+  expect(skillHint("loop", ["loop"])).toContain("No repeat");
+  expect(skillHint("run", ["run"])).toContain("No shell command");
+  expect(skillHint("doctor", ["doctor"])).toContain("No tools");
   const titleHint = (locale: "en" | "zh") =>
     commandHint(
       "native-title",

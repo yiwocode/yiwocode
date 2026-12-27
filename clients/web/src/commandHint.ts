@@ -8,6 +8,7 @@ export function commandHint(
   output: ReturnType<typeof turn>,
   shell: boolean,
   t: Copy,
+  draft = "",
 ) {
   const mcp = info.listing?.kind === "mcp" ? info.listing.tools : [];
   switch (mode) {
@@ -26,11 +27,54 @@ export function commandHint(
         "/init project task · Review each read and CLAUDE.md change",
         "/init project 任务 · 逐项审批读取和 CLAUDE.md 修改",
       );
-    case "skill":
+    case "skill": {
+      const name = draft.trimStart().split(/\s+/u, 2)[1];
+      if (
+        name &&
+        ["doctor", "update-config", "run", "loop"].includes(name) &&
+        !info.builtinSkills.includes(name)
+      )
+        return t(
+          "Unavailable in this session. Recheck /status or choose another listed skill.",
+          "本会话不可用。请用 /status 复查或另选已列出的技能。",
+        );
+      switch (name) {
+        case "debug":
+          return t(
+            "Keep debug logs on the host. This skill can send them to the model. Choose another skill.",
+            "调试日志留在主机。此技能可能将日志发给模型，请选择其他技能。",
+          );
+        case "code-review":
+          return t(
+            "This skill starts a separate review agent. Choose a text skill or /delegate for an explicit delegation.",
+            "此技能会另起审阅代理。请选择文本技能，或用 /delegate 明确委派。",
+          );
+        case "update-config":
+          return t(
+            "Settings advice only · Includes a large settings schema in the model input · No writes",
+            "仅提供设置建议 · 模型输入包括大型设置定义 · 不写文件",
+          );
+        case "doctor":
+          return t(
+            "Troubleshooting advice only · No tools or host changes",
+            "仅提供排查建议 · 不用工具，不改主机设置",
+          );
+        case "loop":
+          return t(
+            "Text only · No repeat or timer · Use /cron for a reminder",
+            "仅文本 · 不重复，不设定时器 · 如需提醒请用 /cron",
+          );
+        case "run":
+          return t(
+            "Text only · No shell command or tool runs",
+            "仅文本 · 不执行命令或工具",
+          );
+      }
       return (
         t("/skill name task · No tools · ", "/skill 名称 任务 · 无工具 · ") +
         info.builtinSkills.join(", ")
       );
+    }
     case "suggest":
       return t(
         "/suggest off task · on after first reply may use another model call. Never sent automatically.",

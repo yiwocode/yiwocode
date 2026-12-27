@@ -962,7 +962,7 @@ impl Room {
                 "/read-state"=>return Some(tr("/read-state latest task · Reuse the previous verified Read · Edits still require approval","/read-state latest 任务 · 复用上轮已核实的读取 · 编辑仍需审批").into()),
                 "/root"=>return Some(tr("/root subdir task · Registers a project directory for this turn · Read and questions only","/root 子目录 任务 · 本轮登记项目目录 · 仅读取与提问").into()),
                 "/init"=>return Some(tr("/init project task · Review each read and CLAUDE.md change","/init project 任务 · 逐项审批读取和 CLAUDE.md 修改").into()),
-                "/skill"=>return Some(format!("Claude · {} · {}",info.builtin_skills.join(", "),tr("task · no tools","任务 · 无工具"))),
+                "/skill" => return Some(skill_hint(arg, &info.builtin_skills)),
                 "/suggest"=>return Some(tr("Claude · /suggest off task · on after first reply may call the model again. No auto-send.","Claude · /suggest off 任务 · 首次回复后可选 on，可能另调模型。不会自动发送。").into()),
                 "/deny-tools"=>return Some(tr("Claude · /deny-tools Edit,Write task · Block for this turn","Claude · /deny-tools Edit,Write 任务 · 仅本轮禁用").into()),
                 "/checkpoint"=>return Some(tr("Claude · /checkpoint on task · Save native file backups · Read, Edit and Write only","Claude · /checkpoint on 任务 · 原生文件备份 · 仅限读取、编辑与写入").into()),
@@ -1589,6 +1589,54 @@ impl Room {
         }
         .into();
         Command::Stay
+    }
+}
+
+fn skill_hint(arg: &str, skills: &[String]) -> String {
+    match arg.split_whitespace().next() {
+        Some("debug") => tr(
+            "Keep debug logs on host. This skill can send them to the model. Choose another skill.",
+            "调试日志留在主机。此技能可能将日志发给模型，请选择其他技能。",
+        ),
+        Some("code-review") => tr(
+            "This skill starts a separate review agent. Choose a text skill or /delegate for an explicit delegation.",
+            "此技能会另起审阅代理。请选择文本技能，或用 /delegate 明确委派。",
+        ),
+        Some(name @ ("doctor" | "update-config" | "run" | "loop"))
+            if !skills.iter().any(|s| s == name) => tr(
+                "Unavailable in this session. Recheck /status or choose another listed skill.",
+                "本会话不可用。请用 /status 复查或另选已列出的技能。",
+            ),
+        Some("update-config") => tr(
+            "Settings advice only · Large schema in model input · No writes",
+            "仅提供设置建议 · 模型输入包括大型设置定义 · 不写文件",
+        ),
+        Some("doctor") => tr(
+            "Troubleshooting advice only · No tools or host changes",
+            "仅提供排查建议 · 不用工具，不改主机设置",
+        ),
+        Some("loop") => tr(
+            "Text only · No repeat or timer · Use /cron for a reminder",
+            "仅文本 · 不重复，不设定时器 · 如需提醒请用 /cron",
+        ),
+        Some("run") => tr(
+            "Text only · No shell command or tool runs",
+            "仅文本 · 不执行命令或工具",
+        ),
+        _ => return format!("Claude · {} · {}", skills.join(", "), tr("task · no tools", "任务 · 无工具")),
+    }.into()
+}
+
+#[test]
+fn text_skill_hint_depends_on_the_live_catalog() {
+    for name in ["update-config", "doctor", "loop", "run"] {
+        let draft = format!("{name} task");
+        assert!(skill_hint(&draft, &[]).contains("/status"));
+        assert!(skill_hint(&draft, &["dataviz".into()]).contains("/status"));
+        assert!(!skill_hint(&draft, &[name.into()]).contains("/status"));
+    }
+    for name in ["debug", "code-review"] {
+        assert!(!skill_hint(name, &[]).contains("/status"));
     }
 }
 

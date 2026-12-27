@@ -1133,6 +1133,7 @@ export function NativeComposer({
                   output,
                   availability.has("tools.shell"),
                   t,
+                  draft,
                 )}
           </div>
         )}
