@@ -4,6 +4,14 @@ use serde_json::{Value, json};
 /// A command is never reconstructed from an ordinary message.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Local {
+    /// Mark only the selected Claude history archived.
+    Archive,
+    /// Clear the archive mark on that history.
+    Unarchive,
+    /// Assign a tag to an untagged history.
+    Tag(String),
+    /// Clear the existing tag.
+    Untag,
     /// Set the native session title.
     Rename(String),
     /// Set the native session color.
@@ -23,6 +31,10 @@ impl Local {
     /// Exact built-in command name.
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Archive => "native-archive",
+            Self::Unarchive => "native-unarchive",
+            Self::Tag(_) => "native-tag",
+            Self::Untag => "native-untag",
             Self::Recap => "recap",
             Self::ListAgents => "list-agents",
             Self::Rename(_) => "rename",
@@ -33,6 +45,9 @@ impl Local {
     /// Distinct catalog requirements even for a shared name.
     pub fn feature(&self) -> &'static str {
         match self {
+            Self::Archive => "session.archive",
+            Self::Unarchive => "session.unarchive",
+            Self::Tag(_) | Self::Untag => "session.metadata.update",
             Self::Rename(_) => "session.name.set",
             Self::Color(_) => "display.theme",
             Self::Recap => "nativeCommands.invoke",
@@ -45,15 +60,42 @@ impl Local {
     /// Canonical native argument.
     pub fn argument(&self) -> &str {
         match self {
-            Self::Rename(s) | Self::Color(s) | Self::RunGoal(s) => s,
+            Self::Archive | Self::Unarchive | Self::Untag => "",
+            Self::Tag(s) | Self::Rename(s) | Self::Color(s) | Self::RunGoal(s) => s,
             Self::Recap | Self::ListAgents | Self::Goal => "",
             Self::ClearGoal => "clear",
+        }
+    }
+    /// SDK edits cannot be interpreted as slash commands by the CLI.
+    pub fn history_edit(&self) -> bool {
+        matches!(
+            self,
+            Self::Archive | Self::Unarchive | Self::Tag(_) | Self::Untag
+        )
+    }
+    /// Require a fresh listing from the selected native history.
+    pub fn applicable(&self, listing: &super::listing::Listing) -> bool {
+        let super::listing::Listing::History {
+            archived,
+            tagged: Some(tagged),
+            ..
+        } = listing
+        else {
+            return false;
+        };
+        match self {
+            Self::Archive => !archived,
+            Self::Unarchive => *archived,
+            Self::Tag(_) => !tagged,
+            Self::Untag => *tagged,
+            _ => false,
         }
     }
     /// Require an explicit title to avoid native automatic generation.
     pub fn valid(&self) -> bool {
         match self {
-            Self::Rename(title) => {
+            Self::Archive | Self::Unarchive | Self::Untag => true,
+            Self::Tag(title) | Self::Rename(title) => {
                 !title.is_empty()
                     && title.chars().count() <= 80
                     && !title.ends_with(' ')
@@ -97,6 +139,10 @@ impl Local {
     /// Parse exact tokens from a selected action.
     pub fn parse(name: &str, arg: Option<&str>) -> Option<Self> {
         let op = match (name, arg) {
+            ("native-archive", None) => Self::Archive,
+            ("native-unarchive", None) => Self::Unarchive,
+            ("native-tag", Some(s)) => Self::Tag(s.into()),
+            ("native-untag", None) => Self::Untag,
             ("rename", Some(s)) => Self::Rename(s.into()),
             ("color", Some(s)) => Self::Color(s.into()),
             ("recap", None) => Self::Recap,
@@ -145,4 +191,27 @@ fn only_explicit_valid_commands_round_trip() {
     }
     assert!(Local::parse("goal", Some("set")).is_none());
     assert!(Local::part(&json!({"type":"native_command","name":"goal","argument":null})).is_none());
+}
+
+#[test]
+fn claude_history_writes_are_distinct_exact_commands() {
+    for (name, arg, feature) in [
+        ("native-archive", None, "session.archive"),
+        ("native-unarchive", None, "session.unarchive"),
+        ("native-tag", Some("Atlas 1"), "session.metadata.update"),
+        ("native-untag", None, "session.metadata.update"),
+    ] {
+        let op = Local::parse(name, arg).expect("explicit history edit");
+        assert_eq!(op.feature(), feature);
+        assert!(Local::part(&op.payload()["content"][0]) == Some(op));
+    }
+    for (name, arg) in [
+        ("native-archive", Some("other")),
+        ("native-tag", None),
+        ("native-tag", Some("bad\nlabel")),
+        ("native-untag", Some("id")),
+        ("native-delete", None),
+    ] {
+        assert!(Local::parse(name, arg).is_none());
+    }
 }

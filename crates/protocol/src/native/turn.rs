@@ -248,6 +248,11 @@ impl Choice {
     pub fn available(&self, info: &ClaudeSession) -> bool {
         self.valid()
             && match self {
+                Self::Local(op) if op.history_edit() => {
+                    info.resumed
+                        && info.history_probe
+                        && info.listing.as_ref().is_some_and(|v| op.applicable(v))
+                }
                 Self::Local(op) => {
                     info.resumed && info.session_actions.iter().any(|name| name == op.name())
                 }

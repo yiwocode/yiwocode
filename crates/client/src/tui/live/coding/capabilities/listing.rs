@@ -62,6 +62,7 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             users,
             assistants,
             agents,
+            tagged,
             archived,
         } => {
             rows.push(format!(
@@ -81,6 +82,36 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
                 "/history  {} {agents}",
                 tr("Subagent histories", "子代理历史")
             ));
+            if let Some(tagged) = tagged {
+                rows.push(
+                    if *archived {
+                        tr(
+                            "/history  /native-unarchive to reopen",
+                            "/history  /native-unarchive 取消原生归档",
+                        )
+                    } else {
+                        tr(
+                            "/history  /native-archive marks this history until the next message",
+                            "/history  /native-archive 归档原生历史，发消息后自动取消",
+                        )
+                    }
+                    .into(),
+                );
+                rows.push(
+                    if *tagged {
+                        tr(
+                            "/history  Tagged · /native-untag to remove",
+                            "/history  已有标签 · /native-untag 清除",
+                        )
+                    } else {
+                        tr(
+                            "/history  No tag · /native-tag label to add",
+                            "/history  无标签 · /native-tag 标签名 添加",
+                        )
+                    }
+                    .into(),
+                );
+            }
             return;
         }
         Listing::HistoryUnavailable {} => {

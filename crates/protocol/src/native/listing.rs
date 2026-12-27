@@ -124,6 +124,10 @@ pub enum Listing {
         assistants: u32,
         /// Unique subagent histories.
         agents: u32,
+        /// Present only when the host enables metadata edits. Never includes the tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "crate::value::present")]
+        tagged: Option<bool>,
         /// Archive state reported by the SDK.
         archived: bool,
     },
@@ -372,6 +376,12 @@ fn claude_history_only_accepts_a_bound_lookup_and_bounded_counts() {
     ));
     assert!(valid(
         r#"{"kind":"history","users":1,"assistants":2,"agents":0,"archived":false}"#
+    ));
+    assert!(valid(
+        r#"{"kind":"history","users":1,"assistants":2,"agents":0,"archived":false,"tagged":false}"#
+    ));
+    assert!(!valid(
+        r#"{"kind":"history","users":1,"assistants":2,"agents":0,"archived":false,"tagged":null}"#
     ));
     assert!(!valid(
         r#"{"kind":"history","users":1,"assistants":4096,"agents":0,"archived":false}"#

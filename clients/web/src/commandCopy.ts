@@ -64,6 +64,16 @@ const labels = new Map<string, readonly [string, string]>([
     ],
   ],
   ["mode", ["Read-only planning · plan task", "只读规划 · plan 任务"]],
+  [
+    "native-archive",
+    [
+      "Archive native history until the next message",
+      "归档原生历史，发消息后自动取消",
+    ],
+  ],
+  ["native-unarchive", ["Unarchive native history", "取消原生历史归档"]],
+  ["native-tag", ["Tag native history", "添加原生历史标签"]],
+  ["native-untag", ["Remove native history tag", "清除原生历史标签"]],
   ["rename", ["Session title", "会话名称"]],
   ["color", ["Session color", "会话颜色"]],
   ["goal", ["Goal · status, clear or run", "查看、清除或运行目标"]],

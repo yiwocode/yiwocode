@@ -148,6 +148,8 @@ pub(super) async fn submit<S: CommandStore>(
                         Intent::Claude(ref choice) if choice.mcp().is_some()
                     ) {
                         yiwocode_protocol::native::listing::Lookup::Mcp
+                    } else if matches!(&command.intent,Intent::Claude(yiwocode_protocol::native::turn::Choice::Local(op)) if op.history_edit()) {
+                        yiwocode_protocol::native::listing::Lookup::History
                     } else {
                         Default::default()
                     },

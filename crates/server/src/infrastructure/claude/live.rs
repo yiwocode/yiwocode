@@ -112,6 +112,7 @@ type Proof = tokio::task::JoinHandle<Result<(Report, Option<String>, Option<Stri
 
 pub(crate) struct Live {
     job: Option<job::Job>,
+    history_deadline: Option<tokio::time::Instant>,
     wake: wake::Wake,
     hook_ordinal: u16,
     planning: planning::State,
@@ -229,6 +230,7 @@ impl Live {
             restore: None,
             origin: None,
             job: None,
+            history_deadline: None,
             wake: wake::Wake::default(),
             hook_ordinal: 64,
             planning: Default::default(),
@@ -311,6 +313,17 @@ impl Live {
             self.receipt = Some(Sha256::digest(text.as_bytes()).into());
         }
         self.turn = format!("claude-{turn}");
+        if let Some(Choice::Local(op)) = &self.choice
+            && op.history_edit()
+        {
+            let bytes =
+                Zeroizing::new(serde_json::to_vec(&op.payload()).map_err(ClaudeError::from)?);
+            self.history_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(8));
+            self.send(&bytes).await?;
+            self.input.take();
+            self.pending.push_back(Event::Started(self.turn.clone()));
+            return Ok(());
+        }
         if let Some(restore) = &mut self.restore {
             let wire = restore.start(text)?;
             self.send(&wire).await?;
@@ -575,6 +588,9 @@ impl Live {
             }
             if self.stopped.is_some() {
                 return self.wait_stopped().await;
+            }
+            if let Some(deadline) = self.history_deadline {
+                return tokio::time::timeout_at(deadline, self.history_result()).await?;
             }
             if let Some(job) = &mut self.job
                 && job.writing()

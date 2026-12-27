@@ -190,6 +190,14 @@ export function NativeComposer({
     }
     if (target.provider === "claude" && availability.report?.claude)
       for (const [name, feature] of choices) {
+        if (name === "native-tag" || name === "native-untag") {
+          const info = availability.report.claude.listing;
+          if (
+            info?.kind !== "history" ||
+            info.tagged !== (name === "native-untag")
+          )
+            continue;
+        }
         if (name === "init" && !availability.report.claude.projectGuide)
           continue;
         if (

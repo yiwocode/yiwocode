@@ -405,6 +405,19 @@ impl Scope {
                         )
                     {
                         observations.push("session.read");
+                        if let Some(yiwocode_protocol::native::listing::Listing::History {
+                            archived,
+                            tagged: Some(_),
+                            ..
+                        }) = &info.listing
+                        {
+                            observations.push(if *archived {
+                                "session.unarchive"
+                            } else {
+                                "session.archive"
+                            });
+                            observations.push("session.metadata.update");
+                        }
                     }
                     for name in &info.session_actions {
                         match name.as_str() {
@@ -759,12 +772,27 @@ mod tests {
             );
         }
         let verified = inspect(Some(Listing::History {
+            tagged: None,
             users: 1,
             assistants: 2,
             agents: 0,
             archived: false,
         }));
         assert!(yes(&verified, "session.read"));
+        assert!(!yes(&verified, "session.archive"));
+        assert!(!yes(&verified, "session.metadata.update"));
+        for archived in [true, false] {
+            let enabled = inspect(Some(Listing::History {
+                users: 1,
+                assistants: 1,
+                agents: 0,
+                tagged: Some(false),
+                archived,
+            }));
+            assert_eq!(yes(&enabled, "session.archive"), !archived);
+            assert_eq!(yes(&enabled, "session.unarchive"), archived);
+            assert!(yes(&enabled, "session.metadata.update"));
+        }
     }
 
     #[test]

@@ -330,7 +330,8 @@ function listing(value: unknown) {
       const users = count(row.users, 4096);
       const assistants = count(row.assistants, 4096);
       check(
-        size === 5 &&
+        ((size === 5 && !("tagged" in row)) ||
+          (size === 6 && typeof row.tagged === "boolean")) &&
           users + assistants > 0 &&
           users + assistants <= 4096 &&
           typeof row.archived === "boolean",
@@ -341,6 +342,7 @@ function listing(value: unknown) {
         assistants,
         agents: count(row.agents, 256),
         archived: row.archived,
+        ...(typeof row.tagged === "boolean" ? { tagged: row.tagged } : {}),
       } as const;
     }
     case "historyUnavailable":
@@ -415,6 +417,27 @@ function listingRows(
           data.assistants,
       );
       add(t("Subagent histories ", "子代理历史 ") + data.agents);
+      if (data.tagged !== undefined) {
+        add(
+          data.archived
+            ? t("/native-unarchive to reopen", "/native-unarchive 取消原生归档")
+            : t(
+                "/native-archive marks this history until the next message",
+                "/native-archive 归档原生历史，发消息后自动取消",
+              ),
+        );
+        add(
+          data.tagged
+            ? t(
+                "Tagged · /native-untag to remove",
+                "已有标签 · /native-untag 清除",
+              )
+            : t(
+                "No tag · /native-tag label to add",
+                "无标签 · /native-tag 标签名 添加",
+              ),
+        );
+      }
       return rows;
     case "historyUnavailable":
       return [

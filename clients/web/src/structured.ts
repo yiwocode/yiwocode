@@ -72,6 +72,10 @@ export function validMcp(v: unknown): v is McpTool {
   );
 }
 export const choices = [
+  ["native-archive", "session.archive"],
+  ["native-unarchive", "session.unarchive"],
+  ["native-tag", "session.metadata.update"],
+  ["native-untag", "session.metadata.update"],
   ["rename", "session.name.set"],
   ["color", "display.theme"],
   ["recap", "nativeCommands.invoke"],
@@ -254,17 +258,36 @@ export function validChoice(value: object): boolean {
 }
 
 export type LocalPart =
-  | { type: "native_command"; name: "recap" | "list-agents"; argument?: never }
-  | { type: "native_command"; name: "rename" | "color"; argument: string }
+  | {
+      type: "native_command";
+      name:
+        | "recap"
+        | "list-agents"
+        | "native-archive"
+        | "native-unarchive"
+        | "native-untag";
+      argument?: never;
+    }
+  | {
+      type: "native_command";
+      name: "rename" | "color" | "native-tag";
+      argument: string;
+    }
   | {
       type: "native_command";
       name: "goal";
       argument?: "clear" | `run ${string}`;
     };
 export function validLocal(part: LocalPart) {
-  if (part.name === "recap" || part.name === "list-agents")
+  if (
+    part.name === "recap" ||
+    part.name === "list-agents" ||
+    part.name === "native-archive" ||
+    part.name === "native-unarchive" ||
+    part.name === "native-untag"
+  )
     return !("argument" in part);
-  if (part.name === "rename")
+  if (part.name === "rename" || part.name === "native-tag")
     return (
       /^[A-Za-z0-9一-鿿][A-Za-z0-9一-鿿 _-]{0,79}$/u.test(part.argument) &&
       !part.argument.endsWith(" ")
@@ -292,6 +315,7 @@ export function validLocal(part: LocalPart) {
   );
 }
 type Discovery = {
+  listing?: { kind: string; archived?: boolean; tagged?: boolean } | undefined;
   projectGuide?: boolean;
   builtinSkills?: string[];
   sessionActions?: string[];
@@ -323,6 +347,31 @@ export function turn(
       prompt: draft.trimStart().slice("/report ".length),
       choice: { toolSet: ["Read", "ReportFindings"] },
     };
+  if (action.startsWith("/native-")) {
+    const info = scope.listing;
+    if (
+      !scope.resumed ||
+      info?.kind !== "history" ||
+      typeof info.tagged !== "boolean"
+    )
+      return;
+    const name = action.slice(1);
+    if (
+      (name === "native-archive" && info.archived === false) ||
+      (name === "native-unarchive" && info.archived === true) ||
+      (name === "native-untag" && info.tagged)
+    )
+      return { native: { type: "native_command", name } };
+    if (!info.tagged && draft.trimStart().startsWith("/native-tag ")) {
+      const native: LocalPart = {
+        type: "native_command",
+        name: "native-tag",
+        argument: draft.trimStart().slice("/native-tag ".length),
+      };
+      if (validLocal(native)) return { native };
+    }
+    return;
+  }
   if (action === "/recap" || action === "/list-agents") {
     const name = action === "/recap" ? "recap" : "list-agents";
     return scope.resumed && scope.sessionActions?.includes(name)

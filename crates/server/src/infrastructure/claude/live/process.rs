@@ -511,6 +511,10 @@ pub(super) async fn launch(
     static SLOTS: Semaphore = Semaphore::const_new(32);
     let (mut cmd, permit) = verified(&SLOTS).await?;
     let choice = options.output.as_ref();
+    let edit = match choice {
+        Some(Choice::Local(op)) if op.history_edit() => Some(op),
+        _ => None,
+    };
     let shell = matches!(purpose, Purpose::Conversation { .. })
         && !choice.is_some_and(Choice::read_only)
         && shell_available().await;
@@ -545,6 +549,12 @@ pub(super) async fn launch(
         )
     } else {
         None
+    };
+    let choice = if edit.is_some() {
+        cmd.arg("--no-session-persistence");
+        None
+    } else {
+        choice
     };
     configure(&mut cmd, purpose, model, shell, choice);
     if matches!(
@@ -651,6 +661,17 @@ pub(super) async fn launch(
             },
         )
         .await?;
+    }
+    if let Some(op) = edit {
+        child.input.take();
+        let mut extra = [0; 1];
+        if child.output.read(&mut extra).await? != 0 {
+            return Err(Error::Identity);
+        }
+        let permit = child.guard.wait().await?;
+        let runtime = super::history::Runtime::configured().ok_or(Error::Identity)?;
+        child = runtime.prepare(workspace, session, permit, op).await?;
+        return Ok((child, false));
     }
     Ok((child, shell))
 }

@@ -106,6 +106,23 @@ export function commandHint(
         "/mode plan task · Plan with read requests and questions only",
         "/mode plan 任务 · 只可申请读取和提问",
       );
+    case "native-archive":
+      return t(
+        "Archive this native history. A new message reopens it.",
+        "归档当前原生历史。发送新消息会取消归档。",
+      );
+    case "native-unarchive":
+      return t("Unarchive this native history.", "取消当前原生历史的归档。");
+    case "native-tag":
+      return t(
+        "/native-tag label · Up to 80 letters, digits, spaces, _ or -",
+        "/native-tag 标签 · 最多 80 个中英文字、数字、空格、_ 或 -",
+      );
+    case "native-untag":
+      return t(
+        "Remove the current native history tag.",
+        "移除当前原生历史标签。",
+      );
     case "rename":
       return t(
         "/rename title · Up to 80 letters, digits, spaces, _ or -",

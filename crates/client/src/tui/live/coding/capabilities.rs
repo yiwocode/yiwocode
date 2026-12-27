@@ -318,12 +318,15 @@ impl Menu {
         text: &'a str,
     ) -> Option<(yiwocode_protocol::native::turn::Choice, &'a str)> {
         use yiwocode_protocol::native::{listing::Listing, turn};
-        if matches!(text.trim(), "/recap" | "/list-agents") {
+        if matches!(
+            text.trim(),
+            "/recap" | "/list-agents" | "/native-archive" | "/native-unarchive" | "/native-untag"
+        ) {
             return yiwocode_protocol::native::local::Local::parse(&text.trim()[1..], None)
                 .map(|op| (turn::Choice::Local(op), ""));
         }
         if let Some((command, arg)) = text.trim_start().split_once(' ')
-            && matches!(command, "/rename" | "/color" | "/goal")
+            && matches!(command, "/rename" | "/color" | "/goal" | "/native-tag")
         {
             let arg_value = if command == "/goal" && arg == "status" {
                 None
@@ -704,7 +707,25 @@ impl Room {
                     "subagent"
                 });
             }
+            if self.coding.capabilities.has("session.metadata.update")
+                && let Some(yiwocode_protocol::native::listing::Listing::History {
+                    tagged: Some(tagged),
+                    ..
+                }) = self
+                    .coding
+                    .capabilities
+                    .claude()
+                    .and_then(|info| info.listing.as_ref())
+            {
+                items.push(if *tagged {
+                    "native-untag"
+                } else {
+                    "native-tag"
+                });
+            }
             for (feature, name) in [
+                ("session.archive", "native-archive"),
+                ("session.unarchive", "native-unarchive"),
                 ("config.session", "language"),
                 ("session.readState.update", "read-state"),
                 ("workspace.addRoot", "root"),
@@ -787,6 +808,7 @@ impl Room {
                     return Some(format!("Claude · {list} · {task}{policy}"));
                 }
                 "/style" => return Some(format!("Claude · {} · {task}", info.styles.join(", "))),
+                "/native-tag"=>return Some(tr("Claude · /native-tag label · Up to 80 letters, digits, spaces, _ or -","Claude · /native-tag 标签 · 最多 80 个中英文字、数字、空格、_ 或 -").into()),
                 "/rename"=>return Some(tr("Claude · /rename title · 1–80 letters, digits, spaces, _ or -","Claude · /rename 名称 · 1–80 个中英文字、数字、空格、_ 或 -").into()),
                 "/color"=>return Some("Claude · /color red | blue | green | yellow | purple | orange | pink | cyan".into()),
                 "/recap"=>return Some(tr("Claude · One-line recap · Calls the model","Claude · 一行会话摘要 · 调用模型").into()),
@@ -898,6 +920,13 @@ impl Room {
                     | "context" | "config" | "agents" | "permissions" | "hooks" => {
                         tr("Claude · inspect", "Claude · 查看")
                     }
+                    "native-archive" => tr(
+                        "Archive native history until the next message",
+                        "归档原生历史，发消息后自动取消",
+                    ),
+                    "native-unarchive" => tr("Unarchive native history", "取消原生历史归档"),
+                    "native-tag" => tr("Tag native history", "添加原生历史标签"),
+                    "native-untag" => tr("Remove native history tag", "清除原生历史标签"),
                     "rename" => tr("Claude · session title", "Claude · 会话名称"),
                     "color" => tr("Claude · session color", "Claude · 会话颜色"),
                     "recap" => tr("Claude · recap · calls model", "Claude · 摘要 · 调用模型"),
@@ -1089,6 +1118,7 @@ impl Room {
                             | "use-model"
                             | "mode"
                             | "thinking"
+                            | "native-tag"
                             | "rename"
                             | "color"
                             | "goal"
@@ -1295,6 +1325,10 @@ impl Room {
                     | "/use-model"
                     | "/mode"
                     | "/thinking"
+                    | "/native-archive"
+                    | "/native-unarchive"
+                    | "/native-tag"
+                    | "/native-untag"
                     | "/rename"
                     | "/color"
                     | "/recap"
@@ -1367,7 +1401,8 @@ impl Room {
 
 fn action_name(text: &str) -> Option<&str> {
     match text.trim() {
-        name @ ("/recap" | "/list-agents") => Some(name),
+        name @ ("/recap" | "/list-agents" | "/native-archive" | "/native-unarchive"
+        | "/native-untag") => Some(name),
         _ => text.trim_start().split_once(' ').map(|(name, _)| name),
     }
 }
@@ -1383,7 +1418,13 @@ mod tests {
     #[test]
     fn claude_no_argument_actions_submit_without_a_separator() {
         let menu = Menu::default();
-        for text in ["/recap", "/list-agents"] {
+        for text in [
+            "/recap",
+            "/list-agents",
+            "/native-archive",
+            "/native-unarchive",
+            "/native-untag",
+        ] {
             assert_eq!(action_name(text), Some(text));
             assert_eq!(action_name(&format!(" {text} ")), Some(text));
             assert!(menu.choice(text).is_some());

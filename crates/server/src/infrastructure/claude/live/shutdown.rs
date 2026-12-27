@@ -18,7 +18,8 @@ pub(super) struct Drain {
 impl Live {
     pub(super) async fn stop_native(&mut self) -> Stop {
         let outstanding = self.rpc.tool.as_ref().filter(|tool| tool.unconfirmed());
-        let uncertain = self.purpose == Purpose::Compact
+        let uncertain = self.history_deadline.is_some()
+            || self.purpose == Purpose::Compact
             || matches!(&self.choice,Some(super::Choice::Local(op)) if matches!(op,yiwocode_protocol::native::local::Local::ClearGoal|yiwocode_protocol::native::local::Local::Color(_)|yiwocode_protocol::native::local::Local::Rename(_)))
             || self
                 .restore

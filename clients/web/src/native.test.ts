@@ -650,3 +650,37 @@ test("history is limited to native aggregate records on a resumed binding", () =
       claudeSession({ ...session, listing: { ...listing, ...patch } }),
     ).toThrow();
 });
+
+test("native history edits require an explicit writable observation", () => {
+  const scope = {
+    resumed: true,
+    agents: [],
+    styles: [],
+    limit: 1,
+    auto: false,
+  };
+  const writable = {
+    ...scope,
+    listing: { kind: "history", archived: false, tagged: false },
+  };
+  const changed = {
+    ...scope,
+    listing: { kind: "history", archived: true, tagged: true },
+  };
+  for (const draft of ["/native-tag Atlas 1", "/native-archive"]) {
+    expect(turn(draft, scope)).toBeUndefined();
+    expect(turn(draft, changed)).toBeUndefined();
+    expect(turn(draft, writable)).toHaveProperty("native");
+  }
+  for (const draft of ["/native-untag", "/native-unarchive"]) {
+    expect(turn(draft, writable)).toBeUndefined();
+    expect(turn(draft, changed)).toHaveProperty("native");
+  }
+  for (const draft of [
+    "/native-tag",
+    "/native-tag x\ny",
+    "/native-archive other",
+    "/native-delete",
+  ])
+    expect(turn(draft, writable)).toBeUndefined();
+});
