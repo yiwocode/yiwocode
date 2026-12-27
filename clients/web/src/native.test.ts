@@ -761,6 +761,37 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
       }
     }
   }
+  const controls = { kind: "sdk", state: "verified", controls: true };
+  const showControls = (listing: unknown) =>
+    claudeRows(
+      claudeSession({ ...sample, listing }),
+      "model",
+      (en) => en,
+      "sdk",
+    )
+      .map(([, row]) => row)
+      .join(" ");
+  expect(showControls({ kind: "sdk", state: "verified" })).not.toContain(
+    "set_color",
+  );
+  for (const key of [
+    "set_color",
+    "cancel_async_message",
+    "rename_session",
+    "set_has_subscribers",
+  ])
+    expect(showControls(controls)).toContain(key);
+  for (const change of [
+    { state: "disabled" },
+    { state: "unavailable" },
+    { kind: "builtins" },
+    { controls: false },
+    { controls: null },
+    { controls: 1 },
+    { controls: "true" },
+  ]) {
+    expect(() => check({ ...controls, ...change })).toThrow();
+  }
   expect(() => check({ kind: "sdk", state: "unknown" })).toThrow();
   expect(check({ ...listing, help: "verified" })).toMatchObject({
     help: "verified",

@@ -1,5 +1,6 @@
 // The service runs this check only in a private network and filesystem.
 // No host settings, model account, prompt or workspace enters the sandbox.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -80,9 +81,10 @@ async function refused(operation, message) {
   throw new Error("Unexpected SDK acceptance");
 }
 async function idle(q) {
-  const usage = await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
-    skipBehaviors: true,
-  });
+  const usage =
+    await q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
+      skipBehaviors: true,
+    });
   check(
     usage.session.total_cost_usd === 0 &&
       usage.session.total_api_duration_ms === 0 &&
@@ -92,7 +94,8 @@ async function idle(q) {
     dryRun: true,
   });
   check(
-    result.canRewind === false && result.error === "File rewinding is not enabled.",
+    result.canRewind === false &&
+      result.error === "File rewinding is not enabled.",
   );
   check((await q.backgroundTasks("absent")) === false);
   await q.stopTask("absent");
@@ -233,6 +236,119 @@ async function exercise() {
     q.close();
   }
 }
+
+// Observe the restricted CLI independently of the SDK's temporary settings.
+function controls() {
+  const session = "b8c6c72a-aac7-4b70-ab91-8ca1b383fe59";
+  const missing = "918eea47-68a8-4ded-8760-6cbffcc8b973";
+  const requests = [
+    { subtype: "initialize" },
+    { subtype: "set_has_subscribers", has_subscribers: true },
+    { subtype: "set_has_subscribers", has_subscribers: false },
+    { subtype: "cancel_async_message", message_uuid: missing },
+    { subtype: "set_color", color: "blue" },
+    {
+      subtype: "rename_session",
+      title: "Atlas",
+      source: "host",
+      session_id: session,
+    },
+    {
+      subtype: "rename_session",
+      title: "Other",
+      source: "host",
+      session_id: missing,
+    },
+  ];
+  const input = requests
+    .map(
+      (request, i) =>
+        JSON.stringify({
+          type: "control_request",
+          request_id: String(i),
+          request,
+        }) + "\n",
+    )
+    .join("");
+  const processResult = spawnSync(
+    "/claude",
+    [
+      "-p",
+      "--model",
+      "haiku",
+      "--verbose",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--session-id",
+      session,
+      "--permission-mode",
+      "default",
+      "--permission-prompt-tool",
+      "stdio",
+      "--restricted",
+      "--strict-mcp-config",
+      "--safe-mode",
+      "--tools",
+      "",
+      "--disable-slash-commands",
+      "--no-session-persistence",
+    ],
+    {
+      input,
+      maxBuffer: 65536,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "ignore"],
+      timeout: 2500,
+      killSignal: "SIGKILL",
+    },
+  );
+  check(
+    processResult.status === 0 &&
+      !processResult.error &&
+      processResult.stdout.endsWith("\n"),
+  );
+  const rows = processResult.stdout
+    .slice(0, -1)
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  if (
+    rows[0]?.type === "system" &&
+    rows[0].subtype === "ui_invalidate" &&
+    rows[0].session_id === session
+  )
+    rows.shift();
+  function response(i, error) {
+    const frame = rows.shift();
+    const r = frame.response;
+    check(
+      frame.type === "control_response" &&
+        r.request_id === String(i) &&
+        r.subtype === (error ? "error" : "success") &&
+        r.error === error,
+    );
+    if (i > 0 && i !== 3) check(r.response === undefined);
+    return r.response;
+  }
+  check(response(0).claude_code_version === "2.1.353");
+  response(1);
+  response(2);
+  check(isDeepStrictEqual(response(3), { cancelled: false }));
+  response(4, "Unsupported control request subtype: set_color");
+  const title = rows.shift();
+  check(
+    title.type === "system" &&
+      title.subtype === "session_title_changed" &&
+      title.session_id === session &&
+      title.title === "Atlas",
+  );
+  response(5);
+  response(6, "session_id is not the current session");
+  check(!rows.length);
+  verified.push("controls");
+}
+controls();
 await spare();
 await exercise();
 await reopen();

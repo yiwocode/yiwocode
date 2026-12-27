@@ -409,7 +409,11 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
                 info.listing = Some(if builtins {
                     Listing::Builtins { state }
                 } else {
-                    Listing::Sdk { state }
+                    Listing::Sdk {
+                        state,
+                        controls: (state == yiwocode_protocol::native::listing::SdkState::Verified)
+                            .then_some(true),
+                    }
                 });
             } else if t.context == Lookup::Host {
                 use yiwocode_protocol::native::listing::Listing;

@@ -205,7 +205,7 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             ("cost", &[][..])
         }
         Listing::Builtins { state } => return builtins(rows, *state),
-        Listing::Sdk { state } => {
+        Listing::Sdk { state, controls } => {
             use yiwocode_protocol::native::listing::SdkState;
             match state {
                 SdkState::Disabled => rows.push(
@@ -237,6 +237,24 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
                         )
                         .into(),
                     );
+                    if *controls == Some(true) {
+                        rows.push(tr("/sdk  Restricted CLI · set_has_subscribers acknowledged on and off","/sdk  受限 CLI · set_has_subscribers 已确认开启与关闭").into());
+                        rows.push(
+                            tr(
+                                "/sdk  cancel_async_message · No match for an absent message",
+                                "/sdk  cancel_async_message · 未找到指定的消息，未取消任何内容",
+                            )
+                            .into(),
+                        );
+                        rows.push(tr("/sdk  rename_session · Temporary title changed, other session refused","/sdk  rename_session · 临时标题已更改，其他会话请求被拒绝").into());
+                        rows.push(
+                            tr(
+                                "/sdk  set_color · Unsupported here · Check /color on resume",
+                                "/sdk  set_color · 当前模式不支持，恢复会话后检查 /color",
+                            )
+                            .into(),
+                        );
+                    }
                     rows.push(
                         tr(
                             "/sdk  Started a query and claimed a prewarmed process",

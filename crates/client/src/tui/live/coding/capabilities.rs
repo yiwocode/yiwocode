@@ -311,7 +311,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         if let Some(result) = &info.listing {
             use yiwocode_protocol::native::listing::{Listing, SdkState};
             let target = match result {
-                Listing::Sdk { state } | Listing::Builtins { state }
+                Listing::Sdk { state, .. } | Listing::Builtins { state }
                     if *state != SdkState::Verified =>
                 {
                     &mut notices

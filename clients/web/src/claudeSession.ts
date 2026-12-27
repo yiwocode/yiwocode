@@ -498,6 +498,13 @@ function listing(value: unknown) {
     }
     case "builtins":
     case "sdk":
+      if (
+        kind === "sdk" &&
+        size === 3 &&
+        row.state === "verified" &&
+        row.controls === true
+      )
+        return { kind, state: row.state, controls: true } as const;
       check(
         size === 2 &&
           (row.state === "verified" ||
@@ -767,6 +774,32 @@ function listingRows(
             "仅用临时文件 · 未更改主机或请求模型",
           ),
         );
+        if ("controls" in data && data.controls) {
+          add(
+            t(
+              "Restricted CLI · set_has_subscribers acknowledged on and off",
+              "受限 CLI · set_has_subscribers 已确认开启与关闭",
+            ),
+          );
+          add(
+            t(
+              "cancel_async_message · No match for an absent message",
+              "cancel_async_message · 未找到指定的消息，未取消任何内容",
+            ),
+          );
+          add(
+            t(
+              "rename_session · Temporary title changed, other session refused",
+              "rename_session · 临时标题已更改，其他会话请求被拒绝",
+            ),
+          );
+          add(
+            t(
+              "set_color · Control unsupported here, use /color after a reply if listed",
+              "set_color · 当前模式不支持该控制，收到回复后若有 /color 可使用",
+            ),
+          );
+        }
         add(
           t(
             "Started a query and claimed a prewarmed process",

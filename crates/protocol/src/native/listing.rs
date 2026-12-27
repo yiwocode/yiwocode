@@ -192,6 +192,13 @@ pub enum Listing {
     Sdk {
         /// No setting values, account or process output.
         state: SdkState,
+        /// Present only when a separate restricted CLI control sequence also passed.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        controls: Option<bool>,
     },
     /// Restricted server process. No inference request or account identifier.
     Host {
@@ -313,7 +320,10 @@ impl Listing {
                         item.valid() && !tools[..i].iter().any(|t| t.name == item.name)
                     });
             }
-            Self::Builtins { .. } | Self::Sdk { .. } => return true,
+            Self::Builtins { .. } => return true,
+            Self::Sdk { state, controls } => {
+                return controls.is_none_or(|ok| ok && *state == SdkState::Verified);
+            }
             Self::Host {
                 version,
                 login,
@@ -715,6 +725,21 @@ fn claude_host_reports_only_verified_scopes_and_outcomes() {
             json!({"kind":"sdk","state":state,"account":"private"})
         ));
         assert!(!accepts(json!({"kind":"sdk","state":{(state):null}})));
+    }
+    assert!(accepts(
+        json!({"kind":"sdk","state":"verified","controls":true})
+    ));
+    for value in [Value::Null, json!(false), json!(1), json!("true")] {
+        assert!(!accepts(
+            json!({"kind":"sdk","state":"verified","controls":value})
+        ));
+    }
+    for (kind, state) in [
+        ("sdk", "unavailable"),
+        ("sdk", "disabled"),
+        ("builtins", "verified"),
+    ] {
+        assert!(!accepts(json!({"kind":kind,"state":state,"controls":true})));
     }
     assert!(!accepts(json!({"kind":"sdk","state":"other"})));
     assert_eq!(Lookup::shortcut("builtins").suffix(), "?inspect=builtins");
