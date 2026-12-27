@@ -155,6 +155,7 @@ pub(crate) async fn probe() -> Probe {
         version,
         models: if status == Status::Ready {
             vec![Model {
+                service_revision: None,
                 id: model.unwrap_or_default().into(),
                 inputs: vec!["text"],
                 efforts: vec!["default".into()],

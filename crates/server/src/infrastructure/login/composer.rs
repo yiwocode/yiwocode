@@ -20,6 +20,7 @@ use crate::application::login::{
     composer::{Action, Lines, Plan, Reference, Scope, Selection},
     projects::{Error, ProjectResult},
 };
+use crate::infrastructure::pi::live::SealedBranch;
 use sqlx::{Row, SqliteConnection};
 use std::sync::Arc;
 
@@ -32,7 +33,7 @@ pub(super) async fn plan(
     parent: Option<&Arc<Parent>>,
 ) -> ProjectResult<Plan> {
     let parent = parent.ok_or(Error::Forbidden)?;
-    let row=sqlx::query("SELECT b.namespace,b.binding_id,b.native_id,b.model,s.workspace_id,p.revision AS project_revision,
+    let row=sqlx::query("SELECT b.namespace,b.binding_id,b.native_id,b.profile_revision,b.model,s.workspace_id,p.revision AS project_revision,
        s.revision,x.effort, coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl
        FROM sessions s JOIN active_bindings b USING(session_id)
        JOIN active_coding x USING(session_id,workspace_id,owner_id)
@@ -44,6 +45,7 @@ pub(super) async fn plan(
     let reader =
         Arc::new(super::locations::resolve(db, parent, row.try_get("workspace_id")?).await?);
     let scope = Scope {
+        profile_revision: row.try_get("profile_revision")?,
         provider: match row.try_get::<&str, _>("namespace")? {
             "codex-native" => Provider::Codex,
             "claude-native" => Provider::Claude,
@@ -83,6 +85,18 @@ pub(super) async fn plan(
 /// the normalized envelope. No dialect fallback or decoding of slash text.
 pub(super) fn action(namespace: &str, body: &[u8]) -> ProjectResult<Action> {
     let action = parse(body)?;
+    if let Action::Message {
+        resource: Some(_), ..
+    } = action
+    {
+        if namespace != "pi-native" {
+            return Err(Error::Invalid);
+        }
+        return Ok(action);
+    }
+    if namespace != "pi-native" && matches!(action, Action::Message { model: Some(_), .. }) {
+        return Err(Error::Invalid);
+    }
     if let Action::Message { prompt, .. } = &action
         && super::commands::ordinary(namespace, prompt).is_none()
     {
@@ -104,12 +118,44 @@ fn parse(body: &[u8]) -> ProjectResult<Action> {
     {
         return Ok(Action::Compact);
     }
+    if let Some(value) = payload.get("overrides").and_then(|o| o.get("resource")) {
+        let resource: yiwocode_protocol::native::resource::Resource =
+            serde_json::from_value(value.clone()).map_err(|_| Error::Invalid)?;
+        let text = first["text"].as_str().ok_or(Error::Invalid)?;
+        if payload["overrides"]
+            .as_object()
+            .is_none_or(|o| o.len() != 1)
+            || content.len() != 1
+            || first["type"] != "text"
+            || !valid_prompt(text)
+            || text.contains('\0')
+            || !resource.matches(text)
+        {
+            return Err(Error::Invalid);
+        }
+        return Ok(Action::Message {
+            resource: Some(resource),
+            model: None,
+            prompt: Zeroizing::new(text.to_owned()),
+            parts: vec![],
+            effort: None,
+        });
+    }
+    let mut model = None;
     let effort = if let Some(fields) = payload.get("overrides") {
         let level = fields["reasoning"]
             .as_str()
             .filter(|e| valid_effort(e))
             .ok_or(Error::Invalid)?;
-        if fields.as_object().is_none_or(|o| o.len() != 1) {
+        if let Some(id) = fields.get("modelForTurn") {
+            let id = id.as_str().ok_or(Error::Invalid)?;
+            crate::domain::native::rpi_target(id, level).ok_or(Error::Invalid)?;
+            model = Some(id.to_owned());
+        }
+        if fields
+            .as_object()
+            .is_none_or(|o| o.len() != 1 + usize::from(model.is_some()))
+        {
             return Err(Error::Invalid);
         }
         Some(level.to_owned())
@@ -173,6 +219,8 @@ fn parse(body: &[u8]) -> ProjectResult<Action> {
         return Err(Error::Invalid);
     }
     Ok(Action::Message {
+        resource: None,
+        model,
         prompt,
         parts,
         effort,
@@ -183,6 +231,7 @@ pub(crate) struct Prepared {
     pub plan: Plan,
     pub action: Action,
     pub uploads: Vec<(AttachmentId, Object)>,
+    pi_branch: Option<SealedBranch>,
 }
 
 async fn selected_upload(
@@ -198,6 +247,58 @@ async fn selected_upload(
     }
 }
 
+/// A cancelled or failed compact is retryable only when the latest seal
+/// still matches a completed message on this binding. A new submission
+/// requires an explicit action and fresh capability check.
+/// Repeat the same check during preparation after the turn has been accepted.
+pub(super) async fn pi_branch_source(
+    db: &mut SqliteConnection,
+    session: SessionId,
+    parent: &Parent,
+    cwd: std::path::PathBuf,
+) -> ProjectResult<Option<(SealedBranch, bool)>> {
+    let row = sqlx::query(
+        "SELECT h.digest,b.native_id,b.profile_revision,b.model,x.directory,x.effort,e.compactable
+         FROM active_bindings b
+         JOIN active_coding x ON x.session_id=b.session_id AND x.profile_id=b.profile_id
+          AND x.profile_revision=b.profile_revision AND x.model=b.model
+         JOIN native_leases n ON n.native_id=b.native_id AND n.namespace=b.namespace
+         JOIN commands c ON c.binding_id=b.binding_id AND c.session_id=b.session_id
+         JOIN dispatch_attempts a ON a.command_id=c.command_id AND a.generation=n.generation
+         JOIN pi_history h ON h.command_id=c.command_id
+         JOIN pi_history_effects e ON e.command_id=c.command_id
+         JOIN turns t ON t.command_id=c.command_id
+         WHERE b.namespace='pi-native' AND b.session_id=?1 AND t.state IN ('completed','interrupted','failed')
+         UNION ALL
+         SELECT f.digest,b.native_id,b.profile_revision,b.model,x.directory,x.effort,0 AS compactable
+         FROM pi_branches f JOIN active_bindings b USING(session_id)
+         JOIN active_coding x ON x.session_id=b.session_id AND x.profile_id=b.profile_id
+          AND x.profile_revision=b.profile_revision AND x.model=b.model
+         WHERE b.namespace='pi-native' AND b.session_id=?1 AND b.since_revision=1
+         AND NOT EXISTS(SELECT 1 FROM native_leases n
+             WHERE n.native_id=b.native_id AND n.namespace=b.namespace)",
+    )
+    .bind(session.encode())
+    .fetch_optional(db)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let storage = SessionId::decode(row.try_get("directory")?).ok_or(Failure::InvalidState)?;
+    Ok(Some((
+        SealedBranch {
+            service: row.try_get("profile_revision")?,
+            cwd,
+            directory: parent.pi_sessions(storage),
+            id: row.try_get("native_id")?,
+            history: row.try_get("digest")?,
+            model: row.try_get("model")?,
+            effort: row.try_get("effort")?,
+        },
+        row.try_get("compactable")?,
+    )))
+}
+
 pub(super) async fn prepare(
     db: &mut SqliteConnection,
     session: SessionId,
@@ -206,7 +307,19 @@ pub(super) async fn prepare(
 ) -> ProjectResult<Prepared> {
     let plan = plan(db, session, parent).await?;
     let action = action(namespace(plan.scope.provider)?, body)?;
-    if plan.scope.provider == Provider::Claude && matches!(action, Action::Compact) {
+    let mut pi_branch = None;
+    if plan.scope.provider == Provider::Pi && matches!(action, Action::Compact) {
+        let parent = parent.ok_or(Error::Forbidden)?;
+        let cwd = parent
+            .coding_path(&plan.scope.root, &plan.scope.identity)
+            .map_err(Error::Worktree)?;
+        pi_branch = pi_branch_source(db, session, parent, cwd)
+            .await?
+            .and_then(|(branch, allowed)| allowed.then_some(branch));
+        if pi_branch.is_none() {
+            return Err(Error::Unsupported);
+        }
+    } else if plan.scope.provider == Provider::Claude && matches!(action, Action::Compact) {
         // Admission sees the last completed generation. During preparation the
         // new turn may already be accepted, but has no dispatch attempt yet.
         let ready = sqlx::query_scalar::<_, bool>(
@@ -226,9 +339,17 @@ pub(super) async fn prepare(
             return Err(Error::Unsupported);
         }
     } else if plan.scope.provider != Provider::Codex
+        && !matches!(
+            &action,
+            Action::Message {
+                resource: Some(_),
+                ..
+            }
+        )
         && !matches!(&action,Action::Message { parts, effort, .. }
-        if (if plan.scope.provider == Provider::Claude {effort.is_some() || !parts.is_empty()} else {effort.is_none() && !parts.is_empty()})
-        && parts.iter().all(|part| matches!(part,Selection::Project{..})))
+        if (effort.is_some() || !parts.is_empty())
+        && (effort.is_none() || matches!(plan.scope.provider, Provider::Claude | Provider::Pi))
+        && (plan.scope.provider == Provider::Pi || parts.iter().all(|part| matches!(part,Selection::Project{..}))))
     {
         return Err(Error::Unsupported);
     }
@@ -249,6 +370,7 @@ pub(super) async fn prepare(
         }
     }
     Ok(Prepared {
+        pi_branch,
         plan,
         action,
         uploads,
@@ -273,6 +395,12 @@ pub(super) async fn verify_model(model: &str, effort: &str, image: bool) -> Proj
 impl Prepared {
     pub(super) async fn materialize(self) -> ProjectResult<(Delivery, String)> {
         let scope = &self.plan.scope;
+        let model = match &self.action {
+            Action::Message {
+                model: Some(id), ..
+            } => id,
+            _ => &scope.model,
+        };
         let effort = match &self.action {
             Action::Message {
                 effort: Some(level),
@@ -283,15 +411,52 @@ impl Prepared {
         if scope.provider != Provider::Codex {
             let report = match scope.provider {
                 Provider::Claude => crate::infrastructure::claude::live::probe().await,
-                Provider::Pi => crate::infrastructure::pi::live::probe().await,
+                Provider::Pi => {
+                    let resource = match &self.action {
+                        Action::Message {
+                            resource: Some(entry),
+                            prompt,
+                            ..
+                        } => Some((entry, prompt.as_str())),
+                        _ => None,
+                    };
+                    let (report, eligible) = crate::infrastructure::pi::live::probe_session(
+                        self.pi_branch,
+                        Some(&scope.model),
+                        resource,
+                    )
+                    .await;
+                    if resource.is_some_and(|(entry, _)| !eligible.resources.contains(entry)) {
+                        return Err(Error::Expired);
+                    }
+                    if eligible.invalid_resource {
+                        return Err(Error::Invalid);
+                    }
+                    if model != &scope.model
+                        && !eligible.cycle.iter().skip(1).any(|r| &r.id == model)
+                    {
+                        return Err(Error::Unsupported);
+                    }
+                    if matches!(self.action, Action::Compact) && !eligible.compactable {
+                        return Err(Error::Unsupported);
+                    }
+                    report
+                }
                 Provider::Rpi => crate::infrastructure::rpi::live::probe().await,
                 _ => return Err(Error::Unsupported),
             };
             if report.status != Status::Ready
                 || !report.models.iter().any(|m| {
-                    m.id == scope.model
+                    m.id == *model
+                        && (scope.provider != Provider::Pi
+                            || m.service_revision == Some(scope.profile_revision))
                         && m.inputs.contains(&"text")
-                        && if scope.provider == Provider::Claude {
+                        && (m.inputs.contains(&"image")
+                            || !self
+                                .uploads
+                                .iter()
+                                .any(|(_, file)| file.media() == "image/png"))
+                        && if matches!(scope.provider, Provider::Claude | Provider::Pi) {
                             m.efforts.contains(&effort)
                         } else {
                             m.default_effort == effort
@@ -309,7 +474,12 @@ impl Prepared {
         }
         let files = self.plan.inspect(self.action.paths()).await?;
         let delivery = assemble(namespace(scope.provider)?, self.action, files, self.uploads)?;
-        if scope.provider == Provider::Claude && matches!(delivery, Delivery::Compact) {
+        if matches!(scope.provider, Provider::Claude | Provider::Pi)
+            && matches!(delivery, Delivery::Compact)
+        {
+            return Ok((delivery, effort));
+        }
+        if scope.provider == Provider::Pi {
             return Ok((delivery, effort));
         }
         if scope.provider != Provider::Codex {
@@ -322,7 +492,7 @@ impl Prepared {
     }
 }
 
-// Claude print mode and Pi family drivers accept one text message. Include only the explicit
+// Claude print mode and the RPi driver accept one text message. Include only the explicit
 // project selections checked above, preserving each untrusted-content label.
 fn single_message(delivery: Delivery) -> ProjectResult<Delivery> {
     let Delivery::Message(parts) = delivery else {
@@ -358,9 +528,18 @@ fn assemble(
     uploads: Vec<(AttachmentId, Object)>,
 ) -> ProjectResult<Delivery> {
     action.verify(&files)?;
-    let Action::Message { prompt, parts, .. } = action else {
+    let Action::Message {
+        prompt,
+        parts,
+        resource,
+        ..
+    } = action
+    else {
         return Ok(Delivery::Compact);
     };
+    if resource.is_some() {
+        return Ok(Delivery::Message(vec![Input::Text(prompt)]));
+    }
     let mut files = files.into_iter();
     let mut uploads = uploads.into_iter();
     let raw = super::commands::ordinary(namespace, &prompt).ok_or(Error::Invalid)?;
@@ -448,11 +627,16 @@ pub(super) fn description(body: &[u8]) -> ProjectResult<Zeroizing<String>> {
         Action::Compact => Ok(Zeroizing::new("/compact".into())),
         Action::Message {
             mut prompt,
+            resource: _,
+            model,
             parts,
             effort,
         } => {
             if !parts.is_empty() {
                 prompt.push_str(&format!("\n[Context: {}]", parts.len()));
+            }
+            if let Some(id) = model {
+                prompt.push_str(&format!("\n[Model: {id}]"));
             }
             if let Some(level) = effort {
                 prompt.push_str(&format!("\n[Reasoning: {level}]"));

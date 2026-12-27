@@ -122,15 +122,12 @@ impl Live {
     ) -> Result<(), Error> {
         match self {
             Self::Codex(live) => live.deliver(delivery, effort).await?,
+            Self::Pi(live) if matches!(delivery, Delivery::Compact) => live.compact(turn).await?,
             Self::Claude(live) if matches!(delivery, Delivery::Compact) => {
                 live.compact(turn).await?
             }
-            Self::Acp(_)
-            | Self::Pi(_)
-            | Self::Grok(_)
-            | Self::Agy(_)
-            | Self::Rpi(_)
-            | Self::Claude(_) => {
+            Self::Pi(live) => live.start(delivery, turn, attempt).await?,
+            Self::Acp(_) | Self::Grok(_) | Self::Agy(_) | Self::Rpi(_) | Self::Claude(_) => {
                 let Delivery::Message(parts) = delivery else {
                     return Err(Error::Unsupported);
                 };
@@ -138,13 +135,12 @@ impl Live {
                     return Err(Error::Unsupported);
                 };
                 match self {
-                    Self::Pi(live) => live.start(text, turn, attempt).await?,
                     Self::Acp(live) => live.start(text, turn).await?,
                     Self::Agy(live) => live.start(text, turn).await?,
                     Self::Grok(live) => live.start(text, turn).await?,
                     Self::Rpi(live) => live.start(text, turn).await?,
                     Self::Claude(live) => live.start(text, turn).await?,
-                    Self::Codex(_) => return Err(Error::Unsupported),
+                    Self::Pi(_) | Self::Codex(_) => return Err(Error::Unsupported),
                 }
             }
         }

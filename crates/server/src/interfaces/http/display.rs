@@ -27,6 +27,8 @@ pub(super) fn kinds(names: &[String]) -> Result<Vec<Kind>> {
             "metric" => kinds.push(Kind::Metric),
             "status" => kinds.push(Kind::Status),
             "widget" => kinds.push(Kind::Widget),
+            "badge" => kinds.push(Kind::Badge),
+            "notification" => kinds.push(Kind::Notification),
             "progress" => kinds.push(Kind::Progress),
             _ => (),
         }

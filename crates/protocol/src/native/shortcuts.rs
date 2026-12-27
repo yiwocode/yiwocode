@@ -1,4 +1,4 @@
-//! Static Claude composer entries shared with Web. These describe client
+//! Static native composer entries shared with Web. These describe client
 //! input only. The current catalog and server still decide every request.
 use super::{inspection::ClaudeSession, listing::Listing, turn::Choice};
 use serde::Deserialize;
@@ -78,6 +78,7 @@ pub fn command_notice(name: &str) -> Option<&'static Notice> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, bound(deserialize = "'de: 'static"))]
 struct Catalog {
+    pi: Vec<PiShortcut>,
     notices: Vec<Notice>,
     inspections: Vec<Inspection>,
     actions: Vec<Action>,
@@ -88,6 +89,104 @@ struct Catalog {
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     serde_json::from_str(include_str!("shortcuts.json")).expect("invalid bundled shortcuts")
 });
+
+/// Pi commands are scoped to one private session. These describe the UI
+/// route. The server checks the effective feature again at submission.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PiKind {
+    Cycle,
+    Tree,
+    Local,
+    Export,
+    Resource,
+    Delegate,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PiAction {
+    Navigate,
+    Extension,
+    BugSummary,
+    Bash,
+    Rename,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hint {
+    pub en: &'static str,
+    pub zh: &'static str,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PiShortcut {
+    pub name: &'static str,
+    pub feature: &'static str,
+    pub kind: PiKind,
+    pub action: Option<PiAction>,
+    pub invoke: Option<&'static str>,
+    pub hint: Option<Hint>,
+}
+
+impl PiShortcut {
+    pub fn required(&self, argument: &str) -> &'static str {
+        if self.action == Some(PiAction::Extension) && argument == "list" {
+            self.feature
+        } else {
+            self.invoke.unwrap_or(self.feature)
+        }
+    }
+}
+
+pub fn pi_commands() -> &'static [PiShortcut] {
+    &CATALOG.pi
+}
+pub fn pi_command(name: &str) -> Option<&'static PiShortcut> {
+    pi_commands().iter().find(|item| item.name == name)
+}
+pub fn pi_arguments(line: &str) -> Option<(&'static PiShortcut, &str)> {
+    let (name, argument) = line.trim_start().strip_prefix('/')?.split_once(' ')?;
+    Some((pi_command(name)?, argument))
+}
+
+#[test]
+fn pi_command_routes_are_unique_and_match_the_wire() {
+    use super::local::Local;
+    use crate::capabilities::FEATURES;
+    let mut names = std::collections::BTreeSet::new();
+    for entry in pi_commands() {
+        assert!(names.insert(entry.name));
+        assert!(FEATURES.contains(&entry.feature));
+        if let Some(name) = entry.invoke {
+            assert!(FEATURES.contains(&name));
+        }
+        assert_eq!(
+            entry.action.is_some(),
+            matches!(entry.kind, PiKind::Tree | PiKind::Local)
+        );
+        if entry.action.is_some() {
+            let arg = if entry.kind == PiKind::Tree {
+                "3"
+            } else {
+                "list"
+            };
+            let cmd = Local::parse(entry.name, Some(arg)).unwrap();
+            assert_eq!(cmd.name(), entry.name);
+            assert_eq!(cmd.feature(), entry.required(arg));
+            assert_eq!(pi_arguments(&cmd.line()).unwrap().1, arg);
+            assert!(Local::parse(entry.name, None).is_none());
+            assert!(Local::parse(entry.name, Some("")).is_none());
+        }
+    }
+    assert_eq!(names.len(), 10);
+    assert_eq!(
+        Local::Extension("/demo".into()).feature(),
+        "extension.invoke"
+    );
+}
 
 pub fn inspections() -> &'static [Inspection] {
     &CATALOG.inspections

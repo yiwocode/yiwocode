@@ -39,7 +39,7 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
                 use yiwocode_protocol::native::{local::Local, turn::Choice};
                 let op = Local::parse(name.as_str(), argument.as_ref().map(|t| t.as_str()))
                     .ok_or(InvalidArgument)?;
-                Intent::Claude(Choice::Local(op))
+                Intent::NativeChoice(Choice::Local(op))
             } else if let Some(fields) = settings.as_ref().filter(|o| {
                 o.keys()
                     .any(|k| yiwocode_protocol::native::turn::Choice::field(k))
@@ -73,7 +73,7 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
                 if !choice.valid() || !matches!(content.as_slice(), [Part::Text { .. }]) {
                     return Err(InvalidArgument);
                 }
-                Intent::Claude(choice)
+                Intent::NativeChoice(choice)
             } else if settings
                 .as_ref()
                 .is_some_and(|o| o.contains_key("subagent"))
@@ -86,6 +86,11 @@ pub(crate) fn decode(route: Route<'_>, data: &[u8]) -> Result<Submission, ErrorC
                     return Err(InvalidArgument);
                 }
                 Intent::Subagent
+            } else if settings
+                .as_ref()
+                .is_some_and(|o| o.contains_key("modelForTurn") || o.contains_key("resource"))
+            {
+                Intent::Composed(None)
             } else if content.iter().all(|part| matches!(part, Part::Text { .. })) {
                 match settings.as_ref().map(overrides).transpose() {
                     Ok(value) => Intent::TextStart(value),
@@ -258,7 +263,7 @@ mod tests {
             let mut body = serde_json::json!({"sessionId":session,"version":1,"kind":"command","type":"turn.start","id":"req","expectedRevision":1,"payload":{"content":[{"type":"native_command","name":"goal"}]}});
             assert!(matches!(
                 decode(route, body.to_string().as_bytes()).unwrap().intent,
-                Intent::Claude(yiwocode_protocol::native::turn::Choice::Local(
+                Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::Local(
                     yiwocode_protocol::native::local::Local::Goal
                 ))
             ));

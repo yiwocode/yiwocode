@@ -256,7 +256,7 @@ export async function request(
     reply.status !== (mutation.returnsBody ? 200 : 204)
   )
     throw new Failure(0);
-  if (eventRead && reply.body) {
+  if ((eventRead || path.endsWith("/export")) && reply.body) {
     // Count decoded bytes before buffering JSON, including compressed or
     // chunked responses. Replay can retry a smaller contiguous event range.
     let remaining = 4 * 1024 * 1024;

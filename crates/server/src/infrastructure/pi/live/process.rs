@@ -26,20 +26,30 @@ const SOURCE: &str = concat!(
     "\n",
     include_str!("tools.mjs"),
     "\n",
+    include_str!("host.mjs"),
+    "\n",
     include_str!("extensions.mjs"),
+    "\n",
+    include_str!("export.mjs"),
+    include_str!("shell.mjs"),
+    "\n",
+    include_str!("resources.mjs"),
     "\n",
     include_str!("bridge.mjs")
 );
 
-fn command(directory: Option<&Path>) -> Result<Command> {
-    let root = env::var_os("PI_CODING_AGENT_DIR")
+pub(crate) fn agent_dir() -> Option<PathBuf> {
+    env::var_os("PI_CODING_AGENT_DIR")
         .map(PathBuf::from)
         .or_else(|| {
             env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
                 .map(|p| PathBuf::from(p).join(".pi/agent"))
         })
         .filter(|p| p.is_absolute())
-        .ok_or(Error::Missing)?;
+}
+
+fn command(directory: Option<&Path>) -> Result<Command> {
+    let root = agent_dir().ok_or(Error::Missing)?;
     if !root.join("install/current-version").try_exists()? {
         return Err(Error::Missing);
     }

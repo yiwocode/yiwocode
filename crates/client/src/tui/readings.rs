@@ -26,6 +26,14 @@ pub(super) struct Panel {
 
 fn metric(key: &str) -> &str {
     match key {
+        k if k.starts_with("ext.pi.status.") => tr("Pi status", "Pi 状态"),
+        k if k.starts_with("ext.pi.widget.") => tr("Pi widget", "Pi 组件"),
+        k if k.starts_with("ext.pi.title.") => tr("Pi title", "Pi 标题"),
+        k if k.starts_with("ext.pi.notification.") => tr("Pi notice", "Pi 通知"),
+        "ext.pi.retry" => tr("Pi retry", "Pi 重试"),
+        "ext.pi.queue.steering" => tr("Pi steering", "Pi 引导"),
+        "ext.pi.queue.follow_up" => tr("Pi follow-up", "Pi 后续消息"),
+        "ext.pi.editor.0" => tr("Pi draft suggestion", "Pi 草稿建议"),
         "usage.input" => tr("Input", "输入"),
         "usage.output" => tr("Output", "输出"),
         "usage.reasoning" => tr("Reasoning", "推理"),
@@ -137,6 +145,14 @@ impl Panel {
         rows
     }
 
+    pub fn suggestion(&self, layout: &Layout) -> Option<&str> {
+        let (slot, item) = *self.rows(layout).get(self.index)?;
+        if layout.hidden.contains(&slot) || item.key != "ext.pi.editor.0" || item.kind != "widget" {
+            return None;
+        }
+        item.text.as_deref()
+    }
+
     pub fn coding_summary(
         &self,
         layout: &Layout,
@@ -146,6 +162,18 @@ impl Panel {
         let active = state.active_turn.as_ref().map(|t| t.turn_id.as_str());
         let rows = self.rows(layout);
         let visible = rows.iter().filter(|(k, _)| !layout.hidden.contains(k));
+        if visible
+            .clone()
+            .any(|(_, i)| i.key == "ext.pi.editor.0" && i.kind == "widget")
+        {
+            return Some(
+                tr(
+                    "  Tab → u · Pi draft suggestion available",
+                    "  Tab → u · 有 Pi 草稿建议",
+                )
+                .into(),
+            );
+        }
         let first = visible
             .clone()
             .find(|(_, i)| i.key.starts_with("context."))
@@ -202,9 +230,6 @@ impl Panel {
             return;
         }
         let mut ids: Vec<_> = self.rows(layout).iter().map(|(id, _)| *id).collect();
-        let Some(&id) = ids.get(self.index) else {
-            return;
-        };
         match key {
             Key::PageDown => {
                 self.offset = self.offset.saturating_add(1).min(self.limit.get());
@@ -214,9 +239,11 @@ impl Panel {
                 self.offset = self.offset.min(self.limit.get()).saturating_sub(1);
                 return;
             }
+            _ if self.index >= ids.len() => return,
             Key::Char('j') | Key::Down => self.index = (self.index + 1) % ids.len(),
             Key::Char('k') | Key::Up => self.index = (self.index + ids.len() - 1) % ids.len(),
             Key::Char('h') => {
+                let id = ids[self.index];
                 if layout.hidden.contains(&id) {
                     layout.hidden.retain(|k| *k != id)
                 } else {
@@ -242,30 +269,35 @@ impl Panel {
         self.offset = 0;
     }
 
-    pub fn render(&self, frame: &mut Frame, layout: &Layout, active_turn: Option<&str>) -> bool {
+    pub fn render<'a>(
+        &self,
+        frame: &mut Frame,
+        layout: &Layout,
+        active_turn: Option<&str>,
+        receipts: impl Iterator<Item = &'a crate::connections::PiDelivery>,
+    ) -> bool {
         frame.title = tr("Run details", "运行详情").into();
         frame.keys = tr(
             " Esc back  h hide/show  j/k select  J/K move  PgUp/PgDn scroll ",
             " Esc 返回  h 隐藏/显示  j/k 选择  J/K 移动  PgUp/PgDn 滚动 ",
         )
         .into();
-        let Some(view) = &self.view else {
-            frame.rows.push(
-                tr(
-                    "Readings unavailable for this session",
-                    "当前会话暂无可用读数",
-                )
-                .into(),
-            );
-            return false;
-        };
-        if view.items.is_empty() {
-            frame.rows.push(tr("Unknown", "未知").into());
-            return false;
-        }
         let rows = self.rows(layout);
         let mut lines = Vec::new();
-        if let Some(c) = &view.context_coverage {
+        if rows.is_empty() {
+            lines.push(
+                if self.view.is_none() {
+                    tr(
+                        "Readings unavailable for this session",
+                        "当前会话暂无可用读数",
+                    )
+                } else {
+                    tr("Unknown", "未知")
+                }
+                .into(),
+            );
+        }
+        if let Some(c) = self.view.as_ref().and_then(|v| v.context_coverage.as_ref()) {
             let hidden = rows
                 .iter()
                 .any(|(k, i)| i.key.starts_with("context.") && layout.hidden.contains(k));
@@ -278,6 +310,13 @@ impl Panel {
                 "Context composition · {coverage}",
                 "上下文组成 · {coverage}"
             ));
+        }
+        if self.suggestion(layout).is_some() {
+            frame.keys = tr(
+                " d copy to empty draft   j/k select   PgUp/PgDn scroll   Esc back ",
+                " d 复制到空草稿   j/k 选择   PgUp/PgDn 滚动   Esc 返回 ",
+            )
+            .into();
         }
         let mut selected = 0;
         for (index, (id, item)) in rows.iter().enumerate() {
@@ -314,6 +353,25 @@ impl Panel {
                         frame.width,
                     );
                 }
+            }
+        }
+        for (i, receipt) in receipts.enumerate() {
+            let kind = if receipt.follow_up {
+                tr("Follow-up", "后续输入")
+            } else {
+                tr("Steer", "引导")
+            };
+            let number = i + 1;
+            wrap(
+                &mut lines,
+                &ui_format!(
+                    "  {number} · {kind} · Awaiting receipt",
+                    "  {number} · {kind} · 等待回执"
+                ),
+                frame.width,
+            );
+            for line in receipt.text.lines() {
+                wrap(&mut lines, &format!("  | {line}"), frame.width);
             }
         }
         let max = lines.len().saturating_sub(frame.height);
@@ -373,7 +431,7 @@ mod tests {
                     View::snapshot(&serde_json::to_vec(&body).unwrap(), &state),
                     false,
                 );
-                panel.render(&mut frame, &layout, None);
+                panel.render(&mut frame, &layout, None, std::iter::empty());
                 let text = frame.rows.join("\n");
                 assert_eq!(text.contains(tr("Unknown", "未知")), items.is_empty());
                 for (key, label) in [
@@ -394,7 +452,7 @@ mod tests {
                         false,
                     );
                     frame.rows.clear();
-                    panel.render(&mut frame, &layout, None);
+                    panel.render(&mut frame, &layout, None, std::iter::empty());
                     assert!(frame.rows.iter().any(|r| r.contains("compressing")));
                     assert!(
                         !frame
@@ -405,6 +463,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pi_extension_labels_hide_transport_slots() {
+        assert_eq!(metric("ext.pi.status.0"), tr("Pi status", "Pi 状态"));
+        assert_eq!(metric("ext.pi.status.127"), metric("ext.pi.status.0"));
+    }
+
+    #[test]
+    fn pi_draft_suggestions_require_current_visible_text() {
+        let mut panel = Panel::default();
+        let mut layout = Layout::default();
+        let view=serde_json::from_value(json!({"version":1,"kind":"display","type":"display.updated","sessionId":"s","bindingId":"b","serial":1,"throughSeq":42,"items":[{"key":"ext.pi.editor.0","kind":"widget","text":"sample"}]})).unwrap();
+        panel.replace(Some(view), true);
+        assert_eq!(panel.suggestion(&layout), Some("sample"));
+        panel.input(Key::Char('h'), &mut layout);
+        assert!(panel.suggestion(&layout).is_none());
+        panel.input(Key::Char('h'), &mut layout);
+        panel.replace(None, true);
+        assert!(panel.suggestion(&layout).is_none());
     }
 
     #[test]
@@ -431,6 +509,38 @@ mod tests {
     }
 
     #[test]
+    fn pending_input_details_scroll_without_agent_metrics() {
+        let mut panel = Panel::default();
+        let inputs = ["first", "second", "third"].map(|value| crate::connections::PiDelivery {
+            text: value.into(),
+            admitted: true,
+            request: "private-id".into(),
+            turn: "turn".into(),
+            revision: 1,
+            follow_up: value == "second",
+            checked: None,
+            missing: false,
+        });
+        let mut frame = Frame {
+            width: 80,
+            height: 3,
+            rows: vec![],
+            title: String::new(),
+            keys: String::new(),
+        };
+        let mut layout = Layout::default();
+        for value in ["first", "second", "third"] {
+            frame.rows.clear();
+            panel.render(&mut frame, &layout, None, inputs.iter());
+            assert!(frame.rows.iter().any(|line| line.ends_with(value)));
+            assert!(!frame.rows.join("").contains("private-id"));
+            for _ in 0..2 {
+                panel.input(Key::PageDown, &mut layout);
+            }
+        }
+    }
+
+    #[test]
     fn readings_keep_values_visible_with_explicit_sources_and_short_turns() {
         let turn = "a".repeat(32);
         let view:View = serde_json::from_value(json!({"version":1,"kind":"display","type":"display.updated","sessionId":"s","bindingId":"b","serial":1,"throughSeq":42,"items":[
@@ -447,7 +557,12 @@ mod tests {
             title: String::new(),
             keys: String::new(),
         };
-        panel.render(&mut frame, &Layout::default(), Some("active"));
+        panel.render(
+            &mut frame,
+            &Layout::default(),
+            Some("active"),
+            std::iter::empty(),
+        );
         assert_eq!(frame.rows.len(), 3);
         assert!(frame.rows[0].contains(tr(
             "Input  185 tokens native · Previous turn #aaaaaaaa",

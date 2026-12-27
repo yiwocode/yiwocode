@@ -54,10 +54,10 @@ pub(super) async fn recover(
     parent: &str,
     now: i64,
 ) -> ProjectResult<()> {
-    let child:Option<(String,String)>=sqlx::query_as("SELECT c.command_id,o.state FROM turns t JOIN commands c USING(session_id,turn_id)
+    let children:Vec<(String,String)>=sqlx::query_as("SELECT c.command_id,o.state FROM turns t JOIN commands c USING(session_id,turn_id)
         JOIN outbox o ON o.command_id=c.command_id WHERE t.command_id=? AND c.operation IN ('turn.follow_up','turn.steer')
-        AND o.state IN ('claimed','attempting','dispatched')").bind(parent).fetch_optional(&mut *db).await?;
-    if let Some((id, state)) = child {
+        AND o.state IN ('claimed','attempting','dispatched') ORDER BY c.revision").bind(parent).fetch_all(&mut *db).await?;
+    for (id, state) in children {
         transition(
             db,
             &id,
@@ -94,8 +94,8 @@ pub(super) async fn advance(
         AND c.binding_id=p.binding_id AND c.user_id=p.user_id AND c.server_id=p.server_id
         JOIN outbox o ON o.command_id=c.command_id JOIN dispatch_claims d ON d.command_id=c.command_id AND d.generation=root.generation
         LEFT JOIN dispatch_attempts a ON a.command_id=d.command_id AND a.generation=d.generation
-        WHERE t.command_id=? AND o.state IN ('claimed','attempting')")
-        .bind(parent).fetch_optional(&mut *db).await? else{return Ok(Action::Continue)};
+        WHERE t.command_id=? AND (o.state='claimed' OR (? AND o.state='attempting')) ORDER BY c.revision LIMIT 1")
+        .bind(parent).bind(queue.is_some()).fetch_optional(&mut *db).await? else{return Ok(Action::Continue)};
     let id: &str = row.try_get("command_id")?;
     let generation: i64 = row.try_get("generation")?;
     let turn: String = row.try_get("turn_id")?;

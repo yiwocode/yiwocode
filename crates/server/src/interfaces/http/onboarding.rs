@@ -119,10 +119,14 @@ pub(super) fn reply(catalog: Catalog) -> String {
         .models
         .into_iter()
         .map(|m| {
-            json!({
+            let mut model = json!({
                 "id": m.id, "inputs": m.inputs,
                 "efforts": m.efforts, "defaultEffort": m.default_effort
-            })
+            });
+            if let Some(revision) = m.service_revision {
+                model["serviceRevision"] = json!(revision);
+            }
+            model
         })
         .collect::<Vec<_>>();
     let profiles = profiles

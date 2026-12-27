@@ -5,6 +5,7 @@ import { hash, matches, metadata, prepare } from "./inputs";
 import { discover, type Target } from "./native";
 import {
   check,
+  checkRpiTarget,
   draftScope,
   rows,
   safeText,
@@ -34,7 +35,12 @@ export const referenceLabel = (r: Reference) =>
     ? ":" + r.startLine + (r.endLine !== r.startLine ? "–" + r.endLine : "")
     : "");
 export type Pick = Device | Reference;
-export type TurnInputs = { items: Pick[]; effort: string; invalid: boolean };
+export type TurnInputs = {
+  items: Pick[];
+  modelForTurn?: string | undefined;
+  effort: string;
+  invalid: boolean;
+};
 export const emptyInputs: TurnInputs = {
   items: [],
   effort: "",
@@ -84,8 +90,13 @@ export function restoreInputs(value: unknown) {
   });
   limits(items);
   check(typeof raw.invalid === "boolean");
+  if (raw.modelForTurn !== undefined)
+    checkRpiTarget(safeText(raw.modelForTurn), safeText(raw.effort));
   return {
     items,
+    ...(raw.modelForTurn !== undefined && {
+      modelForTurn: safeText(raw.modelForTurn),
+    }),
     effort: raw.effort === "" ? "" : safeText(raw.effort),
     invalid: raw.invalid,
   };
@@ -238,6 +249,7 @@ export async function capabilities(
   project: Target | undefined,
   room: Snapshot,
   signal: AbortSignal,
+  modelForTurn?: string,
 ) {
   if (
     !project ||
@@ -248,15 +260,24 @@ export async function capabilities(
   )
     throw new Failure(422);
   const probe = await discover(user, project, signal, room.native.provider);
-  const model = probe.models.find((m) => m.id === room.native?.model);
+  if (modelForTurn)
+    check(
+      room.native.provider === "pi" &&
+        modelForTurn.split("/")[0] === room.native.model.split("/")[0],
+    );
+  const model = probe.models.find(
+    (m) => m.id === (modelForTurn ?? room.native?.model),
+  );
   if (
     probe.status !== "ready" ||
     !model ||
+    (room.native.provider === "pi" &&
+      model.serviceRevision !== room.profileRevision) ||
     probe.host !== room.native.host ||
     probe.root !== room.native.root
   )
     throw new Failure(422);
-  return model;
+  return { ...model, models: probe.models };
 }
 
 export async function prepareTurn(
@@ -273,15 +294,21 @@ export async function prepareTurn(
     !inputs.invalid &&
       draft.trim() &&
       (room.native?.provider === "codex" ||
+        room.native?.provider === "pi" ||
         ((room.native?.provider === "claude" ||
-          room.native?.provider === "pi" ||
           room.native?.provider === "rpi") &&
           (!inputs.effort || room.native.provider === "claude") &&
           inputs.items.every((p) => "path" in p))),
   );
   const items = inputs.items.slice();
   limits(items);
-  const model = await capabilities(user, project, room, signal);
+  const model = await capabilities(
+    user,
+    project,
+    room,
+    signal,
+    inputs.modelForTurn,
+  );
   if (
     !model.efforts.includes(inputs.effort || room.native.effort) ||
     (items.some((p) => p.mediaType === "image/png") &&
@@ -408,7 +435,12 @@ function turnAction(
     type: "turn.start",
     payload: {
       content,
-      ...(inputs.effort && { overrides: { reasoning: inputs.effort } }),
+      ...(inputs.effort && {
+        overrides: {
+          reasoning: inputs.effort,
+          ...(inputs.modelForTurn && { modelForTurn: inputs.modelForTurn }),
+        },
+      }),
     },
   };
 }

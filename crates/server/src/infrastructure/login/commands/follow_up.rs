@@ -1,4 +1,4 @@
-//! Claim at most one live input for a running, correlated turn.
+//! Claim one bounded live input for a running, correlated turn.
 //! It shares its parent's writer. It never has a platform queue position.
 use super::*;
 use crate::infrastructure::login::dispatch::follow_up::audit;
@@ -18,7 +18,7 @@ pub(super) async fn claim(
         "SELECT c.binding_id,a.generation,
          EXISTS(SELECT 1 FROM events e WHERE e.session_id=c.session_id AND e.turn_id=c.turn_id AND e.command_id=c.command_id
              AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1 AND (?='turn.follow_up' OR json_extract(e.payload,'$.steer')=1)),
-         EXISTS(SELECT 1 FROM commands f WHERE f.session_id=c.session_id AND f.turn_id=c.turn_id AND f.operation IN ('turn.follow_up','turn.steer')),b.namespace='pi-native'
+         (SELECT count(*) FROM commands f WHERE f.session_id=c.session_id AND f.turn_id=c.turn_id AND f.operation IN ('turn.follow_up','turn.steer')) >= CASE b.namespace WHEN 'pi-native' THEN 64 ELSE 1 END,b.namespace='pi-native'
          FROM turns t JOIN commands c USING(command_id,turn_id,session_id)
          JOIN outbox o USING(command_id) JOIN dispatch_attempts a USING(command_id)
          JOIN dispatch_claims d USING(command_id,generation)

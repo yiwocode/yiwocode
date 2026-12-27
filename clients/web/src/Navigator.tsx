@@ -34,8 +34,24 @@ type Props = {
   catalog: Library | undefined;
   state: Timeline;
   add: () => void;
-  branchActions?: { name: "fork" | "clear"; open: () => void }[] | undefined;
+  branchActions?:
+    { name: "fork" | "clear" | "clone"; open: () => void }[] | undefined;
   compact: (() => void) | undefined;
+  tree?: (() => void) | undefined;
+  piIdle?: "ready" | "model" | "effort" | undefined;
+  hostActions?:
+    | {
+        kind:
+          | "template"
+          | "skill"
+          | "rename"
+          | "export"
+          | "bash"
+          | "bug-summary"
+          | "extension";
+        open: () => void;
+      }[]
+    | undefined;
   subagent?: (() => void) | undefined;
   collapsed: boolean;
   menu: boolean;
@@ -315,11 +331,22 @@ function Palette({
   state,
   add,
   compact,
+  tree,
+  piIdle,
   branchActions,
+  hostActions,
   subagent,
 }: Pick<
   Props,
-  "t" | "state" | "add" | "compact" | "branchActions" | "subagent"
+  | "t"
+  | "state"
+  | "add"
+  | "compact"
+  | "tree"
+  | "piIdle"
+  | "branchActions"
+  | "hostActions"
+  | "subagent"
 > & {
   branches: ReturnType<typeof useBranches>;
   drafts: Drafts;
@@ -363,17 +390,87 @@ function Palette({
       ? [
           {
             id: "status",
-            label: t("/status · Session capabilities", "/status · 会话能力"),
+            label: piIdle
+              ? t(
+                  "/status · Session capabilities and host settings",
+                  "/status · 会话能力和主机设置",
+                )
+              : t("/status · Session capabilities", "/status · 会话能力"),
             action: () => activate("session-capabilities"),
+          },
+        ]
+      : []),
+    ...(tree
+      ? [
+          {
+            id: "tree",
+            label: t(
+              "/tree · Session tree and statistics",
+              "/tree · 会话树与统计",
+            ),
+            action: tree,
+          },
+        ]
+      : []),
+    ...(piIdle === "effort" || piIdle === "model"
+      ? [
+          {
+            id: "effort",
+            label:
+              piIdle === "model"
+                ? t(
+                    "/model · Model and thinking this turn",
+                    "/model · 本轮模型与思考级别",
+                  )
+                : t(
+                    "/effort · Thinking level this turn",
+                    "/effort · 本轮思考级别",
+                  ),
+            action: () => activate("turn-effort"),
           },
         ]
       : []),
     ...(branchActions ?? []).map(({ name, open }) => ({
       id: name,
       label:
-        name === "fork"
-          ? t("/fork · Preview private branch", "/fork · 预览私有分支")
-          : t("/clear · Preview a fresh branch", "/clear · 预览全新分支"),
+        name === "clone"
+          ? t("/clone · Copy private history", "/clone · 复制私有历史")
+          : name === "fork"
+            ? t("/fork · Preview private branch", "/fork · 预览私有分支")
+            : t("/clear · Preview a fresh branch", "/clear · 预览全新分支"),
+      action: open,
+    })),
+    ...(hostActions ?? []).map(({ kind, open }) => ({
+      id: kind,
+      label:
+        kind === "extension"
+          ? t(
+              "/extension · List or run Pi host commands",
+              "/extension · 列出或运行 Pi 主机扩展命令",
+            )
+          : kind === "bug-summary"
+            ? t(
+                "/bug-summary · Draft a private bug report summary",
+                "/bug-summary · 起草私有故障摘要",
+              )
+            : kind === "bash"
+              ? t(
+                  "/bash · Review workspace shell command",
+                  "/bash · 核对工作区命令",
+                )
+              : kind === "export"
+                ? t(
+                    "/export · Save branch text · HTML or JSONL",
+                    "/export · 保存分支文本 · HTML 或 JSONL",
+                  )
+                : kind === "rename"
+                  ? t("/rename · Name native history", "/rename · 命名原生历史")
+                  : kind === "skill"
+                    ? t("/skill · Host skill", "/skill · 主机技能")
+                    : t(
+                        "/template · Host prompt template",
+                        "/template · 主机提示模板",
+                      ),
       action: open,
     })),
     ...(subagent
@@ -399,7 +496,9 @@ function Palette({
       : []),
     ...(!state.archived &&
     (state.native?.provider === "codex" ||
-      (state.native?.provider === "claude" && compact))
+      ((state.native?.provider === "claude" ||
+        state.native?.provider === "pi") &&
+        compact))
       ? [
           {
             id: "compact",
@@ -495,7 +594,20 @@ function Palette({
     : actions.filter(
         (item) =>
           !(help && item.id === "help") &&
-          item.label.toLowerCase().includes(term.trim().toLowerCase()),
+          (item.label.toLowerCase().includes(term.trim().toLowerCase()) ||
+            (piIdle &&
+              item.id === "status" &&
+              "pi settings host settings host defaults host tools mcp extension tools retry auto compaction steer follow-up cache 主机设置 主机工具 扩展工具 默认 重试 自动压缩 引导 后续输入 缓存".includes(
+                term.trim().toLowerCase(),
+              )) ||
+            (item.id === "export" &&
+              "save download 下载 保存".includes(term.trim().toLowerCase())) ||
+            (item.id === "tree" &&
+              "stats".includes(term.trim().toLowerCase())) ||
+            (item.id === "effort" &&
+              "/effort reasoning thinking 推理强度".includes(
+                term.trim().toLowerCase(),
+              ))),
       );
   const index = Math.max(
     0,
@@ -633,17 +745,22 @@ function Palette({
         <div id="palette-results">
           {!options.length && (
             <p role="status">
-              {!sessions && term.trim().startsWith("/")
+              {!sessions && piIdle && /^\/?compact$/i.test(term.trim())
                 ? t(
-                    "No matching command here. Type /status in your draft to check capabilities.",
-                    "没有匹配命令。请在草稿输入 /status 查看会话能力。",
+                    "Pi needs enough earlier messages to compact. Continue the conversation, then check again.",
+                    "Pi 需要足够的早期消息才能压缩。请继续对话后再检查。",
                   )
-                : sessions && !branches && entries.some((e) => e.project)
-                  ? t("Checking branches…", "正在查找分支…")
-                  : t(
-                      "No matches. Try another search.",
-                      "没有匹配项，请换个关键词。",
-                    )}
+                : !sessions && term.trim().startsWith("/")
+                  ? t(
+                      "No matching command here. Type /status in your draft to check capabilities.",
+                      "没有匹配命令。请在草稿输入 /status 查看会话能力。",
+                    )
+                  : sessions && !branches && entries.some((e) => e.project)
+                    ? t("Checking branches…", "正在查找分支…")
+                    : t(
+                        "No matches. Try another search.",
+                        "没有匹配项，请换个关键词。",
+                      )}
             </p>
           )}
           {options.map((item) => {
@@ -683,11 +800,26 @@ function Palette({
                       ? compact
                         ? state.native?.provider === "claude"
                           ? t("Claude Code command", "Claude Code 命令")
-                          : t("Codex command", "Codex 命令")
+                          : state.native?.provider === "pi"
+                            ? t("Pi command", "Pi 命令")
+                            : t("Codex command", "Codex 命令")
                         : t("Codex · Check /status", "Codex · 请查看 /status")
-                      : item.id === "fork" || item.id === "clear"
-                        ? t("Claude Code command", "Claude Code 命令")
-                        : item.id === "subagent"
+                      : item.id === "fork" ||
+                          item.id === "clear" ||
+                          item.id === "clone"
+                        ? state.native?.provider === "pi"
+                          ? t("Pi command", "Pi 命令")
+                          : t("Claude Code command", "Claude Code 命令")
+                        : item.id === "extension" ||
+                            item.id === "bug-summary" ||
+                            item.id === "bash" ||
+                            item.id === "export" ||
+                            item.id === "rename" ||
+                            item.id === "template" ||
+                            item.id === "skill" ||
+                            item.id === "subagent" ||
+                            item.id === "effort" ||
+                            item.id === "tree"
                           ? t("Pi command", "Pi 命令")
                           : t("Platform", "平台操作")}
                   </small>
@@ -733,7 +865,10 @@ export function Navigator({
   state,
   add,
   compact,
+  tree,
+  piIdle,
   branchActions,
+  hostActions,
   subagent,
   collapsed,
   menu,
@@ -849,7 +984,10 @@ export function Navigator({
           drafts={drafts}
           state={state}
           compact={compact}
+          tree={tree}
+          piIdle={piIdle}
           branchActions={branchActions}
+          hostActions={hostActions}
           subagent={subagent}
           add={add}
         />

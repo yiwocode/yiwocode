@@ -273,6 +273,7 @@ impl Room {
             .is_some_and(|p| p.request == request && p.missing)
         {
             if let Some(pending) = self.position.pi_delivery.take() {
+                self.position.pi_delivery = self.position.earlier_pi.pop().map(Box::new);
                 self.drafts()
                     .saved
                     .push_front((pending.text, Default::default()));
@@ -326,7 +327,11 @@ impl Room {
         let (text, _) = self.take_message();
         self.position.delivery = None;
         self.coding.focus = Focus::Draft;
+        if let Some(previous) = self.position.pi_delivery.take() {
+            self.position.earlier_pi.push(*previous);
+        }
         self.position.pi_delivery = Some(Box::new(crate::connections::PiDelivery {
+            admitted: result.is_ok(),
             request: request.to_owned(),
             turn: control.reference().to_owned(),
             revision: revision + 1,
@@ -362,6 +367,7 @@ impl Room {
         let state = self.snapshot();
         if !super::pi(state) || self.read_only() {
             self.position.pi_delivery = None;
+            self.position.earlier_pi.clear();
             return Ok(true);
         }
         let live = state.active_turn.as_ref().is_some_and(|turn| {
@@ -453,6 +459,7 @@ impl Room {
                 return false;
             }
         }
+        self.position.pi_delivery = self.position.earlier_pi.pop().map(Box::new);
         self.recovery_notice = None;
         true
     }

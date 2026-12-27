@@ -17,7 +17,7 @@ import type { Copy } from "./Access";
 import { Failure, IdentityChanged, type Identity } from "./api";
 import { advance, hasEvidence, initial } from "./replay";
 import { draftScope, snapshot, type Library, type Snapshot } from "./sessions";
-import { recover, type Drafts } from "./drafts";
+import { anotherInput, recover, retire, type Drafts } from "./drafts";
 import { selection } from "./useReading";
 import {
   content,
@@ -135,6 +135,8 @@ function BoundRoom({
     }
   }
   function edit(draft: string) {
+    if (notice?.resourceRefused && draft !== saved.data.composition.draft)
+      notify(null);
     const sent = saved.data.composition.submitted;
     compose({
       draft,
@@ -158,6 +160,7 @@ function BoundRoom({
     recovered?: boolean;
     conflict: boolean;
     refused: boolean;
+    resourceRefused?: boolean;
     code: string;
   } | null>(null);
   const outcome = useRef<HTMLParagraphElement>(null);
@@ -370,6 +373,9 @@ function BoundRoom({
 
   const readOnly =
     state.shared || state.archived || state.profile === "rpi-history";
+  const canAppend =
+    state.native?.provider === "pi" &&
+    anotherInput(saved.data.composition, state.active?.turnId);
   const current = !managing && connected && !pending && state.revision >= ack;
   const frozen = switching || working || !!state.handoff;
   const synced = current && !frozen;
@@ -410,9 +416,13 @@ function BoundRoom({
     const nativeDraft =
       state.native && (action.type === "turn.start" || delivery);
     const body = saved.data.composition;
+    const append =
+      canAppend &&
+      body.submitted === submitted &&
+      (action.type === "turn.steer" || action.type === "turn.follow_up");
     if (
       !synced ||
-      (nativeDraft && (body.submitted || body.draft !== draft)) ||
+      (nativeDraft && ((body.submitted && !append) || body.draft !== draft)) ||
       (state.native &&
         delivery &&
         (!body.delivery ||
@@ -443,6 +453,10 @@ function BoundRoom({
       const { inputs } = saved.data.composition;
       compose({
         ...(!compact && { draft: "", inputs: undefined, delivery: undefined }),
+        ...(append &&
+          body.submitted && {
+            earlier: [...(body.earlier ?? []), body.submitted],
+          }),
         submitted: {
           ...(delivery && body.delivery && { delivery: body.delivery }),
           command,
@@ -533,6 +547,13 @@ function BoundRoom({
         ...(action.type === "input.respond" && {
           request: action.payload.inputId,
         }),
+        resourceRefused:
+          refused &&
+          (error.code === "PREVIEW_EXPIRED" ||
+            error.code === "INVALID_ARGUMENT") &&
+          action.type === "turn.start" &&
+          !!action.payload.overrides &&
+          "resource" in action.payload.overrides,
         code: error instanceof Failure ? error.code : "",
         conflict:
           error instanceof Failure &&
@@ -622,7 +643,7 @@ function BoundRoom({
         unconfirmed={
           !pending && submitted && !submitted.turnId ? submitted : undefined
         }
-        blocked={!!submitted}
+        blocked={!!submitted && !canAppend}
         restore={(index) => {
           const item = unsent[index];
           if (!item || submitted) return;
@@ -651,7 +672,7 @@ function BoundRoom({
             !submitted.turnId &&
             saved.data.composition.submitted === submitted
           ) {
-            compose({ submitted: null });
+            compose(retire(saved.data.composition));
             notify(null);
           }
           composer.current?.focus();

@@ -23,7 +23,7 @@ function defaults(native: Native): Profile | undefined {
   if (model && native.status === "ready")
     return {
       slot: 0,
-      revision: native.revision,
+      revision: native.models[0]!.serviceRevision ?? native.revision,
       name: agentNames[native.provider],
       model: model.id,
       effort: model.defaultEffort,
@@ -47,17 +47,33 @@ function Models({
       <label>
         {t("Model", "模型")}
         <select
-          value={profile.model}
+          value={
+            model &&
+            model.serviceRevision !== undefined &&
+            model.serviceRevision !== profile.revision
+              ? ""
+              : profile.model
+          }
           onChange={(e) => {
             const next = native.models.find((m) => m.id === e.target.value);
             if (next)
               change({
                 ...profile,
                 model: next.id,
+                revision: next.serviceRevision ?? profile.revision,
                 effort: next.defaultEffort,
               });
           }}
         >
+          {model?.serviceRevision !== undefined &&
+            model.serviceRevision !== profile.revision && (
+              <option disabled value="">
+                {t(
+                  "Service changed. Select a model again.",
+                  "服务已变更，请重新选择模型。",
+                )}
+              </option>
+            )}
           {!model && (
             <option disabled value={profile.model}>
               {profile.model} · {t("Unavailable", "不可用")}
@@ -69,7 +85,9 @@ function Models({
         </select>
       </label>
       <label>
-        {t("Reasoning effort", "推理强度")}
+        {native.provider === "pi"
+          ? t("Thinking level", "思考等级")
+          : t("Reasoning effort", "推理强度")}
         <select
           disabled={!model}
           value={profile.effort}
@@ -171,6 +189,7 @@ export function NativeSetup({
   const restoreAgent = useRef(false);
 
   function select(next: Profile) {
+    if (fixed && notice === "creationUnknown") return;
     setNotice(undefined);
     setProfile(next);
     setEditing(undefined);
@@ -255,6 +274,10 @@ export function NativeSetup({
       if (controller.signal.aborted) return;
       setNative(next);
       setEditing(undefined);
+      if (agent === "pi" && agent === provider && profile) {
+        if (!available(next, profile)) setNotice("stale");
+        return;
+      }
       if (agent !== "codex" || agent !== provider) {
         setProfile(defaults(next));
         return;
@@ -700,6 +723,7 @@ export function NativeSetup({
               profile &&
               (profile.slot === 0 &&
               (!fixed ||
+                provider === "pi" ||
                 (provider === "claude" &&
                   selectedModel &&
                   selectedModel.efforts.length > 1)) ? (

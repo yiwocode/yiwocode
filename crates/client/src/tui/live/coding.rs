@@ -4,6 +4,7 @@ mod capabilities;
 mod clipboard;
 mod composer;
 mod editor;
+mod export;
 pub(super) mod history;
 mod markdown;
 mod offline;
@@ -63,7 +64,7 @@ fn has_tool_output(state: &Snapshot) -> bool {
 }
 
 fn project_only(state: &Snapshot) -> bool {
-    claude(state) || pi(state) || rpi(state)
+    claude(state) || rpi(state)
 }
 
 fn plain_input(state: &Snapshot) -> bool {
@@ -127,7 +128,7 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
         }
         Some(Agent::Pi) => {
             provider.as_str() == "pi"
-                && b.profile_revision == 1
+                && (1..=9_007_199_254_740_991).contains(&b.profile_revision)
                 && valid_rpi_target(model.as_str(), effort.as_str())
         }
         Some(Agent::Rpi) => {
@@ -142,6 +143,7 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
 #[derive(Clone, Copy)]
 struct Branch {
     clear: bool,
+    position: Option<u32>,
     consume_draft: bool,
 }
 
@@ -191,6 +193,7 @@ enum Command {
     ReviewStop,
     Interrupt(String),
     Copy(clipboard::Block),
+    Export(yiwocode_protocol::native::export::Format),
     Respond(Control),
     Apply(Control, String),
     Refresh,
@@ -311,7 +314,55 @@ impl Room {
             swap: self.saved_drafts() > 0,
             tools: has_tool_output(state),
             fork: self.can_branch(false),
+            pi_copy: self.can_copy_pi(),
             clear: self.can_branch(true),
+            pi_skill: pi(state)
+                && turn.is_none()
+                && self.position.delivery.is_none()
+                && self.coding.capabilities.has("skills.invoke"),
+            pi_rename: pi(state)
+                && turn.is_none()
+                && self.position.delivery.is_none()
+                && self.coding.capabilities.has("session.name.set"),
+            pi_template: pi(state)
+                && turn.is_none()
+                && self.position.delivery.is_none()
+                && self.coding.capabilities.has("prompt.template"),
+            pi_extension: pi(state)
+                && turn.is_none()
+                && self.position.delivery.is_none()
+                && self.position.uncertain.is_none()
+                && self.coding.capabilities.has("extension.list"),
+            pi_report: pi(state)
+                && turn.is_none()
+                && self.position.delivery.is_none()
+                && self.position.uncertain.is_none()
+                && self
+                    .coding
+                    .capabilities
+                    .has("session.summarizeForBugReport"),
+            pi_shell: pi(state)
+                && turn.is_none()
+                && self.position.delivery.is_none()
+                && self.position.uncertain.is_none()
+                && self.coding.capabilities.has("session.shellCommand"),
+            pi_export: pi(state)
+                && turn.is_none()
+                && self.position.delivery.is_none()
+                && self.position.uncertain.is_none()
+                && self.coding.capabilities.has("session.export"),
+            pi_tree: pi(state) && self.coding.capabilities.has("session.tree"),
+            pi_effort: pi(state)
+                && turn.is_none()
+                && self.position.delivery.is_none()
+                && self.position.uncertain.is_none()
+                && (self.coding.capabilities.has("reasoning")
+                    || self.coding.capabilities.cycle().len() > 1
+                    || self.position.context.turn_model.is_some()),
+            pi_idle: pi(state)
+                && turn.is_none()
+                && self.position.delivery.is_none()
+                && self.coding.capabilities.has("turn.start"),
             compact: self.coding.capabilities.has("session.compact.start")
                 && turn.is_none()
                 && self.position.delivery.is_none(),
@@ -431,12 +482,25 @@ impl Room {
             Focus::Composer(_) | Focus::Work(_) => return Command::Stay,
             Focus::Fork(revision, branch) => match key.code {
                 Key::Esc => return Command::Back,
+                Key::Up | Key::Down if branch.position.is_some() => {
+                    let choices = editor.capabilities.branch_points();
+                    if let Some(index) = choices.iter().position(|p| Some(*p) == branch.position) {
+                        let next = if key.code == Key::Up {
+                            index.saturating_sub(1)
+                        } else {
+                            index + 1
+                        };
+                        if let Some(position) = choices.get(next) {
+                            branch.position = Some(*position);
+                        }
+                    }
+                    return Command::Stay;
+                }
                 Key::Char('y')
                     if confirmed
                         && state.revision == *revision
                         && state.active_turn.is_none()
-                        && editor.capabilities.has("session.fork")
-                        && (!branch.clear || editor.capabilities.has("display.clear")) =>
+                        && editor.capabilities.branch_available(*branch, pi(state)) =>
                 {
                     return Command::Fork(*branch);
                 }
@@ -452,6 +516,10 @@ impl Room {
             }
             Focus::Menu => match key.code {
                 Key::Esc | Key::Tab | Key::F(2) => return Command::Back,
+                Key::Char('T') if pi(state) && editor.capabilities.has("session.tree") => {
+                    editor.capabilities.inspect("tree");
+                    return Command::Back;
+                }
                 Key::Char('z') => {
                     editor.capabilities.open();
                     return Command::Back;
@@ -482,6 +550,43 @@ impl Room {
                 }
                 Key::Char('r') => return Command::Refresh,
                 Key::Char(c @ ('m' | '@' | 'h' | 'f')) => return Command::Open(c),
+                Key::Char(c @ ('K' | 'P' | 'N' | 'X' | 'J' | 'G' | 'Z'))
+                    if pi(state)
+                        && state.active_turn.is_none()
+                        && self.position.delivery.is_none() =>
+                {
+                    let (feature, prefix) = if c == 'Z' {
+                        ("extension.list", "/extension ")
+                    } else if c == 'G' {
+                        ("session.summarizeForBugReport", "/bug-summary ")
+                    } else if c == 'J' {
+                        ("session.shellCommand", "/bash ")
+                    } else if c == 'X' {
+                        ("session.export", "/export ")
+                    } else if c == 'N' {
+                        ("session.name.set", "/rename ")
+                    } else if c == 'K' {
+                        ("skills.invoke", "/skill ")
+                    } else {
+                        ("prompt.template", "/template ")
+                    };
+                    if editor.capabilities.has(feature) && !self.draft.starts_with(prefix) {
+                        let separator =
+                            if self.draft.is_empty() || matches!(c, 'N' | 'X' | 'J' | 'G' | 'Z') {
+                                ""
+                            } else {
+                                " "
+                            };
+                        let next = format!("{prefix}{separator}{}", self.draft);
+                        if next.len() <= 8192 {
+                            self.draft = next;
+                            self.position.caret = Some(prefix.len());
+                        } else {
+                            self.notice = tr("Draft limit reached", "已达草稿长度上限").into();
+                        }
+                    }
+                    return Command::Back;
+                }
                 Key::Char('g')
                     if pi(state)
                         && editor.capabilities.has("agent.delegate")
@@ -495,15 +600,24 @@ impl Room {
                     }
                     return Command::Back;
                 }
+                Key::Char('C') if self.can_copy_pi() => {
+                    return Command::PreviewFork(Branch {
+                        clear: false,
+                        position: None,
+                        consume_draft: false,
+                    });
+                }
                 Key::Char('b') if self.can_branch(false) => {
                     return Command::PreviewFork(Branch {
                         clear: false,
+                        position: self.coding.capabilities.branch_points().first().copied(),
                         consume_draft: false,
                     });
                 }
                 Key::Char('B') if self.can_branch(true) => {
                     return Command::PreviewFork(Branch {
                         clear: true,
+                        position: None,
                         consume_draft: false,
                     });
                 }
@@ -648,7 +762,9 @@ impl Room {
         } else {
             action
         };
-        if self.position.pi_delivery.is_some()
+        if let Some(pending) = &self.position.pi_delivery
+            && !matches!(&action, Command::Apply(Control::Steer(turn) | Control::FollowUp(turn), _)
+                if pending.admitted && !pending.missing && *turn == pending.turn && self.position.earlier_pi.len() < 63)
             && matches!(
                 action,
                 Command::Send | Command::Apply(Control::Steer(_) | Control::FollowUp(_), _)
@@ -698,6 +814,10 @@ impl Room {
                     Ok(()) => Ok(()),
                     Err(e) => self.composer_error(e),
                 };
+            }
+            Command::Export(format) => {
+                prompts.check().await?;
+                return self.export_branch(wire, token, *format).await;
             }
             Command::Copy(code) => {
                 // Recheck authorization and binding before exporting any content.
@@ -794,6 +914,14 @@ impl Room {
         let revision = state.revision;
         let child =
             matches!(action, Command::Send) && pi(state) && self.draft.starts_with("/subagent ");
+        if child && self.position.context.reasoning.is_some() {
+            self.notice = tr(
+                "Subagent needs session default. Tab, search effort, choose Session default. Nothing sent.",
+                "子任务需使用会话默认值。按 Tab，搜索推理强度并选择会话默认值。未发送。",
+            )
+            .into();
+            return Ok(());
+        }
         if child && self.position.context.active() {
             self.notice = tr(
                 "Remove project inputs or the subagent command. Nothing sent.",
@@ -802,7 +930,15 @@ impl Room {
             .into();
             return Ok(());
         }
-        let output = if matches!(action, Command::Send) && claude(state) {
+        let output = if matches!(action, Command::Send)
+            && (claude(state)
+                || pi(state)
+                    && (self.draft.trim_start().starts_with("/rename ")
+                        || self.draft.trim_start().starts_with("/extension ")
+                        || self.draft.trim_start().starts_with("/bug-summary ")
+                        || self.draft.trim_start().starts_with("/bash ")
+                        || self.coding.capabilities.navigation(&self.draft).is_some()))
+        {
             self.coding.capabilities.choice(&self.draft)
         } else {
             None
@@ -814,6 +950,19 @@ impl Room {
                     serde_json::json!({"content":[{"type":"text","text":prompt}],"overrides":choice})
                 }
             };
+            match lookup.command(revision, Intent::Composed(&payload)) {
+                Err(Error::ScriptUsage) => {
+                    self.notice =
+                        tr("Shorten the task. Nothing sent.", "请缩短任务。未发送。").into();
+                    return Ok(());
+                }
+                other => other?,
+            }
+        } else if let Some(resource) = self.coding.capabilities.resource(&self.draft)
+            && matches!(action, Command::Send)
+            && pi(state)
+        {
+            let payload = serde_json::json!({"content":[{"type":"text","text":self.draft}],"overrides":{"resource":resource}});
             match lookup.command(revision, Intent::Composed(&payload)) {
                 Err(Error::ScriptUsage) => {
                     self.notice =
@@ -866,9 +1015,48 @@ impl Room {
         let accepted = match result {
             Ok(outcome) => outcome,
             Err(Error::PreviewExpired(_)) => {
+                self.notice = if self.coding.capabilities.resource(&self.draft).is_some() {
+                    self.coding.capabilities.resource_expired();
+                    tr(
+                        "Host resource changed. Check version before resending.",
+                        "主机资源已变更。请核对版本后再发送。",
+                    )
+                } else {
+                    tr(
+                        "Preview expired. No turn started. Tab /manage to check or remove files.",
+                        "预览已过期，未发起本轮。Tab /manage 核对或移除文件。",
+                    )
+                }
+                .into();
+                return self.refresh_after_write(wire, token).await;
+            }
+            Err(Error::Status(400)) if self.coding.capabilities.resource(&self.draft).is_some() => {
+                self.coding.capabilities.resource_refused();
                 self.notice = tr(
-                    "Preview expired. No turn started. Tab /manage to check or remove files.",
-                    "预览已过期，未发起本轮。Tab /manage 核对或移除文件。",
+                    "Check arguments. Expanded prompt must have text and fit in 64 KiB.",
+                    "请核对参数。展开后需有正文且不超过 64 KiB。",
+                )
+                .into();
+                return self.refresh_after_write(wire, token).await;
+            }
+            Err(Error::Status(422))
+                if pi(self.snapshot())
+                    && matches!(action, Command::Send)
+                    && self.position.context.turn_model.is_some() =>
+            {
+                self.coding.capabilities.invalidate();
+                self.notice = tr(
+                    "Not sent. Tab → model to reselect or use the session default.",
+                    "未发送。Tab → model 重选或恢复会话默认值。",
+                )
+                .into();
+                return self.refresh_after_write(wire, token).await;
+            }
+            Err(Error::Status(422)) if pi(self.snapshot()) && matches!(action, Command::Send) => {
+                self.coding.capabilities.invalidate();
+                self.notice = tr(
+                    "Not sent. Check the original Pi service, login and model. Recheck /status.",
+                    "未发送。请核对原 Pi 服务、登录和模型后复查 /status。",
                 )
                 .into();
                 return self.refresh_after_write(wire, token).await;
@@ -1022,7 +1210,11 @@ mod tests {
         room_with(through, reply, |_| {})
     }
 
-    fn room_with(through: u64, reply: &str, edit: impl FnOnce(&mut serde_json::Value)) -> Room {
+    pub(super) fn room_with(
+        through: u64,
+        reply: &str,
+        edit: impl FnOnce(&mut serde_json::Value),
+    ) -> Room {
         let mut state = json!({
             "serverId":"server","sessionId":"session","epoch":"epoch","throughSeq":through,
             "state":"active","revision":1,
@@ -1284,6 +1476,36 @@ mod tests {
     }
 
     #[test]
+    fn multiple_admitted_pi_inputs_are_reconciled_independently() {
+        let mut session = room_with(1, "", |state| {
+            state["binding"]["profileId"] = json!("pi");
+            state["binding"]["provider"] = json!("pi");
+            state["binding"]["model"] = json!("local/test");
+            state["binding"]["effort"] = json!("low");
+        });
+        for (i, text) in ["first", "next"].iter().enumerate() {
+            session.insert_coding(text);
+            let command = Command::Apply(Control::Steer("turn".into()), text.to_string());
+            let result = Ok(crate::turns::Outcome {
+                operation: "turn.steer".into(),
+                turn: "turn".into(),
+                revision: i as u64 + 2,
+                state: "claimed",
+                attempt: None,
+            });
+            assert!(session.hold_pi(&command, text, i as u64 + 1, &result));
+        }
+        assert!(session.settle_pi("completed"));
+        assert_eq!(
+            session.position.pi_delivery.as_ref().unwrap().request,
+            "first"
+        );
+        assert!(session.settle_pi("cancelled"));
+        assert_eq!(session.draft, "first");
+        assert!(session.position.pi_delivery.is_none());
+    }
+
+    #[test]
     fn failed_pi_follow_up_after_lost_reply_is_not_a_sendable_draft() {
         let mut session = room_with(1, "", |state| {
             state["binding"]["profileId"] = json!("pi");
@@ -1342,6 +1564,27 @@ mod tests {
         assert!(!session.composer_open());
         let enter = Event::Key(KeyEvent::new(Key::Enter, KeyModifiers::NONE));
         assert!(matches!(session.edit_coding(enter, true), Command::Send));
+    }
+
+    #[test]
+    fn pi_model_opens_turn_settings_instead_of_claude_inspection() {
+        let mut session = room_with(1, "", |state| {
+            state["binding"]["profileId"] = json!("pi");
+            state["binding"]["provider"] = json!("pi");
+            state["binding"]["model"] = json!("local/test");
+            state["binding"]["effort"] = json!("low");
+            state["activeTurn"] = json!(null);
+        });
+        session.coding.capabilities.enable("model.set");
+        session.insert_coding("/model");
+        for width in [80, 120] {
+            let frame = render(&mut session, width, 24);
+            assert!(frame.keys.contains("Enter settings"));
+        }
+        assert!(matches!(
+            session.slash_submit(Command::Send),
+            Command::Open('h')
+        ));
     }
 
     #[test]
@@ -1702,6 +1945,7 @@ second")
         let mut room = room(7, &format!("{}Latest answer", "Older row\n".repeat(45)));
         room.activity.history.entries.push(history::Entry::Outcome {
             rate_limited: false,
+            context_overflow: false,
             permission_denied: false,
             turn: "turn".into(),
             kind: "turn.completed".into(),
@@ -1968,6 +2212,46 @@ second")
                 .any(|r| r.contains(tr("Reading", "回看中")))
         );
         assert_eq!(after.rows[room.caret_row()], "> draf▏t");
+    }
+
+    #[test]
+    fn live_additions_do_not_repeat_previous_tool_receipts() {
+        use history::Entry;
+        let mut room = room_with(8, "First answer", |state| {
+            let list = state["recentItems"].as_array_mut().unwrap();
+            for (id, role, text) in [
+                ("follow", "user", "Later request"),
+                ("reply", "assistant", "Next answer"),
+            ] {
+                list.push(
+                    json!({"turnId":"turn","itemId":id,"kind":"message","role":role,"text":text}),
+                );
+            }
+        });
+        let tool = |seq, name: &str| Entry::Tool {
+            turn: "turn".into(),
+            id: format!("tool-{seq}"),
+            seq,
+            name: Some(name.into()),
+            result: Some("Completed".into()),
+            text: String::new(),
+            truncated: false,
+        };
+        room.activity.history.entries = vec![
+            tool(1, "First receipt"),
+            Entry::Message {
+                turn: "turn".into(),
+                id: "follow".into(),
+                sender: Some((true, "You".into())),
+                text: "Later request".into(),
+            },
+            tool(5, "Next receipt"),
+        ];
+        let text = render(&mut room, 100, 40).rows.join("\n");
+        assert_eq!(text.matches("First receipt").count(), 1, "{text}");
+        assert_eq!(text.matches("Next receipt").count(), 1, "{text}");
+        assert!(text.find("First receipt") < text.find("Later request"));
+        assert!(text.find("Next receipt") > text.find("Later request"));
     }
 
     #[test]

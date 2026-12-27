@@ -529,6 +529,7 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
             version,
             models: if let Some(id) = selected.filter(|_| status == Status::Ready) {
                 vec![Model {
+                    service_revision: None,
                     id: id.into(),
                     efforts,
                     default_effort: "default".into(),

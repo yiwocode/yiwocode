@@ -81,6 +81,26 @@ export function textOnlyCommand(draft: string) {
 }
 
 export const choices = shortcuts.actions;
+export const piCommands = shortcuts.pi;
+
+export function piLocal(name: string) {
+  return piCommands.find((entry) => entry.name === name && entry.action);
+}
+
+// Parse only the exact operation selected from the live, authorized menu.
+export function piPart(name: string, draft: string) {
+  const entry = piLocal(name);
+  const line = draft.trimStart();
+  const prefix = "/" + name + " ";
+  if (!entry || !line.startsWith(prefix)) return;
+  type Input = Extract<LocalPart, { argument: string }>;
+  const part: Input = {
+    type: "native_command",
+    name: entry.name as Input["name"],
+    argument: line.slice(prefix.length),
+  };
+  return validLocal(part) ? part : undefined;
+}
 
 export type Choice =
   | { readState: "latest" }
@@ -265,7 +285,16 @@ export type LocalPart =
     }
   | {
       type: "native_command";
-      name: "rename" | "color" | "native-tag" | "native-title" | "code-review";
+      name:
+        | "bash"
+        | "extension"
+        | "bug-summary"
+        | "tree"
+        | "rename"
+        | "color"
+        | "native-tag"
+        | "native-title"
+        | "code-review";
       argument: string;
     }
   | {
@@ -274,6 +303,28 @@ export type LocalPart =
       argument?: "clear" | `run ${string}`;
     };
 export function validLocal(part: LocalPart) {
+  if (
+    part.name === "extension" &&
+    part.argument !== "list" &&
+    !/^\/[a-zA-Z0-9._:-]{1,128}( |$)/u.test(part.argument)
+  )
+    return false;
+  if (
+    part.name === "extension" ||
+    part.name === "bash" ||
+    part.name === "bug-summary"
+  )
+    return (
+      !!part.argument &&
+      part.argument.trim() === part.argument &&
+      new TextEncoder().encode(part.argument).length <= 4096 &&
+      !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(part.argument)
+    );
+  if (part.name === "tree")
+    return (
+      /^[1-9][0-9]{0,9}( summary)?$/u.test(part.argument) &&
+      parseInt(part.argument, 10) <= 0xffffffff
+    );
   if (
     part.name === "recap" ||
     part.name === "list-agents" ||

@@ -80,13 +80,14 @@ impl MockTotals {
 pub(crate) enum Reading {
     Window(Option<u64>),
     Step(Option<Item>),
-    Context(ContextUpdate<'static>),
+    Context(ContextUpdate<'static>, Vec<Item>),
 }
 
 pub(crate) struct Frame {
     pub thinking: Option<crate::domain::display::thinking::Reading>,
     progress_command: Option<String>,
     reading_command: Option<String>,
+    kinds: Vec<Kind>,
     pub serial: u64,
     pub binding: String,
     pub coverage: Option<Coverage>,
@@ -94,7 +95,7 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    /// Only a metric request from the authorized initiator may inspect
+    /// Only a negotiated request from the authorized initiator may inspect
     /// this live command. A resumed process cannot reuse an old command.
     pub fn attach_reading(
         &mut self,
@@ -107,15 +108,21 @@ impl Frame {
                 .serial
                 .checked_add(u64::from(revision))
                 .filter(|s| *s <= MAX)?;
-            if let Reading::Context(update) = reading {
+            if let Reading::Context(update, extensions) = reading {
+                self.items.extend(
+                    extensions
+                        .into_iter()
+                        .filter(|item| self.kinds.contains(&item.kind())),
+                );
                 let mut view = ContextView::default();
                 view.apply(
                     1,
                     update,
                     ContextAccess {
-                        used: true,
-                        limit: true,
-                        derived: true,
+                        used: self.kinds.contains(&Kind::Metric),
+                        limit: self.kinds.contains(&Kind::Metric),
+                        derived: self.kinds.contains(&Kind::Metric),
+                        state: self.kinds.contains(&Kind::Status),
                         ..ContextAccess::default()
                     },
                 )
@@ -219,10 +226,15 @@ impl Recovery {
         if matches!(binding.provider, "codex" | "agy" | "pi" | "acp")
             && !archived
             && !shared
-            && allowed(Kind::Metric)
-            && active
-                .as_ref()
-                .is_some_and(|a| matches!(a.state.as_str(), "running" | "waiting_approval"))
+            && (allowed(Kind::Metric)
+                || (binding.provider == "pi"
+                    && [Kind::Status, Kind::Badge, Kind::Widget, Kind::Notification]
+                        .into_iter()
+                        .any(allowed)))
+            && active.as_ref().is_some_and(|a| {
+                matches!(a.state.as_str(), "running" | "waiting_approval")
+                    || (binding.provider == "pi" && a.state == "waiting_input")
+            })
         {
             reading_command = initiator.clone();
         }
@@ -299,10 +311,51 @@ impl Recovery {
             thinking: None,
             progress_command,
             reading_command,
+            kinds: self.kinds.clone(),
             serial: self.display_serial()?,
             binding: binding.binding.clone(),
             coverage,
             items: project(items.iter())?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_extension_items_require_the_initiator_and_requested_kind() {
+        for (command, kinds, count) in [
+            (Some("current"), vec![Kind::Widget], 1),
+            (Some("current"), vec![Kind::Metric], 0),
+            (None, vec![Kind::Widget], 0),
+        ] {
+            let mut frame = Frame {
+                thinking: None,
+                progress_command: None,
+                reading_command: command.map(str::to_owned),
+                kinds,
+                serial: 1025,
+                binding: "b".into(),
+                coverage: None,
+                items: vec![],
+            };
+            frame
+                .attach_reading(|id| {
+                    assert_eq!(id, "current");
+                    let item = Item {
+                        key: "ext.pi.widget.0".into(),
+                        content: Content::Text {
+                            kind: Kind::Widget,
+                            text: "Check".into(),
+                        },
+                    };
+                    Some((3, Reading::Context(ContextUpdate::Unavailable, vec![item])))
+                })
+                .unwrap();
+            assert_eq!(frame.items.len(), count);
+            assert_eq!(frame.serial, if command.is_some() { 1028 } else { 1025 });
+        }
     }
 }

@@ -45,6 +45,7 @@ pub(super) enum Entry {
         usage: Option<String>,
         permission_denied: bool,
         rate_limited: bool,
+        context_overflow: bool,
     },
     Refused {
         interrupted: bool,
@@ -80,7 +81,7 @@ impl History {
                 kind,
                 permission_denied: true,
                 ..
-            } if kind == "turn.completed" => Some("permission.denied"),
+            } if kind == "turn.completed" || kind == "turn.failed" => Some("permission.denied"),
             Entry::Outcome { kind, .. } => Some(kind.as_str()),
             Entry::Refused {
                 interrupted: true, ..
@@ -124,6 +125,24 @@ impl History {
         }
         match &entry {
             Other => return,
+            Outcome { turn, kind, .. } if kind == "turn.interrupted" => {
+                for item in self.entries.iter_mut().rev().take(LIMIT) {
+                    if let Tool {
+                        turn: id,
+                        name: Some(name),
+                        result,
+                        ..
+                    } = item
+                        && id == turn
+                        && name == "Command"
+                        && result.is_none()
+                    {
+                        *result = Some(
+                            tr("Turn interrupted · Exit unknown", "轮次已中断 · 退出码未知").into(),
+                        );
+                    }
+                }
+            }
             Message {
                 turn,
                 id,
@@ -326,6 +345,11 @@ pub(super) fn sender(state: &Snapshot, user: bool, origin: Option<&Attribution>)
         "claude" => "Claude Code",
         other => other,
     };
+    if exec.provider.as_str() == "pi"
+        && let Some(model) = &exec.turn_model
+    {
+        return format!("{provider} · {}", model.as_str());
+    }
     if exec.binding_id == b.binding_id
         && exec.profile_id == b.profile_id
         && exec.profile_revision == b.profile_revision
@@ -442,8 +466,9 @@ fn entry(event: &Value, kind: &str, state: &Snapshot) -> Result<Entry, Error> {
             Entry::Outcome {
                 turn,
                 kind: kind.into(),
-                rate_limited:super::grok(state) && kind=="dispatch.unknown" && body["rateLimited"]==true,
-                permission_denied: (super::acp(state) || super::agy(state) || super::grok(state)) && body["permissionDenied"] == true,
+                context_overflow: super::pi(state) && kind == "turn.failed" && body["contextOverflow"] == true,
+                rate_limited:((super::grok(state) && kind=="dispatch.unknown") || (super::pi(state) && kind=="turn.failed")) && body["rateLimited"]==true,
+                permission_denied: ((super::pi(state) && kind == "turn.failed") || super::acp(state) || super::agy(state) || super::grok(state)) && body["permissionDenied"] == true,
                 usage,
             }
         }
@@ -549,6 +574,18 @@ mod tests {
     use super::super::tests::{render, room};
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pi_turn_model_survives_return_to_a_different_default() {
+        let room = room(11, "Answer");
+        let event = json!({"attribution":{"execution":{"bindingId":"pi","profileId":"pi",
+            "provider":"pi","profileRevision":1,"turnModel":"local/second"}},"payload":{}});
+        let origin = activity_attribution(&event).unwrap();
+        assert_eq!(
+            sender(room.snapshot(), false, origin.as_ref()),
+            "Pi · local/second"
+        );
+    }
 
     #[test]
     fn commentary_keeps_its_place_before_tools_and_shares_one_source() {

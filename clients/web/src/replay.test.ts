@@ -394,6 +394,20 @@ test("unknown attempts stay scoped to the frozen owner turn and close children f
       "s",
     ).controls.resolution;
   expect(candidate([])).toBeNull();
+  expect(
+    candidate([root, child, { ...child, attemptId: "3".repeat(32) }], {
+      binding: {
+        bindingId,
+        provider: "pi",
+        profileId: "pi",
+        profileRevision: 1,
+        host: "worker",
+        root: "atlas",
+        model: "host/model",
+        effort: "low",
+      },
+    }),
+  ).toBeNull();
   expect(candidate([root], { shared: true })).toBeNull();
   expect(candidate([root], { state: "archived" })).toBeNull();
   expect(
@@ -987,7 +1001,7 @@ test("Pi dispatches only the distinct live action offered on the current turn", 
   }
 });
 
-test("Claude accepts an explicit project quote but never a device file or model override", async () => {
+test("Claude and Pi keep device inputs and turn choices scoped to the selected agent", async () => {
   const user = {
     state: "authenticated" as const,
     serverId: "a".repeat(32),
@@ -1076,7 +1090,43 @@ test("Claude accepts an explicit project quote but never a device file or model 
         payload: { ...compact, overrides: { reasoning: "low" } },
       }),
     ).rejects.toThrow();
-    expect(sent).toEqual([payload, once, compact]);
+    const pi = {
+      ...state,
+      native: { ...state.native!, provider: "pi" as const },
+    };
+    await sendCommand(user, pi, requestId, {
+      type: "turn.start",
+      payload: compact,
+    });
+    await expect(
+      sendCommand(user, pi, requestId, {
+        type: "turn.start",
+        payload: { ...compact, overrides: { subagent: true } },
+      }),
+    ).rejects.toThrow();
+    const minimal = { content: parts, overrides: { reasoning: "minimal" } };
+    await sendCommand(user, pi, requestId, {
+      type: "turn.start",
+      payload: minimal,
+    });
+    await expect(
+      sendCommand(user, pi, requestId, {
+        type: "turn.start",
+        payload: { ...payload, overrides: { reasoning: "bad level" } },
+      }),
+    ).rejects.toThrow();
+    const mixed = {
+      content: [
+        ...payload.content,
+        { type: "file" as const, attachmentId: "a".repeat(32) },
+        { type: "image" as const, attachmentId: "b".repeat(32) },
+      ],
+    };
+    await sendCommand(user, pi, requestId, {
+      type: "turn.start",
+      payload: mixed,
+    });
+    expect(sent).toEqual([payload, once, compact, compact, minimal, mixed]);
   } finally {
     vi.unstubAllGlobals();
   }
@@ -1105,6 +1155,31 @@ test.each([
       { ...scope, highSeq: 3, throughSeq: 3, items },
     );
     expect(replay.activity.at(-1)?.permissionDenied).toBe(true);
+  },
+);
+
+test.each(["rateLimited", "contextOverflow"])(
+  "Pi %s survives a failed turn",
+  (reason) => {
+    const timeline = nativeTimeline();
+    const items = ["turn.accepted", "turn.started", "turn.failed"].map(
+      (type, i) => ({
+        ...first,
+        type,
+        seq: i + 1,
+        itemId: "",
+        payload: { revision: 1, ...(i === 2 && { [reason]: true }) },
+      }),
+    );
+    const replay = applyPage(
+      { ...timeline, native: { ...timeline.native!, provider: "pi" } },
+      "a",
+      { ...scope, highSeq: 3, throughSeq: 3, items },
+    );
+    expect(replay.activity.at(-1)).toMatchObject({
+      type: "turn.failed",
+      [reason]: true,
+    });
   },
 );
 

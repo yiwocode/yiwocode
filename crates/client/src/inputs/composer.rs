@@ -16,6 +16,7 @@ pub(crate) struct Context {
     pub items: Vec<Item>,
     pub audience: Option<Audience>,
     pub reasoning: Option<String>,
+    pub turn_model: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -131,6 +132,14 @@ impl Context {
         let mut body = json!({"content":parts});
         if let Some(effort) = &self.reasoning {
             body["overrides"] = json!({"reasoning":effort});
+        }
+        if let Some(model) = &self.turn_model {
+            if self.reasoning.is_none()
+                || yiwocode_protocol::native::provider_model(model).is_none()
+            {
+                return Err(Error::Conflict);
+            }
+            body["overrides"]["modelForTurn"] = json!(model);
         }
         Ok(body)
     }

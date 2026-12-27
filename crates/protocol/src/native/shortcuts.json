@@ -1,4 +1,16 @@
 {
+  "pi": [
+    {"name":"model","feature":"model.set","kind":"cycle"},
+    {"name":"tree","feature":"session.tree","kind":"tree","action":"navigate","invoke":"session.tree.navigate"},
+    {"name":"extension","feature":"extension.list","kind":"local","action":"extension","invoke":"extension.invoke","hint":{"en":"Loads host code · Files and network · Saved messages may reach model","zh":"加载主机扩展 · 可访问文件和网络 · 保存的消息可能发送给模型"}},
+    {"name":"bug-summary","feature":"session.summarizeForBugReport","kind":"local","action":"bugSummary","hint":{"en":"Current model gets hint and branch text incl. prompts and files · Uses quota","zh":"本轮模型接收提示和分支对话，含展开提示和文件文字 · 消耗额度"}},
+    {"name":"bash","feature":"session.shellCommand","kind":"local","action":"bash","hint":{"en":"Workspace write access · Local Pi history · No model context","zh":"可写工作区 · Pi 本地记录 · 不带入模型上下文"}},
+    {"name":"export","feature":"session.export","kind":"export","hint":{"en":"Branch text incl. expanded prompts and files · No usage or cost","zh":"分支对话含展开提示和文件文字，不含用量与费用"}},
+    {"name":"rename","feature":"session.name.set","kind":"local","action":"rename"},
+    {"name":"template","feature":"prompt.template","kind":"resource"},
+    {"name":"skill","feature":"skills.invoke","kind":"resource"},
+    {"name":"subagent","feature":"agent.delegate","kind":"delegate"}
+  ],
   "notices": [
     {"name":"auto-mode-setup","en":"Host only · Review policy proposals in Claude Code before applying","zh":"仅限主机 · 在 Claude Code 审阅策略建议后再决定是否应用"},
     {"name":"heapdump","en":"Host only · Memory snapshots may contain secrets. Keep them private","zh":"仅限主机 · 内存快照可能含密钥，请勿分享"},

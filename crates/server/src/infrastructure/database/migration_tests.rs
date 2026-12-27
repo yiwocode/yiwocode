@@ -1510,3 +1510,92 @@ async fn claude_history_upgrade_requires_the_intact_previous_guard() -> sqlx::Re
     assert!(drift.run(super::PLAN).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn pi_branch_upgrade_never_seeds_unverified_native_files() -> sqlx::Result<()> {
+    let fixture = Fixture::new("pi-branches");
+    fixture.run(&super::PLAN[..61]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let data = fixture.0.join("data");
+    let _lock = data::lock(&data).unwrap();
+    assert!(before == fs::read(data.join("yiwocode.v61.recovery")).unwrap());
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM pi_branches")
+        .fetch_one(&mut db)
+        .await?;
+    assert_eq!(count, 0);
+    db.execute("DROP TRIGGER pi_branch_no_replace").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pi_metadata_preserves_the_last_sealed_effect() -> sqlx::Result<()> {
+    let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+    db.execute("CREATE TABLE sessions(session_id TEXT PRIMARY KEY);
+        CREATE TABLE commands(command_id TEXT PRIMARY KEY,session_id TEXT,binding_id TEXT,revision INTEGER,canonical BLOB);
+        CREATE TABLE turns(command_id TEXT PRIMARY KEY,state TEXT);
+        CREATE TABLE dispatch_attempts(command_id TEXT PRIMARY KEY,generation INTEGER);
+        CREATE TABLE pi_history(command_id TEXT PRIMARY KEY,digest TEXT);").await?;
+    db.execute(super::PI_BRANCHES_SCHEMA).await?;
+    for (i, (kind, state, digest, copy, compact)) in [
+        ("rename", "completed", "a", false, false),
+        ("text", "completed", "b", true, true),
+        ("rename", "completed", "c", true, true),
+        ("compact", "interrupted", "c", false, true),
+        ("rename", "completed", "d", false, true),
+        ("compact", "completed", "e", true, false),
+        ("rename", "completed", "f", true, false),
+        ("text", "interrupted", "g", false, false),
+        ("rename", "completed", "h", false, false),
+        ("text", "failed", "i", false, false),
+        ("rename", "completed", "j", false, false),
+        ("tree", "completed", "k", true, true),
+        ("tree", "interrupted", "k", false, true),
+        ("tree", "failed", "l", false, false),
+        ("rename", "completed", "m", false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = i.to_string();
+        let part = if kind == "text" {
+            serde_json::json!({"type":"text"})
+        } else {
+            serde_json::json!({"type":"native_command","name":kind})
+        };
+        let command = serde_json::json!({"payload":{"content":[part]}});
+        sqlx::query("INSERT INTO commands VALUES(?,'s','b',?,?)")
+            .bind(&id)
+            .bind(i as i64)
+            .bind(command.to_string().into_bytes())
+            .execute(&mut db)
+            .await?;
+        sqlx::query("INSERT INTO turns VALUES(?,?)")
+            .bind(&id)
+            .bind(state)
+            .execute(&mut db)
+            .await?;
+        sqlx::query("INSERT INTO pi_history VALUES(?,?)")
+            .bind(&id)
+            .bind(digest)
+            .execute(&mut db)
+            .await?;
+        sqlx::query("INSERT INTO dispatch_attempts VALUES(?,?)")
+            .bind(&id)
+            .bind(i as i64)
+            .execute(&mut db)
+            .await?;
+        let actual: (bool, bool) = sqlx::query_as(
+            "SELECT copyable,compactable FROM pi_history_effects WHERE command_id=?",
+        )
+        .bind(&id)
+        .fetch_one(&mut db)
+        .await?;
+        assert_eq!(actual, (copy, compact), "step {i}");
+    }
+    Ok(())
+}

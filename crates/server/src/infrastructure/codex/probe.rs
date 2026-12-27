@@ -208,6 +208,7 @@ fn models(result: &Value) -> super::Result<Vec<Model>> {
             return Err(CodexError::Unsupported);
         }
         models.push(Model {
+            service_revision: None,
             inputs,
             id: id.to_owned(),
             efforts,

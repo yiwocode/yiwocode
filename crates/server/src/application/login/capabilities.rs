@@ -20,6 +20,7 @@ pub(crate) struct Scope {
     pub read_state: bool,
     pub rewind: bool,
     pub forkable: bool,
+    pub pi_compactable: bool,
     pub session: SessionId,
     pub binding: String,
     pub profile: String,
@@ -44,11 +45,32 @@ pub(crate) struct Scope {
     pub agy_tools: Option<Vec<&'static str>>,
 }
 
-use yiwocode_protocol::native::inspection::ClaudeSession;
-pub(crate) type Inspection =
-    std::pin::Pin<Box<dyn std::future::Future<Output = (Probe, Option<ClaudeSession>)> + Send>>;
+use yiwocode_protocol::native::{inspection::ClaudeSession, tree::Tree};
+
+#[derive(Default)]
+pub(crate) struct PiReading {
+    pub defaults: Option<yiwocode_protocol::native::defaults::TurnDefaults>,
+    pub invalid_resource: bool,
+    pub resources: Vec<yiwocode_protocol::native::resource::Resource>,
+    pub cycle: Vec<yiwocode_protocol::native::cycle::Choice>,
+    pub tools: Vec<&'static str>,
+    pub compactable: bool,
+    pub reportable: bool,
+    pub tree: Option<Tree>,
+}
+
+pub(crate) type Inspection = std::pin::Pin<
+    Box<dyn std::future::Future<Output = (Probe, Option<ClaudeSession>, PiReading)> + Send>,
+>;
+
+pub(crate) type Download = std::pin::Pin<
+    Box<dyn std::future::Future<Output = ProjectResult<zeroize::Zeroizing<Vec<u8>>>> + Send>,
+>;
+pub(crate) type Exporter =
+    Box<dyn FnOnce(yiwocode_protocol::native::export::Format) -> Download + Send>;
 
 pub(crate) struct Plan {
+    pub exporter: Option<Exporter>,
     pub inspection: Option<Box<dyn FnOnce(Lookup) -> Inspection + Send>>,
     pub scope: Scope,
     pub host: Arc<dyn Host>,
@@ -56,11 +78,16 @@ pub(crate) struct Plan {
 
 pub(crate) struct Reading {
     claude: Option<ClaudeSession>,
+    pi: PiReading,
     probe: Probe,
     workspace_tools: bool,
 }
 
 pub(crate) struct Report {
+    pub defaults: Option<yiwocode_protocol::native::defaults::TurnDefaults>,
+    pub resources: Vec<yiwocode_protocol::native::resource::Resource>,
+    pub pi_cycle: Vec<yiwocode_protocol::native::cycle::Choice>,
+    pub tree: Option<Tree>,
     pub claude: Option<ClaudeSession>,
     pub scope: Scope,
     pub status: Status,
@@ -85,7 +112,28 @@ impl Report {
         }
         let name = match command.intent {
             Intent::Subagent => "agent.delegate",
-            Intent::Claude(ref choice)
+            Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::Local(ref local))
+                if self.scope.provider == Provider::Pi
+                    && local.pi_local()
+                    && !matches!(local, yiwocode_protocol::native::local::Local::Navigate(_)) =>
+            {
+                local.feature()
+            }
+            Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::Local(
+                yiwocode_protocol::native::local::Local::Navigate(ref argument),
+            )) if self.scope.provider == Provider::Pi => {
+                let nav = yiwocode_protocol::native::tree::Navigation::parse(argument)
+                    .ok_or(Error::Invalid)?;
+                if !self
+                    .tree
+                    .as_ref()
+                    .is_some_and(|tree| tree.navigable(nav.position, nav.summarize))
+                {
+                    return Err(Error::Invalid);
+                }
+                "session.tree.navigate"
+            }
+            Intent::NativeChoice(ref choice)
                 if self.claude.as_ref().is_some_and(|v| choice.available(v)) =>
             {
                 if choice.requires_shell()
@@ -127,12 +175,38 @@ impl<S: SessionStore> LoginFlow<S> {
 }
 
 impl Plan {
+    pub(crate) async fn export(
+        &mut self,
+        request: &yiwocode_protocol::native::export::Request,
+    ) -> ProjectResult<zeroize::Zeroizing<Vec<u8>>> {
+        if self.scope.binding != request.binding_id
+            || self.scope.revision != request.expected_revision
+            || self.scope.state != "idle"
+            || self.scope.held
+        {
+            return Err(Error::Conflict);
+        }
+        let export = self.exporter.take().ok_or(Error::Unsupported)?;
+        export(request.format).await
+    }
+
+    pub(crate) fn verify_export(self, current: Self) -> ProjectResult<()> {
+        if self.scope != current.scope || current.exporter.is_none() {
+            return Err(Error::Conflict);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn inspect(&mut self, context: Lookup) -> ProjectResult<Reading> {
         static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
         let _permit = PROBES.try_acquire().map_err(|_| super::Failure::Busy)?;
-        let (probe, claude) = match self.inspection.take() {
+        let (probe, claude, pi) = match self.inspection.take() {
             Some(inspect) => inspect(context).await,
-            None => (self.host.probe(self.scope.provider).await, None),
+            None => (
+                self.host.probe(self.scope.provider).await,
+                None,
+                PiReading::default(),
+            ),
         };
         let workspace_tools = probe.status == Status::Ready
             && match self.scope.provider {
@@ -145,6 +219,7 @@ impl Plan {
             };
         Ok(Reading {
             claude,
+            pi,
             probe,
             workspace_tools,
         })
@@ -161,9 +236,12 @@ impl Scope {
     fn report(mut self, reading: Reading) -> Report {
         let Reading {
             claude,
+            pi,
             probe,
             workspace_tools,
         } = reading;
+        let tree = pi.tree.filter(|_| self.provider == Provider::Pi);
+        self.pi_compactable &= pi.compactable;
         let workspace_tools = workspace_tools && !(self.provider == Provider::Rpi && self.imported);
         let selected = probe
             .models
@@ -172,6 +250,13 @@ impl Scope {
         let acp = self.provider == Provider::Acp;
         let status = match probe.status {
             Status::Ready if acp && probe.profile_revision != Some(self.profile_revision) => {
+                Status::Unsupported
+            }
+            Status::Ready
+                if self.provider == Provider::Pi
+                    && selected
+                        .is_some_and(|m| m.service_revision != Some(self.profile_revision)) =>
+            {
                 Status::Unsupported
             }
             Status::Ready if !self.resident => Status::Unavailable,
@@ -197,10 +282,44 @@ impl Scope {
             stamp.update((name.len() as u64).to_be_bytes());
             stamp.update(name.as_bytes());
         }
+        let defaults = pi
+            .defaults
+            .filter(|_| self.provider == Provider::Pi && ready && idle);
+        if let Some(policy) = &defaults {
+            use yiwocode_protocol::native::defaults::DeliveryMode::All;
+            stamp.update([
+                policy.retry as u8,
+                policy.auto_compact as u8,
+                (policy.steer == All) as u8,
+                (policy.follow_up == All) as u8,
+            ]);
+            stamp.update([pi.reportable as u8, policy.host_tools.len() as u8]);
+            for name in &policy.host_tools {
+                stamp.update([name.len() as u8]);
+                stamp.update(name.as_bytes());
+            }
+        }
+        for r in &pi.resources {
+            stamp.update(r.revision.as_bytes());
+        }
+        for row in &pi.cycle {
+            stamp.update((row.id.len() as u64).to_be_bytes());
+            stamp.update(row.id.as_bytes());
+            for level in &row.efforts {
+                stamp.update([level.len() as u8]);
+                stamp.update(level.as_bytes());
+            }
+        }
+        for name in &pi.tools {
+            stamp.update([name.len() as u8]);
+            stamp.update(name.as_bytes());
+        }
         stamp.update([
             self.read_state as u8,
             self.rewind as u8,
             self.forkable as u8,
+            self.pi_compactable as u8,
+            tree.is_some() as u8,
             self.imported as u8,
             self.pending_mcp as u8,
             status as u8,
@@ -274,6 +393,7 @@ impl Scope {
         self.generation = data_encoding::HEXLOWER.encode(&stamp.finalize());
         // Only verified features of this particular transport. CLI inventory
         // alone is never positive evidence. ACP must have completed initialize.
+        let mut absent = Vec::new();
         let mut supplied = vec!["turn.start", "input.text", "interrupt"];
         let mut implemented = supplied.clone();
         let mut enabled = Vec::new();
@@ -566,6 +686,9 @@ impl Scope {
                 enabled.extend(["input", "input.answer"]);
             }
         }
+        if self.provider == Provider::Pi && workspace_tools {
+            observations.extend(["display.status", "display.widget", "display.notification"]);
+        }
         supplied.extend(&observations);
         implemented.extend(&observations);
         enabled.extend(observations);
@@ -587,17 +710,45 @@ impl Scope {
                 "thinking.level.set",
                 "nativeCommands.list",
             ]);
-            let mut tools = vec!["tools.read", "tools.edit", "tools.write", "tools.shell"];
-            if self.provider == Provider::Rpi {
-                tools.extend(["tools.find", "tools.search", "tools.listDirectory"]);
+            for (name, feature) in [
+                ("read", "tools.read"),
+                ("edit", "tools.edit"),
+                ("write", "tools.write"),
+                ("bash", "tools.shell"),
+                ("ls", "tools.listDirectory"),
+                ("find", "tools.find"),
+                ("grep", "tools.search"),
+            ] {
+                if cfg!(target_os = "linux") {
+                    implemented.push(feature);
+                }
+                if workspace_tools {
+                    if self.provider == Provider::Pi && !pi.tools.contains(&name) {
+                        absent.push(feature);
+                        continue;
+                    }
+                    supplied.push(feature);
+                    if idle {
+                        enabled.push(feature);
+                    }
+                }
             }
-            if cfg!(target_os = "linux") {
-                implemented.extend(tools.iter().copied());
-            }
-            if workspace_tools {
-                supplied.extend(tools.iter().copied());
-                if idle {
-                    enabled.extend(tools);
+            if self.provider == Provider::Pi && cfg!(target_os = "linux") {
+                for feature in ["extension.list", "extension.invoke"] {
+                    implemented.push(feature);
+                    if workspace_tools {
+                        supplied.push(feature);
+                        if idle {
+                            enabled.push(feature);
+                        }
+                    }
+                }
+                implemented.push("session.shellCommand");
+                if workspace_tools && pi.tools.contains(&"bash") {
+                    supplied.push("session.shellCommand");
+                    if idle {
+                        enabled.push("session.shellCommand");
+                    }
                 }
             }
             let dialogs = [
@@ -629,6 +780,108 @@ impl Scope {
             }
         }
         if self.provider == Provider::Pi {
+            use yiwocode_protocol::native::resource::Kind;
+            implemented.extend(["input.file", "input.image"]);
+            supplied.push("input.file");
+            if idle {
+                enabled.push("input.file");
+            }
+            if selected.is_some_and(|m| m.inputs.contains(&"image")) {
+                supplied.push("input.image");
+                if idle {
+                    enabled.push("input.image");
+                }
+            } else {
+                absent.push("input.image");
+            }
+            implemented.push("model.set");
+            for (kind, feature) in [
+                (Kind::Template, "prompt.template"),
+                (Kind::Skill, "skills.invoke"),
+            ] {
+                implemented.push(feature);
+                if pi.resources.iter().any(|r| r.kind == kind) {
+                    supplied.push(feature);
+                    if idle {
+                        enabled.push(feature);
+                    }
+                }
+            }
+            let cycling = ["model.cycle", "thinking.level.cycle"];
+            supplied.extend(cycling);
+            implemented.extend(cycling);
+            if idle && pi.cycle.len() > 1 {
+                enabled.extend(["model.set", "model.cycle"]);
+            }
+            if idle && pi.cycle.first().is_some_and(|m| m.efforts.len() > 1) {
+                enabled.push("thinking.level.cycle");
+            }
+            if selected.is_some_and(|model| model.efforts.len() > 1) {
+                let levels = ["reasoning", "thinking.level.set"];
+                supplied.push("reasoning");
+                implemented.extend(levels);
+                if idle {
+                    enabled.extend(levels);
+                }
+            }
+            let branches = ["session.clone", "session.fork"];
+            supplied.extend(branches);
+            implemented.extend(branches);
+            if idle && self.forkable && tree.is_some() {
+                enabled.push("session.clone");
+                if tree.as_ref().is_some_and(|t| {
+                    t.nodes
+                        .iter()
+                        .any(|n| matches!(n.kind, yiwocode_protocol::native::tree::Kind::Assistant))
+                }) {
+                    enabled.push("session.fork");
+                }
+            }
+            supplied.push("session.tree.navigate");
+            implemented.push("session.tree.navigate");
+            if idle
+                && tree.as_ref().is_some_and(|tree| {
+                    (0..tree.nodes.len() as u32).any(|n| tree.navigable(tree.total - n, false))
+                })
+            {
+                enabled.push("session.tree.navigate");
+            }
+            let inspection = [
+                "session.tree",
+                "session.stats",
+                "session.name",
+                "session.name.set",
+            ];
+            implemented.push("session.summarizeForBugReport");
+            if pi.reportable {
+                supplied.push("session.summarizeForBugReport");
+                if idle && tree.is_some() {
+                    enabled.push("session.summarizeForBugReport");
+                }
+            }
+            let exports = [
+                "session.export",
+                "session.export.html",
+                "session.export.jsonl",
+            ];
+            supplied.extend(exports);
+            implemented.extend(exports);
+            if idle
+                && tree
+                    .as_ref()
+                    .is_some_and(|t| t.stats.users > 0 || t.stats.assistants > 0)
+            {
+                enabled.extend(exports);
+            }
+            supplied.extend(inspection);
+            implemented.extend(inspection);
+            if idle && tree.is_some() {
+                enabled.extend(inspection);
+            }
+            implemented.push("session.compact.start");
+            if idle && self.pi_compactable {
+                enabled.push("session.compact.start");
+            }
             supplied.extend(["agent.delegate", "steer", "followUp"]);
             implemented.extend(["agent.delegate", "steer", "followUp"]);
             if idle {
@@ -641,7 +894,6 @@ impl Scope {
                 enabled.push("steer");
             }
         }
-        let mut absent = Vec::new();
         if self.provider == Provider::Codex {
             let mut features = vec![
                 "session.compact.start",
@@ -701,6 +953,18 @@ impl Scope {
         ) && ready
             && text;
         Report {
+            defaults,
+            resources: if ready && idle && self.provider == Provider::Pi {
+                pi.resources
+            } else {
+                vec![]
+            },
+            pi_cycle: if ready && idle && self.provider == Provider::Pi {
+                pi.cycle
+            } else {
+                vec![]
+            },
+            tree: if ready && idle { tree } else { None },
             claude: if ready && idle { claude } else { None },
             scope: self,
             status,
@@ -722,6 +986,7 @@ mod tests {
             read_state: false,
             rewind: false,
             forkable: false,
+            pi_compactable: false,
             session: 1.into(),
             binding: "one".into(),
             profile: "test".into(),
@@ -748,12 +1013,23 @@ mod tests {
     fn reading(status: Status) -> Reading {
         Reading {
             claude: None,
+            pi: PiReading {
+                defaults: None,
+                invalid_resource: false,
+                resources: vec![],
+                cycle: vec![],
+                tools: vec!["read", "edit", "write", "bash"],
+                compactable: true,
+                reportable: true,
+                tree: None,
+            },
             workspace_tools: true,
             probe: Probe {
                 version: Some("1".into()),
                 profile_revision: Some(2),
                 status,
                 models: vec![Model {
+                    service_revision: Some(2),
                     id: "model".into(),
                     efforts: vec!["low".into()],
                     inputs: vec!["text"],
@@ -786,6 +1062,74 @@ mod tests {
             input.claude = Some(details);
             let report = scope(Provider::Claude).report(input);
             assert_eq!(yes(&report, "tools.webFetch"), enrolled);
+        }
+    }
+
+    #[test]
+    fn pi_cycles_require_a_scoped_sdk_choice_and_idle_binding() {
+        for idle in [false, true] {
+            for count in 0..=2 {
+                let mut input = reading(Status::Ready);
+                input.pi.cycle = ["model", "other"]
+                    .into_iter()
+                    .take(count)
+                    .map(|name| yiwocode_protocol::native::cycle::Choice {
+                        id: name.into(),
+                        efforts: vec!["low".into()],
+                    })
+                    .collect();
+                let mut target = scope(Provider::Pi);
+                if !idle {
+                    target.state = "running".into();
+                }
+                let report = target.report(input);
+                assert_eq!(yes(&report, "model.set"), idle && count > 1);
+                assert_eq!(yes(&report, "model.cycle"), idle && count > 1);
+                assert!(!yes(&report, "thinking.level.cycle"));
+                assert_eq!(report.pi_cycle.len(), if idle { count } else { 0 });
+            }
+        }
+    }
+
+    #[test]
+    fn pi_search_requires_each_tool_and_the_workspace_sandbox() {
+        let mut generations = std::collections::HashSet::new();
+        for (sandbox, search) in [
+            (true, vec![]),
+            (true, vec!["read", "bash"]),
+            (true, vec!["ls"]),
+            (true, vec!["ls", "grep"]),
+            (false, vec!["ls", "grep"]),
+        ] {
+            let mut input = reading(Status::Ready);
+            input.workspace_tools = sandbox;
+            input.pi.tools.clone_from(&search);
+            let report = scope(Provider::Pi).report(input);
+            assert_eq!(
+                yes(&report, "tools.listDirectory"),
+                sandbox && search.contains(&"ls")
+            );
+            assert_eq!(
+                yes(&report, "tools.read"),
+                sandbox && search.contains(&"read")
+            );
+            assert_eq!(
+                yes(&report, "tools.shell"),
+                sandbox && search.contains(&"bash")
+            );
+            assert!(!yes(&report, "tools.write") && !yes(&report, "tools.edit"));
+            if sandbox {
+                assert!(matches!(
+                    report.catalog.features["tools.write"].reported,
+                    Decision::Unavailable { .. }
+                ));
+            }
+            assert_eq!(
+                yes(&report, "tools.search"),
+                sandbox && search.contains(&"grep")
+            );
+            assert!(!yes(&report, "tools.find"));
+            assert!(generations.insert(report.scope.generation));
         }
     }
 
@@ -1008,6 +1352,33 @@ mod tests {
     }
 
     #[test]
+    fn pi_tree_does_not_grant_compaction_or_cross_a_hold() {
+        use yiwocode_protocol::native::tree::{Kind, Node};
+        for held in [false, true] {
+            let mut request = scope(Provider::Pi);
+            request.held = held;
+            let mut data = reading(Status::Ready);
+            data.pi.tree = Some(Tree {
+                name: None,
+                stats: Default::default(),
+                current: 1,
+                total: 1,
+                nodes: vec![Node {
+                    parent: 0,
+                    can_summarize: false,
+                    kind: Kind::User,
+                }],
+            });
+            let report = request.report(data);
+            assert_eq!(report.tree.is_some(), !held);
+            assert_eq!(yes(&report, "session.tree"), !held);
+            assert_eq!(yes(&report, "session.stats"), !held);
+            assert_eq!(yes(&report, "session.name.set"), !held);
+            assert!(!yes(&report, "session.compact.start"));
+        }
+    }
+
+    #[test]
     fn pi_reply_requires_the_current_method() {
         let mut waiting = scope(Provider::Pi);
         waiting.state = "waiting_input".into();
@@ -1041,7 +1412,19 @@ mod tests {
             if matches!(provider, Provider::Pi | Provider::Rpi) {
                 let compact = active.catalog.features["session.compact.start"];
                 assert_eq!(compact.reported, Decision::Available);
-                assert!(matches!(compact.integration, Decision::Unavailable { .. }));
+                assert_eq!(
+                    compact.integration == Decision::Available,
+                    provider == Provider::Pi
+                );
+                let mut resumed = scope(provider);
+                resumed.pi_compactable = true;
+                assert_eq!(
+                    yes(
+                        &resumed.report(reading(Status::Ready)),
+                        "session.compact.start"
+                    ),
+                    provider == Provider::Pi
+                );
             }
             let mut busy = scope(provider);
             busy.state = "running".into();

@@ -32,9 +32,9 @@ pub(super) async fn plan(
              JOIN grok_history h ON h.command_id=c.command_id
              WHERE c.binding_id=b.binding_id AND a.generation=n.generation))) AS held,
         coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=w.project_id),1) AS acl,
-        CASE WHEN t.state='running' AND o.state='attempting' AND NOT EXISTS(
-              SELECT 1 FROM commands child WHERE child.session_id=t.session_id AND child.turn_id=t.turn_id
-              AND child.operation IN ('turn.follow_up','turn.steer'))
+        CASE WHEN t.state='running' AND o.state='attempting' AND (
+              SELECT count(*) FROM commands child WHERE child.session_id=t.session_id AND child.turn_id=t.turn_id
+              AND child.operation IN ('turn.follow_up','turn.steer')) < CASE b.namespace WHEN 'pi-native' THEN 64 ELSE 1 END
         THEN (SELECT coalesce(json_extract(e.payload,'$.steer')=1,0) FROM events e
               WHERE e.session_id=t.session_id AND e.turn_id=t.turn_id AND e.command_id=t.command_id
               AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1 ORDER BY e.seq DESC LIMIT 1)
@@ -169,13 +169,20 @@ pub(super) async fn plan(
     } else {
         None
     };
-    let forkable = provider == Provider::Claude
+    let forkable = provider == Provider::Pi
         && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM claude_fork_sources WHERE session_id=?)",
+            "SELECT EXISTS(SELECT 1 FROM pi_branch_sources WHERE session_id=?)",
         )
         .bind(session.encode())
         .fetch_one(&mut *tx)
-        .await?;
+        .await?
+        || provider == Provider::Claude
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM claude_fork_sources WHERE session_id=?)",
+            )
+            .bind(session.encode())
+            .fetch_one(&mut *tx)
+            .await?;
     let read_state = provider == Provider::Claude
         && super::super::coding::forks::verified_read(&mut tx, session)
             .await?
@@ -184,7 +191,18 @@ pub(super) async fn plan(
         && super::super::coding::forks::restore(&mut tx, session)
             .await?
             .is_some();
+    let source = if provider == Provider::Pi && row.try_get::<&str, _>("state")? == "idle" {
+        super::super::composer::pi_branch_source(&mut tx, session, parent, directory.clone())
+            .await?
+    } else {
+        None
+    };
+    if let Some((branch, _)) = &source {
+        stamp.update(branch.history.as_bytes());
+    }
+    let pi_compactable = source.as_ref().is_some_and(|(_, allowed)| *allowed);
     let scope = Scope {
+        pi_compactable,
         read_state,
         rewind,
         forkable,
@@ -221,20 +239,51 @@ pub(super) async fn plan(
     tx.commit()
         .await
         .map_err(|e| Failure::Commit(Box::new(e)))?;
+    use crate::application::login::capabilities::{Download, Exporter};
+    let exporter = source.as_ref().filter(|_| !scope.held).map(|(branch, _)| {
+        let branch = branch.clone();
+        Box::new(move |format| -> Download {
+            Box::pin(async move {
+                use crate::infrastructure::pi::live;
+                live::export(branch, format).await.map_err(|e| match e {
+                    live::Error::ExportSize => Error::TransferTooLarge,
+                    other => super::super::coding::native_error(other),
+                })
+            })
+        }) as Exporter
+    });
     let inspection = if provider == Provider::Claude && scope.state == "idle" && !scope.held {
         let native = row.try_get("native_id")?;
         let effort = scope.effort.clone();
         Some(Box::new(
             move |context| -> crate::application::login::capabilities::Inspection {
-                Box::pin(crate::infrastructure::claude::live::probe_session(
-                    directory, native, effort, resume, fork, context, custody,
-                ))
+                Box::pin(async move {
+                    let (probe, claude) = crate::infrastructure::claude::live::probe_session(
+                        directory, native, effort, resume, fork, context, custody,
+                    )
+                    .await;
+                    (probe, claude, Default::default())
+                })
+            },
+        ) as _)
+    } else if provider == Provider::Pi && !scope.held {
+        let model = scope.model.clone();
+        let branch = source.map(|(branch, _)| branch);
+        Some(Box::new(
+            move |_| -> crate::application::login::capabilities::Inspection {
+                Box::pin(async move {
+                    let (probe, pi) =
+                        crate::infrastructure::pi::live::probe_session(branch, Some(&model), None)
+                            .await;
+                    (probe, None, pi)
+                })
             },
         ) as _)
     } else {
         None
     };
     Ok(Plan {
+        exporter,
         inspection,
         scope,
         host: Arc::new(SetupHost(parent.clone())),

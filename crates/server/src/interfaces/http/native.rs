@@ -87,6 +87,18 @@ pub(super) fn capabilities(report: crate::application::login::capabilities::Repo
         "status":status,"version":report.version,"state":s.state,"literal":report.literal,
         "capabilityCatalog":report.catalog
     });
+    if let Some(defaults) = &report.defaults {
+        body["turnDefaults"] = json!(defaults);
+    }
+    if !report.resources.is_empty() {
+        body["promptResources"] = json!(report.resources);
+    }
+    if !report.pi_cycle.is_empty() {
+        body["turnCycle"] = json!(report.pi_cycle);
+    }
+    if let Some(tree) = report.tree {
+        body["sessionTree"] = json!(tree);
+    }
     if let Some(session) = report.claude {
         body["claudeSession"] = json!(session);
     }

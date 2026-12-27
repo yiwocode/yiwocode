@@ -21,6 +21,9 @@ pub struct Actor {
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Execution {
+    /// Selected Pi model for this turn when explicitly overridden.
+    #[serde(default, deserialize_with = "crate::value::present")]
+    pub turn_model: Option<Text<128>>,
     /// Original binding.
     pub binding_id: Id,
     /// Provider used then.

@@ -19,7 +19,8 @@ function selectable(path: string) {
   return !path.split("/").some((segment) => segment.toLowerCase() === ".git");
 }
 type Props = {
-  projectOnly?: boolean;
+  projectOnly: boolean;
+  recipient: string;
   claude?: boolean;
   t: Copy;
   user: Identity;
@@ -121,6 +122,7 @@ function DevicePreview({
 
 export function ContextPicker({
   projectOnly,
+  recipient,
   claude,
   t,
   user,
@@ -192,10 +194,15 @@ export function ContextPicker({
                 "Up to 8 files, 256 KiB each, 512 KiB total.",
                 "最多 8 个文件，每个 256 KiB，共 512 KiB。",
               )
-            : t(
-                "Check the file and access. Select current project text or device text and PNG.",
-                "请核对文件与权限。支持当前项目文本、设备文本和 PNG 图片。",
-              ),
+            : projectOnly
+              ? t(
+                  "Check the project file and access. Choose current project text.",
+                  "请核对项目文件与权限，选择当前项目文本。",
+                )
+              : t(
+                  "Check the file and access. Select current project text or device text and PNG.",
+                  "请核对文件与权限。支持当前项目文本、设备文本和 PNG 图片。",
+                ),
         );
     } finally {
       work.current = null;
@@ -206,6 +213,15 @@ export function ContextPicker({
     }
   }
   function add(files: File[]) {
+    if (projectOnly) {
+      warn(
+        t(
+          "Choose project text. Device files are unavailable.",
+          "请选用项目文本。当前不可添加设备文件。",
+        ),
+      );
+      return;
+    }
     void run(async (signal) => {
       const next = await addDevice(picks, files);
       signal.throwIfAborted();
@@ -275,12 +291,12 @@ export function ContextPicker({
           {root} ·{" "}
           {projectOnly
             ? t(
-                "Selected project text goes to Claude Code when you send.",
-                "发送时会将选中的项目文本交给 Claude Code。",
+                `Selected project text goes to ${recipient} when you send.`,
+                `发送时会将选中的项目文本交给 ${recipient}。`,
               )
             : t(
-                "Project files go to Codex this turn. Device files stay here until you upload and send to ",
-                "本轮将项目引用交给 Codex。点击上传并发送后才上传设备文件到 ",
+                `Project files go to ${recipient} this turn. Device files stay here until you upload and send to `,
+                `本轮将项目引用交给 ${recipient}。点击上传并发送后才上传设备文件到 `,
               )}
           {!projectOnly && location.host}
         </p>

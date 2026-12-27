@@ -501,6 +501,17 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
   }
+  .codex-decision:not(.question) {
+    margin: 6px 0;
+  }
+  .codex-decision:not(.question) > strong,
+  .codex-decision:not(.question) > div > * {
+    padding: 6px 10px;
+  }
+  .codex-decision:not(.question) footer {
+    margin-top: 6px;
+    padding-top: 6px;
+  }
   .thread {
     padding: 0 15px 16px;
   }
@@ -1015,4 +1026,17 @@
   .thinking-fixed {
     max-height: clamp(3rem, calc(100dvh - 424px), 7rem);
   }
+}
+
+.pi-resources {
+  display: flex;
+  flex-wrap: wrap;
+  max-height: 8rem;
+  overflow: auto;
+  gap: 6px;
+  margin-block: 8px;
+}
+.pi-resources button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }

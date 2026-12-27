@@ -16,8 +16,16 @@ impl Running {
         let sid = self.job.session.encode();
         let command = &self.job.command;
         let mut cx = Context::coding(&sid, &self.target.turn, command, now);
-        cx.extra = self.extra;
-        if matches!(self.process, super::Live::Pi(_)) {
+        cx.live_input = self.live_input;
+        cx.permission_denied = matches!(&self.process, super::Live::Pi(peer) if peer.denied);
+        if let super::Live::Pi(peer) = &self.process {
+            cx.pi_limit = peer.limit_failure;
+        }
+        if matches!(self.process, super::Live::Pi(_))
+            && !self.target.compact
+            && !self.target.subagent
+            && self.target.output.is_none()
+        {
             cx.correlated = true;
             cx.steer = true;
         }
@@ -55,7 +63,7 @@ impl Running {
             _ if self.native.is_none() => return Ok(None),
             Event::Started(_) => return Ok(None),
             Event::Consumed(key, mode) => {
-                if self.extra
+                if self.live_input >= 64
                     || key.generation != self.lease.generation
                     || key.turn != self.target.turn
                     || !matches!(self.process, super::Live::Pi(_))
@@ -72,9 +80,9 @@ impl Running {
                 else {
                     return Ok(None);
                 };
-                self.extra = true;
+                self.live_input += 1;
                 let mut cx = Context::coding(&sid, &self.target.turn, &source, now);
-                cx.extra = true;
+                cx.live_input = self.live_input;
                 cx.message(tx, "user", Some(&text)).await?;
                 return Ok(Some(false));
             }

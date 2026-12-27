@@ -51,6 +51,8 @@ struct Target {
     storage: SessionId,
     thread: String,
     namespace: String,
+    resource: Option<yiwocode_protocol::native::resource::Resource>,
+    turn_model: Option<String>,
     model: String,
     effort: String,
     directory: PathBuf,
@@ -75,7 +77,7 @@ pub(in crate::infrastructure::login) struct Running {
     touched: Instant,
     stopping: Option<Instant>,
     text: bool,
-    extra: bool,
+    live_input: u8,
     thinking: crate::domain::display::thinking::Thinking,
 }
 
@@ -104,15 +106,19 @@ async fn target(
     };
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
         b.profile_revision,b.model,b.native_id,b.namespace,
-        CASE WHEN b.namespace='claude-native' AND c.operation='turn.start'
+        CASE WHEN b.namespace='pi-native' AND c.operation='turn.start'
+            THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.resource') END AS resource,
+        CASE WHEN b.namespace='pi-native' AND c.operation='turn.start'
+            THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model,
+        CASE WHEN b.namespace IN ('claude-native','pi-native') AND c.operation='turn.start'
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].type') IS 'native_command'
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].name') IS NOT 'compact'
             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0]') END AS local_part,
-        CASE WHEN b.namespace='claude-native' AND c.operation='turn.start' THEN
+        CASE WHEN b.namespace IN ('claude-native','pi-native') AND c.operation='turn.start' THEN
             json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].type') IS 'native_command'
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].name') IS 'compact'
             ELSE 0 END AS compact,
-        CASE WHEN b.namespace='claude-native' AND c.operation='turn.start'
+        CASE WHEN b.namespace IN ('claude-native','pi-native') AND c.operation='turn.start'
             THEN coalesce(json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.reasoning'),x.effort)
             ELSE x.effort END AS effort,x.directory,p.root,p.root_identity,c.turn_id,
         CASE WHEN b.namespace='pi-native' AND c.operation='turn.start' THEN
@@ -196,6 +202,11 @@ async fn target(
         storage: SessionId::decode(row.try_get("directory")?).ok_or(Failure::InvalidState)?,
         thread: row.try_get("native_id")?,
         namespace: row.try_get("namespace")?,
+        resource: row
+            .try_get::<Option<String>, _>("resource")?
+            .map(|s| serde_json::from_str(&s).map_err(|_| Failure::InvalidState))
+            .transpose()?,
+        turn_model: row.try_get("turn_model")?,
         model: row.try_get("model")?,
         effort: row.try_get("effort")?,
         directory,
@@ -286,7 +297,8 @@ fn admitted(target: &Target, raw: &[u8]) -> ProjectResult<(bool, bool)> {
             serde_json::from_slice(raw).map_err(|e| Failure::Storage(Box::new(e)))?;
         return Ok((
             false,
-            target.namespace == "claude-native"
+            ((target.namespace == "claude-native" && !op.pi_only())
+                || (target.namespace == "pi-native" && op.pi_local()))
                 && value["type"] == "turn.start"
                 && value["payload"] == op.payload(),
         ));
@@ -346,6 +358,7 @@ async fn schedule(
     }
     // A legacy draft must pass before spawning even a preparation process.
     // Route refusals through launch's fenced queue hold or terminal receipt.
+    let mut resource_draft = None;
     if let Some(current) = &target {
         let raw: Vec<u8> = sqlx::query_scalar(
             "SELECT canonical FROM commands WHERE command_id=? AND session_id=?",
@@ -354,7 +367,8 @@ async fn schedule(
         .bind(&id)
         .fetch_one(&mut *tx)
         .await?;
-        if !admitted(current, &Zeroizing::new(raw))?.1 {
+        let raw = Zeroizing::new(raw);
+        if !admitted(current, &raw)?.1 {
             tx.rollback().await?;
             store.4.pending = Some(Preparing {
                 job,
@@ -363,6 +377,9 @@ async fn schedule(
                 opening: false,
             });
             return Ok(false);
+        }
+        if current.resource.is_some() {
+            resource_draft = Some(playback::command_text(&raw)?);
         }
     }
     tx.rollback().await?;
@@ -389,7 +406,7 @@ async fn schedule(
         return Ok(false);
     }
     let (pending, opening): (Task, bool) = if target.namespace == "pi-native" {
-        (pi::prepare(store, &target).await?, false)
+        (pi::prepare(store, &target, resource_draft).await?, false)
     } else if target.namespace == "grok-native" {
         (grok::prepare(store, &target, &job.command).await?, false)
     } else if target.namespace == "agy-native" {
@@ -814,7 +831,7 @@ impl Preparing {
             touched: Instant::now(),
             stopping: None,
             text: false,
-            extra: false,
+            live_input: 0,
             thinking: Default::default(),
         };
         if sent.is_err() {
@@ -901,11 +918,11 @@ impl Running {
                 .map(|(rev, tokens)| (rev, Reading::Window(tokens))),
             Live::Pi(live) => {
                 let (rev, context) = live.reading();
-                Some((rev, Reading::Context(context)))
+                Some((rev, Reading::Context(context, live.display())))
             }
             Live::Acp(live) => {
                 let (revision, context) = live.reading();
-                Some((revision, Reading::Context(context?)))
+                Some((revision, Reading::Context(context?, Vec::new())))
             }
             Live::Agy(live) => {
                 let (revision, step) = live.reading();

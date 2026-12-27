@@ -45,9 +45,23 @@ pub(crate) async fn read(
         .as_ref()
         .map(|(profile, _, _)| profile.as_str())
     {
-        Some(id) if id == "mock" || id.starts_with("mock-") => {
-            kinds.retain(|k| *k != Kind::Thinking)
-        }
+        Some(id) if id == "mock" || id.starts_with("mock-") => kinds.retain(|k| {
+            matches!(
+                k,
+                Kind::Metric | Kind::Status | Kind::Progress | Kind::Widget
+            )
+        }),
+        Some("pi") if session.shared_revision.is_none() => kinds.retain(|k| {
+            matches!(
+                k,
+                Kind::Metric
+                    | Kind::Thinking
+                    | Kind::Status
+                    | Kind::Widget
+                    | Kind::Notification
+                    | Kind::Badge
+            )
+        }),
         Some(id) if super::coding::namespace(id).is_some() => {
             kinds.retain(|k| matches!(k, Kind::Metric | Kind::Thinking))
         }
@@ -77,6 +91,7 @@ pub(crate) async fn read(
              coalesce(json_extract(e.payload,'$.unsupportedQuestion')=1,0) AS unsupported_question,
              coalesce(json_type(e.payload,'$.permissionDenied')='true',0) AS permission_denied,
              coalesce(json_type(e.payload,'$.rateLimited')='true',0) AS rate_limited,
+             coalesce(json_type(e.payload,'$.contextOverflow')='true',0) AS context_overflow,
              json_extract(e.payload,'$.nativeUsage') AS native_usage,
              json_extract(e.payload,'$.mockOutput') AS output,json_extract(e.payload,'$.mockCumulative') AS cumulative,
              json_extract(e.payload,'$.text') AS content,json_extract(e.payload,'$.role') AS role,
@@ -94,7 +109,9 @@ pub(crate) async fn read(
                   AND start.operation='turn.start' AND NOT EXISTS (
                       SELECT 1 FROM dispatch_attempts sent WHERE sent.command_id=t.command_id)
              ) END AS undispatched_request,
-             c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,original.operation,a.attempt_id
+             c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,original.operation,a.attempt_id,
+             CASE WHEN b.namespace='pi-native' AND c.operation='turn.start'
+             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model
              FROM (
                 SELECT session_id,seq,command_id,recorded_at,kind,revision,turn_id,item_id,payload FROM retained_events
                 WHERE session_id=?1 AND seq>?2 AND seq<=?3
@@ -239,13 +256,28 @@ fn origin(session: &Session, row: &SqliteRow) -> ProjectResult<Origin> {
         .chain_update(session.id.encode())
         .chain_update(user)
         .finalize();
+    let execution = execution(session, row)?;
+    // Only expose the accepted target alongside authorized execution details.
+    // The active binding names the usual model, not a per-turn selection.
+    let turn_model: Option<String> = if execution.as_ref().is_some_and(|e| e.provider == "pi") {
+        row.try_get("turn_model")?
+    } else {
+        None
+    };
+    if turn_model
+        .as_deref()
+        .is_some_and(|id| yiwocode_protocol::native::provider_model(id).is_none())
+    {
+        return Err(Failure::InvalidState.into());
+    }
     Ok(Origin {
+        turn_model,
         actor: format!(
             "{:032x}",
             u128::from_be_bytes(actor[..16].try_into().map_err(|_| Failure::InvalidState)?)
         ),
         client: row.try_get("client")?,
-        execution: execution(session, row)?,
+        execution,
     })
 }
 
@@ -362,9 +394,22 @@ fn body(
         }
         _ => return Ok(None),
     }
+    if kind == "turn.failed"
+        && activity.is_none()
+        && execution(session, row)?.is_some_and(|e| e.provider == "pi")
+    {
+        if row.try_get::<bool, _>("rate_limited")? {
+            activity = Some(Activity::RateLimited);
+        } else if row.try_get::<bool, _>("context_overflow")? {
+            activity = Some(Activity::ContextOverflow);
+        }
+    }
     if matches!(kind, "turn.completed" | "turn.failed" | "turn.interrupted")
         && activity.is_none()
-        && execution(session, row)?.is_some_and(|e| matches!(e.provider, "acp" | "agy" | "grok"))
+        && execution(session, row)?.is_some_and(|e| {
+            matches!(e.provider, "acp" | "agy" | "grok")
+                || (e.provider == "pi" && kind == "turn.failed")
+        })
         && row.try_get::<bool, _>("permission_denied")?
     {
         activity = Some(Activity::PermissionDenied);
@@ -402,9 +447,11 @@ async fn snapshot(
 ) -> ProjectResult<Data> {
     let row = sqlx::query(
         "SELECT b.binding_id,b.profile_id,b.profile_revision,t.turn_id,t.state,c.client,c.user_id,c.operation,a.attempt_id,o.state AS dispatch_state,
-        CASE WHEN t.state='running' AND o.state='attempting' AND NOT EXISTS(
-           SELECT 1 FROM commands child WHERE child.session_id=c.session_id AND child.turn_id=c.turn_id
-           AND child.operation IN ('turn.follow_up','turn.steer'))
+        CASE WHEN b.namespace='pi-native' AND c.operation='turn.start'
+             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model,
+        CASE WHEN t.state='running' AND o.state='attempting' AND (
+           SELECT count(*) FROM commands child WHERE child.session_id=c.session_id AND child.turn_id=c.turn_id
+           AND child.operation IN ('turn.follow_up','turn.steer')) < CASE b.namespace WHEN 'pi-native' THEN 64 ELSE 1 END
         THEN (SELECT coalesce(json_extract(e.payload,'$.steer')=1,0) FROM events e
               WHERE e.session_id=c.session_id AND e.turn_id=c.turn_id AND e.command_id=c.command_id
               AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1 ORDER BY e.seq DESC LIMIT 1)
@@ -441,7 +488,9 @@ async fn snapshot(
     let mut recent = Vec::new();
     for complete in [false, true] {
         let rows=sqlx::query("SELECT i.item_id,i.turn_id,i.role,i.body,c.client,c.user_id,
-            b.binding_id,b.profile_id,b.profile_revision
+            b.binding_id,b.profile_id,b.profile_revision,
+            CASE WHEN b.namespace='pi-native' AND c.operation='turn.start'
+             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model
             FROM items i JOIN commands c ON c.command_id=i.command_id AND c.session_id=i.session_id
             JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=i.session_id
             WHERE i.session_id=? AND i.complete=? AND i.position<=? ORDER BY i.position DESC LIMIT ?")
@@ -477,7 +526,7 @@ async fn snapshot(
     }
     let mut queue = Vec::new();
     if session.shared_revision.is_none() {
-        let entries=sqlx::query("SELECT q.entry_id,c.binding_id,c.user_id,c.client,c.revision,b.profile_id,b.profile_revision,o.state,
+        let entries=sqlx::query("SELECT q.entry_id,c.binding_id,c.user_id,c.client,c.revision,b.profile_id,b.profile_revision,o.state,NULL AS turn_model,
              CASE WHEN b.namespace IN ('rpi-native','codex-native','claude-native','pi-native','grok-native','agy-native','acp-native') AND c.binding_id=? AND c.user_id=? THEN c.canonical END AS message
              FROM queue_entries q JOIN commands c USING(session_id,command_id)
              JOIN bindings b ON b.session_id=q.session_id AND b.binding_id=c.binding_id
@@ -521,22 +570,22 @@ async fn snapshot(
             prompts.push(crate::application::login::replay::Prompt{reply_format,question_count:row.try_get("question_count")?,detail:row.try_get("detail")?,allow:row.try_get("allow_once")?,id:row.try_get("request_id")?,turn:row.try_get("turn_id")?,approval:row.try_get::<&str,_>("kind")?=="approval"});
         }
     }
-    let follow_up = if let Some(turn) = active.as_ref()
+    let mut follow_ups = Vec::new();
+    if let Some(turn) = active.as_ref()
         && session.shared_revision.is_none()
     {
-        let row=sqlx::query("SELECT c.operation,c.turn_id,c.binding_id,a.attempt_id,o.state AS dispatch_state
+        let rows=sqlx::query("SELECT c.operation,c.turn_id,c.binding_id,a.attempt_id,o.state AS dispatch_state
             FROM commands c JOIN dispatch_attempts a USING(command_id) JOIN outbox o USING(command_id)
             LEFT JOIN dispatch_resolutions r ON r.attempt_id=a.attempt_id
-            WHERE c.session_id=? AND c.turn_id=? AND c.operation IN ('turn.follow_up','turn.steer') AND r.command_id IS NULL")
-            .bind(session.id.encode()).bind(&turn.turn).fetch_optional(&mut *db).await?;
-        if let Some(row) = row {
-            super::dispatch::projection(&row)?
-        } else {
-            None
+            WHERE c.session_id=? AND c.turn_id=? AND c.operation IN ('turn.follow_up','turn.steer') AND r.command_id IS NULL
+            ORDER BY c.revision")
+            .bind(session.id.encode()).bind(&turn.turn).fetch_all(&mut *db).await?;
+        for row in rows {
+            if let Some(attempt) = super::dispatch::projection(&row)? {
+                follow_ups.push(attempt);
+            }
         }
-    } else {
-        None
-    };
+    }
     use crate::application::login::replay::{Handoff, HoldState};
     let handoff = if session.shared_revision.is_some() {
         None
@@ -584,7 +633,7 @@ async fn snapshot(
     Ok(Data::Snapshot {
         coding,
         handoff: handoff.map(Box::new),
-        follow_up: follow_up.map(Box::new),
+        follow_ups,
         prompts,
         queue,
         archived: session.archived,

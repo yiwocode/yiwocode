@@ -216,3 +216,25 @@ pub fn prepare<'a>(
     }
     Ok(Preparation::Ready(input))
 }
+
+/// Escape leading slash commands when copying untrusted text into a draft.
+pub fn literal_draft(text: &str) -> String {
+    let mut draft = text.to_owned();
+    let start = text.trim_start_matches(space);
+    if start.starts_with('/') {
+        draft.insert(text.len() - start.len(), '/');
+    }
+    draft
+}
+
+#[test]
+fn suggested_text_round_trips_as_literal_even_with_a_bom() {
+    for prefix in ["", "  ", "\u{feff}", " \u{feff}\t"] {
+        for line in ["/tree 2", "//tree 2"] {
+            let text = format!("{prefix}{line}");
+            let draft = literal_draft(&text);
+            assert!(matches!(resolve(&draft, &[], None), Route::Literal(s) if s == text));
+        }
+    }
+    assert_eq!(literal_draft("plain"), "plain");
+}

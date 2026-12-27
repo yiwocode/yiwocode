@@ -70,6 +70,7 @@ type Props = {
     recovered?: boolean;
     conflict: boolean;
     refused?: boolean;
+    resourceRefused?: boolean;
   } | null;
   children: ReactNode;
   handoff: ReactNode;
@@ -150,8 +151,10 @@ function Decision({
                       "Schedules one follow-up in this turn. Additional model usage applies.",
                       "本轮安排一次后续请求，将增加模型用量。",
                     )
-                  : target.provider === "rpi" &&
-                      detail.includes("\nHost access · ")
+                  : (target.provider === "rpi" &&
+                        detail.includes("\nHost access · ")) ||
+                      (target.provider === "pi" &&
+                        detail.split("\n")[1]?.startsWith("Host access · "))
                     ? t(
                         "Runs on the host. May access other files and the network.",
                         "在主机上运行，可能访问其他文件和网络。",
@@ -166,10 +169,17 @@ function Decision({
                           "Shares the requested file content with this model.",
                           "会向当前模型发送请求的文件内容。",
                         )
-                      : t(
-                          "This operation may run code or change files.",
-                          "该操作可能执行代码或修改文件。",
-                        )
+                      : target.provider === "pi" &&
+                          detail.split("\n")[1] ===
+                            "Search the workspace (read-only)"
+                        ? t(
+                            "Shares search results with this model.",
+                            "将搜索结果发送给当前模型。",
+                          )
+                        : t(
+                            "This operation may run code or change files.",
+                            "该操作可能执行代码或修改文件。",
+                          )
               : t(
                   "This operation cannot be authorized here.",
                   "无法在此授权该操作。",
@@ -501,6 +511,42 @@ export function NativeSession(props: Props) {
   } = props;
   const { active, shared, archived, sid } = state;
   const availability = useCapabilities(user, state, connected);
+  const composition = props.saved.data.composition;
+  // A cached Ready result predating the refusal cannot prove recovery.
+  const serviceRefusal = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      target.provider !== "pi" ||
+      !notice?.refused ||
+      notice.code !== "UNSUPPORTED_CAPABILITY" ||
+      notice.resourceRefused ||
+      composition.inputs?.modelForTurn
+    ) {
+      serviceRefusal.current = null;
+      return;
+    }
+    const status = availability.report?.status;
+    if (
+      status === "unsupported" ||
+      status === "missingModel" ||
+      status === "signedOut" ||
+      status === "unsupportedLogin"
+    ) {
+      serviceRefusal.current = notice.command;
+    } else if (
+      status === "ready" &&
+      serviceRefusal.current === notice.command
+    ) {
+      serviceRefusal.current = null;
+      props.dismiss();
+    }
+  }, [
+    target.provider,
+    notice,
+    composition.inputs?.modelForTurn,
+    availability.report,
+    props.dismiss,
+  ]);
   const prior = earlier(state);
   const agent = agentNames[target.provider];
   const readOnly = shared || archived;
@@ -510,6 +556,7 @@ export function NativeSession(props: Props) {
   const [configuring, configure] = useState(false);
   const [menu, showMenu] = useState(false);
   const [busy, wait] = useState(false);
+  const [capabilityView, inspect] = useState<boolean | string>(false);
   const [fork, previewFork] = useState<BranchPreview>();
   const [branch, setBranch] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -587,7 +634,6 @@ export function NativeSession(props: Props) {
       ? { ...project, managed: true, workspaceId: session.workspaceId }
       : project;
   const branches: BranchPreview["name"][] = [];
-  const composition = props.saved.data.composition;
   if (
     props.ready &&
     !props.blocked &&
@@ -598,17 +644,28 @@ export function NativeSession(props: Props) {
     !composition.delivery &&
     !composition.submitted &&
     !busy &&
-    target.provider === "claude" &&
-    workspace &&
-    availability.report?.claude?.resumed &&
-    availability.has("session.fork")
+    workspace
   ) {
-    branches.push("fork");
     if (
-      availability.has("display.clear") &&
-      availability.report.claude.sessionActions.includes("clear")
-    )
-      branches.push("clear");
+      target.provider === "claude" &&
+      availability.report?.claude?.resumed &&
+      availability.has("session.fork")
+    ) {
+      branches.push("fork");
+      if (
+        availability.has("display.clear") &&
+        availability.report.claude.sessionActions.includes("clear")
+      )
+        branches.push("clear");
+    }
+    if (target.provider === "pi" && availability.report?.tree) {
+      if (availability.has("session.clone")) branches.push("clone");
+      if (
+        availability.has("session.fork") &&
+        availability.report.tree.nodes.some((n) => n.kind === "assistant")
+      )
+        branches.push("fork");
+    }
   }
   const projectName = project ? printable(project.name) : target.root;
   if (session?.projectId && target.root !== "yiwo-" + session.workspaceId)
@@ -623,9 +680,47 @@ export function NativeSession(props: Props) {
         <button onClick={home}>{t("Back to projects", "返回项目")}</button>
       </section>
     );
+  const modelRefused =
+    target.provider === "pi" &&
+    composition.inputs?.modelForTurn &&
+    notice?.refused &&
+    notice.code === "UNSUPPORTED_CAPABILITY";
   const warning = notice && (
     <div role="alert">
-      {errorHint(notice.code, t)}{" "}
+      {modelRefused ? (
+        t(
+          "Check the one-turn model and inputs. In Turn settings, reselect a model or use the session default.",
+          "请核对本轮模型和输入。在本轮设置中重选模型或恢复会话默认值。",
+        )
+      ) : notice.resourceRefused && notice.code === "INVALID_ARGUMENT" ? (
+        t(
+          "Check the arguments. The expanded prompt must contain text and fit within 64 KiB.",
+          "请核对参数。展开后的提示需有正文且不超过 64 KiB。",
+        )
+      ) : notice.resourceRefused ? (
+        <>
+          {t(
+            "Host resource changed or unavailable. Check the selection before resending.",
+            "主机资源已变更或不可用，请重新核对后再发送。",
+          )}
+          <button
+            onClick={() => {
+              availability.refresh();
+              props.dismiss();
+            }}
+          >
+            {t("Refresh resources", "刷新资源")}
+          </button>
+        </>
+      ) : target.provider === "pi" &&
+        notice.code === "UNSUPPORTED_CAPABILITY" ? (
+        t(
+          "Check the original Pi service address, API, login and model, then recheck /status before retrying.",
+          "请核对原 Pi 服务地址、API、登录和模型，复查 /status 后再试。",
+        )
+      ) : (
+        errorHint(notice.code, t)
+      )}{" "}
       {notice.recovered
         ? t(
             "Message not sent. Your draft was kept.",
@@ -815,6 +910,65 @@ export function NativeSession(props: Props) {
                 generation: availability.report?.generation ?? state.bindingId,
               }),
           }))}
+          hostActions={
+            props.ready &&
+            !props.blocked &&
+            !state.controls.blocksStart &&
+            !state.archived &&
+            !state.shared &&
+            !active &&
+            target.provider === "pi" &&
+            !props.saved.data.composition.delivery
+              ? Array.from(
+                  new Set([
+                    ...(availability.report?.resources?.map((r) => r.kind) ??
+                      []),
+                    ...(availability.has("extension.list")
+                      ? ["extension" as const]
+                      : []),
+                    ...(availability.has("session.summarizeForBugReport")
+                      ? ["bug-summary" as const]
+                      : []),
+                    ...(availability.has("session.shellCommand")
+                      ? ["bash" as const]
+                      : []),
+                    ...(availability.has("session.export")
+                      ? ["export" as const]
+                      : []),
+                    ...(availability.has("session.name.set")
+                      ? ["rename" as const]
+                      : []),
+                  ]),
+                ).map((kind) => ({
+                  kind,
+                  open: () => {
+                    const prefix = "/" + kind + " ";
+                    const keep = props.draft.startsWith(prefix);
+                    if (!keep)
+                      props.edit(
+                        prefix +
+                          (props.draft
+                            ? (kind === "extension" ||
+                              kind === "bug-summary" ||
+                              kind === "bash" ||
+                              kind === "rename" ||
+                              kind === "export"
+                                ? ""
+                                : " ") + props.draft
+                            : ""),
+                      );
+                    queueMicrotask(() => {
+                      composer.current?.focus({ preventScroll: true });
+                      if (!keep)
+                        composer.current?.setSelectionRange(
+                          prefix.length,
+                          prefix.length,
+                        );
+                    });
+                  },
+                }))
+              : undefined
+          }
           subagent={
             props.ready &&
             !props.blocked &&
@@ -834,12 +988,38 @@ export function NativeSession(props: Props) {
                 }
               : undefined
           }
+          tree={
+            availability.report?.tree &&
+            availability.has("session.tree") &&
+            !state.archived &&
+            !state.shared
+              ? () => inspect("tree")
+              : undefined
+          }
+          piIdle={
+            props.ready &&
+            !props.blocked &&
+            !state.controls.blocksStart &&
+            !state.archived &&
+            !state.shared &&
+            !active &&
+            target.provider === "pi" &&
+            availability.has("turn.start")
+              ? availability.has("model.set")
+                ? "model"
+                : availability.has("reasoning")
+                  ? "effort"
+                  : "ready"
+              : undefined
+          }
           compact={
             props.ready &&
             !props.blocked &&
             !state.controls.blocksStart &&
             !active &&
-            (target.provider === "claude" || target.provider === "codex") &&
+            (target.provider === "claude" ||
+              target.provider === "codex" ||
+              target.provider === "pi") &&
             availability.has("session.compact.start")
               ? () => {
                   props.submit({
@@ -948,6 +1128,10 @@ export function NativeSession(props: Props) {
                 messages={state.messages}
                 activity={state.activity}
                 agent={agent}
+                awaitingApproval={
+                  target.provider === "pi" &&
+                  active?.state === "waiting_approval"
+                }
                 activeTurn={
                   connected && active?.state !== "unknown"
                     ? active?.turnId
@@ -1059,10 +1243,30 @@ export function NativeSession(props: Props) {
             <div role="alert">
               <details>
                 <summary>
-                  {unconfirmed.compact
-                    ? t("/compact awaiting confirmation", "/compact 待核对")
-                    : t("Message awaiting confirmation", "消息待核对")}
+                  {target.provider === "pi" && composition.earlier?.length
+                    ? t(
+                        `${composition.earlier.length + 1} messages awaiting confirmation`,
+                        `${composition.earlier.length + 1} 条消息待核对`,
+                      )
+                    : unconfirmed.compact
+                      ? t("/compact awaiting confirmation", "/compact 待核对")
+                      : t("Message awaiting confirmation", "消息待核对")}
                 </summary>
+                {target.provider === "pi" && !!composition.earlier?.length && (
+                  <>
+                    {composition.earlier.map((sent) => (
+                      <div key={sent.command}>
+                        {sent.delivery?.type === "turn.steer"
+                          ? t("Steer", "引导")
+                          : t("Follow-up", "后续输入")}
+                        <pre>{printable(sent.value)}</pre>
+                      </div>
+                    ))}
+                    {composition.submitted?.delivery?.type === "turn.steer"
+                      ? t("Steer", "引导")
+                      : t("Follow-up", "后续输入")}
+                  </>
+                )}
                 <pre>{printable(unconfirmed.value)}</pre>
                 <code>{unconfirmed.command}</code>
                 <p>
@@ -1072,7 +1276,9 @@ export function NativeSession(props: Props) {
                   )}
                 </p>
                 <button onClick={() => props.discard()}>
-                  {t("Discard local copy", "删除本地副本")}
+                  {composition.earlier?.length
+                    ? t("Discard last local copy", "删除最后一份本地副本")
+                    : t("Discard local copy", "删除本地副本")}
                 </button>
               </details>
               <button onClick={() => props.checkReceipt("draft")}>
@@ -1096,7 +1302,7 @@ export function NativeSession(props: Props) {
                     </div>
                   )}
                   <button
-                    disabled={props.blocked || busy}
+                    disabled={!!composition.submitted || busy}
                     onClick={() => props.restore(index)}
                   >
                     {t("Restore and keep current draft", "恢复并保留当前草稿")}
@@ -1116,18 +1322,49 @@ export function NativeSession(props: Props) {
             <DisplayPanel
               active={active?.turnId ?? null}
               view={props.display}
+              suggestion={
+                connected &&
+                target.provider === "pi" &&
+                active &&
+                active.state !== "unknown" &&
+                !state.archived &&
+                !state.shared &&
+                !unconfirmed &&
+                !composition.submitted &&
+                !props.blocked
+                  ? {
+                      empty:
+                        !composition.draft &&
+                        !composition.delivery &&
+                        !composition.inputs?.items.length &&
+                        !composition.inputs?.effort,
+                      copy: (text) => {
+                        if (
+                          props.saved.data.composition !== composition ||
+                          composition.draft
+                        )
+                          return;
+                        props.edit(text.replace(/^(\s*)\//u, "$1//"));
+                        composer.current?.focus();
+                      },
+                    }
+                  : undefined
+              }
               t={t}
             />
           )}
           <NativeComposer
             branches={branches}
             fork={fork}
+            details={capabilityView}
+            inspect={inspect}
             previewFork={previewFork}
             availability={availability}
             {...props}
             project={workspace}
             title={session ? sessionTitle(session, projectName) : projectName}
             queueNotice={warning}
+            onModelRepair={modelRefused ? props.dismiss : undefined}
             workState={{ busy, wait }}
           >
             {active && <Interrupt key={active.turnId} {...props} />}

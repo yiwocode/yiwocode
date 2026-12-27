@@ -1,5 +1,6 @@
+import { validLocal } from "./structured";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearDrafts, Drafts, recover } from "./drafts";
+import { anotherInput, clearDrafts, Drafts, recover } from "./drafts";
 import { parseSnapshot } from "./sessions";
 import { addDevice, deviceBytes, emptyInputs } from "./turnInputs";
 
@@ -373,8 +374,31 @@ test("Pi admission retains the original until an exact live receipt settles it",
     const restored = fresh.open(pi);
     restored.activate();
     expect(restored.data.composition.submitted).toMatchObject(submitted);
-    fresh.settle(pi, "original", null);
-    expect(restored.data.composition).toMatchObject({
+    const first = restored.data.composition;
+    expect(anotherInput(first, "other")).toBe(false);
+    expect(anotherInput(first, "parent")).toBe(true);
+    restored.save({
+      composition: {
+        ...first,
+        earlier: [first.submitted!],
+        submitted: {
+          ...submitted,
+          command: "second",
+          value: "second",
+          revision: 6,
+        },
+      },
+    });
+    const reopened = new Drafts(identity);
+    const editor2 = reopened.open(pi);
+    editor2.activate();
+    expect(anotherInput(editor2.data.composition, "parent")).toBe(false);
+    reopened.settle(pi, "original", null);
+    expect(editor2.data.composition.submitted?.command).toBe("second");
+    reopened.settle(pi, "second", { ...ack, revision: 7, consumed: true });
+    expect(editor2.data.composition.submitted).toMatchObject(submitted);
+    reopened.settle(pi, "original", null);
+    expect(editor2.data.composition).toMatchObject({
       draft: "new",
       unsent: [{ value: "old", delivery }],
       submitted: null,
@@ -424,4 +448,17 @@ test("a private ACP archive keeps unsent text only for the same authorized bindi
       new Drafts(identity).open({ ...acp, ...changes }).data.composition.draft,
     ).toBe("");
   }
+});
+
+test("direct shell input preserves a single unambiguous command", () => {
+  const valid = (argument: string) =>
+    validLocal({ type: "native_command", name: "bash", argument });
+  expect(valid("printf hello")).toBe(true);
+  for (const text of [
+    "\uFEFFprintf hello",
+    "pwd\uFEFF",
+    "printf\u2028hello",
+    "printf\u2029hello",
+  ])
+    expect(valid(text)).toBe(false);
 });

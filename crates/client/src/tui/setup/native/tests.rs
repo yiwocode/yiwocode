@@ -9,7 +9,7 @@ fn setup(agent: Agent) -> Setup {
         &serde_json::to_vec(&json!({
             "host":"local", "root":"project", "workspaceId":"ws", "git":true,
             "canManage":false, "status":"ready", "profiles":[],
-            "models":[{"id":"local/demo-1", "inputs":["text"], "efforts":["off"], "defaultEffort":"off"}]
+            "models":[{"id":"local/demo-1", "serviceRevision":if agent==Agent::Pi {Some(3)} else {None}, "inputs":["text"], "efforts":["off"], "defaultEffort":"off"}]
         })).unwrap(),
         "ws",
         agent,
@@ -314,4 +314,39 @@ fn grok_shortcut_preserves_project_actions_in_compact_setup() {
             assert!(shortcuts.iter().any(|row| row.contains("h histories")));
         }
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pi_cycles_verified_models_and_only_their_own_levels() {
+    let target =
+        crate::Target::new("local", "http://127.0.0.1:1", &"a".repeat(32), "admin").unwrap();
+    let wire = Wire::new(&target);
+    let mut form = setup(Agent::Rpi);
+    form.agent = Agent::Pi;
+    let mut input = json!({
+        "host":"local", "root":"project", "workspaceId":"ws", "git":true,
+        "canManage":false, "status":"ready","version":null,"profiles":[],
+        "models":[{"id":"local/demo-1", "serviceRevision":3, "inputs":["text"], "efforts":["off"], "defaultEffort":"off"},
+        {"id":"local/org/model:2", "serviceRevision":4, "inputs":["text","image"], "efforts":["low","high"], "defaultEffort":"low"}]
+    });
+    let decode = |raw: &serde_json::Value| {
+        Catalog::decode(&serde_json::to_vec(raw).unwrap(), "ws", Agent::Pi)
+    };
+    for version in [json!(null), json!("0.1"), json!("99.1-beta")] {
+        input["version"] = version;
+        form.data = decode(&input).unwrap();
+    }
+    form.choice = form.data.default_profile(Agent::Pi);
+    form.selected = form.choice.clone();
+    for (key, model, level) in [
+        (Key::Char('m'), "local/org/model:2", "low"),
+        (Key::Char(']'), "local/org/model:2", "high"),
+        (Key::Left, "local/demo-1", "off"),
+    ] {
+        form.input(&wire, "", &press(key), true).await.unwrap();
+        let row = form.verified().unwrap();
+        assert_eq!((&*row.model, &*row.effort), (model, level));
+    }
+    input["models"][1]["efforts"][1] = json!("-bad");
+    assert!(decode(&input).is_err());
 }

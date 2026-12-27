@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::tui) struct Model {
-    id: String,
+    pub(in crate::tui) service_revision: Option<u64>,
+    pub(in crate::tui) id: String,
     pub(in crate::tui) inputs: Vec<String>,
     pub(in crate::tui) efforts: Vec<String>,
     default_effort: String,
@@ -105,12 +106,26 @@ impl Catalog {
         if agent != Agent::Codex {
             let valid = match data.models.as_slice() {
                 [] => data.status != Status::Ready,
+                models if agent == Agent::Pi => {
+                    data.status == Status::Ready
+                        && models.iter().enumerate().all(|(i, model)| {
+                            (model.inputs == ["text"] || model.inputs == ["text", "image"])
+                                && model
+                                    .service_revision
+                                    .is_some_and(|r| (2..=9_007_199_254_740_991).contains(&r))
+                                && !models[..i].iter().any(|m| m.id == model.id)
+                                && model.efforts.iter().enumerate().all(|(j, level)| {
+                                    crate::tui::valid_rpi_target(&model.id, level)
+                                        && !model.efforts[..j].contains(level)
+                                })
+                        })
+                }
                 [model] => {
                     data.status == Status::Ready
                         && model.inputs == ["text"]
                         && (model.efforts.len() == 1 || agent == Agent::Claude)
                         && match agent {
-                            Agent::Pi | Agent::Rpi => {
+                            Agent::Rpi => {
                                 crate::tui::valid_rpi_target(&model.id, &model.default_effort)
                             }
                             Agent::Acp => {
@@ -133,7 +148,7 @@ impl Catalog {
                                         &model.default_effort,
                                     )
                             }
-                            Agent::Codex => false,
+                            Agent::Pi | Agent::Codex => false,
                         }
                 }
                 _ => false,
@@ -149,7 +164,10 @@ impl Catalog {
         let model = self.models.first()?;
         (self.status == Status::Ready).then(|| Profile {
             slot: 0,
-            revision: self.profile_revision.unwrap_or(0),
+            revision: model
+                .service_revision
+                .or(self.profile_revision)
+                .unwrap_or(0),
             name: agent.name().into(),
             model: model.id.clone(),
             effort: model.default_effort.clone(),
@@ -159,10 +177,11 @@ impl Catalog {
     fn supports(&self, row: &Profile) -> bool {
         self.status == Status::Ready
             && self.profile_revision.is_none_or(|r| r == row.revision)
-            && self
-                .models
-                .iter()
-                .any(|m| m.id == row.model && m.efforts.contains(&row.effort))
+            && self.models.iter().any(|m| {
+                m.id == row.model
+                    && m.service_revision.is_none_or(|r| r == row.revision)
+                    && m.efforts.contains(&row.effort)
+            })
     }
 
     fn saved(&self, slot: u8) -> Option<&Profile> {
@@ -460,7 +479,7 @@ impl Setup {
         let row = self.verified().ok_or(Error::Conflict)?;
         let (profile, revision) = match (self.agent, row.slot) {
             (Agent::Acp, 0) => ("acp", row.revision),
-            (Agent::Pi, 0) => ("pi", 1),
+            (Agent::Pi, 0) => ("pi", row.revision),
             (Agent::Grok, 0) => ("grok", 1),
             (Agent::Agy, 0) => ("agy", 1),
             (Agent::Claude, 0) => ("claude", 1),
@@ -672,6 +691,9 @@ impl Setup {
         if model {
             let m = &self.data.models[next(index, self.data.models.len())];
             row.model = m.id.clone();
+            if let Some(revision) = m.service_revision {
+                row.revision = revision;
+            }
             row.effort = m.default_effort.clone();
         } else if let Some(i) = index {
             let efforts = &self.data.models[i].efforts;
@@ -793,6 +815,21 @@ impl Setup {
                 }
                 fresh.title = std::mem::take(&mut self.title);
                 fresh.choosing = self.choosing;
+                if agent == Agent::Pi
+                    && agent == self.agent
+                    && let Some(previous) = &self.choice
+                {
+                    fresh.choice = Some(previous.clone());
+                    fresh.selected = fresh.choice.clone();
+                    if !fresh.data.supports(previous) && fresh.data.status == Status::Ready {
+                        fresh.view = View::Reselect;
+                        fresh.message = tr(
+                            "Previous model or level unavailable. Press m to choose again.",
+                            "原模型或思考等级不可用。按 m 重新选择。",
+                        )
+                        .into();
+                    }
+                }
                 if agent != self.agent || agent != Agent::Codex {
                     *self = fresh;
                     return Ok(None);
@@ -841,11 +878,22 @@ impl Setup {
             Key::Char('t') if !editing && self.view != View::Reselect => {
                 return Ok(Some(Action::Worktrees));
             }
+            Key::Left | Key::Right | Key::Char('m')
+                if self.agent == Agent::Pi
+                    && self.data.status == Status::Ready
+                    && (self.view == View::Reselect || (ready && self.verified().is_some())) =>
+            {
+                self.change(true, pressed != Key::Left);
+                self.selected = self.choice.clone();
+                self.view = View::Session;
+            }
             Key::Enter if self.agent != Agent::Codex && ready => {
                 return self.create(wire, token).await;
             }
             Key::Char('[' | ']')
-                if self.agent == Agent::Claude && ready && self.verified().is_some() =>
+                if matches!(self.agent, Agent::Claude | Agent::Pi)
+                    && ready
+                    && self.verified().is_some() =>
             {
                 self.change(false, pressed == Key::Char(']'));
                 self.selected = self.choice.clone();
@@ -1014,7 +1062,16 @@ impl Setup {
                 &ui_format!("  Thinking   {}", "  思考等级   {}", row.effort),
                 width,
             );
-            if self.agent == Agent::Claude && data.models.iter().any(|m| m.efforts.len() > 1) {
+            if self.agent == Agent::Pi {
+                frame.rows.push(
+                    tr(
+                        "  m or ← → model   [ or ] thinking level",
+                        "  m 或 ← → 切换模型   [ 或 ] 切换思考等级",
+                    )
+                    .into(),
+                );
+            } else if self.agent == Agent::Claude && data.models.iter().any(|m| m.efforts.len() > 1)
+            {
                 frame.rows.push(
                     tr(
                         "  [ or ] change session effort",
@@ -1051,10 +1108,11 @@ impl Setup {
                         "  仅对话 · 检查 Linux 用户命名空间、bwrap、Python 3、Bash 和 Node。r 重新检测",
                     )
                 } else if self.agent == Agent::Pi {
-                    tr(
-                        "  Text input · Review workspace tool requests",
-                        "  文本输入 · 工作区工具需要审批",
-                    )
+                    if data.models.iter().any(|m| m.id == row.model && m.inputs.iter().any(|i|i=="image")) {
+                        tr("  Text and PNG · Review workspace tool requests","  支持文本和 PNG · 工作区工具需要审批")
+                    } else {
+                        tr("  Text input · Review workspace tool requests","  文本输入 · 工作区工具需要审批")
+                    }
                 } else if self.agent == Agent::Agy {
                     tr("  Host may allow edits, commands, other files and network · /status","  主机可能允许编辑、运行命令、访问其他文件或网络 · /status")
                 } else {
@@ -1320,7 +1378,7 @@ pub(in crate::tui) async fn capabilities(
     room: &crate::inputs::Room<'_>,
     workspace: &str,
     prompts: &mut super::Prompts,
-) -> Result<Model, Error> {
+) -> Result<Vec<Model>, Error> {
     let session = room
         .wire
         .session_summary(room.token, room.state.session_id.as_str())
@@ -1339,20 +1397,25 @@ pub(in crate::tui) async fn capabilities(
     {
         return Err(Error::Status(422));
     }
-    let mut matches = setup
-        .data
-        .models
-        .into_iter()
-        .filter(|m| Some(m.id.as_str()) == b.model.as_ref().map(|v| v.as_str()));
-    let model = matches.next().ok_or(Error::Status(422))?;
-    if matches.next().is_some()
+    let mut models = setup.data.models;
+    if agent == Agent::Pi {
+        models.retain(|m| m.service_revision == Some(b.profile_revision));
+    }
+    let current = b.model.as_ref().ok_or(Error::Status(422))?.as_str();
+    let index = models
+        .iter()
+        .position(|m| m.id == current)
+        .ok_or(Error::Status(422))?;
+    models.swap(0, index);
+    let model = &models[0];
+    if models[1..].iter().any(|m| m.id == current)
         || b.effort
             .as_ref()
             .is_none_or(|s| !model.efforts.iter().any(|v| v == s.as_str()))
     {
         return Err(Error::Status(422));
     }
-    Ok(model)
+    Ok(models)
 }
 
 /// Only offer a detected text receiver for this session's current workspace.

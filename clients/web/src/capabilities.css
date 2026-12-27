@@ -38,6 +38,10 @@
   padding: 9px 4px;
   color: var(--muted);
 }
+.session-capabilities li span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .session-capabilities code {
   color: var(--ink);
 }

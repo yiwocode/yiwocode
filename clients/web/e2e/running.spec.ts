@@ -47,7 +47,7 @@ async function runRoom(
       provider: scenario === "subagent" ? "pi" : "codex",
       profileId: scenario === "subagent" ? "pi" : "codex",
       bindingId: "b",
-      profileRevision: 1,
+      profileRevision: scenario === "subagent" ? 9 : 1,
       root: "projects/atlas",
       model: scenario === "subagent" ? "host/model" : "example",
       host: "worker",
@@ -65,6 +65,7 @@ async function runRoom(
       state = "waiting_approval",
       approvalId = "decision",
       inputId = "";
+    let templateAvailable = true;
     let liveActions: string[] = [];
     let receipt: object | null = null,
       misses = 0,
@@ -127,8 +128,88 @@ async function runRoom(
           },
         ]);
       if (path === "notifications") return list([item]);
-      if (path.endsWith("/capabilities"))
-        return reply(report(binding, sessionId, revision, state || "idle"));
+      if (path.endsWith("/capabilities")) {
+        const current = report(binding, sessionId, revision, state || "idle");
+        if (scenario === "subagent" && current.state === "idle") {
+          const catalog = current.capabilityCatalog;
+          return reply({
+            ...current,
+            version: "next-preview",
+            turnCycle: [binding.model, "host/second"].map((id) => ({
+              id,
+              efforts: ["low", "high"],
+            })),
+            sessionTree: {
+              total: 4,
+              current: 4,
+              stats: {
+                messages: 3,
+                users: 1,
+                assistants: 2,
+                calls: 0,
+                results: 0,
+                tokens: 10,
+              },
+              nodes: [
+                { kind: "user", parent: 0 },
+                { kind: "assistant", parent: 1, canSummarize: true },
+                { kind: "assistant", parent: 2 },
+                { kind: "navigation", parent: 3 },
+              ],
+            },
+            promptResources: templateAvailable
+              ? [{ name: "atlas", kind: "template", revision: "1".repeat(64) }]
+              : undefined,
+            capabilityCatalog: {
+              ...catalog,
+              features: {
+                ...catalog.features,
+                "input.projectFile": catalog.features["turn.start"],
+                "session.tree": catalog.features["turn.start"],
+                "session.export": catalog.features["turn.start"],
+                "session.export.html": catalog.features["turn.start"],
+                "session.export.jsonl": catalog.features["turn.start"],
+                "session.stats": catalog.features["turn.start"],
+                "session.tree.navigate": catalog.features["turn.start"],
+                "session.name.set": catalog.features["turn.start"],
+                "model.set": catalog.features["turn.start"],
+                "model.cycle": catalog.features["turn.start"],
+                "thinking.level.cycle": catalog.features["turn.start"],
+                ...(templateAvailable
+                  ? { "prompt.template": catalog.features["turn.start"] }
+                  : {}),
+              },
+            },
+          });
+        }
+        return reply(current);
+      }
+      if (scenario === "subagent" && path.endsWith("/native"))
+        return reply({
+          ...binding,
+          workspaceId: project.workspaceId,
+          git: true,
+          canManage: false,
+          status: "ready",
+          version: "next-preview",
+          profiles: [],
+          models: [
+            {
+              id: "host/second",
+              efforts: ["low", "high"],
+              defaultEffort: "low",
+              inputs: ["text"],
+              serviceRevision: 9,
+            },
+            {
+              id: binding.model,
+              efforts: ["low", "high"],
+              defaultEffort: "low",
+              inputs: ["text"],
+              serviceRevision: 9,
+            },
+          ],
+        });
       if (path.endsWith("/snapshot"))
         return reply({
           ...scope,
@@ -277,6 +358,30 @@ async function runRoom(
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`http://127.0.0.1:${address.port}/#session/${sessionId}`);
     if (scenario === "subagent") {
+      await expect(button("Choose context")).toBeVisible();
+      await draft.fill(" 中文 🧭");
+      await draft.press("Home");
+      await draft.press("@");
+      const picker = page.getByRole("dialog", { name: "Choose context" });
+      await expect(picker).toContainText("Pi · host/model", { timeout: 2500 });
+      await expect(picker).not.toContainText("Claude Code");
+      await picker.evaluate((element) => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(
+          new File(["private"], "device.txt", { type: "text/plain" }),
+        );
+        element
+          .querySelector(".context-picker")!
+          .dispatchEvent(
+            new DragEvent("drop", { dataTransfer, bubbles: true }),
+          );
+      });
+      await expect(picker).toContainText("device.txt");
+      await page.keyboard.press("Escape");
+      await expect(draft).toBeFocused();
+      await page.keyboard.type("/sub");
+      await expect(draft).toHaveValue("/sub 中文 🧭", { timeout: 2000 });
+      expect(commands).toHaveLength(0);
       await draft.fill("/");
       const choices = page.locator(".slash-list");
       await expect(choices).toContainText("/subagent");
@@ -286,12 +391,129 @@ async function runRoom(
       await draft.fill("/sub 中文  任务");
       await draft.press("Home");
       for (let i = 0; i < 4; i++) await draft.press("ArrowRight");
+      await expect(choices).toContainText("/subagent");
       await draft.press("Tab");
       await expect(draft).toHaveValue("/subagent 中文  任务");
       expect(commands).toHaveLength(0);
+      await draft.fill('蓝  "two words"');
+      await button("Find actions").click();
+      await page.getByRole("button", { name: /Host prompt template/ }).click();
+      await expect(draft).toBeFocused();
+      await draft.press("Tab");
+      await expect(draft).toHaveValue('/template atlas 蓝  "two words"');
+      await expect(button("Send")).toBeEnabled();
+      expect(commands).toHaveLength(0);
+      const checkTemplate = async (enabled: boolean) => {
+        templateAvailable = enabled;
+        await button("Find actions").click();
+        await page
+          .getByPlaceholder("Type an action name")
+          .fill(enabled ? "retry" : "pi settings");
+        await page
+          .getByRole("button", { name: /^\/status/ })
+          .click({ timeout: 2500 });
+        const panel = page.getByRole("dialog", {
+          name: "Session capabilities",
+        });
+        await panel.getByRole("button", { name: "Check again" }).click();
+        await expect(
+          panel.getByRole("button", { name: "Check again" }),
+        ).toBeEnabled();
+        await expect(page.getByText(/Pi sends the expanded/)).toHaveCount(
+          enabled ? 1 : 0,
+        );
+        await panel.getByRole("button", { name: "Close" }).click();
+      };
+      await checkTemplate(false);
+      await button("Send").click();
+      const unavailable = page.getByText(/Command unavailable here/);
+      await expect(unavailable).toBeVisible();
+      await checkTemplate(true);
+      await expect(unavailable).toHaveCount(0);
+      expect(commands).toHaveLength(0);
+      for (const arg of ["1", "4", "2  summary"]) {
+        await draft.fill("/tree " + arg);
+        await expect(
+          button(
+            arg.endsWith(" summary") ? "Switch and summarize" : "Switch branch",
+          ),
+        ).toBeDisabled();
+      }
+      await draft.fill("/tree 3 summary");
+      await expect(button("Switch and summarize")).toBeDisabled();
+      await expect(page.getByText(/No content to summarize/)).toBeVisible();
+      await draft.fill("/tree 3");
+      await expect(button("Switch branch")).toBeEnabled();
+      await draft.fill("/tree 2");
+      await expect(button("Switch branch")).toBeEnabled();
+      await draft.fill("/tree 2 summary");
+      await expect(button("Switch and summarize")).toBeEnabled();
+      await expect(
+        page.getByText(/current model will summarize/),
+      ).toBeVisible();
+      expect(commands).toHaveLength(0);
+      await draft.fill("");
+      await button("Find actions").click();
+      await page
+        .getByRole("button", { name: /Save branch text/ })
+        .click({ timeout: 2000 });
+      await expect(draft).toHaveValue("/export ");
+      await expect(button("Download branch")).toBeDisabled();
+      await draft.fill("/export html bogus");
+      await expect(button("Download branch")).toBeDisabled();
+      await draft.fill("/export jsonl");
+      await expect(button("Download branch")).toBeEnabled();
+      expect(commands).toHaveLength(0);
+      await draft.fill("/rename -Atlas");
+      await expect(button("Rename Pi history")).toBeDisabled();
+      await expect(
+        page.getByText(/Start with a letter or digit/),
+      ).toBeVisible();
+      await draft.fill("/rename Atlas 蓝");
+      await expect(button("Rename Pi history")).toBeEnabled();
+      expect(commands).toHaveLength(0);
+      await draft.fill("/model");
+      await button("Choose model").click();
+      await expect(
+        page.getByRole("dialog", { name: "Turn settings" }),
+      ).toBeVisible();
+      await button("Next model").click();
+      await expect(page.getByRole("dialog").locator("select")).toHaveValue(
+        "host/second",
+      );
+      await button("Next model").click();
+      await expect(page.getByRole("dialog").locator("select")).toHaveValue(
+        "host/model",
+      );
+      await page
+        .getByRole("dialog")
+        .locator("select")
+        .selectOption("host/second");
+      await expect(
+        page.getByText(/On send, this model receives/),
+      ).toBeVisible();
+      await button("Cancel").click();
+      await expect(draft).toHaveValue("/model");
+      await expect(draft).toBeFocused();
+      await button("Turn settings").click();
+      await expect(
+        page.getByRole("button", { name: /Session default/ }),
+      ).toBeFocused();
+      await page.keyboard.press("ArrowUp");
+      await expect(button("high")).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      await expect(
+        page.getByRole("button", { name: /Session default/ }),
+      ).toBeFocused();
+      await button("high").click();
       await draft.fill("Count these items");
       await button("Find actions").click();
       await page.getByRole("button", { name: /Delegate this draft/ }).click();
+      await expect(draft).toHaveValue("/subagent Count these items");
+      await expect(button("Send")).toBeDisabled();
+      await expect(draft).toHaveValue("/subagent Count these items");
+      await button("Use session default").click();
+      await expect(draft).toBeFocused();
       await expect(draft).toHaveValue("/subagent Count these items");
       await expect(page.getByText(/additional model quota/)).toBeVisible();
       for (const task of ["", "\uFEFF\u0085 "]) {
@@ -311,6 +533,37 @@ async function runRoom(
             content: [{ type: "text", text: "/subagent Count these items" }],
           },
         });
+      state = "running";
+      liveActions = ["turn.steer", "turn.follow_up"];
+      event("turn.accepted", { revision: ++revision });
+      await draft.fill("later");
+      await choose("Follow-up");
+      await button("Send follow-up").click();
+      await expect(button("Check receipt")).toBeVisible();
+      await draft.fill("next message");
+      await page.addInitScript(() => {
+        for (const key of Object.keys(sessionStorage)) {
+          const value = sessionStorage.getItem(key)!;
+          if (!value.includes("later")) continue;
+          const item = JSON.parse(value);
+          if (item?.saved?.composition?.submitted?.value === "later") {
+            item.saved.composition.unsent = ["earlier copy"];
+            sessionStorage.setItem(key, JSON.stringify(item));
+            return;
+          }
+        }
+        throw new Error("Missing submitted draft");
+      });
+      await page.reload();
+      await expect(draft).toHaveValue("next message");
+      await choose("Platform queue");
+      await expect(button("Add to queue")).toBeDisabled();
+      await expect(page.getByText(/Wait for Pi to confirm/)).toBeVisible();
+      await page.getByText("Unsent message", { exact: true }).click();
+      await expect(button("Restore and keep current draft")).toBeDisabled();
+      await choose("Steer");
+      await expect(button("Steer current turn")).toBeEnabled();
+      expect(commands).toHaveLength(2);
       return;
     }
     if (scenario === "focus") {
