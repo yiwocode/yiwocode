@@ -205,7 +205,11 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
             ("cost", &[][..])
         }
         Listing::Builtins { state } => return builtins(rows, *state),
-        Listing::Sdk { state, controls } => {
+        Listing::Sdk {
+            state,
+            controls,
+            launch,
+        } => {
             use yiwocode_protocol::native::listing::SdkState;
             match state {
                 SdkState::Disabled => rows.push(
@@ -251,6 +255,43 @@ pub(super) fn append(rows: &mut Vec<String>, result: &Listing, sources: &[String
                             tr(
                                 "/sdk  set_color · Unsupported here · Check /color on resume",
                                 "/sdk  set_color · 当前模式不支持，恢复会话后检查 /color",
+                            )
+                            .into(),
+                        );
+                    }
+                    if *launch == Some(true) {
+                        rows.push(
+                            tr(
+                                "/sdk  argv and initialize · Temporary plugin and style verified",
+                                "/sdk  argv 和 initialize · 已核实临时插件与样式",
+                            )
+                            .into(),
+                        );
+                        rows.push(
+                            tr(
+                                "/sdk  Local agent listed · No model call",
+                                "/sdk  已列出本地代理 · 未调用模型",
+                            )
+                            .into(),
+                        );
+                        rows.push(
+                            tr(
+                                "/sdk  External MCP ignored in safe mode on both launches",
+                                "/sdk  两种启动方式下安全模式都忽略了外部 MCP 配置",
+                            )
+                            .into(),
+                        );
+                        rows.push(
+                            tr(
+                                "/sdk  supportedDialogKinds rejected without a handler",
+                                "/sdk  缺少处理器时拒绝 supportedDialogKinds",
+                            )
+                            .into(),
+                        );
+                        rows.push(
+                            tr(
+                                "/sdk  abortController · Both idle processes exited",
+                                "/sdk  abortController · 两个空闲进程均已退出",
                             )
                             .into(),
                         );

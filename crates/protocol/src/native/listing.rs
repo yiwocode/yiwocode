@@ -199,6 +199,13 @@ pub enum Listing {
             deserialize_with = "present"
         )]
         controls: Option<bool>,
+        /// Both disposable SDK launch paths were also verified.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        launch: Option<bool>,
     },
     /// Restricted server process. No inference request or account identifier.
     Host {
@@ -321,7 +328,14 @@ impl Listing {
                     });
             }
             Self::Builtins { .. } => return true,
-            Self::Sdk { state, controls } => {
+            Self::Sdk {
+                state,
+                controls,
+                launch,
+            } => {
+                if launch.is_some_and(|ok| !ok || *controls != Some(true)) {
+                    return false;
+                }
                 return controls.is_none_or(|ok| ok && *state == SdkState::Verified);
             }
             Self::Host {
@@ -740,6 +754,17 @@ fn claude_host_reports_only_verified_scopes_and_outcomes() {
         ("builtins", "verified"),
     ] {
         assert!(!accepts(json!({"kind":kind,"state":state,"controls":true})));
+    }
+    assert!(accepts(
+        json!({"kind":"sdk","state":"verified","controls":true,"launch":true})
+    ));
+    for value in [Value::Null, json!(false), json!(1), json!("true")] {
+        assert!(!accepts(
+            json!({"kind":"sdk","state":"verified","controls":true,"launch":value})
+        ));
+    }
+    for state in ["verified", "unavailable", "disabled"] {
+        assert!(!accepts(json!({"kind":"sdk","state":state,"launch":true})));
     }
     assert!(!accepts(json!({"kind":"sdk","state":"other"})));
     assert_eq!(Lookup::shortcut("builtins").suffix(), "?inspect=builtins");

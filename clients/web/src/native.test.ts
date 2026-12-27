@@ -797,6 +797,32 @@ test("Host inspection cannot forward credentials or assert unrestricted access",
   ]) {
     expect(() => check({ ...controls, ...change })).toThrow();
   }
+  expect(showControls(controls)).not.toContain("argv");
+  const launch = { ...controls, launch: true };
+  for (const key of [
+    "argv",
+    "initialize",
+    "safe mode",
+    "abortController",
+    "supportedDialogKinds",
+  ])
+    expect(showControls(launch)).toContain(key);
+  for (const change of [
+    { state: "disabled" },
+    { state: "unavailable" },
+    { kind: "builtins" },
+    { controls: false },
+    { launch: null },
+    { launch: 1 },
+    { launch: "true" },
+    { launch: false },
+    { extra: true },
+  ]) {
+    expect(() => check({ ...launch, ...change })).toThrow();
+  }
+  expect(() =>
+    check({ kind: "sdk", state: "verified", launch: true }),
+  ).toThrow();
   expect(() => check({ kind: "sdk", state: "unknown" })).toThrow();
   expect(check({ ...listing, help: "verified" })).toMatchObject({
     help: "verified",

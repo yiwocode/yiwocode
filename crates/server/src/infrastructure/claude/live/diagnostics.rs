@@ -28,7 +28,7 @@ pub(super) async fn inspect(
     }
 }
 
-const RESULT: &[u8] = br#"["controls","prewarm","query","catalog","model","read","tool","bridge","local","user","project","idle","startup"]"#;
+const RESULT: &[u8] = br#"["controls","initialize","argv","prewarm","query","catalog","model","read","tool","bridge","local","user","project","idle","startup"]"#;
 
 async fn run(program: &Path, permit: Permit, builtins: bool) -> Result<()> {
     let runtime = Runtime::configured().ok_or(Error::Identity)?;

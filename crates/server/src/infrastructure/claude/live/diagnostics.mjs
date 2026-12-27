@@ -1,6 +1,6 @@
 // The service runs this check only in a private network and filesystem.
 // No host settings, model account, prompt or workspace enters the sandbox.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -348,7 +348,149 @@ function controls() {
   check(!rows.length);
   verified.push("controls");
 }
+// No prompt or account. Only fixed values inside the private SDK sandbox.
+async function launchProfile(delivery, path) {
+  const viaInit = delivery === "initialize";
+  const debugFile = "/workspace/" + delivery + ".log";
+  const abortController = new AbortController();
+  let exited;
+  function spawnClaudeCodeProcess({ command, args, cwd, env, signal }) {
+    check(command === "/claude" && cwd === target.cwd && !exited);
+    for (const flag of [
+      "--safe-mode",
+      "--no-session-persistence",
+      "--tools=",
+      "--strict-mcp-config",
+      "--max-turns=1",
+      "--task-budget=2000",
+      "--fallback-model=sonnet",
+      "--project-config-root=/workspace/context",
+      "--debug-file=" + debugFile,
+    ])
+      check(args.includes(flag));
+    for (const flag of ["--mcp-config", "--plugin-dir=" + path, "--settings"])
+      check(args.includes(flag) === !viaInit);
+    check(args.includes("--initialize-fields=settings") === viaInit);
+    const child = spawn(command, args, {
+      cwd,
+      env,
+      signal,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    exited = new Promise((resolve) =>
+      child.once("close", (code, signal) => resolve(code === 0 && !signal)),
+    );
+    return child;
+  }
+  let unexpected = false;
+  const q = query({
+    prompt,
+    options: {
+      ...options,
+      spawnClaudeCodeProcess,
+      abortController,
+      loadTimeoutMs: 4000,
+      agents: {
+        example: { description: "Example", prompt: "Example", tools: [] },
+      },
+      pluginDelivery: delivery,
+      plugins: [{ type: "local", path }],
+      settingsDelivery: delivery,
+      settings: { outputStyle: "Concise" },
+      mcpServersDelivery: delivery,
+      mcpServers: { probe: { command: "/node", args: ["--version"] } },
+      debug: true,
+      debugFile,
+      projectConfigRoot: "/workspace/context",
+      skills: [],
+      maxTurns: 1,
+      taskBudget: { total: 2000 },
+      fallbackModel: "sonnet",
+      supportedDialogKinds: ["refusal_fallback_prompt"],
+      onUserDialog: async () => {
+        unexpected = true;
+        throw new Error("Unexpected dialog");
+      },
+    },
+  });
+  try {
+    const init = await initialized(q);
+    check(
+      init.output_style === "Concise" &&
+        init.agents.some(
+          (a) => a.name === "example" && a.description === "Example",
+        ),
+    );
+    if (viaInit)
+      check(init.plugins_applied === true && init.mcp_servers_applied === true);
+    const state = await q.reloadPlugins();
+    check(
+      state.error_count === 0 &&
+        state.plugins.some(
+          (p) =>
+            p.path === path &&
+            p.name === "example" &&
+            p.source === "example@inline" &&
+            p.version === "1.0.0",
+        ),
+    );
+    check((await q.mcpServerStatus()).length === 0);
+    check(
+      fs.statSync(debugFile).size <= 262144 &&
+        fs
+          .readFileSync(debugFile, "utf8")
+          .includes("--mcp-config: server ignored (safe mode): probe"),
+    );
+    abortController.abort();
+    check(await exited);
+    check(!unexpected);
+  } finally {
+    q.close();
+  }
+  verified.push(delivery);
+}
+async function launches() {
+  let spawned = false;
+  await refused(
+    (async () => {
+      const q = query({
+        prompt,
+        options: {
+          ...options,
+          supportedDialogKinds: ["refusal_fallback_prompt"],
+          spawnClaudeCodeProcess() {
+            spawned = true;
+            throw Error("Unexpected process");
+          },
+        },
+      });
+      try {
+        await q.initializationResult();
+      } finally {
+        q.close();
+      }
+    })(),
+    "supportedDialogKinds requires an onUserDialog callback -- declaring dialog kinds without a handler would park dialogs nothing can answer. Provide onUserDialog, or omit supportedDialogKinds.",
+  );
+  check(!spawned);
+  const path = "/workspace/addon";
+  fs.mkdirSync(path + "/.claude-plugin", { recursive: true });
+  fs.writeFileSync(
+    path + "/.claude-plugin/plugin.json",
+    JSON.stringify({
+      name: "example",
+      version: "1.0.0",
+      description: "Local example",
+    }),
+    { flag: "wx", mode: 0o600 },
+  );
+  fs.mkdirSync("/workspace/context/.claude", { recursive: true });
+  await launchProfile("initialize", path);
+  await launchProfile("argv", path);
+}
+
 controls();
+await launches();
 await spare();
 await exercise();
 await reopen();

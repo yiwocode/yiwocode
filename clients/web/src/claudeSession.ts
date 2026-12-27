@@ -498,13 +498,17 @@ function listing(value: unknown) {
     }
     case "builtins":
     case "sdk":
-      if (
-        kind === "sdk" &&
-        size === 3 &&
-        row.state === "verified" &&
-        row.controls === true
-      )
+      if (kind === "sdk" && row.state === "verified" && row.controls === true) {
+        if (size === 4 && row.launch === true)
+          return {
+            kind,
+            state: row.state,
+            controls: true,
+            launch: true,
+          } as const;
+        check(size === 3);
         return { kind, state: row.state, controls: true } as const;
+      }
       check(
         size === 2 &&
           (row.state === "verified" ||
@@ -797,6 +801,38 @@ function listingRows(
             t(
               "set_color · Control unsupported here, use /color after a reply if listed",
               "set_color · 当前模式不支持该控制，收到回复后若有 /color 可使用",
+            ),
+          );
+        }
+        if ("launch" in data && data.launch) {
+          add(
+            t(
+              "argv and initialize · Temporary plugin and style verified",
+              "argv 和 initialize · 已核实临时插件与样式",
+            ),
+          );
+          add(
+            t(
+              "Local agent listed · No model call",
+              "已列出本地代理 · 未调用模型",
+            ),
+          );
+          add(
+            t(
+              "External MCP ignored in safe mode on both launches",
+              "两种启动方式下安全模式都忽略了外部 MCP 配置",
+            ),
+          );
+          add(
+            t(
+              "supportedDialogKinds rejected without a handler",
+              "缺少处理器时拒绝 supportedDialogKinds",
+            ),
+          );
+          add(
+            t(
+              "abortController · Both idle processes exited",
+              "abortController · 两个空闲进程均已退出",
             ),
           );
         }
