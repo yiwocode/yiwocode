@@ -247,7 +247,7 @@ impl CodingStore for Store {
             Provider::Grok => crate::infrastructure::grok::live::probe().await,
             Provider::Claude => match &t.fork {
                 Some(source) => source.inspect(t).await?,
-                None => crate::infrastructure::claude::live::probe().await,
+                None => crate::infrastructure::claude::live::probe_new(&t.effort).await,
             },
             Provider::Codex => probe().await,
         };

@@ -170,7 +170,39 @@ pub(super) fn model() -> Result<Option<&'static str>> {
 use yiwocode_protocol::native::inspection::ClaudeSession;
 
 pub(crate) async fn probe() -> Probe {
-    discovery(None).await.0
+    discovery(Discovery::Catalog).await.0
+}
+
+// A new binding has no history or control channel. The default effort
+// omits --effort entirely. Explicit levels still require live discovery.
+pub(crate) async fn probe_new(effort: &str) -> Probe {
+    discovery(Discovery::new_binding(effort)).await.0
+}
+
+enum Discovery {
+    DefaultBinding,
+    Catalog,
+    Session(Target),
+}
+
+impl Discovery {
+    fn new_binding(effort: &str) -> Self {
+        match effort {
+            "default" => Self::DefaultBinding,
+            _ => Self::Catalog,
+        }
+    }
+}
+
+#[test]
+fn claude_only_an_empty_binding_with_exact_default_can_omit_effort_discovery() {
+    assert!(matches!(
+        Discovery::new_binding("default"),
+        Discovery::DefaultBinding
+    ));
+    for name in ["", "default ", "Default", "medium", "invalid"] {
+        assert!(matches!(Discovery::new_binding(name), Discovery::Catalog));
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -212,7 +244,7 @@ pub(crate) async fn probe_session(
     fork: Option<Fork>,
     context: Lookup,
 ) -> (Probe, Option<ClaudeSession>) {
-    discovery(Some(Target {
+    discovery(Discovery::Session(Target {
         context,
         fork,
         directory,
@@ -223,8 +255,12 @@ pub(crate) async fn probe_session(
     .await
 }
 
-async fn discovery(target: Option<Target>) -> (Probe, Option<ClaudeSession>) {
+async fn discovery(request: Discovery) -> (Probe, Option<ClaudeSession>) {
     static SLOTS: Semaphore = Semaphore::const_new(2);
+    let target = match &request {
+        Discovery::Session(t) => Some(t),
+        _ => None,
+    };
     let selected = model().ok().flatten();
     let mut efforts = Vec::new();
     let mut details = None;
@@ -233,6 +269,11 @@ async fn discovery(target: Option<Target>) -> (Probe, Option<ClaudeSession>) {
         let Some(model) = selected else {
             return Ok::<_, Error>((Vec::new(), None));
         };
+        // Always recheck the executable, login source and configured model
+        // above. This fast path is never used to authorize a message.
+        if matches!(request, Discovery::DefaultBinding) {
+            return Ok((vec!["default".to_owned()], None));
+        }
         let shell = target.is_some() && shell_available().await;
         configure(
             &mut cmd,

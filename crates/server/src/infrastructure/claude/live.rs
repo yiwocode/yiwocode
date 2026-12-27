@@ -36,7 +36,7 @@ mod read_state;
 mod recovery;
 mod review;
 mod rewind;
-pub(crate) use process::{Fork, binding, probe, probe_session, shell_available};
+pub(crate) use process::{Fork, binding, probe, probe_new, probe_session, shell_available};
 
 use super::{
     Claude, ClaudeError, ClaudeEvent, ClaudePermission, MAX_FRAME, StreamEvent, Value, json,
