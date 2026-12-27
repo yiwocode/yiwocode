@@ -614,6 +614,22 @@ pub(super) fn tools(purpose: Purpose, shell: bool, choice: Option<&Choice>) -> V
     tools
 }
 
+async fn start(
+    cmd: Command,
+    permit: Permit,
+    writer: Option<std::fs::File>,
+    choice: Option<&Choice>,
+) -> Result<Owned> {
+    if choice.is_some_and(Choice::cron) {
+        return Ok(Owned::launch_private(cmd, permit, writer).await?);
+    }
+    #[cfg(target_os = "linux")]
+    if matches!(choice,Some(Choice::ToolSet(names)) if names.is_empty()) {
+        return super::inspection::no_tools(cmd, permit, writer).await;
+    }
+    Ok(Owned::launch_with_writer(cmd, permit, writer).await?)
+}
+
 pub(super) async fn launch(
     workspace: &Path,
     session: &str,
@@ -775,21 +791,13 @@ pub(super) async fn launch(
         }
         cmd.args(["--effort", effort]);
     }
-    let mut child = if choice.is_some_and(Choice::cron) {
-        Owned::launch_private(
-            cmd,
-            permit,
-            writer.as_ref().map(std::fs::File::try_clone).transpose()?,
-        )
-        .await?
-    } else {
-        Owned::launch_with_writer(
-            cmd,
-            permit,
-            writer.as_ref().map(std::fs::File::try_clone).transpose()?,
-        )
-        .await?
-    };
+    let mut child = start(
+        cmd,
+        permit,
+        writer.as_ref().map(std::fs::File::try_clone).transpose()?,
+        choice,
+    )
+    .await?;
     if purpose != Purpose::Transfer {
         super::control::inspect(
             &mut child,

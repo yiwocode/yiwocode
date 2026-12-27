@@ -32,7 +32,7 @@ fn cwd(cmd: &Command) -> Result<&Path> {
         .ok_or(Error::Identity)
 }
 
-fn mounted(native: &Command, service: Option<&Path>) -> Result<Command> {
+fn mounted(native: &Command, writable: Option<&Path>) -> Result<Command> {
     let mut cmd = wrapper("/usr/bin/bwrap", native);
     cmd.env("TMPDIR", "/dev/shm").current_dir("/").args([
         "--die-with-parent",
@@ -44,7 +44,7 @@ fn mounted(native: &Command, service: Option<&Path>) -> Result<Command> {
         "--tmpfs",
         "/dev/shm",
     ]);
-    if let Some(dir) = service {
+    if let Some(dir) = writable {
         cmd.arg("--bind").arg(dir).arg(dir);
     }
     cmd.arg("--chdir")
@@ -57,11 +57,11 @@ fn mounted(native: &Command, service: Option<&Path>) -> Result<Command> {
 
 // Probe exactly the mount used for this lookup, without credentials or
 // a native process. A busy slot waits within the discovery deadline.
-async fn mount_available(root: &Path, service: Option<&Path>) -> Result<bool> {
+async fn mount_available(root: &Path, writable: Option<&Path>) -> Result<bool> {
     static SLOTS: Semaphore = Semaphore::const_new(2);
     let mut probe = Command::new("/usr/bin/true");
     probe.env_clear().current_dir(root);
-    let command = mounted(&probe, service)?;
+    let command = mounted(&probe, writable)?;
     let slot = SLOTS.acquire().await.map_err(|_| Error::Busy)?;
     let Ok(child) = Owned::launch(command, slot).await else {
         return Ok(false);
@@ -72,7 +72,7 @@ async fn mount_available(root: &Path, service: Option<&Path>) -> Result<bool> {
 // Select before launching Claude. Never retry an uncertain operation.
 // util-linux setpriv enforces Landlock in the process and its descendants
 // without requiring user namespaces. Only the supervisor creates scratch.
-fn restricted(native: &Command, service: Option<&Path>) -> Result<Command> {
+fn restricted(native: &Command, writable: Option<&Path>) -> Result<Command> {
     const WRITES: &str = "write-file,truncate,remove-dir,remove-file,make-char,make-dir,make-reg,make-sock,make-fifo,make-block,make-sym,refer";
     let scratch = std::env::temp_dir().join(format!(
         "yiwo-inspect-{:032x}",
@@ -90,7 +90,7 @@ fn restricted(native: &Command, service: Option<&Path>) -> Result<Command> {
             "--landlock-rule",
             "path-beneath:write-file,truncate:/dev/null",
         ]);
-    for dir in [Some(scratch.as_path()), service].into_iter().flatten() {
+    for dir in [Some(scratch.as_path()), writable].into_iter().flatten() {
         let mut rule = std::ffi::OsString::from(format!("path-beneath:{WRITES}:"));
         rule.push(dir);
         cmd.arg("--landlock-rule").arg(rule);
@@ -114,12 +114,50 @@ pub(super) async fn launch(
     let service = host
         .and_then(Host::directory)
         .filter(|dir| !root.starts_with(dir));
-    if mount_available(root, service).await? {
-        Ok(Owned::launch_with_writer(mounted(&native, service)?, permit, writer).await?)
+    protected(native, permit, writer, service).await
+}
+
+/// An explicit empty tool set still needs native history on the host.
+/// Never make the workspace writable by mounting an overlapping profile.
+pub(super) async fn no_tools(
+    native: Command,
+    permit: Permit,
+    writer: Option<File>,
+) -> Result<Owned> {
+    let workspace = cwd(&native)?.to_owned();
+    let profile = super::checks::read(move || {
+        let dir = super::history::config().ok_or(Error::Identity)?;
+        if !dir.is_absolute()
+            || !separate(&dir, &workspace)
+            || dir.canonicalize()? != dir
+            || workspace.canonicalize()? != workspace
+            || !dir.metadata()?.is_dir()
+        {
+            return Err(Error::Identity);
+        }
+        Ok(dir)
+    })
+    .await?;
+    protected(native, permit, writer, Some(&profile)).await
+}
+
+fn separate(profile: &Path, workspace: &Path) -> bool {
+    !profile.starts_with(workspace) && !workspace.starts_with(profile)
+}
+
+async fn protected(
+    native: Command,
+    permit: Permit,
+    writer: Option<File>,
+    writable: Option<&Path>,
+) -> Result<Owned> {
+    if mount_available(cwd(&native)?, writable).await? {
+        Ok(Owned::launch_with_writer(mounted(&native, writable)?, permit, writer).await?)
     } else {
-        Ok(Owned::launch_private(restricted(&native, service)?, permit, writer).await?)
+        Ok(Owned::launch_private(restricted(&native, writable)?, permit, writer).await?)
     }
 }
+
 #[cfg(test)]
 #[tokio::test]
 async fn claude_discovery_is_read_only_even_in_a_git_checkout() {
@@ -209,5 +247,14 @@ fn claude_discovery_without_mounts_still_restricts_writes_and_preserves_the_work
                 .any(|(name, v)| name == "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"
                     && v == Some("1".as_ref()))
         );
+    }
+}
+
+#[test]
+fn claude_no_tools_requires_separate_history_storage() {
+    let project = Path::new("/work/project");
+    assert!(separate(Path::new("/work/profile"), project));
+    for dir in ["/", "/work", "/work/project", "/work/project/.claude"] {
+        assert!(!separate(Path::new(dir), project));
     }
 }
