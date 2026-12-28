@@ -1672,3 +1672,21 @@ async fn codex_service_upgrade_binds_existing_profile_edits_and_detects_drift() 
     assert!(super::check_identity_schema(&mut db).await.is_err());
     db.close().await
 }
+
+#[tokio::test]
+async fn read_grants_start_empty_and_preserve_the_previous_database() -> sqlx::Result<()> {
+    let fixture = Fixture::new("read-grants");
+    fixture.run(&super::PLAN[..64]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let data = fixture.0.join("data");
+    assert!(before == fs::read(data.join("yiwocode.v64.recovery")).unwrap());
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM optional_reads),(SELECT count(*) FROM read_grants),(SELECT count(*) FROM read_attempts)").fetch_one(&mut db).await?;
+    assert_eq!(counts, (0, 0, 0));
+    db.execute("DROP TRIGGER read_grants_update").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await
+}

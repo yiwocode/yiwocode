@@ -219,7 +219,12 @@ function project(next: Timeline, event: ReturnType<typeof frame>) {
   }
   if (type === "turn.accepted") {
     check(!next.active);
-    next.active = { turnId, state: "accepted", source: actor };
+    next.active = {
+      turnId,
+      state: "accepted",
+      source: actor,
+      turnModel: event.turnModel,
+    };
   }
   check(next.active?.turnId === turnId);
   if (type.startsWith("turn.") || type.startsWith("dispatch.")) {
@@ -620,7 +625,8 @@ export async function advance(
       (visible.active &&
         next.active &&
         visible.active.turnId === next.active.turnId &&
-        visible.active.source !== next.active.source)
+        (visible.active.source !== next.active.source ||
+          visible.active.turnModel !== next.active.turnModel))
     )
       return { next: initial(visible), display };
     // Archive transitions advance the revision without a new message.

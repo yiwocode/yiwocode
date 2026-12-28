@@ -1,6 +1,8 @@
+import { Thinking } from "./Thinking";
+import type { Display } from "./display";
 import { Usage } from "./DisplayPanel";
 import type { SessionDraft } from "./drafts";
-import { memo, useState, useRef, type RefObject } from "react";
+import { Fragment, memo, useState, useRef, type RefObject } from "react";
 import { printable, Markdown } from "./Markdown";
 import type { Copy } from "./Access";
 import type { Timeline } from "./replay";
@@ -487,6 +489,7 @@ const clock = new Intl.DateTimeFormat(undefined, {
 });
 
 export const Messages = memo(function Messages({
+  thinking,
   messages,
   activity,
   agent,
@@ -500,6 +503,7 @@ export const Messages = memo(function Messages({
 }: Pick<Timeline, "messages" | "activity"> & {
   agent: string;
   t: Copy;
+  thinking: Display["thinking"] | undefined;
   activeTurn: string | undefined;
   awaitingApproval: boolean;
   model: string;
@@ -507,6 +511,13 @@ export const Messages = memo(function Messages({
   saved: SessionDraft;
   composer: Composer;
 }) {
+  const rows = transcript(messages, activity);
+  const anchor = rows.find(
+    (row) =>
+      "message" in row &&
+      row.message.turnId === (thinking?.turnId ?? activeTurn) &&
+      row.message.role === "user",
+  );
   const labeled = new Set<string>();
   const receipts = new Map<string, Stream[]>();
   for (const event of activity) {
@@ -518,7 +529,7 @@ export const Messages = memo(function Messages({
   }
   return (
     <div data-testid="messages">
-      {transcript(messages, activity).map((row) => {
+      {rows.map((row) => {
         const { seq, timestamp } = row;
         if ("tool" in row)
           return (
@@ -591,60 +602,68 @@ export const Messages = memo(function Messages({
                         ? "Codex"
                         : (provider ?? t("Assistant", "助手"));
         return (
-          <section
-            key={first ? "m-" + m.itemId : seq}
-            data-item={first ? m.itemId : undefined}
-            data-seq={seq}
-            className={own ? "user-message" : "answer"}
-          >
-            {first && !own && (
-              <div className="answer-by">
-                <i aria-hidden="true">‹/›</i>
-                <strong>{label}</strong>
-                {timestamp && (
-                  <time dateTime={timestamp}>
-                    {clock.format(new Date(timestamp))}
-                  </time>
+          <Fragment key={first ? "m-" + m.itemId : seq}>
+            <section
+              data-item={first ? m.itemId : undefined}
+              data-seq={seq}
+              className={own ? "user-message" : "answer"}
+            >
+              {first && !own && (
+                <div className="answer-by">
+                  <i aria-hidden="true">‹/›</i>
+                  <strong>{label}</strong>
+                  {timestamp && (
+                    <time dateTime={timestamp}>
+                      {clock.format(new Date(timestamp))}
+                    </time>
+                  )}
+                  {m.source?.endsWith(origin) && (
+                    <small>{m.turnModel ?? model}</small>
+                  )}
+                </div>
+              )}
+              {own ? (
+                <div>{printable(m.text)}</div>
+              ) : (
+                <Markdown value={m.text} t={t} />
+              )}
+              {own &&
+                first &&
+                m.source?.endsWith(origin) &&
+                saved.receipt?.turnId === m.turnId && (
+                  <details>
+                    <summary>
+                      {t(`Received by ${agent}`, `${agent} 已接收`)} ·{" "}
+                      {saved.receipt.files.length}
+                    </summary>
+                    {saved.receipt.files.map((file, index) => (
+                      <div key={index}>
+                        {file.project
+                          ? t("Project", "远程项目")
+                          : t("Device", "此设备")}{" "}
+                        · <bdi>{printable(file.name)}</bdi> ·{" "}
+                        {file.digest.slice(0, 8)}
+                      </div>
+                    ))}
+                  </details>
                 )}
-                {m.source?.endsWith(origin) && (
-                  <small>{m.turnModel ?? model}</small>
-                )}
-              </div>
-            )}
-            {own ? (
-              <div>{printable(m.text)}</div>
-            ) : (
-              <Markdown value={m.text} t={t} />
-            )}
-            {own &&
-              first &&
-              m.source?.endsWith(origin) &&
-              saved.receipt?.turnId === m.turnId && (
+              {first && m.source && (
                 <details>
-                  <summary>
-                    {t(`Received by ${agent}`, `${agent} 已接收`)} ·{" "}
-                    {saved.receipt.files.length}
-                  </summary>
-                  {saved.receipt.files.map((file, index) => (
-                    <div key={index}>
-                      {file.project
-                        ? t("Project", "远程项目")
-                        : t("Device", "此设备")}{" "}
-                      · <bdi>{printable(file.name)}</bdi> ·{" "}
-                      {file.digest.slice(0, 8)}
-                    </div>
-                  ))}
+                  <summary>{t("Source", "来源")}</summary>
+                  {m.source}
                 </details>
               )}
-            {first && m.source && (
-              <details>
-                <summary>{t("Source", "来源")}</summary>
-                {m.source}
-              </details>
-            )}
-          </section>
+            </section>
+            {row === anchor && <Thinking value={thinking} t={t} />}
+          </Fragment>
         );
       })}
+      {!anchor && (
+        <Thinking
+          value={thinking?.turnId === activeTurn ? thinking : undefined}
+          t={t}
+        />
+      )}
     </div>
   );
 });

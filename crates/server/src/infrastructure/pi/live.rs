@@ -735,6 +735,16 @@ impl Live {
         self.receipt.pending.push((input.key, mode));
         self.pipe.send(frame).await
     }
+    pub(crate) fn pending_read(&self, key: u64) -> Option<&str> {
+        #[cfg(target_os = "linux")]
+        return self.tools.as_ref()?.pending_read(key);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = key;
+            None
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) async fn decide(&mut self, key: u64, allow: bool) -> Result<()> {
         self.tools

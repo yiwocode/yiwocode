@@ -1,3 +1,4 @@
+import { account } from "./desk";
 import { test, expect, type Page } from "@playwright/test";
 const a = process.env.YIWO_A!,
   b = process.env.YIWO_B!;
@@ -19,7 +20,8 @@ test("paste a password without displaying it", async ({ page, context }) => {
   await page.keyboard.press("ControlOrMeta+v");
   await expect(password).toHaveValue("fixture-password");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByText("Sign out")).toBeVisible();
+  await expect(page.locator(".desk")).toBeVisible();
+  await account(page);
   await page.getByText("Sign out").click();
 });
 
@@ -31,6 +33,7 @@ test("two hosts keep independent logins and local work", async ({
   await signIn(page, "member");
   await page.getByLabel("Draft", { exact: true }).fill("private draft");
   await page.getByLabel("Local selection").fill("private selection");
+  await account(page);
   await page.getByRole("button", { name: "Switch service" }).click();
   const address = page.getByLabel("Trusted HTTPS or loopback origin");
   await address.fill(a);
@@ -51,11 +54,13 @@ test("two hosts keep independent logins and local work", async ({
     cookies.every((c) => c.httpOnly && c.sameSite === "Strict"),
   ).toBeTruthy();
   expect(cookies[0]?.value !== cookies[1]?.value).toBeTruthy();
+  await account(page);
   await page.getByText("Sign out").click();
   await expect(page.getByLabel("Username")).toBeVisible();
   await page.goto(a);
-  await expect(page.getByText("Sign out")).toBeVisible();
+  await expect(page.locator(".desk")).toBeVisible();
   await expect(page.getByLabel("Draft", { exact: true })).toHaveValue("");
+  await account(page);
   await page.getByText("Sign out").click();
   await expect(page.getByLabel("Username")).toBeVisible();
 });
@@ -103,6 +108,7 @@ for (const [label, url] of [
     await page.getByLabel("New password").fill("new fixture password");
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await signIn(page, "temporary", "new fixture password");
+    await account(page);
     await page.getByText("Sign out").click();
     const optIn = page.getByRole("checkbox", {
       name: "Set up two-factor authentication",
@@ -114,6 +120,7 @@ for (const [label, url] of [
     await page.getByText("Cancel sign-in").click();
     await expect(optIn).not.toBeChecked();
     await signIn(page, "admin");
+    await account(page);
     await page.getByText("Sign out").click();
     await optIn.check();
     await signIn(page, "admin");
@@ -154,7 +161,7 @@ for (const [label, url] of [
     ).toBe(403);
     await page.getByLabel("Authenticator or recovery code").fill(codes[0]!);
     await page.getByRole("button", { name: "Continue", exact: true }).click();
-    await expect(page.getByText("Sign out")).toBeVisible();
+    await expect(page.locator(".desk")).toBeVisible();
     expect(
       await page.evaluate(
         async () =>
@@ -183,6 +190,7 @@ for (const [label, url] of [
       ),
     ).toBe(403);
     await page.reload();
+    await account(page);
     await page.getByText("Sign out").click();
     await expect(page.getByLabel("Username")).toBeVisible();
     expect(
@@ -218,12 +226,14 @@ test("failed logout retains same-device drafts and never retries a write", async
   const draft = page.getByLabel("Draft", { exact: true });
   await draft.fill("keep");
   await page.getByLabel("Local selection").fill("local");
+  await account(page);
   await page.getByText("Sign out").click();
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(page.getByText("Sign out")).toBeEnabled();
   await expect(draft).toHaveValue("keep");
   await expect(page.getByLabel("Local selection")).toHaveValue("local");
   expect(count).toBe(1);
+  await account(page);
   await page.getByText("Sign out").click();
   await expect(page.getByLabel("Username")).toBeVisible();
 });
@@ -257,11 +267,13 @@ for (const changed of [false, true]) {
       await signIn(page, "peer");
       const draft = page.getByLabel("Draft", { exact: true });
       await draft.fill("private");
+      await account(page);
       await page.getByText("Sign out").click();
       if (changed) {
         await expect(page.getByRole("alert")).toBeVisible();
         await expect(draft).toHaveValue("");
         expect(count).toBe(0);
+        await account(page);
         await page.getByText("Sign out").click();
       }
       await expect(page.getByLabel("Username")).toBeVisible();
@@ -280,7 +292,7 @@ test("Chinese dark mode and focus after Escape", async ({ page }) => {
   await expect(open).toBeFocused();
   await expect(page.locator("html")).toHaveCSS(
     "background-color",
-    "rgb(39, 40, 42)",
+    "rgb(30, 31, 33)",
   );
 });
 
@@ -289,6 +301,7 @@ test("manage my own factor and revoke prior logins", async ({ page }) => {
   await signIn(page, "setup");
   const open = page.getByRole("button", { name: "Account security" });
   const dialog = page.getByRole("dialog");
+  await account(page);
   await open.click();
   const password = dialog.getByLabel("Current password");
   await password.fill("fixture-password");
@@ -299,6 +312,7 @@ test("manage my own factor and revoke prior logins", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(page.locator("dialog input[name=password]")).toHaveCount(0);
   for (const cancel of [true, false]) {
+    await account(page);
     await open.click();
     await dialog.getByLabel("Current password").fill("fixture-password");
     await dialog.getByText("Set up two-factor authentication").click();
@@ -330,6 +344,7 @@ test("manage my own factor and revoke prior logins", async ({ page }) => {
   await signIn(page, "setup");
   await page.getByLabel("Authenticator or recovery code").fill(codes[0]!);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await account(page);
   await open.click();
   await dialog.getByLabel("Current password").fill("fixture-password");
   await dialog.getByLabel("New authenticator or recovery code").fill(codes[1]!);
@@ -340,7 +355,7 @@ test("manage my own factor and revoke prior logins", async ({ page }) => {
   await dialog.getByRole("checkbox").check();
   await dialog.getByText("Disable two-factor authentication").click();
   await signIn(page, "setup");
-  await expect(page.getByText("Sign out")).toBeVisible();
+  await expect(page.locator(".desk")).toBeVisible();
 });
 
 test("bound temporary password requires a new second factor", async ({
@@ -370,6 +385,7 @@ test("offline sign out drops work and refuses the old local login on reconnect",
   await signIn(page, "peer");
   await page.getByLabel("Draft", { exact: true }).fill("private");
   await context.setOffline(true);
+  await account(page);
   await page.getByText("Sign out").click();
   await expect(page.getByRole("alert")).toContainText(
     "Remote revocation is unconfirmed",
@@ -404,6 +420,7 @@ test("blocked cookie writes during offline logout clear both workspaces", async 
       }) && undefined,
   );
   await context.setOffline(true);
+  await account(page);
   await page.getByText("Sign out").click();
   for (const tab of [page, peer]) {
     await expect(tab.getByLabel("Draft", { exact: true })).toHaveCount(0);
@@ -416,16 +433,17 @@ test("after logout in a second tab the old guest form works on first submit", as
 }) => {
   await page.goto(b);
   await signIn(page, "peer");
-  await expect(page.getByText("Sign out")).toBeVisible();
+  await expect(page.locator(".desk")).toBeVisible();
   const other = await context.newPage();
   await other.goto(b);
+  await account(other);
   await other.getByText("Sign out").click();
   await expect(page.getByLabel("Username")).toBeVisible();
   await other.reload();
   await expect(other.getByLabel("Username")).toBeVisible();
   await signIn(page, "peer");
   for (const tab of [page, other])
-    await expect(tab.getByText("Sign out")).toBeVisible();
+    await expect(tab.locator(".desk")).toBeVisible();
 });
 
 test("two trusted loopback ports keep device logins and drafts independent", async ({
@@ -441,7 +459,7 @@ test("two trusted loopback ports keep device logins and drafts independent", asy
   await draft.fill("Only on the first service");
   await other.goto(second.origin);
   await signIn(other, "peer");
-  await expect(other.getByText("Sign out")).toBeVisible();
+  await expect(other.locator(".desk")).toBeVisible();
   const labels = await Promise.all(
     [page, other].map((tab) =>
       tab.locator("html").getAttribute("data-yiwo-local"),
@@ -470,11 +488,12 @@ test("two trusted loopback ports keep device logins and drafts independent", asy
   await expect(other.getByLabel("Draft", { exact: true })).toHaveValue("");
   const returning = await context.newPage();
   await returning.goto(a);
-  await expect(returning.getByText("Sign out")).toBeVisible();
+  await expect(returning.locator(".desk")).toBeVisible();
   await expect(draft).toHaveValue("Only on the first service");
+  await account(other);
   await other.getByText("Sign out").click();
   await expect(other.getByLabel("Username")).toBeVisible();
   await returning.reload();
-  await expect(returning.getByText("Sign out")).toBeVisible();
+  await expect(returning.locator(".desk")).toBeVisible();
   await expect(draft).toHaveValue("Only on the first service");
 });

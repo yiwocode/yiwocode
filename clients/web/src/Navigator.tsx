@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { Icon, Pane, UnreadCount } from "./Workbench";
 import { EnterHelp, openManagement } from "./Preferences";
 import {
   useEffect,
@@ -80,6 +82,7 @@ export function Modal({
     const dialog = ref.current!;
     const layout = dialog.parentElement!;
     const align = () => {
+      if (!drawer) return;
       dialog.style.top = Math.max(0, layout.getBoundingClientRect().top) + "px";
       // The header is inert while the modal is up. Put its real close
       // control at the same screen position as the opener.
@@ -149,17 +152,30 @@ function Badge({ entry, t }: { entry: Entry; t: Copy }) {
   );
 }
 
-function activate(id: string) {
+function activate(id: string, panel?: Element | null) {
   // Close the drawer or picker first so a new modal records a live
   // return target and does not capture focus inside the outgoing dialog.
   requestAnimationFrame(() => {
     if (["server-settings", "site-admin", "site-inbox"].includes(id))
       openManagement(id);
+    else if (panel)
+      panel.querySelector<HTMLElement>('[data-action="' + id + '"]')?.click();
     else document.getElementById(id)?.click();
   });
 }
 
-function Sidebar({
+function newSession(current: Entry | undefined, catalog: Library | undefined) {
+  if (current?.project)
+    return (
+      "#project/" +
+      current.project.id +
+      (current.session.projectId ? "/new/" + current.session.workspaceId : "")
+    );
+  return catalog?.projects[0] ? "#project/" + catalog.projects[0].id : "#";
+}
+export function Sidebar({
+  user,
+  catalog,
   entries,
   current,
   t,
@@ -168,6 +184,8 @@ function Sidebar({
   dismiss,
   collapsed,
 }: {
+  user: Identity;
+  catalog: Library | undefined;
   entries: Entry[];
   current: Entry | undefined;
   t: Copy;
@@ -176,6 +194,28 @@ function Sidebar({
   dismiss?: () => void;
   collapsed: boolean;
 }) {
+  const pane = useContext(Pane);
+  const unread = useContext(UnreadCount);
+  const [folded, fold] = useState(new Set<string>());
+  const groups = useMemo(() => {
+    const byProject = new Map(
+      (catalog?.projects ?? []).map((p) => [
+        p.id,
+        { id: p.id, name: p.name, entries: [] as Entry[] },
+      ]),
+    );
+    for (const entry of entries) {
+      const id = entry.project?.id ?? "";
+      if (!byProject.has(id))
+        byProject.set(id, {
+          id,
+          name: t("Other sessions", "其他会话"),
+          entries: [],
+        });
+      byProject.get(id)!.entries.push(entry);
+    }
+    return Array.from(byProject.values());
+  }, [catalog, entries, t]);
   const list = useRef<HTMLDivElement>(null);
   const sid = current?.session.id;
   const previous = useRef<string>(undefined);
@@ -218,71 +258,128 @@ function Sidebar({
           <span aria-label={t("Close menu", "收起")}>{t("Close", "收起")}</span>
         </button>
       )}
-      <div className="session-list" ref={list}>
-        <div className="session-heading">
-          <strong>
-            {current?.projectName && (
-              <>
-                <bdi>{current.projectName}</bdi> ·{" "}
-              </>
-            )}
-            {t("Sessions", "会话")}
-          </strong>
-          {current?.project && (
-            <a
-              rel="noopener"
-              href={
-                "#project/" +
-                current.project.id +
-                (current.session.projectId
-                  ? "/new/" + current.session.workspaceId
-                  : "")
-              }
-              aria-label={t("New session", "新建会话")}
-              onClick={dismiss}
-            >
-              ＋
-            </a>
-          )}
-        </div>
-        {entries
-          .filter((e) =>
-            current?.project
-              ? e.project?.id === current.project.id
-              : e.session.workspaceId === current?.session.workspaceId,
-          )
-          .map((entry) => (
-            <a
-              key={entry.session.id}
-              rel="noopener"
-              href={"#session/" + entry.session.id}
-              aria-current={entry.session.id === sid ? "page" : undefined}
-              onClick={dismiss}
-            >
-              <bdi>{entry.title}</bdi>
-              <Badge entry={entry} t={t} />
-            </a>
-          ))}
-        <button onClick={() => open(switcher)}>
-          {t("Find all sessions", "查找全部会话")}
-        </button>
-        {dismiss && (
-          <>
-            <button onClick={() => open(() => activate("site-projects"))}>
-              {t("All projects", "全部项目")}
-            </button>
-            <button onClick={() => open(() => activate("site-inbox"))}>
-              {t("Notifications", "通知与待办")}
-            </button>
-          </>
-        )}
+      <div className="rail-brand">
+        <svg width="26" viewBox="0 0 28 28" aria-hidden="true">
+          <path
+            fill="#ff8644"
+            stroke="#212225"
+            strokeWidth="2"
+            d="M4 2h20v3h2v18h-3v3H5v-3H2V5h2z"
+          />
+          <path
+            stroke="#212225"
+            fill="none"
+            strokeWidth="2.8"
+            d="m7 8 6 6-6 6m7-1h7"
+          />
+        </svg>
+        YiwoCode
       </div>
-      <footer>
+      <div className="rail-actions">
+        <a
+          className="new-chat"
+          href={newSession(current, catalog)}
+          onClick={(e) => {
+            dismiss?.();
+            if (!catalog?.projects.length) {
+              e.preventDefault();
+              add();
+            }
+          }}
+        >
+          <Icon name="new" />
+          {t("New session", "新建会话")}
+          <kbd>Alt N</kbd>
+        </a>
+        <button className="catalog-search" onClick={() => open(switcher)}>
+          <Icon name="search" />
+          {t("Search", "搜索")}
+          <kbd>Ctrl K</kbd>
+        </button>
+        <button onClick={() => open(() => activate("site-inbox"))}>
+          <Icon name="inbox" />
+          {t("Inbox", "收件箱")}
+          {unread && (
+            <span className="badge" aria-hidden="true">
+              {unread}
+            </span>
+          )}
+        </button>
+      </div>
+      <div className="rail-projects">
+        <button onClick={() => open(() => activate("site-projects"))}>
+          {t("Projects", "项目")} ﹀
+        </button>
         <button onClick={() => open(add)}>
           ＋ {t("Add project", "添加项目")}
         </button>
+      </div>
+      <div className="session-list" ref={list}>
+        {groups.map((group) => (
+          <div className="rail-group" key={group.id}>
+            <div className="session-heading">
+              <button
+                aria-expanded={!folded.has(group.id)}
+                onClick={() => {
+                  const next = new Set(folded);
+                  if (!next.delete(group.id)) next.add(group.id);
+                  fold(next);
+                }}
+              >
+                {folded.has(group.id) ? "›" : "⌄"}
+                <Icon name="folder" />
+                <bdi>{group.name}</bdi>
+              </button>
+              {group.id && (
+                <button
+                  className="new-in-project"
+                  aria-label={t("New session in ", "新建会话 · ") + group.name}
+                  onClick={() =>
+                    open(() => {
+                      location.hash = "#project/" + group.id;
+                    })
+                  }
+                >
+                  ＋
+                </button>
+              )}
+            </div>
+            {!folded.has(group.id) &&
+              group.entries.map((entry) => (
+                <a
+                  key={entry.session.id}
+                  rel="noopener"
+                  href={"#session/" + entry.session.id}
+                  aria-current={entry.session.id === sid ? "page" : undefined}
+                  onClick={(e) => {
+                    if (e.shiftKey && sid && !dismiss) {
+                      e.preventDefault();
+                      pane.open(entry.session.id);
+                    } else dismiss?.();
+                  }}
+                >
+                  <bdi>{entry.title}</bdi>
+                  <Badge entry={entry} t={t} />
+                </a>
+              ))}
+          </div>
+        ))}
+      </div>
+      <footer>
         <button onClick={() => open(() => activate("workbench-settings"))}>
+          <Icon name="settings" />
           {t("Settings", "设置")}
+        </button>
+        <button
+          className="rail-account"
+          onClick={() => open(() => activate("account-trigger"))}
+        >
+          <i>{Array.from(user.username)[0]}</i>
+          <span>
+            <bdi>{user.username}</bdi>
+            <small>{location.host}</small>
+          </span>
+          ⌄
         </button>
       </footer>
     </aside>
@@ -317,10 +414,12 @@ type Result = {
   id: string;
   label: ReactNode;
   href?: string;
+  sid?: string;
   action?: () => void;
 };
 
 function Palette({
+  composer,
   page,
   show,
   cancel,
@@ -339,6 +438,7 @@ function Palette({
   subagent,
 }: Pick<
   Props,
+  | "composer"
   | "t"
   | "state"
   | "add"
@@ -361,6 +461,7 @@ function Palette({
   const [filter, setFilter] = useState<Filter>("all");
   const [selection, select] = useState<string>();
   const input = useRef<HTMLInputElement>(null);
+  const pane = useContext(Pane);
   const sessions = page === "sessions";
   const help = page === "help";
   const names = branches?.names ?? new Map<string, string>();
@@ -405,7 +506,11 @@ function Palette({
                   "/status · 会话能力和主机设置",
                 )
               : t("/status · Session capabilities", "/status · 会话能力"),
-            action: () => activate("session-capabilities"),
+            action: () =>
+              activate(
+                "session-capabilities",
+                composer.current?.closest("article"),
+              ),
           },
         ]
       : []),
@@ -437,7 +542,8 @@ function Palette({
                     "/effort · Thinking level this turn",
                     "/effort · 本轮思考级别",
                   ),
-            action: () => activate("turn-effort"),
+            action: () =>
+              activate("turn-effort", composer.current?.closest("article")),
           },
         ]
       : []),
@@ -510,7 +616,8 @@ function Palette({
           {
             id: "context",
             label: t("@ Choose context and attachments", "@ 选择上下文与附件"),
-            action: () => activate("open-context"),
+            action: () =>
+              activate("open-context", composer.current?.closest("article")),
           },
         ]
       : []),
@@ -538,7 +645,11 @@ function Palette({
           {
             id: "profiles",
             label: t("Agent and model profiles", "Agent 与模型配置"),
-            action: () => activate("session-profiles"),
+            action: () =>
+              activate(
+                "session-profiles",
+                composer.current?.closest("article"),
+              ),
           },
         ]
       : []),
@@ -560,6 +671,19 @@ function Palette({
       label: t("All projects", "全部项目"),
       action: () => activate("site-projects"),
     },
+    ...(state.native?.provider === "pi" && !state.archived && !state.shared
+      ? [
+          {
+            id: "read-permissions",
+            label: t("Session permissions", "会话权限"),
+            action: () =>
+              activate(
+                "read-permissions",
+                composer.current?.closest("article"),
+              ),
+          },
+        ]
+      : []),
     { id: "add", label: t("Add project", "添加项目"), action: add },
     {
       id: "inbox",
@@ -583,14 +707,16 @@ function Palette({
     },
     { id: "help", label: shortcuts, action: () => show("help") },
   ];
-  const options: Result[] = sessions
-    ? entries
+  const rooms: Result[] = help
+    ? []
+    : entries
         .filter((entry) => matches(entry, term, filter, names))
         .map((entry) => {
           const { session, projectName } = entry;
           const branch = entry.project && names.get(session.workspaceId);
           return {
             id: session.id,
+            sid: session.id,
             href: "#session/" + session.id,
             label: (
               <>
@@ -612,7 +738,9 @@ function Palette({
               </>
             ),
           };
-        })
+        });
+  const commands = sessions
+    ? []
     : actions.filter(
         (item) =>
           !(help && item.id === "help") &&
@@ -631,6 +759,10 @@ function Palette({
                 term.trim().toLowerCase(),
               ))),
       );
+  const options: Result[] =
+    term.trim() && !term.trim().startsWith("/")
+      ? [...rooms, ...commands]
+      : [...commands, ...rooms];
   const index = Math.max(
     0,
     options.findIndex((option) => option.id === selection),
@@ -651,6 +783,10 @@ function Palette({
   }, [selected?.id]);
   function activateSelected() {
     if (selected) document.getElementById("choice-" + selected.id)?.click();
+  }
+  function split(id: string) {
+    show(null);
+    pane.open(id);
   }
   return (
     <Modal label={title} cancel={cancel}>
@@ -710,7 +846,9 @@ function Palette({
             placeholder={
               sessions
                 ? t("Session, project or branch", "会话、项目或分支")
-                : t("Type an action name", "输入操作名")
+                : help
+                  ? t("Type an action name", "输入操作名")
+                  : t("Session, project or action", "会话、项目或操作")
             }
             onChange={(e) => {
               search(e.target.value);
@@ -721,10 +859,16 @@ function Palette({
                 e.nativeEvent.isComposing ||
                 e.altKey ||
                 e.ctrlKey ||
-                e.metaKey ||
-                e.shiftKey
+                e.metaKey
               )
                 return;
+              if (e.shiftKey) {
+                if (e.key === "Enter" && selected?.sid) {
+                  e.preventDefault();
+                  split(selected.sid);
+                }
+                return;
+              }
               if (e.key === "Enter") {
                 e.preventDefault();
                 activateSelected();
@@ -801,12 +945,17 @@ function Palette({
                 rel="noopener"
                 href={item.href}
                 onClick={(event) => {
+                  if (event.shiftKey && item.sid) {
+                    event.preventDefault();
+                    split(item.sid);
+                    return;
+                  }
                   if (!event.ctrlKey && !event.metaKey && !event.shiftKey)
                     show(null);
                 }}
               >
                 {item.label}
-                {!sessions && <small>{t("Platform", "平台操作")}</small>}
+                {!item.sid && <small>{t("Platform", "平台操作")}</small>}
               </a>
             ) : (
               <button
@@ -843,7 +992,14 @@ function Palette({
         <div className="palette-keys">
           <kbd>↑ ↓</kbd>
           {t("Select", "选择")} <kbd>Enter</kbd>
-          {t("Open", "打开")} <kbd>Esc</kbd>
+          {t("Open", "打开")}{" "}
+          {selected?.sid && (
+            <>
+              <kbd>Shift+Enter</kbd>
+              {t("Split view", "分栏")}
+            </>
+          )}{" "}
+          <kbd>Esc</kbd>
           {t("Cancel", "取消")}
         </div>
         <div className="foot">
@@ -883,11 +1039,13 @@ export function Navigator({
   branch,
 }: Props) {
   const [page, show] = useState<Page | null>(null);
+  const anchor = useRef<HTMLSpanElement>(null);
   const [target, setTarget] = useState<HTMLElement | null>(null);
   const [footer, setFooter] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    setTarget(document.getElementById("session-switch"));
-    setFooter(document.getElementById("operation-search"));
+    const panel = anchor.current?.closest("article");
+    setTarget(panel?.querySelector(".session-switch") ?? null);
+    setFooter(panel?.querySelector(".operation-search") ?? null);
   }, []);
   // Use the saved anchor directly. A layout effect can update the Latest
   // button one render after incoming activity advanced the replay cursor.
@@ -926,16 +1084,28 @@ export function Navigator({
     () => branch(branches?.names.get(active)),
     [active, branch, branches],
   );
+  const pane = useContext(Pane);
   const sidebar = {
+    user,
+    catalog,
     entries,
     current,
     t,
     add,
-    switcher: () => show("sessions"),
+    switcher: () => show("actions"),
   };
   return (
     <>
-      <Sidebar {...sidebar} collapsed={collapsed} />
+      <span hidden ref={anchor} />
+      {pane.secondary ? (
+        current?.project && (
+          <a hidden className="new-chat" href={newSession(current, catalog)}>
+            {t("New session", "新建会话")}
+          </a>
+        )
+      ) : (
+        <Sidebar {...sidebar} collapsed={collapsed} />
+      )}
       {menu && (
         <Modal drawer label={t("Menu", "菜单")} cancel={closeMenu}>
           <Sidebar {...sidebar} collapsed={false} dismiss={closeMenu} />
@@ -946,7 +1116,7 @@ export function Navigator({
           <button
             aria-label={t("Switch sessions", "快速切换会话")}
             aria-haspopup="dialog"
-            onClick={sidebar.switcher}
+            onClick={() => show("sessions")}
           >
             <svg
               aria-hidden="true"
@@ -965,13 +1135,18 @@ export function Navigator({
         )}
       {footer &&
         createPortal(
-          <button aria-haspopup="dialog" onClick={() => show("actions")}>
+          <button
+            aria-label={t("Find actions", "查找操作")}
+            aria-haspopup="dialog"
+            onClick={() => show("actions")}
+          >
             {t("Find actions", "查找操作")}
           </button>,
           footer,
         )}
       {page && (
         <Palette
+          composer={composer}
           key={page}
           page={page}
           show={show}

@@ -98,7 +98,12 @@ test("completion requires a matching source and closed message", () => {
   const actor = "a/cli · local@2 · mock · binding";
   const current = {
     ...base,
-    active: { turnId: "t", source: actor, state: "running" },
+    active: {
+      turnId: "t",
+      source: actor,
+      state: "running",
+      turnModel: undefined,
+    },
     messages: base.messages.map((m) => ({ ...m, source: actor })),
   };
   const close = {
@@ -746,7 +751,9 @@ test.each(["idle", "unknown"])(
       sid,
       through,
       high: through,
-      active: activeTurn ? { turnId: "t", state: mode, source: "a/cli" } : null,
+      active: activeTurn
+        ? { turnId: "t", state: mode, source: "a/cli", turnModel: undefined }
+        : null,
     };
     const requests: number[] = [];
     vi.stubGlobal("fetch", async (url: string) => {

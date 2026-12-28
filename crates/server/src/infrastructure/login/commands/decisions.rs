@@ -15,7 +15,7 @@ pub(super) async fn exists(
         .bind(&actor.user).bind(session.encode()).bind(request).fetch_one(db).await?)
 }
 
-pub(super) async fn respond(
+pub(in crate::infrastructure::login) async fn respond(
     db: &mut SqliteConnection,
     actor: &PasswordSession,
     server: &str,

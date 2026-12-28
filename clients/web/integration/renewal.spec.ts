@@ -1,3 +1,4 @@
+import { account } from "./desk";
 import { DatabaseSync } from "node:sqlite";
 import { chromium, expect, test } from "@playwright/test";
 import { access } from "./desk";
@@ -27,7 +28,7 @@ test("the same browser profile survives service restart and rotates once across 
     const url = process.env.YIWO_SETTINGS!;
     if (process.env.YIWO_SETTINGS_STAGE === "edit") {
       await access(page, "peer", url);
-      await expect(page.getByText("Sign out")).toBeVisible();
+      await expect(page.locator(".desk")).toBeVisible();
       await verifyLifetime();
       return;
     }
@@ -38,7 +39,7 @@ test("the same browser profile survives service restart and rotates once across 
     });
     await Promise.all([page.goto(url), other.goto(url)]);
     for (const tab of [page, other])
-      await expect(tab.getByText("Sign out")).toBeVisible();
+      await expect(tab.locator(".desk")).toBeVisible();
     expect(rotations).toBe(1);
     const draft = page.getByLabel("Draft", { exact: true });
     await draft.fill("unsent");
@@ -56,7 +57,7 @@ test("the same browser profile survives service restart and rotates once across 
     await verifyLifetime();
     const closing = await context.newPage();
     await closing.goto(url);
-    await expect(closing.getByText("Sign out")).toBeVisible();
+    await expect(closing.locator(".desk")).toBeVisible();
     await context.clearCookies({ name: "yiwo_session" });
     const db = new DatabaseSync(process.env.YIWO_PROFILE_DB!);
     try {
@@ -74,6 +75,7 @@ test("the same browser profile survives service restart and rotates once across 
       )
       .toBe(true);
     await verifyLifetime();
+    await account(other);
     await other.getByText("Sign out").click();
     for (const tab of [page, other])
       await expect(tab.getByLabel("Username")).toBeVisible();

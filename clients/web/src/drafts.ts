@@ -42,6 +42,7 @@ type Composition = {
 };
 
 type Saved = {
+  modelChoice?: Pick<TurnInputs, "modelForTurn" | "effort"> | undefined;
   composition: Composition;
   selection: Selection | null;
   expanded?: number[];
@@ -106,15 +107,22 @@ function switched(
 function restore(raw: string, scope: string, room: Snapshot): Saved {
   const data = record(JSON.parse(raw));
   const previous = text(data.scope);
-  const { composition, selection, reading, focus, expanded } = record(
-    data.saved,
-  );
+  const { composition, selection, reading, focus, expanded, modelChoice } =
+    record(data.saved);
   check(focus === "log" || focus === "composer");
   const body = record(composition);
   const draft = message(body.draft);
   const sent = body.submitted === null ? null : record(body.submitted);
   const saved = empty();
   saved.focus = focus;
+  if (modelChoice !== undefined) {
+    const { modelForTurn, effort } = restoreInputs({
+      ...record(modelChoice),
+      items: [],
+      invalid: false,
+    });
+    if (effort) saved.modelChoice = { modelForTurn, effort };
+  }
   if (Array.isArray(expanded) && expanded.length <= 64)
     saved.expanded = expanded.map(sequence);
   check(Array.isArray(body.unsent));
@@ -504,6 +512,7 @@ export class Drafts {
             !composition.unsent.length &&
             !composition.delivery &&
             !composition.submitted &&
+            !entry.data.modelChoice &&
             !reading &&
             !entry.data.expanded?.length &&
             focus === "composer"

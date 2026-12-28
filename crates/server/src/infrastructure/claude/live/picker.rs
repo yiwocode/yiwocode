@@ -76,7 +76,8 @@ impl Viewer {
             Lookup::Basic,
             None,
             control::Mode {
-                session: Some(session),
+                session,
+                subscribe: true,
                 prior: None,
                 compact: false,
                 host: None,

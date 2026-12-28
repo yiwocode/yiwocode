@@ -1,5 +1,6 @@
 import {
   ThinkingPreference,
+  ChangeThinking,
   EnterSends,
   Preferences,
   usePresentation,
@@ -31,6 +32,7 @@ function Switch({ t }: { t: Copy }) {
   return (
     <>
       <button
+        id="switch-service"
         className="site-host"
         aria-label={t("Switch service", "切换服务")}
         onClick={() => {
@@ -171,6 +173,21 @@ export function App() {
   const [failed, setFailed] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const listener = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    if (!expanded) return;
+    const trigger = document.querySelector<HTMLElement>(".rail-account");
+    if (trigger?.offsetWidth && document.activeElement === trigger)
+      document.querySelector<HTMLElement>("#menu button:enabled")?.focus();
+    const away = (event: PointerEvent) => {
+      if (
+        event.target instanceof Element &&
+        !event.target.closest(".site,.rail-account")
+      )
+        setExpanded(false);
+    };
+    window.addEventListener("pointerdown", away);
+    return () => window.removeEventListener("pointerdown", away);
+  }, [expanded]);
   const main = useRef<HTMLElement>(null);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -272,7 +289,7 @@ export function App() {
   }
   return (
     <>
-      <header className="site">
+      <header className="site" data-workbench={!!owner}>
         <div className="site-title">
           <h1>
             <svg width="28" viewBox="0 0 32 32" aria-hidden="true">
@@ -288,7 +305,9 @@ export function App() {
           <div id="session-menu" />
           <button
             ref={menu}
+            id="account-trigger"
             className="site-menu"
+            aria-label={owner ? undefined : t("Menu", "菜单")}
             aria-expanded={expanded}
             aria-controls="menu"
             onClick={() => setExpanded(!expanded)}
@@ -314,7 +333,8 @@ export function App() {
               !(e.target instanceof Element && e.target.closest("dialog"))
             ) {
               setExpanded(false);
-              menu.current?.focus();
+              const rail = document.querySelector<HTMLElement>(".rail-account");
+              (rail?.offsetWidth ? rail : menu.current)?.focus();
             }
           }}
         >
@@ -365,12 +385,14 @@ export function App() {
           )}
           {!busy && session?.state === "authenticated" && (
             <>
-              <Preferences
-                key={session.deviceId}
-                value={value}
-                t={t}
-                save={save}
-              />
+              <EnterSends.Provider value={value.enter}>
+                <Preferences
+                  key={session.deviceId}
+                  value={value}
+                  t={t}
+                  save={save}
+                />
+              </EnterSends.Provider>
               <Settings user={session} key={session.deviceId} t={t} />
             </>
           )}
@@ -447,31 +469,35 @@ export function App() {
           busy && <p role="status">{t("Connecting…", "正在连接…")}</p>
         ) : session.state === "authenticated" ? (
           !hideDesk && (
-            <ThinkingPreference.Provider
-              value={ready ? value.thinking : "status"}
+            <ChangeThinking.Provider
+              value={(thinking) => choose({ ...value, thinking })}
             >
-              <EnterSends.Provider value={value.enter}>
-                <Desk
-                  links={links}
-                  expired={() => {
-                    clearDrafts();
-                    if (factorChange.current) {
-                      factorChange.current.expired = true;
-                      setHideDesk(true);
-                      return;
-                    }
-                    listener.current = null;
-                    setSession(undefined);
-                    setBusy(false);
-                    setFailed("");
-                  }}
-                  key={session.deviceId}
-                  user={session}
-                  t={t}
-                  busy={busy}
-                />
-              </EnterSends.Provider>
-            </ThinkingPreference.Provider>
+              <ThinkingPreference.Provider
+                value={ready ? value.thinking : "status"}
+              >
+                <EnterSends.Provider value={value.enter}>
+                  <Desk
+                    links={links}
+                    expired={() => {
+                      clearDrafts();
+                      if (factorChange.current) {
+                        factorChange.current.expired = true;
+                        setHideDesk(true);
+                        return;
+                      }
+                      listener.current = null;
+                      setSession(undefined);
+                      setBusy(false);
+                      setFailed("");
+                    }}
+                    key={session.deviceId}
+                    user={session}
+                    t={t}
+                    busy={busy}
+                  />
+                </EnterSends.Provider>
+              </ThinkingPreference.Provider>
+            </ChangeThinking.Provider>
           )
         ) : (
           <div className="signin">

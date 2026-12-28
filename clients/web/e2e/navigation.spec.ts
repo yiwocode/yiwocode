@@ -159,6 +159,63 @@ test("switch directly between authorized sessions without replaying actions", as
     });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`http://127.0.0.1:${address.port}/#session/${first.id}`);
+    const neighbor = page
+      .locator(".session-list a")
+      .filter({ hasText: /Session 12\b/ });
+    await draft.press("Control+k");
+    await search.fill("Session 12");
+    await expect(page.locator("#palette-results a")).toContainText(
+      "Session 12",
+    );
+    await search.press("Shift+Enter");
+    await expect(draft).toHaveCount(2);
+    await draft.first().fill("Primary");
+    await draft.last().fill("Secondary");
+    const peer = page.locator("article[data-secondary=true]");
+    await peer.getByRole("link", { name: "Files", exact: true }).click();
+    await expect(peer.locator(".review-pane")).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(first.id + "$"));
+    await peer.locator(".pane-back").click();
+    await expect(draft.last()).toHaveValue("Secondary");
+    const divider = page.getByRole("separator", { name: "Resize panes" });
+    await divider.press("ArrowRight");
+    await expect(divider).toHaveAttribute("aria-valuenow", "55");
+    await button("Swap panes").first().click();
+    await expect(page.locator(".panes")).toHaveAttribute(
+      "data-reverse",
+      "true",
+    );
+    await button("Close split").first().click();
+    await expect(draft).toHaveValue("Primary");
+    await neighbor.click({ modifiers: ["Shift"] });
+    await expect(draft.last()).toHaveValue("Secondary");
+    await draft.last().fill("");
+    await button("Close split").first().click();
+    await page
+      .locator('a[href="#session/' + other.id + '"]')
+      .first()
+      .click({ modifiers: ["Shift"] });
+    await expect(draft).toHaveCount(2);
+    await page.evaluate(() => {
+      document.addEventListener(
+        "click",
+        (event) => {
+          const link =
+            event.target instanceof Element && event.target.closest("a");
+          if (link) {
+            event.preventDefault();
+            document.body.dataset.sessionTarget = link.hash;
+          }
+        },
+        { once: true },
+      );
+    });
+    await draft.last().press("Alt+n");
+    await expect(page.locator("body")).toHaveAttribute(
+      "data-session-target",
+      "#project/" + atlas.id,
+    );
+    await button("Close split").first().click();
     await draft.fill("Draft /compact");
     await draft.evaluate((el: HTMLTextAreaElement) =>
       el.setSelectionRange(1, 4),
@@ -173,7 +230,7 @@ test("switch directly between authorized sessions without replaying actions", as
     await button("Expand sidebar").click();
     await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(390);
     await expect(page.locator(".session-nav footer")).toBeInViewport();
-    await button("Sessions").click();
+    await button("Switch sessions").click();
     await expect(search).toBeFocused();
     await search.fill("repair");
     await expect(picker.getByRole("link")).toHaveCount(2);
@@ -216,6 +273,43 @@ test("switch directly between authorized sessions without replaying actions", as
     const preferences = page.getByRole("dialog", {
       name: "Appearance and input",
     });
+    for (const [width, height] of [
+      [1024, 530],
+      [1024, 900],
+      [1440, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      const rail = await preferences.locator(".manage-links").boundingBox();
+      const form = await preferences
+        .getByRole("button", { name: "System", exact: true })
+        .boundingBox();
+      const back = await preferences
+        .getByRole("button", { name: "Back to workbench" })
+        .boundingBox();
+      expect(form!.x).toBeGreaterThan(rail!.x + rail!.width);
+      expect(back!.y).toBeLessThan(80);
+    }
+    await expect(preferences.locator('[aria-current="page"]')).toContainText(
+      "Appearance",
+    );
+    await preferences
+      .getByRole("button", { name: "Keyboard shortcuts" })
+      .click();
+    const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await expect(shortcuts).toContainText("Shift+Enter");
+    await expect(shortcuts).toContainText(
+      "In a conversation, also search sessions and actions.",
+    );
+    await expect(shortcuts).toContainText("Enter inserts a new line");
+    await expect(
+      shortcuts.getByRole("button", { name: "Switch service" }),
+    ).toBeVisible();
+    await expect(
+      shortcuts.getByRole("button", { name: "Projects" }),
+    ).toBeVisible();
+    await shortcuts.getByRole("button", { name: "Back to workbench" }).click();
+    await expect(draft).toBeFocused();
+    await button("Settings").click();
     await preferences.getByRole("button", { name: "Notifications" }).click();
     await button("Close notifications").click();
     await expect(draft).toBeFocused();
@@ -226,12 +320,12 @@ test("switch directly between authorized sessions without replaying actions", as
     await button("Settings").click();
     const mode = preferences.locator("select").last();
     const dark = preferences.getByRole("button", { name: "Dark", exact: true });
-    await expect(dark).toHaveCSS("background-color", "rgb(39, 40, 42)");
+    await expect(dark).toHaveCSS("background-color", "rgb(30, 31, 33)");
     await dark.click();
-    await expect(preferences).toHaveCSS("background-color", "rgb(48, 49, 52)");
+    await expect(preferences).toHaveCSS("background-color", "rgb(30, 31, 33)");
     await expect(
       preferences.getByRole("button", { name: "Light", exact: true }),
-    ).toHaveCSS("background-color", "rgb(252, 250, 245)");
+    ).toHaveCSS("background-color", "rgb(255, 255, 255)");
     await mode.selectOption("send");
     await preferences.getByRole("button", { name: "Cancel" }).click();
     await expect(draft).toBeFocused();
@@ -253,6 +347,13 @@ test("switch directly between authorized sessions without replaying actions", as
     ).toContainText("Enter sends");
     await search.fill("settings");
     await search.press("Enter");
+    await preferences
+      .getByRole("button", { name: "Keyboard shortcuts" })
+      .click();
+    await expect(shortcuts).toContainText("Enter sends");
+    await shortcuts
+      .getByRole("button", { name: "Appearance and input" })
+      .click();
     await expect(mode).toHaveValue("send");
     await mode.selectOption("newline");
     await button("Save preferences").click();
@@ -303,6 +404,11 @@ test("switch directly between authorized sessions without replaying actions", as
       await expect(draft).toHaveValue("Draft /compactZ");
       await page.keyboard.press("Backspace");
     }
+    expect(
+      await page
+        .locator(".turn-effort")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
     const target = page.locator(".composer small");
     expect(
       await target.evaluate((el) => el.scrollHeight - el.clientHeight),
@@ -311,6 +417,16 @@ test("switch directly between authorized sessions without replaying actions", as
     // Returning from registration remounts the desktop list while it is hidden.
     await menu.click();
     await page.getByRole("button", { name: /Add project/ }).click();
+    await expect(button("Cancel")).toBeVisible();
+    const directory = page.getByLabel("Relative directory");
+    await directory.fill("unrelated");
+    await expect(page.locator(".session-list")).toContainText("Shared notes");
+    revoked = true;
+    await expect(page.locator(".session-list")).not.toContainText(
+      "Shared notes",
+    );
+    await expect(directory).toHaveValue("unrelated");
+    revoked = false;
     await button("Cancel").click();
     await expect(draft).toHaveValue("Draft /compact");
     await menu.click();
@@ -360,13 +476,15 @@ test("switch directly between authorized sessions without replaying actions", as
     await expect(draft).toHaveValue("Draft /compact");
     await button("Switch sessions").click();
     const unread = picker.getByRole("button", { name: "Unread" });
+    // Reauthorization starts a fresh unread baseline.
+    shared.lastSeq++;
     const sharedLink = picker.getByRole("link", { name: /Shared notes/ });
     await unread.click();
     await sharedLink.click();
     await expect(
       page.getByRole("heading", { name: /Shared session/ }),
     ).toBeVisible();
-    await expect(page.getByTestId("cursor")).toContainText("Through event 2");
+    await expect(page.getByTestId("cursor")).toContainText("Through event 3");
     await page.goBack();
     await expect(draft).toHaveValue("Draft /compact");
     await button("Switch sessions").click();
@@ -386,6 +504,12 @@ test("switch directly between authorized sessions without replaying actions", as
     await search.fill("Shared notes");
     await expect(picker.getByRole("link")).toHaveCount(0);
     expect(directoryReads).toBe(1);
+    await page.goto(`http://127.0.0.1:${address.port}/`);
+    await expect(button("Find shared projects")).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await expect(page.getByLabel("Search authorized projects")).toBeFocused();
+    await page.keyboard.press("Alt+n");
+    await expect(page).toHaveURL(new RegExp("#project/" + garden.id + "$"));
     expect(writes).toBe(0);
   } finally {
     await server.close();

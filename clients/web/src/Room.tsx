@@ -111,6 +111,9 @@ function BoundRoom({
   report: (result: Result) => void;
 }) {
   const [switching, show] = useState(false);
+  const transferPicker = useRef<
+    ((target: import("./transfer").Target) => boolean) | null
+  >(null);
   const [working, pause] = useState(false);
   const [state, set] = useState(() => initial(room));
   const latest = useRef(state);
@@ -602,6 +605,7 @@ function BoundRoom({
         !readOnly &&
         (!state.active || switching) && (
           <Handoff
+            picker={transferPicker}
             t={t}
             user={user}
             room={state}
@@ -626,6 +630,7 @@ function BoundRoom({
   if (state.native)
     return (
       <NativeSession
+        transferPicker={transferPicker}
         handoff={handoff}
         loadEarlier={(seq) => {
           older.current = seq;

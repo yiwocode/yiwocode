@@ -1,5 +1,12 @@
 import { TransferReview } from "./TransferReview";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useImperativeHandle,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Copy } from "./Access";
 import { Failure, IdentityChanged, type Identity } from "./api";
 import { destinations, type Snapshot } from "./sessions";
@@ -20,7 +27,9 @@ export type Result = {
   key: string;
   state: "completed" | "unknown" | "failed" | "closed";
 };
+export type TransferPicker = RefObject<((target: Target) => boolean) | null>;
 type Props = {
+  picker: TransferPicker;
   t: Copy;
   user: Identity;
   room: Snapshot;
@@ -34,6 +43,7 @@ type Props = {
 };
 
 export function Handoff({
+  picker,
   t,
   user,
   room,
@@ -90,7 +100,22 @@ export function Handoff({
     return () => clearTimeout(timer);
   }, [preview, room.revision, busy]);
 
-  const chosen = targets.find((p) => p.id === target);
+  // Use the exact target shown in the chooser. Reserve a Summary preview
+  // only. The existing revision-checked confirmation is the sole send path.
+  useImperativeHandle(picker, () => (destination: Target) => {
+    if (
+      !ready ||
+      busy ||
+      open ||
+      room.handoff ||
+      !room.native ||
+      pending.current ||
+      !navigator.onLine
+    )
+      return false;
+    void act("preview", destination);
+    return true;
+  });
   function close() {
     review(undefined);
     change(blank);
@@ -102,8 +127,16 @@ export function Handoff({
   }
   async function act(
     action: "load" | "preview" | "cancel" | "edit" | "send" | "resolve",
+    destination?: Target,
   ) {
     if (!ready || pending.current || busy || !navigator.onLine) return;
+    const chosen = destination ?? targets.find((p) => p.id === target);
+    if (destination) {
+      list([destination]);
+      select(destination.id);
+      change(blank);
+      show(true);
+    }
     const controller = new AbortController();
     pending.current = controller;
     const ctx = { user, room, signal: controller.signal };
@@ -124,7 +157,7 @@ export function Handoff({
         if (room.native && options.length === 1) select(options[0]!.id);
         show(true);
       } else if (action === "preview" && chosen) {
-        const held = await reserve(ctx, chosen, draft);
+        const held = await reserve(ctx, chosen, destination ? blank : draft);
         if (!ctx.signal.aborted) review(held);
       } else if (preview && (action === "cancel" || action === "edit")) {
         await cancel(ctx, preview);
@@ -184,6 +217,7 @@ export function Handoff({
       if (!ctx.signal.aborted) wait(false);
     }
   }
+  const chosen = targets.find((p) => p.id === target);
   const available = ready && !busy;
   const content = (
     <section className="handoff">
@@ -200,6 +234,7 @@ export function Handoff({
       ) : (
         !open && (
           <button
+            className="switch-provider"
             ref={toggle}
             disabled={!available || !!room.handoff}
             onClick={() => act("load")}

@@ -265,7 +265,12 @@ test("deferred answers remain in memory and belong to the exact pending request"
   const drafts = new Drafts(identity);
   const target = {
     ...room,
-    active: { turnId: "t", state: "waiting_input", source: "test/web" },
+    active: {
+      turnId: "t",
+      state: "waiting_input",
+      source: "test/web",
+      turnModel: undefined,
+    },
     controls: {
       ...room.controls,
       input: { id: "q", prompt: "Branch?", questionCount: 1 },

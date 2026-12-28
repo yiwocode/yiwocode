@@ -1,10 +1,12 @@
+import { ReadGrants, AllowFile } from "./ReadGrants";
 import { useCapabilities } from "./Capabilities";
 import { EnterHelp } from "./Preferences";
 import { NativeSetup } from "./NativeSetup";
 import { printable } from "./Markdown";
 import { Messages } from "./Transcript";
 import { DisplayPanel } from "./DisplayPanel";
-import { Thinking } from "./Thinking";
+import { Pane, PaneButtons, Icon } from "./Workbench";
+import { useContext } from "react";
 import type { Display } from "./display";
 import {
   useEffect,
@@ -74,6 +76,7 @@ type Props = {
   } | null;
   children: ReactNode;
   handoff: ReactNode;
+  transferPicker: import("./Handoff").TransferPicker;
 };
 
 const preference = "yiwo.sidebar";
@@ -120,14 +123,14 @@ function Decision({
     );
   return (
     <section tabIndex={-1} className="codex-decision">
-      <strong>
-        {t("Decision needed · This request only", "等待你决定 · 仅此请求")}
-      </strong>
+      <strong>{t("Decision needed", "等待你决定")}</strong>
       <div>
         <div>
           {t("Requested by ", "发起人 ")}
           {printable(user.username)} · {client}
           <small>{actor}</small>
+          {t("Requesting model", "请求模型")}{" "}
+          <bdi>{state.active.turnModel ?? target.model}</bdi>
         </div>
         <div>
           {target.host} / {target.root} ·{" "}
@@ -199,6 +202,7 @@ function Decision({
         <button disabled={!ready} onClick={() => decide("deny")}>
           {t("Deny", "拒绝")}
         </button>
+        {canAllow && <AllowFile />}
         {canAllow && (
           <button
             disabled={!ready}
@@ -560,7 +564,10 @@ export function NativeSession(props: Props) {
   const [fork, previewFork] = useState<BranchPreview>();
   const [branch, setBranch] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);
-  const menuHost = document.getElementById("session-menu");
+  const pane = useContext(Pane);
+  const [choosePane, choosing] = useState(false);
+  const splitDialog = useRef<HTMLDialogElement>(null);
+  const menuHost = !pane.secondary && document.getElementById("session-menu");
   const closeMenu = useCallback(() => {
     showMenu(false);
     trigger.current?.focus({ preventScroll: true });
@@ -773,12 +780,12 @@ export function NativeSession(props: Props) {
   const empty =
     !active && !state.through && !state.messages.length && !readOnly;
   return (
-    <>
+    <ReadGrants user={user} state={state} t={t} ready={props.ready}>
       {workspace && !readOnly && (
         <>
           <button
             hidden
-            id="session-profiles"
+            data-action="session-profiles"
             onClick={() => {
               configure(true);
               profiles.current?.showModal();
@@ -823,6 +830,7 @@ export function NativeSession(props: Props) {
           <button
             aria-expanded={menu}
             ref={trigger}
+            aria-label={t("Menu", "菜单")}
             onClick={() => showMenu(true)}
           >
             {t("Menu", "菜单")}
@@ -832,6 +840,11 @@ export function NativeSession(props: Props) {
       <div className="crumb">
         <button
           className="collapse"
+          aria-label={
+            collapsed
+              ? t("Expand sidebar", "展开侧栏")
+              : t("Collapse sidebar", "收起侧栏")
+          }
           aria-expanded={!collapsed}
           onClick={() => {
             collapse(!collapsed);
@@ -845,11 +858,8 @@ export function NativeSession(props: Props) {
             }
           }}
         >
-          {collapsed
-            ? t("Expand sidebar", "展开侧栏")
-            : t("Collapse sidebar", "收起侧栏")}
+          <Icon name="rail" />
         </button>
-        <button onClick={home}>{t("Projects", "项目")}</button> ›
         {project ? (
           <a
             href={
@@ -872,7 +882,47 @@ export function NativeSession(props: Props) {
               ? t("New session", "新会话")
               : agent}
         </strong>
-        <div id="session-switch" />
+        <div className="session-switch" />
+        <PaneButtons
+          t={t}
+          choose={() => {
+            choosing(true);
+            splitDialog.current?.showModal();
+          }}
+        />
+        <dialog
+          className="split-select"
+          ref={splitDialog}
+          onClose={() => choosing(false)}
+          aria-label={t("Open beside", "并排打开")}
+        >
+          <button onClick={() => splitDialog.current?.close()}>
+            {t("Cancel", "取消")}
+          </button>
+          <h2>{t("Open beside", "并排打开")}</h2>
+          {choosePane &&
+            catalog?.sessions
+              .filter((item) => item.id !== sid)
+              .map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    pane.open(item.id);
+                    splitDialog.current?.close();
+                  }}
+                >
+                  {item.title} · {item.model} · {item.id.slice(0, 8)}
+                </button>
+              ))}
+          {catalog && !catalog.sessions.some((item) => item.id !== sid) && (
+            <p>
+              {t(
+                "Create a second session to use split view.",
+                "新建另一段会话后即可分栏。",
+              )}
+            </p>
+          )}
+        </dialog>
         {branch && session && project && (
           <a
             className="branch"
@@ -1134,6 +1184,11 @@ export function NativeSession(props: Props) {
               </div>
             ) : (
               <Messages
+                thinking={
+                  connected && !shared && !archived
+                    ? props.display?.thinking
+                    : undefined
+                }
                 messages={state.messages}
                 activity={state.activity}
                 agent={agent}
@@ -1324,11 +1379,6 @@ export function NativeSession(props: Props) {
                 </details>
               </div>
             ))}
-          <Thinking
-            key={JSON.stringify([sid, state.bindingId])}
-            value={connected ? props.display?.thinking : undefined}
-            t={t}
-          />
           {props.display && (
             <DisplayPanel
               active={active?.turnId ?? null}
@@ -1465,13 +1515,13 @@ export function NativeSession(props: Props) {
                         inputs: { ...inputs, items },
                       },
                     });
-                    location.hash = "#session/" + sid;
+                    pane.navigate("#session/" + sid);
                   }
                 : undefined
             }
           />
         )}
       </div>
-    </>
+    </ReadGrants>
   );
 }

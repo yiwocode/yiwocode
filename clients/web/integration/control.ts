@@ -1,3 +1,4 @@
+import { account } from "./desk.ts";
 // A disposable browser device driven by the local PTY integration harness.
 // Only synthetic commands and public IDs cross the pipe.
 import { createHash } from "node:crypto";
@@ -290,11 +291,12 @@ async function beforeRead(page: Page, origin: string, seconds: number) {
   page.setDefaultTimeout(6000);
   await page.goto(origin);
   await login(page, "admin");
+  await account(page);
   await exactButton(page, "中文").press("Enter");
   await page.getByLabel("主题", { exact: true }).selectOption("dark");
   await expect(page.locator("html")).toHaveCSS(
     "background-color",
-    "rgb(39, 40, 42)",
+    "rgb(30, 31, 33)",
   );
   await exactButton(page, "通知 · 1").press("Enter");
   const item = page.locator(".inbox li");
@@ -323,10 +325,11 @@ async function afterRead(page: Page) {
 async function switchAccounts(page: Page) {
   await exactButton(page, "退出登录").click();
   await login(page, "peer");
+  await account(page);
   await expect(page.getByLabel("Theme", { exact: true })).toHaveValue("system");
   await expect(page.locator("html")).toHaveCSS(
     "background-color",
-    "rgb(252, 250, 245)",
+    "rgb(255, 255, 255)",
   );
   await exactButton(page, "Notifications").click();
   await expect(
@@ -335,6 +338,7 @@ async function switchAccounts(page: Page) {
   await page.keyboard.press("Escape");
   await exactButton(page, "Sign out").click();
   await login(page, "admin");
+  await account(page);
   await expect(page.getByLabel("主题", { exact: true })).toHaveValue("dark");
   // The explicit logout added one new auth alert. The old success stays read.
   await exactButton(page, "通知 · 1").click();
@@ -375,6 +379,7 @@ async function command(op: string, arg: string) {
         .fill("fixture-password");
       await button("Sign in").click();
       if (op === "policy-open") {
+        await account(page);
         await button("Server settings").click();
         await expect(page.getByText("Server · Revision 1")).toBeVisible();
         await page.getByLabel("Active turns", { exact: true }).fill("6");
@@ -426,6 +431,7 @@ async function command(op: string, arg: string) {
     case "policy-reload":
       await button("Close settings").click();
       await expect(button("Server settings")).toBeFocused();
+      await account(page);
       await button("Server settings").click();
       await expect(page.getByText("Server · Revision 2")).toBeVisible();
       await verifyLimits();

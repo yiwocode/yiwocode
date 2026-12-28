@@ -1,3 +1,4 @@
+import { account } from "./desk";
 import { test, expect, type Page } from "@playwright/test";
 import { access, choose } from "./desk";
 
@@ -52,7 +53,7 @@ test("denied system permission keeps the inbox and stale approval checks", async
   await access(page, "member", url);
   const sid = await begin(page);
   await button(page, "Back to projects").click();
-  await inbox(page).click();
+  await button(page, "Inbox").click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).not.toContainText("private fixture message");
   await button(page, "Enable system notifications").click();
@@ -77,13 +78,13 @@ test("denied system permission keeps the inbox and stale approval checks", async
     page.on("request", (r) => {
       if (r.url().endsWith("/commands")) writes++;
     });
-    await inbox(page).click();
+    await button(page, "Inbox").click();
     await button(page, "Open approval").first().click();
     await expect(dialog).toContainText("This request is no longer pending");
     await expect(button(page, "Allow once")).toHaveCount(0);
     expect(writes).toBe(0);
     await page.keyboard.press("Escape");
-    await expect(inbox(page)).toBeFocused();
+    await expect(button(page, "Inbox")).toBeFocused();
   } finally {
     await other.close();
   }
@@ -94,6 +95,7 @@ test("opt-in posts only a generic update and follows a freshly authorized target
 }) => {
   await permission(page, "granted");
   await access(page, "peer", url);
+  await account(page);
   await inbox(page).click();
   await expect(page.locator("body")).not.toHaveAttribute("data-asked", "yes");
   await button(page, "Enable system notifications").click();
@@ -170,7 +172,7 @@ test("Chinese keyboard inbox in dark mode on a narrow screen", async ({
   await button(page, "中文").click();
   await expect(page.locator("html")).toHaveCSS(
     "background-color",
-    "rgb(39, 40, 42)",
+    "rgb(30, 31, 33)",
   );
   const launch = page.getByRole("button", { name: /^通知/ });
   await launch.focus();
@@ -207,6 +209,7 @@ test("a revoked inbox cursor refreshes from the head only once", async ({
     });
   });
   await access(page, "admin", url);
+  await account(page);
   await inbox(page).click();
   await button(page, "Older notifications").click();
   await expect(
@@ -223,6 +226,7 @@ test("polling distinguishes resource and network errors from a lost login", asyn
     status === 0 ? route.abort() : route.fulfill({ status }),
   );
   await access(page, "admin", url);
+  await account(page);
   await inbox(page).click();
   const problem = page.getByRole("dialog").getByRole("alert");
   await expect(problem).toContainText("Unable to verify access");
@@ -242,6 +246,7 @@ test("marking under a replaced login clears the old desk without posting", async
     route.fulfill({ json: { items: sample.slice(0, 1), nextCursor: null } }),
   );
   await access(page, "admin", url);
+  await account(page);
   await inbox(page).click();
   await expect(button(page, "Mark read")).toBeVisible();
   let writes = 0;
@@ -286,6 +291,7 @@ test("polling never advances the displayed mark-all boundary", async ({
     return route.fulfill({ json: { through: first.id, read: true } });
   });
   await access(page, "admin", url);
+  await account(page);
   await inbox(page).click();
   const scope = page.locator("#read-scope");
   await expect(scope).toContainText("All pages for this account");
@@ -316,6 +322,7 @@ test("an initially empty inbox excludes the first arrival until refresh", async 
     }),
   );
   await access(page, "admin", url);
+  await account(page);
   await inbox(page).click();
   await expect(
     page.getByText("No notifications", { exact: true }),

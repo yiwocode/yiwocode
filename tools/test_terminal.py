@@ -3600,7 +3600,7 @@ class TerminalTests(unittest.TestCase):
                     self.assertIn(b"Codex not found", self.expect("r recheck", b"p"))
                     setup = self.expect("Enter create private session", b"p")
                     self.assertIn(model.encode(), setup)
-                    self.assertIn(b"Chat only" if refusal else b"Review workspace tool requests", setup)
+                    self.assertIn(b"Chat only" if refusal else b"Review host tools", setup)
                     self.assertIn(b"off", setup)
                     self.assertFalse(posted or selections)
                     room = fresh_enter("Enter send")
@@ -3664,10 +3664,11 @@ class TerminalTests(unittest.TestCase):
                     done = self.expect("Enter send")
                     self.assertIn(b"Answer from host", done)
                     self.assertNotIn(b"Codex", done)
-                    self.assertNotIn(b"Ctrl+O", self.expect("Esc home"))
+                    # At 80 columns the last shortcut depends on the host capabilities.
+                    footer = self.expect("PgUp")
                     # A different client starts and finishes while we keep typing.
                     snap.update(activeTurn=dict(turnId=turn, state="running"), revision=snap["revision"] + 1)
-                    self.expect("Running")
+                    self.assertNotIn(b"Ctrl+O", footer + self.expect("Running"))
                     self.expect("Draft kept", b"\r")
                     snap.update(activeTurn=None, revision=snap["revision"] + 1)
                     self.expect("Completed")

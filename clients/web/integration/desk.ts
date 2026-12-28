@@ -16,3 +16,17 @@ export async function choose(page: Page) {
     .getByRole("combobox", { name: "Profile and model" })
     .selectOption({ label: "mock · deterministic" });
 }
+
+export async function account(page: Page) {
+  const site = page.locator('.site[data-workbench="true"]');
+  await site.waitFor({ state: "attached" });
+  await page.locator('.desk[aria-busy="false"]').waitFor({ state: "attached" });
+  if ((await site.locator("nav").getAttribute("data-expanded")) === "true")
+    return;
+  await page
+    .locator(
+      ".rail-account:visible, .site[data-workbench=true] .site-menu:visible",
+    )
+    .first()
+    .click();
+}

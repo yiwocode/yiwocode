@@ -33,8 +33,8 @@ test.describe("Chinese keyboard navigation", () => {
     const root = page.locator("html");
     await expect(theme).toBeFocused();
     await expect(theme).toHaveValue("system");
-    const dark = "rgb(39, 40, 42)";
-    const light = "rgb(252, 250, 245)";
+    const dark = "rgb(30, 31, 33)";
+    const light = "rgb(255, 255, 255)";
     await expect(root).toHaveCSS("background-color", dark);
     // On macOS ArrowDown opens a native menu. Use the focused select's
     // type-ahead and reset its search between choices by tabbing away.

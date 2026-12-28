@@ -1,15 +1,15 @@
 :root {
   font-family: Inter, Arial, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
   color-scheme: light dark;
-  --ink: light-dark(#252629, #fcfaf5);
-  --muted: light-dark(#6b6762, #c0bcb6);
-  --base: light-dark(#fcfaf5, #27282a);
-  --line: light-dark(#ded9d1, #49494b);
-  --panel: light-dark(#fffefa, #303134);
-  --action: light-dark(#994008, #ff9c5d);
-  --tint: light-dark(#ffecd9, #513622);
-  --soft: light-dark(#f5f2ec, #202123);
-  --orange: #ff8c47;
+  --ink: light-dark(#212225, #ffffff);
+  --muted: light-dark(#67696d, #abaeb4);
+  --base: light-dark(#ffffff, #1e1f21);
+  --line: light-dark(#e7e7e6, #333539);
+  --panel: light-dark(#ffffff, #1e1f21);
+  --action: light-dark(#b94b0d, #ffab78);
+  --tint: light-dark(#ffeadc, #472f22);
+  --soft: light-dark(#f2f2f1, #2b2c2f);
+  --orange: #ff8644;
   --on: #241d19;
   color: var(--ink);
   background: var(--base);
@@ -1625,37 +1625,37 @@ dialog.preferences {
 /* Preview the palettes independently of the page's saved appearance. */
 :is(.preferences, .appearance-preview)[data-theme="light"],
 .preferences[data-theme="system"] {
-  --ink: #252629;
-  --muted: #6b6762;
-  --panel: #fffefa;
-  --base: #fcfaf5;
-  --line: #ded9d1;
-  --action: #994008;
+  --ink: #212225;
+  --muted: #67696d;
+  --panel: #ffffff;
+  --base: #ffffff;
+  --line: #e7e7e6;
+  --action: #b94b0d;
 }
 :is(.preferences, .appearance-preview)[data-theme="dark"] {
-  --ink: #fcfaf5;
-  --muted: #c0bcb6;
-  --panel: #303134;
-  --base: #27282a;
-  --line: #49494b;
-  --action: #ff9c5d;
+  --ink: #ffffff;
+  --muted: #abaeb4;
+  --panel: #1e1f21;
+  --base: #1e1f21;
+  --line: #333539;
+  --action: #ffab78;
 }
 @media (prefers-color-scheme: dark) {
   .preferences[data-theme="system"] {
-    --ink: #fcfaf5;
-    --muted: #c0bcb6;
-    --panel: #303134;
-    --base: #27282a;
-    --line: #49494b;
-    --action: #ff9c5d;
+    --ink: #ffffff;
+    --muted: #abaeb4;
+    --panel: #1e1f21;
+    --base: #1e1f21;
+    --line: #333539;
+    --action: #ffab78;
   }
 }
 .appearance-preview[data-theme="system"] span {
-  background: linear-gradient(to right, #fffefa 50%, #303134 50%);
+  background: linear-gradient(to right, #ffffff 50%, #1e1f21 50%);
 }
 .appearance-preview[data-theme="system"] i {
   width: 36%;
-  background: #6b6762;
+  background: #67696d;
   position: relative;
 }
 .appearance-preview[data-theme="system"] i::after {
@@ -1665,5 +1665,5 @@ dialog.preferences {
   width: 100%;
   height: 100%;
   border-radius: inherit;
-  background: #c0bcb6;
+  background: #abaeb4;
 }

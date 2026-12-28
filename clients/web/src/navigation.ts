@@ -124,6 +124,8 @@ export function matches(
   return [
     entry.title,
     entry.projectName,
+    entry.session.profileId,
+    entry.session.model,
     entry.project && branches.get(entry.session.workspaceId),
   ].some((value) => value?.toLowerCase().includes(match));
 }

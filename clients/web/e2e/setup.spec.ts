@@ -353,7 +353,10 @@ test("project access changes only discard drafts for sessions no longer authoriz
     await note("Garden").click();
     await expect(message).toHaveValue("Garden draft");
     await back.click();
-    await page.getByRole("link", { name: /Library/ }).click();
+    await page
+      .locator(".project-list")
+      .getByRole("link", { name: /Library/ })
+      .click();
     await expect(page.getByText(/Codex is missing/)).toBeVisible();
     execute = false;
     await page.getByRole("button", { name: "Recheck" }).click();
@@ -361,7 +364,10 @@ test("project access changes only discard drafts for sessions no longer authoriz
     await note("Garden").click();
     await expect(message).toHaveValue("Garden draft");
     await back.click();
-    await page.getByRole("link", { name: /Library/ }).click();
+    await page
+      .locator(".project-list")
+      .getByRole("link", { name: /Library/ })
+      .click();
     await expect(page.getByText("Read-only project")).toBeVisible();
     revoked = true;
     await expect(page.getByRole("alert")).toContainText("access changed");

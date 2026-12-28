@@ -1,9 +1,11 @@
+import { account } from "./desk";
 import { expect, test, type Page } from "@playwright/test";
 import { access } from "./desk";
 const url = process.env.YIWO_SETTINGS!;
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
 async function open(page: Page) {
+  await account(page);
   await button(page, "Server settings").click();
   await expect(page.getByLabel("Active turns", { exact: true })).toBeVisible();
   await expect(
@@ -147,6 +149,7 @@ if (process.env.YIWO_SETTINGS_STAGE === "reset") {
     page,
   }) => {
     await access(page, "member", url);
+    await account(page);
     await button(page, "Server settings").click();
     await expect(page.getByRole("alert")).toContainText(
       "Administrator access required",

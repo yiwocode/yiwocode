@@ -1,3 +1,4 @@
+import { account } from "./desk";
 import { expect, test, type Page } from "@playwright/test";
 import { access } from "./desk";
 
@@ -8,6 +9,7 @@ const member = "2".padStart(32, "0");
 const admin = "1".padStart(32, "0");
 async function open(page: Page) {
   await access(page, "admin", url);
+  await account(page);
   await button(page, "Administration").click({ timeout: 4000 });
   await expect(
     page.getByText(/shared host requires mutual trust/i),

@@ -1,3 +1,4 @@
+import { account } from "./desk";
 import { test, expect, type Page } from "@playwright/test";
 import { access, choose } from "./desk";
 
@@ -107,6 +108,7 @@ test("incompatible targets receive nothing and late or mismatched results stay h
   await paste(page);
   await button(page, "Review files").click({ timeout: 3000 });
   await expect(page.getByRole("alert")).toContainText("does not support");
+  await account(page);
   await button(page, "中文").press("Enter");
   await expect(page.getByRole("alert")).toHaveText("目标不支持所选内容。");
   await expect(
@@ -158,6 +160,7 @@ test("switch before upload discards private selection, draft and device", async 
   });
   await button(page, "Review files").click({ timeout: 3000 });
   await expect(button(page, "Upload and verify")).toBeVisible();
+  await account(page);
   await button(page, "Switch service").click();
   await page.getByLabel("Trusted HTTPS or loopback origin").fill(target);
   await page.getByText("Review address").click();
@@ -194,6 +197,7 @@ test("lost upload reply stops the batch and preserves a stable key for explicit 
   await expect(page.getByRole("alert")).toContainText(
     "Some uploads may be stored",
   );
+  await account(page);
   await button(page, "中文").press("Enter");
   await expect(page.getByRole("alert")).toContainText("部分上传可能已保存");
   await button(page, "English").press("Enter");

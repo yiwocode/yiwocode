@@ -74,6 +74,7 @@ pub(in crate::infrastructure::login) struct Running {
     process: Live,
     native: Option<String>,
     decision: Option<(u64, bool)>,
+    permitted_read: Option<u64>,
     checking: Option<Pin<Box<dyn Future<Output = bool> + Send + Sync>>>,
     touched: Instant,
     stopping: Option<Instant>,
@@ -912,6 +913,7 @@ impl Preparing {
             process: live,
             native: None,
             decision: None,
+            permitted_read: None,
             checking: None,
             touched: Instant::now(),
             stopping: None,
@@ -1035,6 +1037,19 @@ impl Running {
         transition(&mut tx, &self.job, Step::Unknown { rate_limited }, clock()?).await?;
         commit(tx).await?;
         Ok((true, true))
+    }
+
+    fn optional_read(&self, key: u64) -> Option<&str> {
+        match &self.process {
+            Live::Pi(peer)
+                if !self.target.subagent
+                    && self.target.turn_model.is_none()
+                    && self.target.resource.is_none() =>
+            {
+                peer.pending_read(key)
+            }
+            _ => None,
+        }
     }
 
     async fn advance(&mut self, store: &mut Store, clock: &Clock) -> ProjectResult<(bool, bool)> {
@@ -1276,6 +1291,38 @@ impl Running {
         {
             tx.rollback().await?;
             return self.unknown(store, clock).await;
+        }
+        // A server-owned sandbox read is the only optional gate. Serialize its
+        // durable attempt and launch with revocation under the service mutex.
+        if let Event::Approval {
+            key, allow: true, ..
+        } = &event
+            && !stop
+            && state == "running"
+            && self.native.is_some()
+            && self.stopping.is_none()
+            && self.decision.is_none()
+            && self.permitted_read.is_none()
+            && let Some(path) = self.optional_read(*key)
+            && super::super::read_grants::attempt(
+                &mut tx,
+                super::super::read_grants::Attempt {
+                    session: self.job.session,
+                    login: &self.job.login,
+                    command: &self.job.command,
+                    ordinal: *key,
+                    path,
+                    now,
+                },
+            )
+            .await?
+        {
+            commit(tx).await?;
+            self.permitted_read = Some(*key);
+            if self.process.decide(*key, true).await.is_err() {
+                return self.unknown(store, clock).await;
+            }
+            return Ok((true, false));
         }
         let Some(done) = self.record(&mut tx, now, event).await? else {
             tx.rollback().await?;
