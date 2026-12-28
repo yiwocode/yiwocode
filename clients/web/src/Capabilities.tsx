@@ -402,6 +402,11 @@ export function reason(
       "Check the host connection and any existing native history, then retry.",
       "请检查主机连接和已有的原生历史后重试。",
     );
+  if (agent === "ACP" && status === "unavailable")
+    return t(
+      "Check the ACP host. After disconnecting, verify the original history in Manage session or start a new session if the peer cannot load history.",
+      "请检查 ACP 主机。断开后请在管理会话中核对原始历史。如对端无法加载历史，请新建会话。",
+    );
   switch (status) {
     case "denied":
       return t(

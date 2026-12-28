@@ -110,6 +110,10 @@ impl Access<'_> {
         .fetch_optional(&mut *db)
         .await?
         .ok_or(Error::Conflict)?;
+        // A connection-local handle is not an ACP session/load selector.
+        if !crate::domain::native::peer_id(&native) {
+            return Err(Error::Conflict);
+        }
         let selection = Selection {
             origin: None,
             input: Create {
@@ -212,7 +216,7 @@ impl RestoreStore for Store {
         if peer.opened().await.map_err(peer_error)? != plan.native {
             return Err(Error::Conflict);
         }
-        peer.drain_idle().await.map_err(peer_error)
+        peer.drain_idle().map_err(peer_error)
     }
     async fn activate_peer(
         &mut self,

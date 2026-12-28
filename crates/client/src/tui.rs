@@ -73,7 +73,7 @@ impl Agent {
 }
 
 fn valid_acp_target(model: &str, effort: &str) -> bool {
-    effort == "default" && valid_rpi_target(model, effort)
+    effort == "default" && yiwocode_protocol::native::acp_model(model)
 }
 
 fn valid_grok_target(model: &str, effort: &str) -> bool {

@@ -1,3 +1,4 @@
+import { checkAcpTarget } from "./sessions";
 import { describeCommand } from "./commandCopy";
 import { codexCommands, codexArgument, textOnlyCommand } from "./structured";
 import {
@@ -288,6 +289,8 @@ test("ACP only accepts its host-bound text target", () => {
       "acp",
     );
   expect(read({}).models).toEqual([target]);
+  const bare = { ...target, id: "other" };
+  expect(read({ models: [bare] }).models).toEqual([bare]);
   expect(
     available(read({}), {
       ...profile,
@@ -303,7 +306,7 @@ test("ACP only accepts its host-bound text target", () => {
   for (const changes of [
     { profileRevision: 0 },
     { profileRevision: undefined },
-    { models: [{ ...target, id: "other" }] },
+    { models: [{ ...target, id: "bad//id" }] },
     { models: [{ ...target, inputs: ["text", "image"] }] },
     { profiles: [profile] },
   ])
@@ -1356,4 +1359,19 @@ test("Codex completions describe the enabled native route", () => {
         (id) => id === route.feature,
       ),
     ).toBe(route.hint.en);
+});
+
+test("ACP preserves opaque model IDs with or without a provider", () => {
+  for (const id of ["one", "provider/model", "peer/org/test:1"])
+    expect(() => checkAcpTarget(id, "default")).not.toThrow();
+  for (const id of ["", "-flag", "bad id", "/missing", "peer//model"])
+    expect(() => checkAcpTarget(id, "default")).toThrow();
+  expect(() => checkAcpTarget("one", "high")).toThrow();
+});
+
+test("explains ACP recovery only after an authorized reply", () => {
+  expect(reason("unavailable", (en) => en, "ACP")).toContain(
+    "original history",
+  );
+  expect(reason("denied", (en) => en, "ACP")).toContain("Access denied");
 });

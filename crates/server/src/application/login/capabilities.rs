@@ -42,6 +42,7 @@ pub(crate) struct Scope {
     pub imported: bool,
     pub observed_mcp: Vec<String>,
     pub pending_mcp: bool,
+    pub acp_observed: crate::domain::native::AcpObservations,
     pub pending_codex: Option<&'static str>,
     // None denotes the text-only transport. An empty list awaits a live inventory.
     pub agy_tools: Option<Vec<&'static str>>,
@@ -446,7 +447,17 @@ impl Scope {
             Provider::Pi | Provider::Rpi | Provider::Claude => {
                 observations.extend(["thinking.status", "thinking.text"])
             }
-            Provider::Acp => observations.push("thinking.text"),
+            Provider::Acp => {
+                if self.acp_observed.thinking {
+                    observations.push("thinking.text");
+                }
+                if self.acp_observed.context {
+                    observations.extend(["context.used", "context.limit"]);
+                }
+                if self.acp_observed.tools {
+                    observations.push("toolEvents");
+                }
+            }
             Provider::Grok => {
                 observations.push("thinking.text");
                 if cfg!(any(target_os = "linux", windows)) {
@@ -467,7 +478,7 @@ impl Scope {
                 }
             }
         }
-        if matches!(self.provider, Provider::Pi | Provider::Acp) {
+        if self.provider == Provider::Pi {
             observations.extend(["context.used", "context.limit"]);
         }
         if self.provider == Provider::Codex {
@@ -1123,6 +1134,7 @@ mod tests {
             observed_mcp: vec![],
             pending_mcp: false,
             pending_codex: None,
+            acp_observed: Default::default(),
             agy_tools: None,
         }
     }
@@ -1595,6 +1607,26 @@ mod tests {
         let good = scope(Provider::Acp).report(reading(Status::Ready));
         assert!(yes(&good, "turn.start"));
         assert!(!good.catalog.features.contains_key("agent.delegate"));
+        assert!(!good.catalog.features.contains_key("toolEvents"));
+        let mut peer = scope(Provider::Acp);
+        for key in ["thinking.text", "context.used", "context.limit"] {
+            assert!(!good.catalog.features.contains_key(key));
+        }
+        peer.acp_observed.tools = true;
+        let observed = peer.report(reading(Status::Ready));
+        assert!(yes(&observed, "toolEvents"));
+        assert!(!observed.catalog.features.contains_key("thinking.text"));
+        let mut readings = scope(Provider::Acp);
+        readings.acp_observed.thinking = true;
+        readings.acp_observed.context = true;
+        let readings = readings.report(reading(Status::Ready));
+        for key in ["thinking.text", "context.used", "context.limit"] {
+            assert!(yes(&readings, key));
+        }
+        assert!(!readings.catalog.features.contains_key("toolEvents"));
+        for grant in ["tools.read", "tools.shell", "approval.allowOnce"] {
+            assert!(!observed.catalog.features.contains_key(grant));
+        }
         let mut stale = scope(Provider::Acp);
         stale.profile_revision += 1;
         let mut absent = scope(Provider::Acp);

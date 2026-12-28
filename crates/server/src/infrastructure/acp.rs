@@ -7,6 +7,7 @@ mod records;
 mod restore;
 #[cfg(test)]
 mod tests;
+mod tools;
 
 use serde_json::{Value, json};
 use std::{
@@ -133,7 +134,17 @@ enum Phase {
     Closed,
 }
 
+// The host must deliberately opt into a peer with no model selection.
+// The configuration spelling cannot be a native ID. Hash it unchanged in
+// the profile revision so a named model can never inherit this agreement.
+#[derive(Clone)]
+enum ModelExpectation {
+    Named(String),
+    NoModel,
+}
+
 pub struct Acp {
+    expected_model: Option<ModelExpectation>,
     generation: NonZeroU64,
     scope: String,
     cwd: String,
@@ -142,6 +153,7 @@ pub struct Acp {
     phase: Phase,
     pending: Option<Arc<Decision>>,
     seen: HashSet<String>,
+    tools: tools::Calls,
     history: Vec<AcpHistory>,
     proof: Option<restore::Proof>,
     peer_load: bool,
@@ -209,10 +221,12 @@ impl Acp {
             scope: access.scope.into(),
             cwd: approved.cwd.into(),
             session: None,
+            expected_model: None,
             features: policy.intersect(access.features),
             phase: Phase::Fresh,
             pending: None,
             seen: HashSet::new(),
+            tools: tools::Calls::default(),
             history: Vec::new(),
             proof: None,
             peer_load: false,

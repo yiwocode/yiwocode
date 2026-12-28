@@ -131,8 +131,8 @@ export function SessionTools({
               room.profile === "acp" &&
               (notice === "conflict" || notice === "unavailable")
                 ? t(
-                    "Could not reopen ACP. Check the original history, host settings and permissions. No message sent.",
-                    "无法重新打开 ACP。请核对原历史、主机设置和权限。未发送消息。",
+                    "Could not reopen ACP. Check history support and host access. Without matching history, start a new session. No message sent.",
+                    "无法重新打开 ACP。请核对历史加载能力和主机权限。没有匹配的历史时，请新建会话。未发送消息。",
                   )
                 : messages[notice]}
             </p>
@@ -169,12 +169,12 @@ export function SessionTools({
             <p>
               {room.archived
                 ? t(
-                    "Reopen checks the original peer and complete history without sending messages. If verification fails, check the host and access. The archive stays readable.",
-                    "重新打开会核对原对端和完整历史，不会发送消息。若核对失败，请检查主机和权限。归档仍可阅读。",
+                    "Reopening requires the original peer to load matching text history. Without history support or with replayed tool calls or thinking, the archive stays read-only. No message is sent.",
+                    "重新打开要求原对端能加载匹配的纯文本历史。若不支持加载历史，或回放包含工具调用或思考记录，归档将保持只读。不会发送消息。",
                   )
                 : t(
-                    "Archiving stops the peer. Reopening requires matching history on the host.",
-                    "归档会停止对端。重新打开需要主机历史匹配。",
+                    "Archiving stops the peer. Reopening requires history support and matching text. Replays with tool calls or thinking stay read-only.",
+                    "归档会停止对端。只有对端支持加载历史且纯文本完全匹配才能重新打开。含工具调用或思考记录的回放将保持只读。",
                   )}
             </p>
           )}

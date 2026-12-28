@@ -218,8 +218,8 @@ impl Settings {
                 } else if self.acp && matches!(change, Change::Reopen) {
                     frame.rows.push(
                         tr(
-                            "Check original peer and complete history. No messages sent.",
-                            "核对原对端和完整历史，不发送消息。",
+                            "Verify peer and text-only history. No messages sent.",
+                            "核对原对端和完整的纯文本历史，不发送消息。",
                         )
                         .into(),
                     );
@@ -227,8 +227,8 @@ impl Settings {
                     frame.rows.push(
                         if self.acp {
                             tr(
-                                "Stops ACP. Reopening requires matching history on the host.",
-                                "停止 ACP。重新打开需要主机历史匹配。",
+                                "Stops ACP. No history load or non-text replay means read-only.",
+                                "停止 ACP。对端不支持加载历史或回放含非文本记录时，归档将保持只读。",
                             )
                         } else {
                             tr("Existing viewers keep access.", "现有查看者保留访问权限。")

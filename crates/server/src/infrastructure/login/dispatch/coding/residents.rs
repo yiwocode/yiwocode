@@ -73,6 +73,46 @@ impl Pool {
         Ok(())
     }
 
+    pub(in crate::infrastructure::login) fn acp_connection(
+        &mut self,
+        session: SessionId,
+        native: &str,
+        directory: &std::path::Path,
+        model: &str,
+    ) -> Option<(
+        [u8; 16],
+        crate::domain::native::Probe,
+        crate::domain::native::AcpObservations,
+    )> {
+        // Only consume immediately available idle notifications. An active
+        // turn owns its reader until it reaches a terminal event.
+        if let Some(index) = self.idle.iter().position(|r| r.session == session)
+            && let Live::Acp(peer) = &mut self.idle[index].live
+            && peer.drain_idle().is_err()
+        {
+            self.idle.remove(index);
+            return None;
+        }
+        let process = self
+            .idle
+            .iter()
+            .find(|r| r.session == session)
+            .map(|r| &r.live)
+            .or_else(|| {
+                self.active
+                    .iter()
+                    .find(|r| r.job.session == session)
+                    .map(|r| &r.process)
+            })?;
+        let Live::Acp(peer) = process else {
+            return None;
+        };
+        peer.matches(native, directory, model).then(|| {
+            let (generation, probe) = peer.agreement();
+            (generation, probe, peer.observations())
+        })
+    }
+
     pub(in crate::infrastructure::login) fn release_acp(&mut self, session: SessionId) {
         self.idle
             .retain(|r| r.session != session || !matches!(r.live, Live::Acp(_)));
@@ -118,7 +158,7 @@ impl Preparing {
         {
             return None;
         }
-        if peer.drain_idle().await.is_err() {
+        if peer.drain_idle().is_err() {
             slots.remove(index);
             return None;
         }

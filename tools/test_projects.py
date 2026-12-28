@@ -2267,6 +2267,66 @@ class AcpRestoreTests(NativeReplayTests):
     def reopen(self, key, status=200):
         return self.change("reopen", self.archived["revision"], key, status)
 
+    def test_acp_capabilities_follow_only_the_resident_connection(self):
+        def capabilities():
+            return self.request(self.address, self.path + "/capabilities", 200, self.member)[0]
+
+        self.reopen("resume-original")
+        before = self.received()
+        first = capabilities()
+        self.assertEqual(first["status"], "ready")
+        self.assertEqual(first["capabilityCatalog"]["mode"], "acp")
+        self.assertEqual(capabilities()["generation"], first["generation"])
+        self.assertEqual(self.received(), before)
+
+        self.change("archive", self.snapshot()["revision"], "park-again")
+        self.archived = self.snapshot()
+        self.reopen("resume-again")
+        self.assertEqual(self.received(), before + ["initialize", "session/load"])
+        second = capabilities()
+        self.assertEqual(second["status"], "ready")
+        self.assertNotEqual(first["generation"], second["generation"])
+        with (self.root / "acp").open("a") as launcher:
+            launcher.write("# changed profile\n")
+        self.assertEqual(capabilities()["status"], "unavailable")
+        self.assertEqual(self.received(), before + ["initialize", "session/load"])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM dispatch_attempts").fetchone(), (1,))
+
+    def test_model_change_blocks_queued_text(self):
+        self.reopen("restore")
+        hold = self.root / "hold-prompt"
+        hold.touch()
+        self.submit(self.command("second"))
+        self.wait_received("second")
+        self.wait_for("running")
+        self.enqueue("later")
+        (self.root / "new-selection").write_text("different")
+        hold.unlink()
+        self.assert_blocked_without_attempt(2)
+
+    def test_idle_model_change_invalidates_capabilities(self):
+        self.reopen("restore")
+        (self.root / "new-selection").write_text("different")
+        (self.root / "idle-update").touch()
+        self.submit(self.command("second"))
+        self.wait_received("selection-update")
+        self.wait_for(None)
+        before = self.received()
+        catalog = self.request(self.address, self.path + "/capabilities", 200, self.member)[0]
+        self.assertEqual(catalog["status"], "unavailable")
+        self.assertEqual(self.received(), before)
+        self.assertEqual(before.count("session/prompt"), 2)
+
+    def test_unchanged_model_allows_another_prompt(self):
+        self.reopen("restore")
+        (self.root / "new-selection").write_text(self.model)
+        for text in ("second", "third"):
+            self.submit(self.command(text))
+            self.wait_received(text)
+            self.wait_for(None)
+            self.assertEqual(self.received().count(text), 1)
+
     def test_changed_launcher_blocks_queued_text(self):
         self.reopen("restore")
         hold = self.root / "hold-prompt"

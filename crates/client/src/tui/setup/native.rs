@@ -1112,8 +1112,8 @@ impl Setup {
                     )
                 } else if self.agent == Agent::Acp {
                     tr(
-                        "  Text only · Permission requests denied · Model checked at creation",
-                        "  仅文本 · 自动拒绝权限请求 · 创建时核对模型",
+                        "  Text only · Permission requests denied · Host profile checked at creation",
+                        "  仅文本 · 自动拒绝权限请求 · 创建时核对主机配置",
                     )
                 } else if self.agent == Agent::Rpi {
                     if data.workspace_tools {
@@ -1194,8 +1194,8 @@ impl Setup {
                         )
                     } else if self.agent == Agent::Acp {
                         tr(
-                            "  After restart, archive and verify original history to reconnect.",
-                            "  重启后可归档并核对原历史来重新连接。",
+                            "  Without history loading, start a new session after disconnecting.",
+                            "  对端不支持加载历史时，断开后请新建会话。",
                         )
                     } else {
                         tr(

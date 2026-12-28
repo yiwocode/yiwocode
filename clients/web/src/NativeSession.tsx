@@ -560,7 +560,19 @@ export function NativeSession(props: Props) {
   const [configuring, configure] = useState(false);
   const [menu, showMenu] = useState(false);
   const [busy, wait] = useState(false);
-  const [capabilityView, inspect] = useState<boolean | string>(false);
+  const [capabilityView, setCapabilityView] = useState<boolean | string>(false);
+  function inspect(next: boolean | string) {
+    // A resident ACP process may exit without changing the session revision.
+    if (
+      next &&
+      !capabilityView &&
+      target.provider === "acp" &&
+      !availability.loading &&
+      !availability.denied
+    )
+      availability.refresh();
+    setCapabilityView(next);
+  }
   const [fork, previewFork] = useState<BranchPreview>();
   const [branch, setBranch] = useState<string>();
   const trigger = useRef<HTMLButtonElement>(null);

@@ -45,6 +45,7 @@ impl Drop for Pending {
     }
 }
 struct Report {
+    connection_bound: bool,
     resources: Vec<Resource>,
     cycle: Vec<CycleChoice>,
     branch_points: Vec<u32>,
@@ -513,6 +514,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         vec![]
     };
     Some(Report {
+        connection_bound: acp,
         resources,
         cycle,
         current,
@@ -533,6 +535,7 @@ impl Menu {
     #[cfg(test)]
     pub(super) fn enable(&mut self, feature: &'static str) {
         self.report = Some(Report {
+            connection_bound: false,
             claude: None,
             ready: true,
             resources: vec![],
@@ -705,7 +708,14 @@ impl Menu {
     pub(super) fn open(&mut self) {
         // A background probe can race a prompt transition. Retry once on
         // explicit entry without replacing a live lookup or a denial.
-        if self.report.is_none() && self.pending.is_none() {
+        // An ACP connection can disappear without a new session revision.
+        if self
+            .report
+            .as_ref()
+            .is_none_or(|report| report.connection_bound)
+            && self.pending.is_none()
+        {
+            self.report = None;
             self.invalidate();
         }
         self.inspection = Lookup::Basic;
@@ -1090,6 +1100,7 @@ impl Room {
             Err(oneshot::error::TryRecvError::Empty) => return false,
             Ok(Ok(data)) => decode(data, self.replay.snapshot(), pending.lookup),
             Ok(Err(Error::Denied | Error::Status(403))) => Some(Report {
+                connection_bound: false,
                 claude: None,
                 message: tr(
                     "Access denied. Check project access.",
@@ -2482,6 +2493,10 @@ mod tests {
         menu.open();
         assert_eq!(menu.scoped, Some(scope));
         assert!(menu.has("extension.ui.select"));
+        menu.report.as_mut().unwrap().connection_bound = true;
+        menu.open();
+        assert!(menu.scoped.is_none());
+        assert!(menu.report.is_none());
     }
 
     #[test]

@@ -1,6 +1,14 @@
 //! Host observations have no authority to create sessions or dispatch a turn.
 pub(crate) const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
+/// Optional notifications verified on one live ACP connection. No permissions.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AcpObservations {
+    pub tools: bool,
+    pub thinking: bool,
+    pub context: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Provider {
     Codex,
