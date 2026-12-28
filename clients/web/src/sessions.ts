@@ -547,7 +547,8 @@ export function safeText(value: unknown) {
 }
 
 export function checkAcpTarget(model: string, effort: string) {
-  checkRpiTarget(model, effort);
+  if (model.includes("/")) checkProviderModel(model);
+  else check(nativeModel(model));
   check(effort === "default");
 }
 export function nativeModel(id: string) {

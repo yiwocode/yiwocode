@@ -59,4 +59,15 @@ for line in sys.stdin:
             update(False, "reply")
     else:
         raise ValueError("unexpected method")
-    emit(id=request["id"], result=result)
+    idle_update = (root / "idle-update").exists()
+    if idle_update:
+        emit(id=request["id"], result=result)
+    if method == "session/prompt" and (root / "new-selection").is_file():
+        choice = (root / "new-selection").read_text()
+        option = dict(id="engine", category="model", currentValue=choice)
+        other = dict(id="mode", currentValue="plan")
+        message = dict(sessionUpdate="config_option_update", configOptions=[other, option])
+        emit(method="session/update", params=dict(sessionId=native, update=message))
+        record("selection-update")
+    if not idle_update:
+        emit(id=request["id"], result=result)

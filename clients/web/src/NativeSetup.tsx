@@ -793,8 +793,8 @@ export function NativeSetup({
                   )
                 : provider === "acp"
                   ? t(
-                      "Permission requests denied. Model checked at creation. After a restart, archive and verify the original history to reconnect.",
-                      "自动拒绝权限请求。创建时核对模型。重启后可归档并核对原历史来重新连接。",
+                      "Permission requests denied. The host checks the model setting at creation. Without history loading, start a new session after disconnecting.",
+                      "自动拒绝权限请求。创建时核对主机模型配置。对端不支持加载历史时，断开后请新建会话。",
                     )
                   : provider === "pi"
                     ? t(

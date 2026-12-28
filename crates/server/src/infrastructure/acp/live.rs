@@ -2,12 +2,13 @@
 //! by name or replays a transcript to replace a lost native session.
 mod host;
 use super::{Acp, AcpAccess, AcpError, AcpEvent, AcpFeatures, AcpLauncher, Line, MAX_FRAME, Phase};
+use crate::domain::native::AcpObservations;
 use crate::infrastructure::{
     coding::Event,
     supervisor::{self, Owned},
 };
 use host::Host;
-pub(crate) use host::probe;
+pub(crate) use host::{inspect_connection, probe};
 use std::{io, num::NonZeroU64, path::Path, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -57,13 +58,37 @@ fn access<'a>(scope: &'a str, session: Option<&'a str>) -> AcpAccess<'a> {
         features: POLICY,
     }
 }
+// A peer without session/load may reuse session IDs in every process.
+// Keep the real ID on the wire. The single-session connection owns a
+// distinct storage key outside the namespace of restorable peer IDs.
+fn binding_key(loadable: bool, connection: [u8; 16], session: &str) -> String {
+    if loadable {
+        session.into()
+    } else {
+        format!("connection/{:032x}", u128::from_be_bytes(connection))
+    }
+}
+
+#[test]
+fn acp_local_ids_are_scoped_to_one_connection_and_never_reloaded() {
+    let id = "sess-2-1";
+    let first = binding_key(false, [1; 16], id);
+    assert_ne!(first, binding_key(false, [2; 16], id));
+    assert!(!crate::domain::native::peer_id(&first));
+    assert_eq!(binding_key(true, [1; 16], id), id);
+    assert_eq!(binding_key(true, [2; 16], id), id);
+}
+
 pub(crate) struct Live {
+    connection: [u8; 16],
     host: Host,
+    observed: AcpObservations,
     version: Option<String>,
     reservation: supervisor::Reservation,
     rpc: Acp,
     scope: String,
     session: Option<String>,
+    binding: Option<String>,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     guard: supervisor::Guard,
@@ -78,7 +103,7 @@ pub(crate) struct Live {
 impl Live {
     pub(crate) async fn prepare(path: &Path, model: &str, revision: i64) -> Result<Self> {
         let live = timeout(Duration::from_secs(6), Self::connect(Some(path))).await??;
-        if live.host.model != model || live.host.revision != revision {
+        if live.host.model.label() != model || live.host.revision != revision {
             return Err(Error::Profile);
         }
         Ok(live)
@@ -99,16 +124,22 @@ impl Live {
         let scope = host.name.clone();
         let grant = access(&scope, None);
         let mut rpc = Acp::new(NonZeroU64::MIN, spec, spec, POLICY, grant)?;
+        rpc.expected_model = Some(host.model.clone());
         let init = rpc.initialize(grant)?;
         let reservation = supervisor::Reservation::default();
         let child = Owned::launch_reserved(host.command()?, permit, reservation.clone()).await?;
+        let mut connection = [0; 16];
+        getrandom::fill(&mut connection).map_err(io::Error::other)?;
         let mut live = Self {
+            connection,
             host,
+            observed: AcpObservations::default(),
             version: None,
             reservation,
             rpc,
             scope,
             session: None,
+            binding: None,
             input: child.input.ok_or(Error::Unavailable)?,
             output: BufReader::new(child.output),
             guard: child.guard,
@@ -178,14 +209,16 @@ impl Live {
             };
             let result = &serde_json::from_slice::<serde_json::Value>(&line)
                 .map_err(AcpError::from)?["result"];
-            if result["models"]["currentModelId"] != self.host.model
+            if !self.host.model.accepts(result)
                 || !result["_meta"]["piAcp"]["startupInfo"].is_null()
                 || !crate::domain::native::peer_id(&session)
             {
                 return Err(Error::Profile);
             }
-            self.session = Some(session.clone());
-            Ok(session)
+            let key = binding_key(self.rpc.peer_load, self.connection, &session);
+            self.session = Some(session);
+            self.binding = Some(key.clone());
+            Ok(key)
         })
         .await?
     }
@@ -217,10 +250,18 @@ impl Live {
     }
 
     pub(crate) fn matches(&self, session: &str, path: &Path, model: &str) -> bool {
-        self.session.as_deref() == Some(session)
+        self.binding.as_deref() == Some(session)
+            && self.rpc.phase != Phase::Closed
+            && self.session == self.rpc.session
             && path == Path::new(&self.rpc.cwd)
-            && model == self.host.model
+            && model == self.host.model.label()
             && !self.guard.exited()
+    }
+    pub(crate) fn observations(&self) -> AcpObservations {
+        AcpObservations {
+            tools: self.rpc.tools.observed(),
+            ..self.observed
+        }
     }
     pub(crate) fn denied(&self) -> bool {
         self.denied
@@ -243,7 +284,7 @@ impl Live {
     }
     // Never attribute startup notifications or buffered text between prompts
     // to the next dispatch. A stray reply invalidates the resident peer.
-    pub(crate) async fn drain_idle(&mut self) -> Result<()> {
+    pub(crate) fn drain_idle(&mut self) -> Result<()> {
         use futures_util::FutureExt;
         if self.rpc.settled() {
             self.rpc.phase = Phase::Ready;
@@ -308,12 +349,21 @@ impl Live {
             let grant = access(&self.scope, self.session.as_deref());
             let before = self.rpc.context;
             let event = self.rpc.receive(1, grant, &line)?;
+            if let Some((ordinal, stage)) = self.rpc.tools.event.take() {
+                return Ok(Event::Tool {
+                    ordinal,
+                    stage,
+                    text: String::new(),
+                });
+            }
             if let Some(text) = self.rpc.thought.take() {
+                self.observed.thinking |= !text.is_empty();
                 return Ok(Event::Thinking(
                     crate::domain::display::thinking::Signal::Delta(text.to_string()),
                 ));
             }
             if self.rpc.context != before && self.rpc.phase == Phase::Prompt {
+                self.observed.context |= self.rpc.context.is_some();
                 self.revision = self
                     .revision
                     .checked_add(1)

@@ -1,6 +1,37 @@
 //! Response correlation and staged, text-only history projection.
 use super::*;
 
+impl ModelExpectation {
+    // A config update is a replacement list. Omission does not switch a
+    // model. A declared selection must agree with the original host target.
+    pub(super) fn accepts_options(&self, options: &Value) -> bool {
+        let Some(rows) = options.as_array() else {
+            return false;
+        };
+        let mut selected = false;
+        for row in rows {
+            let Some(option) = row["id"].as_str().filter(|s| identifier(s)) else {
+                return false;
+            };
+            let category = match row.get("category") {
+                None | Some(Value::Null) => "",
+                Some(Value::String(name)) => name.as_str(),
+                _ => return false,
+            };
+            if option.eq_ignore_ascii_case("model") || category.eq_ignore_ascii_case("model") {
+                let Self::Named(expected) = self else {
+                    return false;
+                };
+                if selected || row["currentValue"].as_str() != Some(expected.as_str()) {
+                    return false;
+                }
+                selected = true;
+            }
+        }
+        true
+    }
+}
+
 fn flag(v: &Value, key: &str) -> Result<bool> {
     match v.get(key) {
         None => Ok(false),
@@ -38,6 +69,7 @@ impl Acp {
         access: AcpAccess<'_>,
         bytes: &[u8],
     ) -> Result<Option<AcpEvent>> {
+        self.tools.event = None;
         let result = self.record(generation, access, bytes);
         if result.is_err() {
             self.close()
@@ -169,6 +201,10 @@ impl Acp {
                     }
                     _ => return Err(AcpError::Protocol),
                 };
+                if matches!(event, AcpEvent::Completed) && self.tools.unfinished() {
+                    return Err(AcpError::Protocol);
+                }
+                self.tools.interrupt();
                 self.phase = Phase::Settled;
                 self.context = None;
                 Ok(Some(event))
@@ -183,6 +219,12 @@ impl Acp {
         }
         let u = &p["update"];
         let user = match id(&u["sessionUpdate"])? {
+            "tool_call" | "tool_call_update"
+                if matches!(self.phase, Phase::Prompt | Phase::Cancel) =>
+            {
+                self.tools.receive(u, u["sessionUpdate"] == "tool_call")?;
+                return Ok(None);
+            }
             "agent_message_chunk" => false,
             "user_message_chunk" if self.phase == Phase::Loading => true,
             "agent_thought_chunk" if self.proof.is_some() => return Err(AcpError::Unsupported),
@@ -197,10 +239,17 @@ impl Acp {
                 }
                 return Ok(None);
             }
-            "available_commands_update"
-            | "current_mode_update"
-            | "config_option_update"
-            | "session_info_update" => return Ok(None),
+            "config_option_update" => {
+                if let Some(expected) = &self.expected_model
+                    && !expected.accepts_options(&u["configOptions"])
+                {
+                    return Err(AcpError::Protocol);
+                }
+                return Ok(None);
+            }
+            "available_commands_update" | "current_mode_update" | "session_info_update" => {
+                return Ok(None);
+            }
             "usage_update" => {
                 if self.phase == Phase::Prompt {
                     let used = u["used"].as_u64().ok_or(AcpError::Protocol)?;

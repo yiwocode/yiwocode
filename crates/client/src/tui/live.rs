@@ -1160,8 +1160,8 @@ impl Room {
                         tr("ACP session already open.", "ACP 会话已打开。")
                     } else {
                         tr(
-                            "Cannot reopen ACP. Check host history, access and slots.",
-                            "无法重新打开 ACP。请核对主机历史、权限和名额。",
+                            "Cannot reopen ACP. Check access or start a new session.",
+                            "无法重新打开 ACP。请核对主机权限或新建会话。",
                         )
                     }
                     .into();

@@ -212,11 +212,35 @@ pub(super) async fn plan(
         stamp.update(branch.history.as_bytes());
     }
     let pi_compactable = source.as_ref().is_some_and(|(_, allowed)| *allowed);
+    let mut acp_observed = crate::domain::native::AcpObservations::default();
+    let agreement = if provider == Provider::Acp {
+        store
+            .4
+            .acp_connection(
+                session,
+                row.try_get("native_id")?,
+                &directory,
+                row.try_get("model")?,
+            )
+            .map(|(connection, probe, observed)| {
+                acp_observed = observed;
+                stamp.update(connection);
+                stamp.update([
+                    observed.tools.into(),
+                    observed.thinking.into(),
+                    observed.context.into(),
+                ] as [u8; 3]);
+                probe
+            })
+    } else {
+        None
+    };
     let scope = Scope {
         pi_compactable,
         read_state,
         rewind,
         forkable,
+        acp_observed,
         agy_tools,
         pending_codex,
         imported: row.try_get("imported")?,
@@ -235,12 +259,7 @@ pub(super) async fn plan(
         revision: row.try_get("revision")?,
         state: row.try_get("state")?,
         held: row.try_get("held")?,
-        resident: provider != Provider::Acp
-            || store
-                .4
-                .acp_sessions
-                .iter()
-                .any(|(id, peer)| *id == session && peer.strong_count() > 0),
+        resident: provider != Provider::Acp || agreement.is_some(),
         approval: request
             .as_ref()
             .filter(|(kind, _, _)| kind == "approval")
@@ -274,7 +293,17 @@ pub(super) async fn plan(
             })
         }) as Exporter
     });
-    let inspection = if provider == Provider::Claude && scope.state == "idle" && !scope.held {
+    let inspection = if provider == Provider::Acp {
+        Some(Box::new(
+            move |_| -> crate::application::login::capabilities::Inspection {
+                Box::pin(async move {
+                    let probe =
+                        crate::infrastructure::acp::live::inspect_connection(agreement).await;
+                    (probe, None, Default::default())
+                })
+            },
+        ) as _)
+    } else if provider == Provider::Claude && scope.state == "idle" && !scope.held {
         let native = row.try_get("native_id")?;
         let effort = scope.effort.clone();
         Some(Box::new(

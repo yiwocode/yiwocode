@@ -578,3 +578,154 @@ fn restore_joins_only_contiguous_fragments_with_a_unique_id() {
         assert!(send(&mut rpc, ACTIVE, item).is_err());
     }
 }
+
+#[test]
+fn acp_tool_outcomes_are_scoped_correlated_and_never_authorize_callbacks() {
+    use crate::infrastructure::coding::ToolStage;
+    let peer = Peer { rich: false };
+    let begin = || {
+        let mut a = new(ALL);
+        peer.handshake(&mut a);
+        peer.start(&mut a);
+        let request = peer.prompt(&mut a);
+        (a, request)
+    };
+    let frame = |event: &str, key: &str, status: &str| {
+        json!({
+            "method":"session/update","params":{"sessionId":"s","update":{
+                "sessionUpdate":event, "toolCallId":key, "status":status,
+                "title":"private", "kind":"read","rawOutput":"private"
+            }}
+        })
+    };
+    let first = frame("tool_call", "a", "in_progress");
+    let done = frame("tool_call_update", "a", "completed");
+    let (mut a, request) = begin();
+    send(&mut a, ACTIVE, first.clone()).unwrap();
+    assert!(matches!(
+        a.tools.event.take(),
+        Some((1, ToolStage::Started("ACP read")))
+    ));
+    send(&mut a, ACTIVE, frame("tool_call", "b", "failed")).unwrap();
+    assert!(matches!(
+        a.tools.event.take(),
+        Some((2, ToolStage::FailedSnapshot("ACP read")))
+    ));
+    send(&mut a, ACTIVE, done.clone()).unwrap();
+    assert!(matches!(
+        a.tools.event.take(),
+        Some((1, ToolStage::Completed(None)))
+    ));
+    assert!(matches!(
+        send(&mut a, ACTIVE, terminal(request, "end_turn")).unwrap(),
+        Some(AcpEvent::Completed)
+    ));
+    peer.prompt(&mut a);
+    assert!(send(&mut a, ACTIVE, done.clone()).is_err());
+
+    let (mut waiting, request) = begin();
+    send(
+        &mut waiting,
+        ACTIVE,
+        frame("tool_call", "tool", "in_progress"),
+    )
+    .unwrap();
+    waiting.tools.event.take();
+    send(
+        &mut waiting,
+        ACTIVE,
+        frame("tool_call_update", "tool", "pending"),
+    )
+    .unwrap();
+    assert!(waiting.tools.event.is_none());
+    let ticket = pending(&mut waiting);
+    let response = waiting.reject(ACTIVE, &ticket).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&response).unwrap()["result"]["outcome"]["optionId"],
+        "no"
+    );
+    send(
+        &mut waiting,
+        ACTIVE,
+        frame("tool_call_update", "tool", "in_progress"),
+    )
+    .unwrap();
+    send(
+        &mut waiting,
+        ACTIVE,
+        frame("tool_call_update", "tool", "failed"),
+    )
+    .unwrap();
+    assert!(matches!(
+        waiting.tools.event.take(),
+        Some((1, ToolStage::Failed))
+    ));
+    assert!(matches!(
+        send(&mut waiting, ACTIVE, terminal(request, "end_turn")).unwrap(),
+        Some(AcpEvent::Completed)
+    ));
+
+    for bad in [
+        first.clone(),
+        frame("tool_call_update", "b", "completed"),
+        frame("tool_call_update", "a", "unknown"),
+    ] {
+        let (mut a, _) = begin();
+        send(&mut a, ACTIVE, first.clone()).unwrap();
+        assert!(send(&mut a, ACTIVE, bad).is_err());
+        assert!(!a.settled());
+    }
+    let (mut a, request) = begin();
+    send(&mut a, ACTIVE, first).unwrap();
+    assert!(send(&mut a, ACTIVE, terminal(request, "end_turn")).is_err());
+}
+
+#[test]
+fn acp_config_updates_cannot_retarget_a_live_session() {
+    for (model, options, allowed) in [
+        (
+            ModelExpectation::NoModel,
+            json!([{"id":"model","currentValue":"x"}]),
+            false,
+        ),
+        (
+            ModelExpectation::NoModel,
+            json!([{"id":"choice","category":"model","currentValue":"x"}]),
+            false,
+        ),
+        (
+            ModelExpectation::NoModel,
+            json!([{"id":"mode","currentValue":"plan"}]),
+            true,
+        ),
+        (
+            ModelExpectation::Named("x".into()),
+            json!([{"id":"model","currentValue":"y"}]),
+            false,
+        ),
+        (
+            ModelExpectation::Named("x".into()),
+            json!([{"id":"model","currentValue":"x"}]),
+            true,
+        ),
+        (
+            ModelExpectation::Named("x".into()),
+            json!([{"id":"mode","currentValue":"plan"}]),
+            true,
+        ),
+        (
+            ModelExpectation::Named("x".into()),
+            json!([{"id":"model"}]),
+            false,
+        ),
+    ] {
+        let mut a = new(ALL);
+        let peer = Peer { rich: true };
+        peer.handshake(&mut a);
+        peer.start(&mut a);
+        a.expected_model = Some(model);
+        let event = json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":options}}});
+        assert_eq!(send(&mut a, ACTIVE, event).is_ok(), allowed);
+        assert_eq!(a.prompt(ACTIVE, "next", None).is_ok(), allowed);
+    }
+}

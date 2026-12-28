@@ -53,7 +53,7 @@ impl Selection {
             || c.overrides.is_some()
             || !c.model.as_deref().is_some_and(|model| {
                 if c.profile == "acp" {
-                    self.effort == "default" && rpi_target(model, &self.effort).is_some()
+                    self.effort == "default" && yiwocode_protocol::native::acp_model(model)
                 } else if matches!(c.profile.as_str(), "grok" | "agy") {
                     yiwocode_protocol::native::model_id(model) && self.effort == "default"
                 } else if c.profile == "claude" {

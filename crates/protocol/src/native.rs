@@ -11,6 +11,26 @@ pub fn model_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-/:@+".contains(&b))
 }
 
+/// ACP peers can report an unqualified model ID. Preserve the complete
+/// negotiated string, including any namespace that the peer supplied.
+pub fn acp_model(id: &str) -> bool {
+    if id.contains('/') {
+        provider_model(id).is_some()
+    } else {
+        model_id(id)
+    }
+}
+
+#[test]
+fn acp_models_do_not_require_a_provider_namespace() {
+    for id in ["one", "custom@2", "peer/model", "peer/org/test:1"] {
+        assert!(acp_model(id));
+    }
+    for id in ["", "bad id", "a//b", "/missing", "-option", "a/-flag", "a/"] {
+        assert!(!acp_model(id));
+    }
+}
+
 /// The provider occupies the first segment. The remaining opaque model ID
 /// may include a namespace (for example an upstream model repository).
 pub fn provider_model(target: &str) -> Option<(&str, &str)> {
