@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import { preview } from "vite";
 
 for (const scenario of [
+  "handoff",
   "refusal",
   "unknown",
   "revoked",
@@ -123,9 +124,53 @@ for (const scenario of [
       );
       await page.goto(`http://127.0.0.1:${address.port}/#session/${sid}`);
       await first;
+      if (scenario === "handoff") {
+        await page.route("**/native?provider=claude", (route) =>
+          route.fulfill({
+            json: {
+              provider: "claude",
+              git: true,
+              host: binding.host,
+              root: binding.root,
+              workspaceId: project.workspaceId,
+              canManage: false,
+              status: "ready",
+              profiles: [],
+              models: ["claude-sonnet-4-6"].map((id) => ({
+                id,
+                inputs: ["text"],
+                efforts: ["default", "low"],
+                defaultEffort: "default",
+              })),
+            },
+          }),
+        );
+        await page.locator(".modelName").click();
+        await page
+          .locator(".optGrid button")
+          .filter({ hasText: "Claude Code" })
+          .click();
+        await page
+          .locator("#modelList .option")
+          .filter({ hasText: "claude-sonnet-4-6" })
+          .click();
+        await expect(page.getByRole("dialog")).toContainText(
+          "Destination effort · Default",
+        );
+        const preview = page.waitForRequest("**/sessions/*/handoffs");
+        await button("Preview").click();
+        expect((await preview).postDataJSON()).toMatchObject({
+          targetModel: "claude-sonnet-4-6",
+          targetEffort: "default",
+          targetProfileId: "claude",
+          mode: "Summary",
+        });
+        expect(writes).toBe(0);
+        return;
+      }
       await draft.fill("Continue here");
       if (!broken) {
-        await button("Send").click();
+        await button("Send message").click();
         await expect.poll(() => writes).toBe(1);
       }
       if (revoked) {
@@ -148,7 +193,7 @@ for (const scenario of [
           ),
         ).toBeVisible();
         await expect(draft).toHaveValue("Continue here");
-        await expect(button("Send")).toBeDisabled();
+        await expect(button("Send message")).toBeDisabled();
         if (scenario === "refusal")
           await expect(
             page.getByText(/Message not sent. Your draft was kept/),
@@ -160,7 +205,7 @@ for (const scenario of [
         await recheck.press("Enter");
         await checked;
         await expect(draft).toBeFocused();
-        await expect(button("Send")).toBeEnabled();
+        await expect(button("Send message")).toBeEnabled();
         await expect(draft).toHaveValue("Continue here");
         await expect(
           page.getByText(/--project-root|older sessions/i),

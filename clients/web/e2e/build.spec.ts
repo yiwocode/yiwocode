@@ -14,7 +14,7 @@ test("the production build boots on loopback", async ({ page }) => {
       route.fulfill({ json: { state: "guest", csrfToken: "a".repeat(64) } }),
     );
     await page.goto(`http://127.0.0.1:${address.port}`);
-    await expect(page.getByRole("heading", { name: "YiwoCode" })).toBeVisible();
+    await expect(page.locator(".login .brand")).toBeVisible();
     await expect(page.getByLabel("Username")).toBeVisible();
   } finally {
     await server.close();

@@ -1,0 +1,200 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Usage } from "./DisplayPanel";
+import { readFileSync } from "node:fs";
+import { historicalUsage } from "./display";
+import { test, expect } from "vitest";
+import { parseDisplay, composition } from "./display";
+
+test("versioned adapter readings preserve scopes and disappear on a stale binding", () => {
+  const samples: Record<string, { items: Record<string, unknown>[] }> =
+    JSON.parse(readFileSync(process.env.YIWO_ADAPTER_VIEWS!, "utf8"));
+  for (const { items } of Object.values(samples)) {
+    const frame = {
+      version: 1,
+      kind: "display",
+      type: "display.updated",
+      sessionId: "ses_1",
+      bindingId: "b_1",
+      throughSeq: 44,
+      serial: 1,
+      items,
+    };
+    const result = parseDisplay(frame, "ses_1", "b_1", 44);
+    expect(result?.items).toHaveLength(items.length);
+    for (const [index, row] of items.entries()) {
+      expect(result?.items[index]).toMatchObject(row);
+    }
+    expect(parseDisplay(frame, "ses_1", "b_2", 44)).toBeUndefined();
+  }
+});
+
+const row = {
+  key: "usage.cost",
+  kind: "metric",
+  scope: "turn",
+  turnId: "t",
+  source: "native",
+  unit: "USD",
+  value: 0,
+};
+const note = { key: "ext.review.note", kind: "widget", text: "Notes\npending" };
+const frame = {
+  version: 1,
+  kind: "display",
+  type: "display.updated",
+  serial: 1,
+  throughSeq: 42,
+  sessionId: "s",
+  bindingId: "b",
+  items: [row, note],
+};
+const parse = (changes: object) =>
+  parseDisplay({ ...frame, ...changes }, "s", "b", 42);
+
+test("bind the projection to one snapshot and reject ambiguous identities", () => {
+  expect(parse({})?.items[0]?.value).toBe(0);
+  expect(parse({ items: [] })?.items).toEqual([]);
+  expect(
+    parse({ items: [row, { ...row, turnId: "other" }] })?.items,
+  ).toHaveLength(2);
+  for (const changes of [
+    { version: 2 },
+    { throughSeq: 43 },
+    { sessionId: "x" },
+    { bindingId: "z" },
+    { serial: 0 },
+    { serial: 2 ** 53 },
+    { items: [row, { ...row, value: 1 }] },
+    { items: [note, { ...note, kind: "badge" }] },
+    {
+      items: [
+        note,
+        { ...row, key: note.key, scope: "binding", turnId: undefined },
+      ],
+    },
+    { contextCoverage: "full" },
+    { extra: true },
+  ]) {
+    expect(parse(changes)).toBeUndefined();
+  }
+});
+test("discard unsafe or malformed replacements, including labels, units and identifiers", () => {
+  for (const item of [
+    { ...row, source: "other" },
+    { ...row, value: Infinity },
+    { ...row, windowMs: -1 },
+    { ...row, text: "\u001b[31m" },
+    { ...row, unit: "\u202e" },
+    { ...row, turnId: "password" },
+    { ...note, text: "Bearer sample" },
+    { ...note, text: "x".repeat(4097) },
+    { ...note, kind: "form" },
+    { ...note, key: "usage.output" },
+    { ...note, scope: "turn" },
+  ]) {
+    expect(
+      parse({
+        items: [
+          row,
+          {
+            ...item,
+            key: item.key === "usage.cost" ? "usage.total" : item.key,
+          },
+        ],
+      }),
+    ).toBeUndefined();
+  }
+  for (const [n, size] of [
+    [129, 1],
+    [16, 4096],
+  ] as const)
+    expect(
+      parse({
+        items: Array.from({ length: n }, (_, i) => ({
+          ...note,
+          key: "ext.review." + i,
+          text: "x".repeat(size),
+        })),
+      }),
+    ).toBeUndefined();
+});
+test("coverage needs an explicit matching partition, including after local hiding", () => {
+  const count = {
+    key: "context.used",
+    kind: "metric",
+    scope: "binding",
+    source: "estimated",
+    value: 12,
+    unit: "tokens",
+  };
+  const part = { ...count, key: "context.part.tools" };
+  const state = { kind: "status", key: "context.state", text: "compressing" };
+  const items = parse({ items: [count, part] })!.items;
+  expect(composition(items, "complete")).toBe("complete");
+  expect(composition(items, undefined)).toBe("partial");
+  expect(composition(items.slice(1), "complete")).toBe("partial");
+  expect(parse({ items: [state, count] })).toBeUndefined();
+  expect(parse({ items: [state] })?.items).toHaveLength(1);
+});
+
+test("history only accepts counters for the original binding and turn", () => {
+  const origin = { execution: { bindingId: "b" } };
+  const data = { bindingId: "b", items: [row] };
+  expect(historicalUsage(data, origin, "t")).toBe("cost turn 0 USD native");
+  expect(historicalUsage(data, origin, "other")).toBe("");
+  expect(historicalUsage(data, {}, "t")).toBe("");
+  expect(historicalUsage({ ...data, bindingId: "old" }, origin, "t")).toBe("");
+  for (const items of [
+    [row, row],
+    [row, note],
+    [{ ...row, text: "extra" }],
+    [{ ...row, unit: "?" }],
+    [{ ...row, key: "ext.cost.value" }],
+  ]) {
+    expect(historicalUsage({ ...data, items }, origin, "t")).toBe("");
+  }
+});
+
+test("context share hides floating point noise without reporting a tiny share as zero", () => {
+  const items = [0.12639999999999998, 0.000001].map((value, i) => ({
+    key: "context.percent",
+    kind: "metric" as const,
+    scope: "binding" as const,
+    source: "estimated" as const,
+    unit: "%",
+    value,
+    turnId: String(i),
+    text: "",
+    windowMs: undefined,
+  }));
+  const html = renderToStaticMarkup(
+    createElement(Usage, { items, t: (en) => en }),
+  );
+  expect(html).toContain("0.1264 %");
+  expect(html).toContain("&lt;0.0001 %");
+});
+
+test("thinking is optional, bounded and independent of the metric counters", () => {
+  const thinking = {
+    turnId: "a".repeat(32),
+    revision: 7,
+    status: "receiving",
+    text: "sample",
+    limited: false,
+  };
+  expect(parse({ thinking })?.thinking).toEqual(thinking);
+  const joined = { ...thinking, text: "👩‍💻" };
+  expect(parse({ thinking: joined })?.thinking).toEqual(joined);
+  expect(parse({ thinking })?.items).toEqual(parse({})?.items);
+  for (const invalid of [
+    { status: "invalid" },
+    { revision: 0 },
+    { text: "界".repeat(22000) },
+    { text: "\x1b" },
+    { text: "pass" + "word=x" },
+    { hidden: true },
+  ]) {
+    expect(parse({ thinking: { ...thinking, ...invalid } })).toBeUndefined();
+  }
+});

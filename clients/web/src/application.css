@@ -1,0 +1,76 @@
+.login {
+  width: min(360px, 94vw);
+  gap: 16px;
+  text-align: left;
+}
+.login .brand {
+  font-size: 18px;
+  font-weight: 600;
+  margin-bottom: 24px;
+}
+.login .field {
+  margin-top: 5px;
+}
+.login > .primary {
+  height: 42px;
+  justify-content: center;
+}
+.error-note {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--rose);
+  color: var(--red);
+  z-index: 20;
+}
+button,
+a,
+input,
+textarea {
+  touch-action: manipulation;
+}
+select {
+  max-width: 100%;
+}
+[hidden] {
+  display: none !important;
+}
+.box {
+  position: relative;
+}
+.box .suggestions {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  z-index: 3;
+  background: var(--bg);
+  max-height: 34dvh;
+  overflow: auto;
+}
+.decision pre,
+.terminal {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.replyText {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cmdPreview {
+  max-height: 32dvh;
+  overflow: auto;
+}
+.cmdPreview code {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.menu:has(.optGrid) .optGrid {
+  min-height: min(342px, 48dvh);
+}
+@media (max-width: 650px) {
+  .menu:has(.optGrid) .optGrid {
+    min-height: min(358px, 48dvh);
+  }
+}

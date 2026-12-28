@@ -88,7 +88,12 @@ function card(data: Data) {
     ...(data.projectId === undefined ? {} : { projectId: id(data.projectId) }),
     title: text(data.title),
     lastSeq: sequence(data.lastSeq),
-    activity: data.activity === undefined ? undefined : text(data.activity),
+    activity:
+      data.state === "archived"
+        ? "archived"
+        : data.activity === undefined
+          ? undefined
+          : text(data.activity),
     shared: data.shared === true,
     profileRevision: data.profileRevision,
     profileId: data.profileId === undefined ? null : text(data.profileId),
@@ -274,19 +279,16 @@ export async function destinations(
       signal,
       provider,
     );
-    const model = info.models[0];
-    if (info.status !== "ready" || !model) return [];
-    return [
-      {
-        id: provider,
-        name: agentNames[provider],
-        revision: model.serviceRevision ?? 1,
-        model: model.id,
-        effort: model.defaultEffort,
-        edit: null,
-        remedy: null,
-      },
-    ];
+    if (info.status !== "ready") return [];
+    return info.models.map((model) => ({
+      id: provider,
+      name: agentNames[provider],
+      revision: model.serviceRevision ?? 1,
+      model: model.id,
+      effort: model.defaultEffort,
+      edit: null,
+      remedy: null,
+    }));
   }
   const match = projects.filter((p) => p.workspace === session.workspaceId);
   const target = match[0];

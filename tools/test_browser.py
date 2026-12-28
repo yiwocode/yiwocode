@@ -116,15 +116,23 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(changed, 1)
         return f"http://127.0.0.1:{self.address[1]}", db, review, stale
 
-    def handoff_service(self, projects):
-        self.address, db = self.instance("--project-root", projects)
+    def handoff_service(self, projects, *, lost=False):
+        options = ("--mock-handoff", "lose-reply") if lost else ()
+        self.address, db = self.instance("--project-root", projects, *options)
         self.admin = self.login(self.address, "admin")
         project = self.register("studio", "transfer", name="Studio")
         self.membership(project, "member", "execute", 1, "grant")
         self.request(self.address, f"projects/{project['id']}/profiles/mock-other", 200,
                      {**self.admin, "Idempotency-Key": "alias"},
                      dict(name="Second", environment="alternate", executable="mock", model="compact"), method="PUT")
-        return dict(YIWO_SWITCH=f"http://127.0.0.1:{self.address[1]}", YIWO_SWITCH_DB=str(db))
+        member = self.login(self.address, "member")
+        url = f"http://127.0.0.1:{self.address[1]}"
+        for name in (("unknown",) if lost else ("transfer", "expiry", "receipt")):
+            self.request(self.address, "sessions", 201, {**member, "Idempotency-Key": name},
+                         dict(workspaceId=project["workspaceId"], profileId="mock", title=name))
+        if lost:
+            return dict(YIWO_LOST_SWITCH=url, YIWO_LOST_SWITCH_DB=str(db))
+        return dict(YIWO_SWITCH=url, YIWO_SWITCH_DB=str(db))
 
     def verify_reconciliation(self, db, review, stale):
         with closing(sqlite3.connect(db)) as conn:
@@ -193,13 +201,17 @@ class BrowserTests(unittest.TestCase):
             (repo / f"row-{i:02}.txt").write_bytes(b"sample\n")
         git("add", ".")
         git("-c", "user.name=Fixture", "-c", "user.email=web@example.invalid", "commit", "-qm", "base")
+        git("branch", "spare")
         source.write_bytes(b"fn staged() {}\n")
         git("add", ".")
         source.write_bytes(b"fn private_marker() {}\n// <img src=x>\n" + b" " * 17000 + b"tail_marker")
+        self.account_ids = {name: f"{i:032x}" for i, name in
+                            enumerate(["admin", "member", "peer", "setup", "temporary"], 1)}
         self.address, _ = self.instance("--project-root", projects, "--mock-runtime", "changes")
         self.admin = self.login(self.address, "admin")
         project = self.register("review", "review", name="Review project")
-        self.membership(project, "member", "view", 1, "grant")
+        self.membership(project, self.account_ids["member"], "view", 1, "grant")
+        del self.account_ids
         sid = self.request(self.address, "sessions", 201, {**self.admin, "Idempotency-Key": "create"},
                            dict(workspaceId=project["workspaceId"], profileId="mock", title="Origins"))[0]["id"]
         self.request(self.address, f"sessions/{sid}/commands", 202, self.admin, dict(
@@ -343,6 +355,7 @@ class BrowserTests(unittest.TestCase):
             self.membership(target, "member", "view", 1, "view")
             import_port = self.address[1]
             actions = {}
+            fixture_sessions = {}
             for mode in ("interactive", "follow-up"):
                 self.address, db = self.instance("--project-root", projects, "--mock-runtime", mode)
                 self.admin = self.login(self.address, "admin")
@@ -351,8 +364,14 @@ class BrowserTests(unittest.TestCase):
                 self.membership(project, "peer", "execute", 2, "add-peer")
                 if mode == "interactive":
                     self.blocked_queue(project)
+                # Provision test-only profiles outside the production model chooser.
+                for key in (("approve", "deny", "input") if mode == "interactive" else ("steer", "follow")):
+                    fixture_sessions["YIWO_CASE_" + key.upper()] = self.request(
+                        self.address, "sessions", 201, {**self.admin, "Idempotency-Key": key},
+                        dict(workspaceId=project["workspaceId"], profileId="mock", title=key))[0]["id"]
                 actions[mode] = (f"http://127.0.0.1:{self.address[1]}", db)
             handoff = self.handoff_service(projects)
+            handoff.update(self.handoff_service(projects, lost=True))
             controls = self.git_controls(projects)
             review = self.file_review(projects)
             recovery = self.reconciliation(projects)
@@ -363,6 +382,11 @@ class BrowserTests(unittest.TestCase):
             self.membership(inbox, "member", "execute", 1, "grant")
             self.membership(inbox, "peer", "execute", 2, "peer")
             inbox_url = f"http://127.0.0.1:{self.address[1]}"
+            uploads = test_projects.CodexReplayTests()
+            self.addCleanup(uploads.doCleanups)
+            uploads.setUp()
+            reading = uploads.parent / "repo/reading.txt"
+            reading.write_text("".join(f"row {i}\n" for i in range(140)))
             administration = self.administration(projects)
             policy, policy_db = self.instance("--mock-turns", "2", "--mock-residents", "16")
             with web.workspace(triple, base, True) as (work, env, run):
@@ -370,7 +394,10 @@ class BrowserTests(unittest.TestCase):
                 env["YIWO_PROFILE_DB"] = str(policy_db)
                 env["YIWO_PROFILE"] = str(Path(tmp) / "renewal-profile")
                 env["YIWO_INBOX"] = inbox_url
+                env["YIWO_READING"] = str(reading)
+                env["YIWO_UPLOADS"] = f"http://127.0.0.1:{uploads.address[1]}"
                 env.update(YIWO_SETTINGS=f"http://127.0.0.1:{policy[1]}", YIWO_SETTINGS_STAGE="edit")
+                env.update(fixture_sessions)
                 env.update(registration, **review, **controls)
                 env.update(race, **handoff, YIWO_RECOVERY=recovery[0])
                 env.update(YIWO_INTERACTIVE=actions["interactive"][0], YIWO_LIVE=actions["follow-up"][0])
@@ -381,6 +408,9 @@ class BrowserTests(unittest.TestCase):
                            YIWO_IMPORT=f"http://127.0.0.1:{import_port}")
                 web.browser_tests(triple, work, env, run, "integration")
                 self.restart_profile(policy_db, triple, work, env, run, settings=True)
+            self.assertEqual(uploads.received(), ["thread/start"])
+            with closing(sqlite3.connect(uploads.db)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM attachments").fetchone(), (0,))
             self.verify_registration()
             self.verify_reconciliation(*recovery[1:])
             if race:

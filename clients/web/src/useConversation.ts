@@ -1,0 +1,587 @@
+import type { Permission } from "./presentation";
+import { toast, useText } from "./UI";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import type { Display } from "./display";
+import { Failure, IdentityChanged, type Identity } from "./api";
+import { advance, hasEvidence, initial } from "./replay";
+import { draftScope, snapshot, type Snapshot } from "./sessions";
+import { anotherInput, recover, type Drafts } from "./drafts";
+import { selection } from "./useReading";
+import {
+  fitsCommand,
+  validateCommand,
+  plainMessage,
+  available,
+  expected,
+  readReceipt,
+  sendCommand,
+  type Action,
+  type Expected,
+} from "./commands";
+import { reconcileWrite } from "./continuity";
+function lost(error: unknown) {
+  return (
+    error instanceof IdentityChanged ||
+    (error instanceof Failure && [401, 403, 404].includes(error.status))
+  );
+}
+
+export function useConversation(
+  user: Identity,
+  room: Snapshot,
+  drafts: Drafts,
+  replace: (next: Snapshot) => void,
+  denied: (err: unknown) => void,
+  initialPermission?: Permission,
+) {
+  const [working, pause] = useState(false);
+  const [state, set] = useState(() => initial(room));
+  const latest = useRef(state);
+  const older = useRef(Infinity);
+  const configurable = /^mock(-[a-z0-9]{1,24})?$/.test(state.profile);
+  const [saved] = useState(() => drafts.open(room));
+  useLayoutEffect(() => saved.activate(), [saved]);
+  const [permission, changePermission] = useState<Permission>(
+    initialPermission ?? saved.data.permission ?? "ask",
+  );
+  useLayoutEffect(
+    () =>
+      saved.save({ permission: permission === "ask" ? undefined : permission }),
+    [saved, permission],
+  );
+  const { draft, unsent, submitted } = useSyncExternalStore(
+    saved.subscribe,
+    () => saved.data.composition,
+  );
+  function compose(patch: Partial<typeof saved.data.composition>) {
+    const composition = { ...saved.data.composition, ...patch };
+    if (patch.draft === undefined) saved.save({ composition });
+    else {
+      const input = composer.current;
+      saved.save({
+        composition,
+        selection:
+          input && input.value === patch.draft ? selection(input) : null,
+      });
+    }
+  }
+  function edit(draft: string) {
+    if (notice?.resourceRefused && draft !== saved.data.composition.draft)
+      notify(null);
+    const sent = saved.data.composition.submitted;
+    compose({
+      draft,
+      ...(sent?.consumeSlash && {
+        submitted: { ...sent, consumeSlash: false },
+      }),
+    });
+  }
+  const [connection, online] = useState<
+    false | { display: Display | undefined }
+  >(false);
+  const connected = !!connection;
+  const [retry, wake] = useState(0);
+
+  const [pending, wait] = useState(false);
+  const [notice, notify] = useState<{
+    command: string;
+    request?: string;
+    target?: Expected;
+    decisionTurn?: { id: string; through: number };
+    recovered?: boolean;
+    conflict: boolean;
+    refused: boolean;
+    resourceRefused?: boolean;
+    grokRefused?: boolean;
+    code: string;
+  } | null>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const sending = useRef(false);
+  const [ack, accepted] = useState(0);
+  const mounted = useRef(false);
+  const failure = useRef(denied);
+
+  const activity = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const log = activity.current;
+    if (log && log !== document.activeElement) log.scrollTop = log.scrollHeight;
+  }, [state.through]);
+  useEffect(() => {
+    failure.current = denied;
+  }, [denied]);
+  useEffect(() => {
+    mounted.current = true;
+    const reset = () => {
+      online(false);
+      wake((n) => n + 1);
+    };
+    window.addEventListener("offline", reset);
+    window.addEventListener("online", reset);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener("offline", reset);
+      window.removeEventListener("online", reset);
+    };
+  }, []);
+  useEffect(() => {
+    if (working) return;
+    let live = true;
+    let timer: number;
+    // HTTP snapshots may repeat a serial as permissions narrow. A lower
+    // serial cannot restore an item cleared during this polling generation.
+    let serial = 0;
+    async function poll() {
+      if (!navigator.onLine) {
+        online(false);
+        return;
+      }
+      try {
+        const target = Math.min(
+          older.current,
+          Number(saved.data.reading?.seq) || Infinity,
+        );
+        const { next, display } = await advance(user, latest.current, target);
+        if (!live) return;
+        if (
+          next.bindingId !== room.bindingId ||
+          next.epoch !== room.epoch ||
+          next.draftReset !== saved.draftReset ||
+          draftScope(next) !== saved.scope
+        ) {
+          replace(next);
+          return;
+        }
+        const view = display && display.serial >= serial ? display : undefined;
+        if (view) serial = view.serial;
+        // Acknowledgement precedes native dispatch. Only a synchronized,
+        // authorized refusal of this exact start can recover the text.
+        const sent = saved.data.composition.submitted;
+        if (
+          sent?.turnId &&
+          next.native &&
+          hasEvidence(next) &&
+          next.high === next.through &&
+          next.revision >= sent.revision &&
+          !(
+            next.active?.turnId === sent.turnId &&
+            (next.active.state === "accepted" ||
+              next.active.state === "cancelling")
+          )
+        ) {
+          if (
+            next.active?.turnId !== sent.turnId &&
+            next.activity.some(
+              (event) =>
+                event.turnId === sent.turnId &&
+                event.refusedRequest === sent.command,
+            )
+          ) {
+            saved.save(recover(saved.data.composition));
+          } else compose({ submitted: null });
+        }
+        // A stale decision still explains a conflict during the same turn.
+        // Clear it only after observing a subsequent turn on this binding.
+        if (next.native?.provider === "claude" && next.high === next.through) {
+          notify((current) => {
+            const turn = current?.decisionTurn;
+            if (
+              !turn ||
+              !current.conflict ||
+              current.target ||
+              current.recovered
+            )
+              return current;
+            return (next.active && next.active.turnId !== turn.id) ||
+              next.activity.some(
+                (e) => e.seq > turn.through && e.turnId && e.turnId !== turn.id,
+              )
+              ? null
+              : current;
+          });
+        }
+        latest.current = next;
+
+        set(next);
+        online(next.high === next.through ? { display: view } : false);
+        timer = window.setTimeout(
+          poll,
+          next.high > next.through ? 0 : next.active ? 110 : 600,
+        );
+      } catch (error) {
+        if (!live) return;
+        serial = 0;
+        online(false);
+        if (lost(error)) {
+          failure.current(error);
+          return;
+        }
+        timer = window.setTimeout(poll, 1500);
+      }
+    }
+    void poll();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [user, retry, working, room.bindingId, room.epoch, saved, replace]);
+
+  const checked = useRef({ draft: "", status: "" });
+  function checkReceipt(kind: "draft" | "status") {
+    checked.current[kind] = "";
+    refresh();
+  }
+  useEffect(() => {
+    if (pending || !connected || !state.native) return;
+    function lookup(
+      kind: "draft" | "status",
+      command: string,
+      target: Expected,
+    ) {
+      // Reconnecting and catching up the timeline can happen many times.
+      // Only a newer revision or an explicit check warrants another lookup.
+      const key =
+        command +
+        (state.revision > target.revision ? ":advanced" : "") +
+        ((state.native?.provider === "pi" ||
+          state.native?.provider === "rpi") &&
+        (target.type === "turn.steer" || target.type === "turn.follow_up")
+          ? ":" +
+            (state.active?.turnId === target.turnId
+              ? state.active?.state
+              : "ended") +
+            ":" +
+            Math.floor(state.through / 32)
+          : "");
+      if (checked.current[kind] === key) return;
+      checked.current[kind] = key;
+      void readReceipt(user, state, command, target).then(
+        (reply) => {
+          if (!mounted.current || checked.current[kind] !== key) return;
+          if (kind === "draft") {
+            if (saved.data.composition.submitted?.command !== command) return;
+            drafts.settle(state, command, reply);
+          }
+          if (reply && target.type !== "turn.start")
+            accepted((prior) => Math.max(prior, reply.revision));
+          notify((message) => {
+            if (message && message.command !== command) return message;
+            if (reply || (!message && kind === "status")) return null;
+            return {
+              command,
+              code: "",
+              refused: true,
+              recovered: kind === "draft",
+              conflict: false,
+            };
+          });
+        },
+        (error: unknown) => {
+          if (
+            mounted.current &&
+            checked.current[kind] === key &&
+            (error instanceof IdentityChanged ||
+              (error instanceof Failure && error.status === 401))
+          )
+            failure.current(error);
+        },
+      );
+    }
+    if (submitted && !submitted.turnId)
+      lookup("draft", submitted.command, {
+        revision: submitted.revision,
+        ...(submitted.delivery ?? { type: "turn.start" }),
+      });
+    if (notice?.target) lookup("status", notice.command, notice.target);
+  }, [pending, connected, state, submitted, notice, user, drafts, saved]);
+
+  const readOnly =
+    state.shared || state.archived || state.profile === "rpi-history";
+  const canAppend =
+    (state.native?.provider === "pi" || state.native?.provider === "rpi") &&
+    anotherInput(saved.data.composition, state.active?.turnId);
+  const current = connected && !pending && state.revision >= ack;
+  const frozen = working || !!state.handoff;
+  const synced = current && !frozen;
+  const ready = synced && !readOnly;
+
+  const responds =
+    (configurable || (state.native && !readOnly)) &&
+    !state.archived &&
+    !!state.active &&
+    !!(state.controls.approval || state.controls.input);
+
+  const reviewReady = ready && hasEvidence(state);
+  function refresh() {
+    online(false);
+    wake((n) => n + 1);
+  }
+  const t = useText();
+  async function submit(action: Action, repeat?: string) {
+    // Restrictive presentation modes must never fall back to a normal turn,
+    // including delayed uploads, retries and alternate composer actions.
+    const guard = saved.data.permission ?? "ask";
+    if (
+      guard !== "ask" &&
+      action.type !== "turn.interrupt" &&
+      action.type !== "queue.cancel" &&
+      action.type !== "dispatch.resolve" &&
+      !(
+        action.type === "approval.respond" && action.payload.decision === "deny"
+      ) &&
+      !(
+        guard === "plan" &&
+        action.type === "turn.start" &&
+        action.payload.overrides &&
+        "permissionMode" in action.payload.overrides &&
+        action.payload.overrides.permissionMode === "plan"
+      )
+    ) {
+      toast(
+        t(
+          "Switch to Ask when needed before continuing.",
+          "请先切回需要时询问。",
+        ),
+      );
+      return;
+    }
+    const response =
+      action.type === "approval.respond" || action.type === "input.respond";
+    const delivery =
+      action.type === "queue.add" ||
+      action.type === "turn.steer" ||
+      action.type === "turn.follow_up";
+    const nativeDraft =
+      state.native && (action.type === "turn.start" || delivery);
+    const body = saved.data.composition;
+    const append =
+      canAppend &&
+      body.submitted === submitted &&
+      (action.type === "turn.steer" || action.type === "turn.follow_up");
+    if (
+      !synced ||
+      (nativeDraft && ((body.submitted && !append) || body.draft !== draft)) ||
+      (state.native &&
+        delivery &&
+        (!body.delivery ||
+          body.delivery.type !== action.type ||
+          !available(state, body.delivery) ||
+          body.inputs)) ||
+      (action.type === "dispatch.resolve" && !reviewReady) ||
+      sending.current ||
+      !navigator.onLine ||
+      (response ? !responds : readOnly)
+    )
+      return;
+    if (!fitsCommand(state, action)) {
+      toast(
+        t(
+          "Message too large. Shorten it and try again.",
+          "消息过长，请缩短后重试。",
+        ),
+      );
+      return;
+    }
+    if (
+      delivery &&
+      !plainMessage(
+        action.payload.content[0]!.text,
+        true,
+        state.native?.provider,
+      )
+    ) {
+      toast(
+        t(
+          "Use plain text up to 4096 bytes for live or queued messages.",
+          "引导、补充和排队消息请使用不超过 4096 字节的纯文本。",
+        ),
+      );
+      return;
+    }
+    try {
+      validateCommand(state, action);
+    } catch {
+      toast(
+        t(
+          "Check the request and current turn. Nothing was sent.",
+          "请检查请求和当前轮次。未发送。",
+        ),
+      );
+      return;
+    }
+    sending.current = true;
+    const command = crypto.randomUUID();
+    let refresh = true;
+    const value = repeat ?? draft;
+    // Retire the sendable draft before any asynchronous work. Only a
+    // definite refusal may put it back, and newer edits always win.
+    if (nativeDraft) {
+      const compact =
+        action.type === "turn.start" &&
+        action.payload.content[0]?.type === "native_command" &&
+        action.payload.content[0].name === "compact";
+      const inputs =
+        repeat === undefined ? saved.data.composition.inputs : undefined;
+      compose({
+        ...(!compact &&
+          repeat === undefined && {
+            draft: "",
+            inputs: undefined,
+            delivery: undefined,
+          }),
+        ...(append &&
+          body.submitted && {
+            earlier: [...(body.earlier ?? []), body.submitted],
+          }),
+        submitted: {
+          ...(delivery && body.delivery && { delivery: body.delivery }),
+          command,
+          value: compact ? "/compact" : value,
+          turnId: null,
+          revision: state.revision,
+          ...(compact
+            ? { compact: true, consumeSlash: value.trim() === "/compact" }
+            : inputs
+              ? { inputs }
+              : {}),
+        },
+      });
+    }
+    wait(true);
+    notify(null);
+    try {
+      const { revision, turnId } = await sendCommand(
+        user,
+        state,
+        command,
+        action,
+      );
+      if (nativeDraft) drafts.settle(state, command, { revision, turnId });
+      if (!mounted.current) return;
+      accepted(revision);
+      // Keep the current reader mounted through queue-only edits. The
+      // next poll still gates further commands on this receipt revision.
+      refresh = !action.type.startsWith("queue.");
+      if (
+        !nativeDraft &&
+        repeat === undefined &&
+        ["turn.start", "turn.follow_up", "turn.steer", "queue.add"].includes(
+          action.type,
+        ) &&
+        saved.data.composition.draft === value
+      )
+        edit("");
+      return true;
+    } catch (error) {
+      let result;
+      try {
+        result = await reconcileWrite(error, state, () =>
+          snapshot(user, state.sid),
+        );
+      } catch (readError) {
+        if (mounted.current) failure.current(readError);
+        return;
+      }
+      if (result.kind === "changed") {
+        if (mounted.current) replace(result.next);
+        return;
+      }
+      const refused = result.kind === "refused" ? result.error : undefined;
+      if (nativeDraft && refused) drafts.settle(state, command, null);
+      if (!mounted.current) return;
+      // sendCommand already checked for a receipt at the original revision.
+      if (state.native && !refused)
+        checked.current[nativeDraft ? "draft" : "status"] = command;
+      notify({
+        command,
+        ...(state.native &&
+          !nativeDraft &&
+          !refused && {
+            target: expected(state, action),
+          }),
+        ...(state.native?.provider === "claude" &&
+          state.active &&
+          (action.type === "approval.respond" ||
+            action.type === "input.respond") && {
+            decisionTurn: { id: state.active.turnId, through: state.through },
+          }),
+        ...(action.type === "approval.respond" && {
+          request: action.payload.approvalId,
+        }),
+        ...(action.type === "input.respond" && {
+          request: action.payload.inputId,
+        }),
+        grokRefused:
+          state.native?.provider === "grok" &&
+          action.type === "turn.start" &&
+          !!refused &&
+          (refused.status === 409 || refused.status === 422),
+        recovered:
+          !!refused &&
+          refused.status === 404 &&
+          !!nativeDraft &&
+          action.type === "turn.start" &&
+          action.payload.content[0]?.type === "text",
+        resourceRefused:
+          !!refused &&
+          (refused.code === "PREVIEW_EXPIRED" ||
+            refused.code === "INVALID_ARGUMENT") &&
+          action.type === "turn.start" &&
+          !!action.payload.overrides &&
+          "resource" in action.payload.overrides,
+        code: error instanceof Failure ? error.code : "",
+        conflict:
+          error instanceof Failure &&
+          error.status === 409 &&
+          (!state.native || !!refused),
+        refused: !!refused && refused.status !== 409,
+      });
+    } finally {
+      sending.current = false;
+      if (mounted.current) {
+        wait(false);
+        if (refresh) {
+          online(false);
+          wake((n) => n + 1);
+        }
+        if (document.activeElement === document.body)
+          (readOnly ? activity : composer).current?.focus();
+      }
+    }
+  }
+
+  return {
+    permission,
+    changePermission,
+    draft,
+    unsent,
+    submitted,
+    compose,
+    edit,
+    saved,
+    activity,
+    composer,
+    notice,
+    dismiss: () => notify(null),
+    pending,
+    connected,
+    display: connection ? connection.display : undefined,
+    refresh,
+    checkReceipt,
+    ready,
+    readOnly,
+    mayRespond: synced && !!responds,
+    synced,
+    state,
+    submit,
+    pause,
+    canAppend,
+    older,
+  };
+}
+export type Conversation = ReturnType<typeof useConversation>;

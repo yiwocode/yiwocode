@@ -1,3 +1,4 @@
+import type { Permission } from "./presentation";
 import type { Anchor } from "./LineReview";
 import { restoreInputs, type TurnInputs } from "./turnInputs";
 import { record, text, type Identity } from "./api";
@@ -42,6 +43,7 @@ type Composition = {
 };
 
 type Saved = {
+  permission?: Permission | undefined;
   modelChoice?: Pick<TurnInputs, "modelForTurn" | "effort"> | undefined;
   composition: Composition;
   selection: Selection | null;
@@ -115,6 +117,9 @@ function restore(raw: string, scope: string, room: Snapshot): Saved {
   const sent = body.submitted === null ? null : record(body.submitted);
   const saved = empty();
   saved.focus = focus;
+  const permission = record(data.saved).permission;
+  if (permission === "view" || permission === "plan")
+    saved.permission = permission;
   if (modelChoice !== undefined) {
     const { modelForTurn, effort } = restoreInputs({
       ...record(modelChoice),
@@ -513,6 +518,7 @@ export class Drafts {
             !composition.delivery &&
             !composition.submitted &&
             !entry.data.modelChoice &&
+            !entry.data.permission &&
             !reading &&
             !entry.data.expanded?.length &&
             focus === "composer"

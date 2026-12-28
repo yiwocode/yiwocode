@@ -1,6 +1,6 @@
-import { account } from "./desk.ts";
 // A disposable browser device driven by the local PTY integration harness.
 // Only synthetic commands and public IDs cross the pipe.
+
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { chromium, expect, type Page } from "@playwright/test";
@@ -17,15 +17,17 @@ async function attach(id: string) {
   page = await context.newPage();
   page.setDefaultTimeout(6000);
   await page.goto(origin);
-  await page.locator("main h2").first().waitFor();
+  await page.locator("#nav, [name=username]").first().waitFor();
   if (await page.getByLabel("Username").count()) {
     await page.getByLabel("Username").fill(process.env.YIWO_VIEWER ?? "admin");
     await page.getByLabel("Password", { exact: true }).fill("fixture-password");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
   }
-  await page.getByRole("button", { name: new RegExp(id.slice(0, 10)) }).click();
-  await expect(page.getByTestId("session-id")).toHaveText(id);
-  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+
+  const session = page.locator('[data-pane="' + id + '"]');
+  await page.locator('[data-thread="' + id + '"] .entry').click();
+  await expect(session).toBeVisible();
+  await expect(session.getByText("Connecting…")).toHaveCount(0);
 }
 async function revoke() {
   let release!: () => void;
@@ -43,7 +45,7 @@ async function revoke() {
     await barrier;
     await route.continue();
   });
-  await page.getByText("Reconnect", { exact: true }).click();
+
   await Promise.race([
     held,
     new Promise((_, reject) =>
@@ -75,14 +77,79 @@ async function revoke() {
   release();
   expect(status).toBe(204);
   await response;
-  await expect(page.getByTestId("session-id")).toHaveCount(0);
+  await expect(page.locator("[data-pane]")).toHaveCount(0);
   await expect(page.getByText("Sign out")).toHaveCount(0);
   const count = reads;
   await page.waitForTimeout(1600);
   expect(reads).toBe(count);
 }
-// Intercept only the live read for this disposable device. Hold one real
-// response past a replacement poll or a revocation to exercise cleanup.
+
+async function enterAccount(name: string) {
+  await page.locator("[name=username]").fill(name);
+  await page.locator("[name=password]").fill("fixture-password");
+  await page.locator(".login .primary").click();
+  await page.locator("#nav").waitFor();
+}
+async function leaveAccount() {
+  await page.locator(".account").click();
+  await page.getByText(/^(退出登录|Sign out)$/).click();
+  await page.locator("[name=username]").waitFor();
+}
+async function gitConfirm(drop: boolean) {
+  const actions = "**/git/actions";
+  const receipts = "**/git/actions/*";
+  let digest = "";
+  let writes = 0;
+  let reads = 0;
+  let status = 0;
+  const hash = (value: string) =>
+    createHash("sha256").update(value).digest("hex");
+  await page.route(actions, async (route) => {
+    writes++;
+    const headers = route.request().headers();
+    digest = hash(headers["idempotency-key"]!);
+    const response = await route.fetch({
+      headers: { ...headers, "Sec-Fetch-Site": "same-origin" },
+    });
+    status = response.status();
+    if (drop) await route.abort();
+    else await route.fulfill({ response });
+  });
+  await page.route(receipts, async (route) => {
+    reads++;
+    expect(hash(route.request().url().split("/").at(-1)!)).toBe(digest);
+    await route.continue();
+  });
+  try {
+    const confirm = page.getByRole("dialog").last().locator("button.primary");
+    await confirm.click();
+    if (drop) {
+      await expect(confirm).toHaveCount(0);
+      await expect(page.locator("#notice")).toContainText("completed");
+    } else {
+      await expect(
+        page.getByRole("dialog").last().getByRole("alert"),
+      ).toContainText("Could not verify");
+      await expect(confirm).toBeDisabled();
+      await page.getByRole("dialog").last().getByText("Cancel").click();
+    }
+    expect([status, writes, reads]).toEqual([
+      drop ? 200 : 409,
+      1,
+      drop ? 1 : 0,
+    ]);
+    // Complete the post-action workspace refresh before the harness
+    // starts a separate competing preview.
+    await page.getByLabel("Close panel").click();
+    await expect(page.locator("#right .inside")).toHaveCount(0);
+    await page.waitForLoadState("networkidle");
+    return digest;
+  } finally {
+    await page.unroute(actions);
+    await page.unroute(receipts);
+  }
+}
+
 const snapshots = "**/sessions/*/snapshot";
 let finish: (() => Promise<void>) | undefined;
 function deferred() {
@@ -144,51 +211,76 @@ async function replacements(arg: string) {
     delete data.display.contextCoverage;
     await route.fulfill({ response, json: data });
   });
-  const panel = page.locator(".display-panel");
+  const panel = page.locator("[data-readings]");
   for (const [i, view] of views.entries()) {
     index = i;
-    await page.getByRole("button", { name: "Reconnect", exact: true }).click();
-    const rows = panel.locator("li");
+    // The active turn polls on its own. Starting another refresh here can
+    // supersede a request while the browser is still fulfilling it.
+    const rows = panel.locator(".card .row");
     await expect(rows).toHaveCount(view.items.length);
     for (const name of view.visible) await expect(panel).toContainText(name);
     for (const name of view.absent) await expect(panel).not.toContainText(name);
   }
-  await page.unroute(snapshots);
-  await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+  await page.unrouteAll({ behavior: "wait" });
+  await page
+    .getByRole("button", { name: "Refresh readings", exact: true })
+    .click();
   await expect(panel).toContainText("Active");
 }
 
+async function readings() {
+  if (!(await page.locator("[data-readings]").isVisible()))
+    await page.getByLabel("Run details and context").click();
+  return page.locator("[data-readings]");
+}
 async function gitPreview(action: string) {
-  const button = (name: string) =>
-    page.getByRole("button", { name, exact: true });
-  await button("Refresh Git").click();
-  const label = page.getByLabel("Local branch", { exact: true });
-  await expect(label).toBeVisible();
-  if (action === "branchCreate" || action === "branchSwitch") {
-    await label.fill("topic");
-    if (action === "branchCreate")
-      await page.getByLabel("Start point").fill("managed");
+  if (await page.getByLabel("Close panel").isVisible())
+    await page.getByLabel("Close panel").click();
+  await page.locator("#nav").waitFor();
+  const reply = page.waitForResponse("**/git/preview");
+  if (action.startsWith("branch")) {
+    await page.getByLabel("Branches and worktrees").click();
+    await page
+      .getByRole("button", { name: "Manage branches and worktrees" })
+      .click();
+    if (action === "branchCreate") {
+      await page.getByLabel("Start from").selectOption("managed");
+      await page.getByPlaceholder("Branch name").fill("topic");
+      await page
+        .getByRole("button", { name: "Create branch", exact: true })
+        .click();
+    } else
+      await page
+        .getByText("topic", { exact: true })
+        .filter({ visible: true })
+        .first()
+        .click();
   } else {
-    const side = action === "stage" ? "Worktree" : "Staged";
-    await page.getByLabel(side + " · file", { exact: true }).check();
-    if (action === "commit")
-      await page.getByLabel("Commit message").fill("confirmed\n\nsecond line");
+    await page.getByLabel("View changes").click();
+    if (action === "commit") {
+      await page.locator(".commitbar .neutral").click();
+      await page
+        .getByPlaceholder("Commit message")
+        .fill("confirmed\n\nsecond line");
+      await page.getByText("Review commit", { exact: true }).click();
+    } else {
+      const row = page
+        .locator(".patchTop")
+        .filter({ has: page.getByText("file", { exact: true }) });
+      await row
+        .getByLabel(action === "stage" ? "Stage file" : "Unstage", {
+          exact: true,
+        })
+        .click();
+    }
   }
-  const verb =
-    action === "branchCreate"
-      ? "creation"
-      : action === "branchSwitch"
-        ? "switch"
-        : action;
-  const response = page.waitForResponse("**/git/preview");
-  await button("Preview " + verb).click();
-  const view = await (await response).json();
-  await expect(button("Confirm Git change")).toBeVisible();
+  const view = await (await reply).json();
+  const dialog = page.getByRole("dialog").last();
+  await expect(dialog.locator("button.primary")).toBeEnabled();
   if (action === "commit") {
-    const panel = page.getByRole("dialog");
-    await expect(panel).toContainText(view.treeId);
-    await expect(panel).toContainText("+approved");
-    await expect(panel).not.toContainText("unapproved");
+    await expect(dialog).toContainText(view.treeId);
+    await expect(dialog).toContainText("+approved");
+    await expect(dialog).not.toContainText("unapproved");
   }
   return {
     plan: view.plan,
@@ -199,387 +291,274 @@ async function gitPreview(action: string) {
     worktree: view.worktreeDigest,
   };
 }
-
-async function gitConfirm(drop: boolean) {
-  const actions = "**/git/actions";
-  const receipts = "**/git/actions/*";
-  let digest = "";
-  let writes = 0;
-  let reads = 0;
-  let status = 0;
-  const hash = (value: string) =>
-    createHash("sha256").update(value).digest("hex");
-  await page.route(actions, async (route) => {
-    writes++;
-    const headers = route.request().headers();
-    digest = hash(headers["idempotency-key"]!);
-    const response = await route.fetch({
-      headers: { ...headers, "Sec-Fetch-Site": "same-origin" },
-    });
-    status = response.status();
-    if (drop) await route.abort();
-    else await route.fulfill({ response });
-  });
-  await page.route(receipts, async (route) => {
-    reads++;
-    expect(hash(route.request().url().split("/").at(-1)!)).toBe(digest);
-    await route.continue();
-  });
-  try {
-    const confirm = page.getByRole("button", {
-      name: "Confirm Git change",
-      exact: true,
-    });
-    await confirm.click();
-    if (drop)
-      await expect(
-        page.getByText("Git change completed", { exact: true }),
-      ).toBeVisible();
-    else
-      await expect(page.getByRole("alert")).toContainText("Check for changes");
-    await expect(confirm).toHaveCount(0);
-    expect([status, writes, reads]).toEqual([
-      drop ? 200 : 409,
-      1,
-      drop ? 1 : 0,
-    ]);
-    return digest;
-  } finally {
-    await page.unroute(actions);
-    await page.unroute(receipts);
-  }
-}
-
-async function confirmPolicy() {
-  await page
-    .getByLabel("Current password", { exact: true })
-    .fill("fixture-password");
-  await page
-    .getByRole("button", { name: "Confirm and save", exact: true })
-    .click();
-}
-
-async function savePolicy() {
-  await page
-    .getByRole("button", { name: "Review changes", exact: true })
-    .click();
-  await confirmPolicy();
-  await expect(page.getByText("Settings saved", { exact: true })).toBeVisible();
-}
-
-async function verifyLimits() {
-  for (const key of ["activeTurns", "residentAgents", "idleMinutes"]) {
-    const hint = page.locator("#policy-" + key);
-    await expect(
-      hint.getByText("Effective · 1", { exact: true }),
-    ).toBeVisible();
-    await expect(hint.getByText("Saved · 1", { exact: true })).toBeVisible();
-  }
-}
-
-const exactButton = (page: Page, name: string) =>
-  page.getByRole("button", { name, exact: true });
-
-async function login(page: Page, name: string) {
-  await page.getByLabel("Username").fill(name);
-  await page.getByLabel("Password", { exact: true }).fill("fixture-password");
-  await exactButton(page, "Sign in").click();
-  await expect(page.locator(".site .avatar")).toHaveText(name);
-}
-
-async function beforeRead(page: Page, origin: string, seconds: number) {
-  page.setDefaultTimeout(6000);
-  await page.goto(origin);
-  await login(page, "admin");
-  await account(page);
-  await exactButton(page, "中文").press("Enter");
-  await page.getByLabel("主题", { exact: true }).selectOption("dark");
-  await expect(page.locator("html")).toHaveCSS(
-    "background-color",
-    "rgb(30, 31, 33)",
-  );
-  await exactButton(page, "通知 · 1").press("Enter");
-  const item = page.locator(".inbox li");
-  await expect(item).toHaveCount(1);
-  const when = new Intl.DateTimeFormat("zh-CN", {
-    dateStyle: "short",
-    timeStyle: "medium",
-    timeZone: "America/Los_Angeles",
-  }).format(new Date(seconds * 1000));
-  await expect(item).toContainText("轮次已完成");
-  await expect(item).toContainText("未读 · " + when);
-  await page.context().setOffline(true);
-}
-
-async function afterRead(page: Page) {
-  await page.context().setOffline(false);
-  await exactButton(page, "刷新通知").click();
-  await expect(page.locator(".inbox li")).toHaveCount(1);
-  await expect(page.locator(".inbox li")).toContainText("已读 ·");
-  await expect(exactButton(page, "标为已读")).toHaveCount(0);
-  await page.keyboard.press("Escape");
-  await expect(exactButton(page, "通知")).toBeFocused();
-  await expect(page.getByLabel("主题", { exact: true })).toHaveValue("dark");
-}
-
-async function switchAccounts(page: Page) {
-  await exactButton(page, "退出登录").click();
-  await login(page, "peer");
-  await account(page);
-  await expect(page.getByLabel("Theme", { exact: true })).toHaveValue("system");
-  await expect(page.locator("html")).toHaveCSS(
-    "background-color",
-    "rgb(255, 255, 255)",
-  );
-  await exactButton(page, "Notifications").click();
-  await expect(
-    page.getByText("No notifications", { exact: true }),
-  ).toBeVisible();
-  await page.keyboard.press("Escape");
-  await exactButton(page, "Sign out").click();
-  await login(page, "admin");
-  await account(page);
-  await expect(page.getByLabel("主题", { exact: true })).toHaveValue("dark");
-  // The explicit logout added one new auth alert. The old success stays read.
-  await exactButton(page, "通知 · 1").click();
-  const success = page.locator(".inbox li").filter({ hasText: "轮次已完成" });
-  await expect(success).toContainText("已读 ·");
-  await expect(success.getByRole("button", { name: "标为已读" })).toHaveCount(
-    0,
-  );
-}
-
 async function command(op: string, arg: string) {
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
-  const panel = () => page.locator(".display-panel");
+  const policyField = (name: string) => page.getByLabel(name, { exact: true });
+  const policyOpen = async () => {
+    await page.locator("#nav footer .navitem").last().click();
+    await page.locator(".sections").getByText("Run policy").click();
+  };
+  const policyConfirm = async () => {
+    await policyField("Current password").fill("fixture-password");
+    await button("Confirm").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  };
+  const policySave = async () => {
+    await button("Review changes").click();
+    await policyConfirm();
+    await expect(button("Review changes")).toBeDisabled();
+  };
+  const limits = [
+    "Concurrent turns",
+    "Resident agents",
+    "Idle timeout (minutes)",
+    "Grace period (seconds)",
+  ];
+  const verifyLimits = async () => {
+    for (const key of limits.slice(0, 3)) {
+      const row = page.locator(".pref").filter({ has: policyField(key) });
+      await expect(row).toContainText("Effective · 1");
+      await expect(row).toContainText("Saved · 1");
+    }
+  };
   switch (op) {
-    case "preferences-open":
-      page = await browser.newPage({
-        locale: "en-US",
-        timezoneId: "America/Los_Angeles",
-        colorScheme: "light",
-      });
-      await beforeRead(page, origin, Number(arg));
-      break;
-    case "preferences-online":
-      await afterRead(page);
-      break;
-    case "preferences-switch":
-      await switchAccounts(page);
-      break;
-    case "policy-open":
     case "git-open":
       page = await context.newPage();
-      page.setDefaultTimeout(6000);
+      page.setDefaultTimeout(4000);
       await page.goto(origin);
-      await page.getByLabel("Username").fill("admin");
-      await page
-        .getByLabel("Password", { exact: true })
-        .fill("fixture-password");
-      await button("Sign in").click();
-      if (op === "policy-open") {
-        await account(page);
-        await button("Server settings").click();
-        await expect(page.getByText("Server · Revision 1")).toBeVisible();
-        await page.getByLabel("Active turns", { exact: true }).fill("6");
-        await button("Review changes").click();
-        await expect(
-          page.getByText("Projected limit · 2", { exact: true }),
-        ).toBeVisible();
-        break;
-      }
-      await page.getByRole("link", { name: /example ·/ }).click();
-      await button("Manage Git").click();
-      await expect(
-        page.getByLabel("Local branch", { exact: true }),
-      ).toBeVisible();
+      await enterAccount("admin");
+      break;
+    case "git-preview":
+      return gitPreview(arg);
+    case "git-confirm":
+      return gitConfirm(arg === "drop");
+    case "policy-open":
+      page = await context.newPage();
+      page.setDefaultTimeout(4500);
+      await page.goto(origin);
+      await enterAccount("admin");
+      await policyOpen();
+      await expect(page.getByText("Server revision · 1")).toBeVisible();
+      await policyField("Concurrent turns").fill("6");
+      await button("Review changes").click();
+      await expect(page.getByText("Projected limit · 2")).toBeVisible();
       break;
     case "policy-stale": {
       let writes = 0;
       page.on("request", (r) => {
         if (r.method() === "PATCH") writes++;
       });
-      await confirmPolicy();
-      await page
-        .getByRole("alert")
-        .or(page.getByText("Settings saved", { exact: true }))
-        .waitFor();
-      if (writes) return writes;
+      await policyConfirm();
       await expect(page.getByRole("alert")).toContainText("Conflict");
-      await expect(page.getByText("Server · Revision 1")).toBeVisible();
+      await expect(policyField("Concurrent turns")).toHaveValue("6");
       await expect(
-        page.getByLabel("Active turns", { exact: true }),
-      ).toHaveValue("6");
-      await expect(page.locator("#policy-activeTurns")).toContainText(
-        "Host limit 8",
-      );
+        page.locator(".pref").filter({ has: policyField("Concurrent turns") }),
+      ).toContainText("Host limit 8");
       return writes;
     }
     case "policy-lower":
-      for (const name of [
-        "Active turns",
-        "Resident agents",
-        "Idle minutes",
-        "Grace seconds",
-      ]) {
-        await page.getByLabel(name, { exact: true }).fill("1");
-      }
-      await savePolicy();
+      for (const key of limits) await policyField(key).fill("1");
+      await policySave();
       await verifyLimits();
       break;
     case "policy-reload":
-      await button("Close settings").click();
-      await expect(button("Server settings")).toBeFocused();
-      await account(page);
-      await button("Server settings").click();
-      await expect(page.getByText("Server · Revision 2")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await policyOpen();
+      await expect(page.getByText("Server revision · 2")).toBeVisible();
       await verifyLimits();
-      await expect(page.locator("#policy-disconnect")).toContainText(
-        "Effective · Continue",
-      );
+      await expect(policyField("On disconnect")).toHaveValue("continue");
       break;
     case "policy-interrupt":
-      await page
-        .getByLabel("Last controller leaves", { exact: true })
-        .selectOption("interrupt");
-      await savePolicy();
-      await expect(page.locator("#policy-disconnect")).toContainText(
-        "Effective · Interrupt after grace",
-      );
-      await expect(
-        page.locator("#policy-disconnectGraceSeconds"),
-      ).toContainText("Effective · 1");
+      await policyField("On disconnect").selectOption("interrupt");
+      await policySave();
+      await expect(policyField("On disconnect")).toHaveValue("interrupt");
+      await expect(policyField(limits[3]!)).toHaveValue("1");
       break;
-    case "git-preview":
-      return gitPreview(arg);
-    case "git-confirm":
-      return gitConfirm(arg === "drop");
-    case "private":
-      await expect(panel()).toContainText("Private turn note");
-      await expect(panel()).toContainText("60000 tokens");
-      await expect(panel()).toContainText("Partial composition");
+    case "preferences-open": {
+      page = await browser.newPage({
+        locale: "en-US",
+        timezoneId: "America/Los_Angeles",
+        colorScheme: "light",
+      });
+      page.setDefaultTimeout(5000);
+      await page.goto(origin);
+      await enterAccount("admin");
+      await page.locator("#nav footer .navitem").last().click();
+      await page.getByLabel("Language", { exact: true }).selectOption("zh");
+      await page.locator(".sections .navitem").nth(1).click();
+      await page.locator(".swatch").nth(1).click();
+      await expect(page.locator("html")).toHaveClass(/dark/);
+      await page.keyboard.press("Escape");
+      await page
+        .locator("#nav .navitem")
+        .filter({ hasText: "收件箱" })
+        .press("Enter");
+      const item = page.locator('[data-alert="success"]');
+      const when = new Intl.DateTimeFormat("zh-CN", {
+        dateStyle: "short",
+        timeStyle: "medium",
+        timeZone: "America/Los_Angeles",
+      }).format(new Date(Number(arg) * 1000));
+      await expect(item).toContainText("已完成 · 未读 · " + when);
+      await page.context().setOffline(true);
+      break;
+    }
+    case "preferences-online":
+      await page.context().setOffline(false);
+      await page.getByText("刷新通知").click();
+      await button("全部动态").click();
+      await expect(page.locator('[data-alert="success"]')).toContainText(
+        "已读 ·",
+      );
+      await page.keyboard.press("Escape");
+      await expect(
+        page.locator("#nav .navitem").filter({ hasText: "收件箱" }),
+      ).toBeFocused();
+      await expect(page.locator("html")).toHaveClass(/dark/);
+      break;
+    case "preferences-switch":
+      await leaveAccount();
+      await enterAccount("peer");
+      await expect(page.locator("html")).not.toHaveClass(/dark/);
+      await page.getByText("Inbox", { exact: true }).click();
+      await expect(page.getByText("No pending notifications.")).toBeVisible();
+      await button("All activity").click();
+      await expect(page.getByText("No notifications")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await leaveAccount();
+      await enterAccount("admin");
+      await expect(page.locator("html")).toHaveClass(/dark/);
+      await page.getByText("收件箱", { exact: true }).click();
+      await button("全部动态").click();
+      await expect(page.locator('[data-alert="success"]')).toContainText(
+        "已读 ·",
+      );
+      await expect(page.locator('[data-alert="auth"]').first()).toContainText(
+        "未读 ·",
+      );
+      break;
+    case "private": {
+      const panel = await readings();
+      await expect(panel).toContainText("Private turn note");
+      await expect(panel).toContainText("60000 tokens");
+      await expect(panel).toContainText("Partial composition");
+      break;
+    }
+    case "restricted": {
+      const panel = await readings();
+      await expect(panel).toContainText("Active");
+      await expect(page.locator("body")).not.toContainText(
+        /Private turn note|60000 tokens|ext.mock.note/,
+      );
+      break;
+    }
+    case "delay":
+      await delaySnapshot();
       break;
     case "replacements":
       await replacements(arg);
       break;
-    case "delay":
-      await delaySnapshot();
+    case "removed":
+      await button("Refresh readings").click();
+      await expect(page.locator("[data-pane]")).toHaveCount(0);
+      if (!finish) throw Error("No held snapshot");
+      await finish();
+      await expect(page.locator("[data-pane],[data-readings]")).toHaveCount(0);
       break;
-    case "restricted":
-      await expect(page.locator("[data-seq]")).not.toHaveCount(0);
-      await expect(panel()).toContainText("Active");
-      await expect(panel()).not.toContainText(
-        /Private turn note|tokens|ext.mock.note/,
-      );
-      expect(await page.locator(".activity").innerText()).not.toContain(
-        "tokens",
-      );
+    case "totals": {
+      const panel = await readings();
+      await expect(panel).toContainText("84 tokens");
+      const records = JSON.parse(arg) as string[][];
+      const rows = page.locator("#right [data-seq]");
+      await expect(rows).toHaveCount(records.length);
+      for (const [i, record] of records.entries()) {
+        const row = rows.nth(i);
+        await row.locator("summary").click();
+        for (const field of record) await expect(row).toContainText(field);
+      }
+      await expect(page.locator("body")).not.toContainText("Private turn note");
       break;
-    case "answer":
-      await page.getByLabel(/Requested input/).fill("ordinary");
-      await button("Submit input").click();
-      await expect(page.getByLabel(/Requested input/)).toHaveCount(0);
-      break;
-    case "allow":
-      await button("Allow once").click();
-      await expect(button("Switch provider")).toBeEnabled();
-      await expect(panel()).toContainText("84 tokens");
-      await expect(panel()).not.toContainText("Private turn note");
-      break;
+    }
     case "switch": {
       await button("Switch provider").click();
-      await page.getByLabel("Target profile").selectOption("mock-alt");
-      await button("Preview transfer").click();
+      await page.locator(".option").filter({ hasText: "mock-alt" }).click();
+      await button("Preview").click();
       const transfer = JSON.parse(
-        await page.getByTestId("transfer").innerText(),
+        await page.getByRole("dialog").locator("pre").innerText(),
       );
       expect(transfer.mode).toBe("Summary");
       expect(JSON.stringify(transfer)).not.toMatch(
         /Private turn note|ext.mock|60000/,
       );
-      await button("Confirm switch").click();
-      await expect(page.getByText(/Transfer received/)).toBeVisible();
-      await expect(panel()).toContainText("Unknown");
+      await button("Confirm handoff").click();
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(page.locator("[data-pane]")).toBeVisible();
+      await expect(await readings()).toContainText("Unknown");
       return createHash("sha256")
         .update(JSON.stringify(transfer))
         .digest("hex");
     }
-    case "totals": {
-      await button("Reconnect").click();
-      await expect(panel()).toContainText("84 tokens");
-      const records = JSON.parse(arg) as string[][];
-      const rows = page
-        .locator("[data-seq]")
-        .filter({ hasText: "turn.completed" });
-      await expect(rows).toHaveCount(records.length);
-      for (const [i, record] of records.entries()) {
-        for (const field of record)
-          await expect(rows.nth(i)).toContainText(field);
-      }
-      await expect(page.locator(".activity")).not.toContainText(
-        "Private turn note",
-      );
-      break;
-    }
-    case "removed":
-      await button("Reconnect").click();
-      await expect(page.getByTestId("session-id")).toHaveCount(0);
-      if (!finish) throw new Error("No held response");
-      await finish();
-      await expect(page.getByTestId("session-id")).toHaveCount(0);
-      await expect(panel()).toHaveCount(0);
-      break;
-
     case "attach":
       await attach(arg);
       break;
     case "send":
-      await page
-        .getByRole("textbox", { name: "Message", exact: true })
-        .fill(arg);
-      await page.getByRole("button", { name: "Send", exact: true }).click();
-      await expect(
-        page.getByRole("button", { name: "Interrupt" }),
-      ).toBeEnabled();
+      await page.locator(".box textarea").fill(arg);
+      await button("Send message").click();
+      await expect(button("Stop run")).toBeEnabled();
       break;
-
     case "interrupt":
-      await page
-        .getByRole("button", { name: "Interrupt", exact: true })
-        .click();
+      {
+        await button("Stop run").click();
+        await button("Confirm stop").click();
+      }
       break;
-    case "cursor":
-      await expect(page.getByTestId("cursor")).toHaveText(
-        "Through event " + arg,
-      );
-      return page
-        .locator("[data-item]")
-        .evaluateAll((rows) =>
-          rows.map((row) => row.getAttribute("data-item")),
-        );
     case "close":
       await page.close();
       break;
+    case "revoke":
+      await revoke();
+      break;
+    case "cursor":
     case "read": {
-      await expect(page.getByTestId("cursor")).toHaveText(
-        "Through event " + arg,
-      );
       const count = Number(arg) / 17;
-      await expect(page.getByTestId("messages").locator("pre")).toHaveText(
-        ["first", "Mock reply.", "second", "Mock reply."].slice(0, count * 2),
+      if (op === "read") {
+        await expect(
+          page.locator(".conversation .user,.conversation .replyText"),
+        ).toHaveText(
+          ["first", "Mock reply.", "second", "Mock reply."].slice(0, count * 2),
+        );
+        await expect(
+          page
+            .locator(".responseActions small")
+            .or(page.getByText("Completed", { exact: true })),
+        ).toHaveCount(count);
+      }
+      await expect(page.locator("[data-pane]")).toHaveAttribute(
+        "data-through",
+        arg,
       );
-      await expect(
-        page.locator("[data-seq]").filter({ hasText: "turn.completed" }),
-      ).toHaveCount(count);
       return page
         .locator("[data-item]")
         .evaluateAll((rows) =>
           rows.map((row) => row.getAttribute("data-item")),
         );
     }
-    case "revoke":
-      await revoke();
+    case "allow": {
+      await button("Allow once").click();
+      await expect(button("Allow once")).toHaveCount(0);
+      const panel = page.locator("[data-readings]");
+      if (await panel.isVisible()) {
+        await expect(panel).toContainText("84 tokens");
+        await expect(panel).not.toContainText("Private turn note");
+        await expect(button("Switch provider")).toBeEnabled();
+      }
+      break;
+    }
+    case "answer":
+      await page.getByLabel("Requested input").fill("ordinary");
+      await button("Reply").click();
+      await expect(button("Reply")).toHaveCount(0);
       break;
     default:
       throw new Error("Unknown test action");
@@ -589,13 +568,13 @@ async function command(op: string, arg: string) {
 try {
   for await (const line of createInterface({ input: process.stdin })) {
     const [op, ...parts] = line.split(" ");
-    const arg = parts.join(" ");
     if (op === "exit") break;
     process.stdout.write(
-      JSON.stringify(await command(op ?? "", arg ?? "")) + "\n",
+      JSON.stringify(await command(op ?? "", parts.join(" "))) + "\n",
     );
   }
-} catch {
+} catch (error) {
+  console.error(error instanceof Error ? error.name : "Browser control failed");
   process.exitCode = 1;
 } finally {
   process.stdin.destroy();

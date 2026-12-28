@@ -13,6 +13,7 @@ import {
 
 type Data = Record<string, unknown>;
 export type Activity = {
+  source?: string;
   turnModel?: string | undefined;
   seq: number;
   timestamp: string;
@@ -390,6 +391,7 @@ export function applyPage(
     }
     const entry = {
       seq: last,
+      ...(event.type === "turn.completed" && { source: event.actor }),
       turnModel: event.turnModel,
       timestamp: event.timestamp,
       label: event.label,
