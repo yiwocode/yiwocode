@@ -40,6 +40,7 @@ async fn observe(
         }],
     });
     Ok(Observation {
+        agy_agents: Some(vec![]),
         workspace_tools: None,
         request: plan.request,
         grant: plan.grant,

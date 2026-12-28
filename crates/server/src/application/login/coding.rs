@@ -26,7 +26,10 @@ impl Selection {
     pub fn validate(&self) -> ProjectResult<()> {
         let c = &self.input;
         let valid = match c.profile.as_str() {
-            "claude" | "agy" | "grok" => c.profile_revision == Some(1),
+            "agy" => c.profile_revision.is_some_and(|r| {
+                r == 1 || yiwocode_protocol::native::host::AgyAgent::valid_revision(r)
+            }),
+            "claude" | "grok" => c.profile_revision == Some(1),
             "pi" | "rpi" | "acp" | "codex" | "codex-1" | "codex-2" => c
                 .profile_revision
                 .is_some_and(|r| (1..=9_007_199_254_740_991).contains(&r)),
@@ -54,7 +57,9 @@ impl Selection {
             || !c.model.as_deref().is_some_and(|model| {
                 if c.profile == "acp" {
                     self.effort == "default" && yiwocode_protocol::native::acp_model(model)
-                } else if matches!(c.profile.as_str(), "grok" | "agy") {
+                } else if c.profile == "agy" {
+                    valid_model(model) && yiwocode_protocol::native::agy_effort(&self.effort)
+                } else if c.profile == "grok" {
                     yiwocode_protocol::native::model_id(model) && self.effort == "default"
                 } else if c.profile == "claude" {
                     yiwocode_protocol::native::model_id(model)

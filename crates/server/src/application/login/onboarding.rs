@@ -54,6 +54,13 @@ pub(crate) struct Directory {
 }
 
 pub(crate) trait Host: Send + Sync {
+    fn agy_agents(
+        &self,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Option<Vec<yiwocode_protocol::native::host::AgyAgent>>> + Send + '_,
+        >,
+    >;
     fn claude_shell(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         Box::pin(std::future::ready(false))
     }
@@ -72,6 +79,7 @@ pub(crate) struct Plan {
 }
 
 pub(crate) struct Observation {
+    pub agy_agents: Option<Vec<yiwocode_protocol::native::host::AgyAgent>>,
     pub workspace_tools: Option<bool>,
     pub request: Request,
     pub grant: Grant,
@@ -80,6 +88,7 @@ pub(crate) struct Observation {
 }
 
 pub(crate) struct Catalog {
+    pub agy_agents: Option<Vec<yiwocode_protocol::native::host::AgyAgent>>,
     pub workspace_tools: Option<bool>,
     pub grant: Grant,
     pub directory: Directory,
@@ -140,7 +149,19 @@ impl Plan {
                 model.inputs.retain(|&input| input == "text");
             }
         }
+        let agy_agents = if matches!(
+            self.request,
+            Request::Native(_, Intent::Inspect(Provider::Agy, _))
+        ) && probe
+            .as_ref()
+            .is_some_and(|p| p.status == crate::domain::native::Status::Ready)
+        {
+            self.host.agy_agents().await
+        } else {
+            Some(Vec::new())
+        };
         Ok(Observation {
+            agy_agents,
             workspace_tools,
             request: self.request,
             grant: self.grant,

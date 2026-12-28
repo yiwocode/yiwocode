@@ -298,6 +298,12 @@ impl Wire {
             || (path.ends_with("/state") && post.as_deref() == Some(r#"{"action":"reopen"}"#))
         {
             Duration::from_secs(45)
+        } else if path.ends_with("/commands")
+            || path.ends_with("/capabilities")
+            || path.ends_with("/capabilities?inspect=host")
+            || path.ends_with("provider=agy")
+        {
+            Duration::from_secs(23)
         } else {
             Duration::from_secs(7)
         };

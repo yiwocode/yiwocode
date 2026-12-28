@@ -14,6 +14,12 @@ enum Kind {
     Edit,
     Write,
     Command,
+    Mcp,
+    Search,
+    Workflow,
+    Tasks,
+    Agents,
+    Subagent,
 }
 
 impl Kind {
@@ -23,6 +29,11 @@ impl Kind {
             "edit_file" => Self::Edit,
             "write_file" => Self::Write,
             "run_command" => Self::Command,
+            "call_mcp_tool" => Self::Mcp,
+            "search_web" => Self::Search,
+            "run_workflow" => Self::Workflow,
+            "manage_task" => Self::Tasks,
+            "manage_subagents" => Self::Agents,
             _ => return Err(AgyError::Unsupported),
         })
     }
@@ -32,13 +43,24 @@ impl Kind {
             Self::Edit => "Edit file",
             Self::Write => "Write file",
             Self::Command => "Command",
+            Self::Mcp => "MCP tool",
+            Self::Search => "Web search",
+            Self::Workflow => "Workflow",
+            Self::Tasks => "AGY tasks",
+            Self::Agents => "AGY subagents",
+            Self::Subagent => "Subagent request",
         }
     }
     fn action(self) -> &'static str {
         match self {
             Self::Read => "read_file",
             Self::Edit | Self::Write => "write_file",
-            Self::Command => "command",
+            Self::Command | Self::Workflow => "command",
+            Self::Search => "search_web",
+            Self::Tasks => "manage_task",
+            Self::Agents => "manage_subagents",
+            Self::Subagent => "invoke_subagent",
+            Self::Mcp => "mcp",
         }
     }
 }
@@ -61,11 +83,16 @@ struct Receipt {
 pub(super) struct Tools {
     available: Vec<Kind>,
     active: Option<Pending>,
+    child_step: Option<u64>,
+    pub(super) child_notice: bool,
     started: u16,
     receipts: Vec<Receipt>,
     pub(super) sample: Option<(String, bool)>,
     pub(super) events: VecDeque<Event>,
+    pub(super) fields: Option<yiwocode_protocol::native::output::Fields>,
+    pub(super) format_start: Option<usize>,
     pub(super) denied: bool,
+    pub(super) usage: Option<crate::infrastructure::coding::NativeTotals>,
 }
 
 fn field(v: &Value) -> Result<&str> {
@@ -106,11 +133,18 @@ impl Tools {
     pub(super) fn inventory(&self) -> Vec<&'static str> {
         self.available
             .iter()
-            .map(|kind| match kind {
-                Kind::Read => "tools.read",
-                Kind::Edit => "tools.edit",
-                Kind::Write => "tools.write",
-                Kind::Command => "tools.shell",
+            .filter_map(|kind| match kind {
+                Kind::Read => Some("tools.read"),
+                Kind::Edit => Some("tools.edit"),
+                Kind::Write => Some("tools.write"),
+                Kind::Command => Some("tools.shell"),
+                // A native request is observable, never a client MCP grant.
+                Kind::Mcp => None,
+                Kind::Search => Some("tools.webSearch"),
+                Kind::Workflow => Some("tools.runWorkflow"),
+                Kind::Tasks => Some("tools.manageTask"),
+                Kind::Agents => Some("agent.background.manage"),
+                Kind::Subagent => Some("agent.delegate"),
             })
             .collect()
     }
@@ -124,6 +158,12 @@ impl Tools {
             ("replace_file_content", Kind::Edit),
             ("multi_replace_file_content", Kind::Edit),
             ("run_command", Kind::Command),
+            ("call_mcp_tool", Kind::Mcp),
+            ("search_web", Kind::Search),
+            ("run_workflow", Kind::Workflow),
+            ("manage_task", Kind::Tasks),
+            ("manage_subagents", Kind::Agents),
+            ("invoke_subagent", Kind::Subagent),
         ] {
             if tools.iter().any(|v| v == name) && !self.available.contains(&kind) {
                 self.available.push(kind);
@@ -132,10 +172,46 @@ impl Tools {
     }
 
     pub(super) fn active(&self) -> Option<u64> {
-        self.active.as_ref().map(|t| t.index)
+        self.active.as_ref().map(|t| t.index).or(self.child_step)
+    }
+
+    // This reports the parent's request. Opaque child data cannot authorize a
+    // decision or prove completion of another agent's work.
+    pub(super) fn subagent(&mut self, step: &Value, index: u64) -> Result<bool> {
+        if !self.available.contains(&Kind::Subagent)
+            || self.active.is_some()
+            || step["tool_name"] != "invoke_subagent"
+            || !step["tool_info"].is_null()
+            || !step["text_delta"].is_null()
+            || !(step["subagent_info"].is_null() || step["subagent_info"].is_object())
+        {
+            return Err(AgyError::Protocol);
+        }
+        if step["state"] == "ACTIVE" && self.child_step.is_none() {
+            self.child_step = Some(index);
+            return Ok(false);
+        }
+        if step["state"] != "DONE" || self.child_step.take().is_some_and(|i| i != index) {
+            return Err(AgyError::Protocol);
+        }
+        self.started = self
+            .started
+            .checked_add(1)
+            .filter(|v| *v <= 256)
+            .ok_or(AgyError::Limit)?;
+        self.events.push_back(Event::Tool {
+            ordinal: self.started,
+            stage: ToolStage::Snapshot(Kind::Subagent.label()),
+            text: "AGY reported a request. Check its response for the outcome.".into(),
+        });
+        self.child_notice = true;
+        Ok(true)
     }
 
     pub(super) fn update(&mut self, step: &Value, index: u64, cwd: &str) -> Result<bool> {
+        if self.child_step.is_some() {
+            return Err(AgyError::Protocol);
+        }
         let info = &step["tool_info"];
         let name = field(&step["tool_name"])?;
         let kind = Kind::parse(name)?;
@@ -154,6 +230,26 @@ impl Tools {
             }
             let text = if kind == Kind::Command {
                 format!("$ {}\n", display(field(&params["CommandLine"])?, cwd))
+            } else if kind == Kind::Search {
+                field(&params["query"])?;
+                String::new()
+            } else if kind == Kind::Workflow {
+                match (&params["ScriptPath"], &params["Script"]) {
+                    (Value::String(v), Value::Null) | (Value::Null, Value::String(v))
+                        if !v.is_empty() => {}
+                    _ => return Err(AgyError::Protocol),
+                }
+                String::new()
+            } else if matches!(kind, Kind::Tasks | Kind::Agents) {
+                field(&params["Action"])?;
+                String::new()
+            } else if kind == Kind::Mcp {
+                field(&params["ServerName"])?;
+                field(&params["ToolName"])?;
+                if params.get("Arguments").is_none() {
+                    return Err(AgyError::Protocol);
+                }
+                String::new()
             } else {
                 format!("{}\n", relative(field(&params["Path"])?, cwd))
             };
@@ -222,9 +318,10 @@ impl Tools {
     }
 
     pub(super) fn finish(&mut self, result: &Value) -> Result<()> {
-        if self.active.is_some() {
+        if self.active().is_some() {
             return Err(AgyError::Protocol);
         }
+        self.child_notice = false;
         let mut denied = Vec::new();
         if !result["denied_actions"].is_null() {
             for item in result["denied_actions"]
@@ -280,7 +377,8 @@ impl Tools {
                         "AGY denied an action of this type without identifying the step. Check actual effects before retrying.",
                     ),
                 )
-            } else if r.kind == Kind::Command {
+            } else if matches!(r.kind, Kind::Command | Kind::Mcp) {
+                // No verified completion contract for an MCP response.
                 return Err(AgyError::Protocol);
             } else if matches!(r.kind, Kind::Edit | Kind::Write)
                 && let Some(path) = &r.path

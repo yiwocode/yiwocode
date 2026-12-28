@@ -422,7 +422,15 @@ export function turn(
   | { prompt: string; choice: Choice }
   | { native: LocalPart; choice?: never }
   | undefined {
-  if (!scope) return;
+  const json = structured(draft);
+  if (json)
+    return { prompt: json.prompt, choice: { outputFields: json.fields } };
+  if (!scope) {
+    const match = /^\/mode plan\s([\s\S]+)$/u.exec(draft.trimStart());
+    if (match?.[1]?.trim())
+      return { prompt: match[1], choice: { permissionMode: "plan" } };
+    return;
+  }
   const action = draft.trim();
   if (
     scope.resumed &&
@@ -528,9 +536,6 @@ export function turn(
   }
   if (scope.resumed && draft.trimStart() === "/rewind latest")
     return { prompt: "latest", choice: { rewindFiles: "latest" } };
-  const json = structured(draft);
-  if (json)
-    return { prompt: json.prompt, choice: { outputFields: json.fields } };
   const parts = /^\/([a-z-]+) ([^\s]+)\s([\s\S]+)$/u.exec(draft.trimStart());
   if (!parts?.[2] || !parts[3]?.trim()) return;
   const value = parts[2],

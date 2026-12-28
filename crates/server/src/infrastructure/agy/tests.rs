@@ -381,6 +381,12 @@ fn coding_turn() -> Agy {
         "view_file",
         "replace_file_content",
         "write_to_file",
+        "call_mcp_tool",
+        "search_web",
+        "run_workflow",
+        "manage_task",
+        "manage_subagents",
+        "invoke_subagent",
         "run_command"
     ]);
     a.feed(1, &lines(&[start])).unwrap();
@@ -449,6 +455,38 @@ fn coding_requires_a_live_advertisement_and_exact_step_pair() {
     let mut wrong = command_step("ACTIVE");
     wrong["step_update"]["tool_info"]["name"] = json!("read_file");
     assert!(a.feed(1, &lines(&[wrong])).is_err());
+}
+
+#[test]
+fn agy_mcp_denial_is_observed_without_disclosing_arguments_or_granting_execution() {
+    use crate::infrastructure::coding::{Event, ToolStage};
+    let mcp = |state| {
+        tool(
+            2,
+            state,
+            "call_mcp_tool",
+            json!({"ServerName":"private","ToolName":"private","Arguments":{"key":"private"}}),
+        )
+    };
+    let mut a = coding_turn();
+    a.feed(1, &lines(&[mcp("ACTIVE"), mcp("DONE"), denied("mcp")]))
+        .unwrap();
+    let tools = a.coding.unwrap();
+    assert!(tools.denied);
+    assert!(!tools.inventory().contains(&"mcp.call"));
+    assert!(matches!(tools.events.front(), Some(Event::Tool {
+        stage: ToolStage::Started("MCP tool"), text, ..
+    }) if text.is_empty()));
+    assert!(matches!(tools.events.back(), Some(Event::Tool {
+        stage: ToolStage::Failed, text, ..
+    }) if text.contains("denied") && !text.contains("private")));
+    for unsupported in [result(""), denied("command")] {
+        assert!(
+            coding_turn()
+                .feed(1, &lines(&[mcp("ACTIVE"), mcp("DONE"), unsupported]))
+                .is_err()
+        );
+    }
 }
 
 #[test]
@@ -574,6 +612,158 @@ fn unconfirmed_receipts_and_unknown_exit_formats_never_complete() {
                 &lines(&[command_step("ACTIVE"), done, reply, result("ok")])
             )
             .is_err()
+        );
+    }
+}
+
+#[test]
+fn agy_structured_results_require_the_correlated_schema_and_exact_final_object() {
+    use yiwocode_protocol::native::output::Fields;
+    let fields: Fields = serde_json::from_value(json!({"ok":"boolean"})).unwrap();
+    let mut draft = step(2, "agent_response", "DONE");
+    draft["step_update"]["text_delta"] = json!("draft\n");
+    let mut formatted = step(4, "agent_response", "DONE");
+    formatted["step_update"]["text_delta"] = json!("{\"ok\":true}\n");
+    let mut terminal = result("draft\n{\"ok\":true}\n");
+    terminal["result"]["structured_output"] = json!({"ok":true});
+    terminal["result"]["json_schema"] = fields.schema();
+    for change in ["schema", "object", "type", "extra", "missing", "valid"] {
+        let mut agent = coding_turn();
+        agent.coding.as_mut().unwrap().fields = Some(fields.clone());
+        let mut last = terminal.clone();
+        match change {
+            "schema" => last["result"]["json_schema"] = json!({}),
+            "object" => last["result"]["structured_output"]["ok"] = json!(false),
+            "type" => last["result"]["structured_output"]["ok"] = json!("true"),
+            "extra" => last["result"]["structured_output"]["extra"] = json!(0),
+            "missing" => last["result"]["structured_output"] = Value::Null,
+            _ => (),
+        }
+        let before = agent
+            .feed(
+                1,
+                &lines(&[
+                    draft.clone(),
+                    step(3, "user_input", "DONE"),
+                    formatted.clone(),
+                    step(5, "finish", "DONE"),
+                ]),
+            )
+            .unwrap();
+        assert!(
+            !before
+                .iter()
+                .any(|e| matches!(e, StreamEvent::Text(_) | StreamEvent::TurnStarted))
+        );
+        let events = agent.feed(1, &lines(&[last]));
+        if change == "valid" {
+            assert!(
+                matches!(events.unwrap().as_slice(),[StreamEvent::Text(text),StreamEvent::TurnCompleted] if text=="{\"ok\":true}\n")
+            );
+        } else {
+            assert!(events.is_err());
+        }
+    }
+}
+
+#[test]
+fn agy_observes_host_tools_without_copying_private_parameters_or_output() {
+    use crate::infrastructure::coding::{Event, ToolStage};
+    for (name, params) in [
+        ("search_web", json!({"query":"private"})),
+        ("manage_task", json!({"Action":"list"})),
+        ("manage_subagents", json!({"Action":"list"})),
+        ("run_workflow", json!({"ScriptPath":"private"})),
+    ] {
+        let mut a = coding_turn();
+        let mut done = tool(2, "DONE", name, params.clone());
+        done["step_update"]["tool_info"]["output"] = json!("private");
+        let mut reply = step(3, "agent_response", "DONE");
+        reply["step_update"]["text_delta"] = json!("ok");
+        a.feed(
+            1,
+            &lines(&[
+                tool(2, "ACTIVE", name, params.clone()),
+                done,
+                reply,
+                result("ok"),
+            ]),
+        )
+        .unwrap();
+        let tools = a.coding.unwrap();
+        assert_eq!(tools.events.len(), 2);
+        assert!(
+            tools
+                .events
+                .iter()
+                .all(|e| matches!(e,Event::Tool{text,..} if text.is_empty()))
+        );
+        let mut other = coding_turn();
+        assert!(
+            other
+                .feed(
+                    1,
+                    &lines(&[
+                        tool(2, "ACTIVE", name, params),
+                        tool(2, "DONE", name, json!({}))
+                    ])
+                )
+                .is_err()
+        );
+    }
+    let mut a = coding_turn();
+    let workflow = |s| tool(2, s, "run_workflow", json!({"Script":"private"}));
+    a.feed(
+        1,
+        &lines(&[workflow("ACTIVE"), workflow("DONE"), denied("command")]),
+    )
+    .unwrap();
+    assert!(matches!(
+        a.coding.unwrap().events.back(),
+        Some(Event::Tool {
+            stage: ToolStage::Failed,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn agy_child_step_is_only_a_parent_observation() {
+    use crate::infrastructure::coding::{Event, ToolStage};
+    let child = |n, state| {
+        let mut v = step(n, "subagent", state);
+        v["step_update"]["tool_name"] = json!("invoke_subagent");
+        v["step_update"]["subagent_info"] = json!({"detail":"private"});
+        v
+    };
+    let mut a = coding_turn();
+    let mut reply = step(5, "agent_response", "DONE");
+    reply["step_update"]["text_delta"] = json!("ok");
+    a.feed(
+        1,
+        &lines(&[
+            child(2, "ACTIVE"),
+            child(2, "DONE"),
+            step(3, "agent_response", "DONE"),
+            step(4, "system_message", "DONE"),
+            reply,
+            result("ok"),
+        ]),
+    )
+    .unwrap();
+    assert!(
+        matches!(a.coding.unwrap().events.back(),Some(Event::Tool{stage:ToolStage::Snapshot(_),text,..}) if !text.contains("private"))
+    );
+    for wrong in [
+        child(3, "DONE"),
+        child(2, "ACTIVE"),
+        command_step("ACTIVE"),
+        result("ok"),
+    ] {
+        assert!(
+            coding_turn()
+                .feed(1, &lines(&[child(2, "ACTIVE"), wrong]))
+                .is_err()
         );
     }
 }

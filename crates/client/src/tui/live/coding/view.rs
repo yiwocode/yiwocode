@@ -634,7 +634,11 @@ impl Room {
         } else if super::grok(state) {
             format!("Grok / {}", model.as_str())
         } else if super::agy(state) {
-            format!("AGY / {}", model.as_str())
+            if let Some(name) = self.coding.capabilities.agent() {
+                format!("AGY / {name} / {}", model.as_str())
+            } else {
+                format!("AGY / {}", model.as_str())
+            }
         } else if super::claude(state) {
             format!("Claude Code / {} / {}", model.as_str(), effort.as_str())
         } else if rpi(state) {

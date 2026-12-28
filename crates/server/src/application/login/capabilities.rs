@@ -44,6 +44,7 @@ pub(crate) struct Scope {
     pub pending_mcp: bool,
     pub acp_observed: crate::domain::native::AcpObservations,
     pub pending_codex: Option<&'static str>,
+    pub agy_usage: Vec<&'static str>,
     // None denotes the text-only transport. An empty list awaits a live inventory.
     pub agy_tools: Option<Vec<&'static str>>,
 }
@@ -62,9 +63,19 @@ pub(crate) struct PiReading {
     pub tree: Option<Tree>,
 }
 
-pub(crate) type Inspection = std::pin::Pin<
-    Box<dyn std::future::Future<Output = (Probe, Option<ClaudeSession>, PiReading)> + Send>,
->;
+use yiwocode_protocol::native::host::AgyHost;
+#[derive(Default)]
+pub(crate) struct Details {
+    pub agy_schema: bool,
+    pub agy_plan: bool,
+    pub claude: Option<ClaudeSession>,
+    pub pi: PiReading,
+    pub agy_role: Option<yiwocode_protocol::native::host::AgyRole>,
+    pub agy: Option<AgyHost>,
+}
+
+pub(crate) type Inspection =
+    std::pin::Pin<Box<dyn std::future::Future<Output = (Probe, Details)> + Send>>;
 
 pub(crate) type Download = std::pin::Pin<
     Box<dyn std::future::Future<Output = ProjectResult<zeroize::Zeroizing<Vec<u8>>>> + Send>,
@@ -80,13 +91,14 @@ pub(crate) struct Plan {
 }
 
 pub(crate) struct Reading {
-    claude: Option<ClaudeSession>,
-    pi: PiReading,
+    details: Details,
     probe: Probe,
     workspace_tools: bool,
 }
 
 pub(crate) struct Report {
+    pub agy_role: Option<yiwocode_protocol::native::host::AgyRole>,
+    pub agy: Option<AgyHost>,
     pub defaults: Option<yiwocode_protocol::native::defaults::TurnDefaults>,
     pub resources: Vec<yiwocode_protocol::native::resource::Resource>,
     pub pi_cycle: Vec<yiwocode_protocol::native::cycle::Choice>,
@@ -137,6 +149,12 @@ impl Report {
                 }
                 "session.tree.navigate"
             }
+            Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::PermissionMode(
+                ref mode,
+            )) if self.scope.provider == Provider::Agy && mode == "plan" => "permission.mode",
+            Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::OutputFields(
+                ref fields,
+            )) if self.scope.provider == Provider::Agy && fields.valid() => "output.structured",
             Intent::NativeChoice(ref choice)
                 if self.claude.as_ref().is_some_and(|v| choice.available(v)) =>
             {
@@ -204,12 +222,11 @@ impl Plan {
     pub(crate) async fn inspect(&mut self, context: Lookup) -> ProjectResult<Reading> {
         static PROBES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
         let _permit = PROBES.try_acquire().map_err(|_| super::Failure::Busy)?;
-        let (probe, claude, pi) = match self.inspection.take() {
+        let (probe, details) = match self.inspection.take() {
             Some(inspect) => inspect(context).await,
             None => (
                 self.host.probe(self.scope.provider).await,
-                None,
-                PiReading::default(),
+                Details::default(),
             ),
         };
         let workspace_tools = probe.status == Status::Ready
@@ -222,8 +239,7 @@ impl Plan {
                 _ => false,
             };
         Ok(Reading {
-            claude,
-            pi,
+            details,
             probe,
             workspace_tools,
         })
@@ -239,8 +255,15 @@ impl Plan {
 impl Scope {
     fn report(mut self, reading: Reading) -> Report {
         let Reading {
-            claude,
-            pi,
+            details:
+                Details {
+                    claude,
+                    pi,
+                    agy,
+                    agy_role,
+                    agy_schema,
+                    agy_plan,
+                },
             mut probe,
             workspace_tools,
         } = reading;
@@ -415,9 +438,13 @@ impl Scope {
             stamp.update([u8::from(cfg!(any(target_os = "linux", windows)))]);
         }
         if self.provider == Provider::Agy {
-            stamp.update([u8::from(self.agy_tools.is_some())]);
+            stamp.update([
+                u8::from(self.agy_tools.is_some()),
+                u8::from(agy_schema),
+                u8::from(agy_plan),
+            ]);
         }
-        for feature in self.agy_tools.iter().flatten() {
+        for feature in self.agy_tools.iter().flatten().chain(self.agy_usage.iter()) {
             stamp.update((feature.len() as u64).to_be_bytes());
             stamp.update(feature.as_bytes());
         }
@@ -469,11 +496,56 @@ impl Scope {
             }
             Provider::Codex => observations.push("thinking.status"),
             Provider::Agy => {
+                implemented.extend([
+                    "usage",
+                    "usage.input",
+                    "usage.output",
+                    "usage.thinking",
+                    "usage.cacheRead",
+                    "usage.total",
+                ]);
+                observations.extend(self.agy_usage.iter().copied());
+                if agy_plan && idle {
+                    implemented.extend(["permission.mode", "execution.mode"]);
+                    supplied.extend(["permission.mode", "execution.mode"]);
+                    enabled.extend(["permission.mode", "execution.mode"]);
+                }
+                if agy_schema && idle {
+                    implemented.extend(["output.schema", "output.structured"]);
+                    supplied.extend(["output.schema", "output.structured"]);
+                    enabled.extend(["output.schema", "output.structured"]);
+                }
+                if let Some(view) = &agy
+                    && idle
+                {
+                    for (known, key) in [
+                        (view.quota.is_some(), "account.quota"),
+                        (view.conversation_listed.is_some(), "command.conversations"),
+                        (view.plugins.is_some(), "plugin.list"),
+                        (view.mcp.is_some(), "mcp.list"),
+                        (view.has_agents.is_some(), "agent.list"),
+                        (view.daemon_active.is_some(), "remoteControl.status.read"),
+                    ] {
+                        if known {
+                            observations.push(key);
+                        }
+                    }
+                }
                 if let Some(tools) = &self.agy_tools {
                     observations.push("toolEvents");
                     // Discovery proves the model can request a tool. Only AGY
                     // knows the permission decision for a particular operation.
-                    implemented.extend(["tools.read", "tools.edit", "tools.write", "tools.shell"]);
+                    implemented.extend([
+                        "tools.read",
+                        "tools.edit",
+                        "tools.write",
+                        "tools.shell",
+                        "tools.webSearch",
+                        "tools.runWorkflow",
+                        "tools.manageTask",
+                        "agent.background.manage",
+                        "agent.delegate",
+                    ]);
                     supplied.extend(tools.iter().copied());
                 }
             }
@@ -1078,6 +1150,22 @@ impl Scope {
         ) && ready
             && text;
         Report {
+            agy_role: if self.provider == Provider::Agy
+                && self.profile_revision != 1
+                && (ready
+                    || !matches!(
+                        agy_role,
+                        Some(yiwocode_protocol::native::host::AgyRole::Selected { .. })
+                    )) {
+                agy_role
+            } else {
+                None
+            },
+            agy: if self.provider == Provider::Agy && ready && idle {
+                agy
+            } else {
+                None
+            },
             defaults,
             resources: if ready && idle && supports_resources {
                 pi.resources
@@ -1135,21 +1223,24 @@ mod tests {
             pending_mcp: false,
             pending_codex: None,
             acp_observed: Default::default(),
+            agy_usage: vec![],
             agy_tools: None,
         }
     }
     fn reading(status: Status) -> Reading {
         Reading {
-            claude: None,
-            pi: PiReading {
-                defaults: None,
-                invalid_resource: false,
-                resources: vec![],
-                cycle: vec![],
-                tools: vec!["read", "edit", "write", "bash"],
-                compactable: true,
-                reportable: true,
-                tree: None,
+            details: Details {
+                pi: PiReading {
+                    defaults: None,
+                    invalid_resource: false,
+                    resources: vec![],
+                    cycle: vec![],
+                    tools: vec!["read", "edit", "write", "bash"],
+                    compactable: true,
+                    reportable: true,
+                    tree: None,
+                },
+                ..Default::default()
             },
             workspace_tools: true,
             probe: Probe {
@@ -1202,7 +1293,7 @@ mod tests {
             details.fetch_page = enrolled.then(|| page.into());
             assert_eq!(Choice::WebFetch(page.into()).available(&details), enrolled);
             assert!(!Choice::WebFetch("https://other.com/".into()).available(&details));
-            input.claude = Some(details);
+            input.details.claude = Some(details);
             let report = scope(Provider::Claude).report(input);
             assert_eq!(yes(&report, "tools.webFetch"), enrolled);
         }
@@ -1213,7 +1304,7 @@ mod tests {
         for idle in [false, true] {
             for count in 0..=2 {
                 let mut input = reading(Status::Ready);
-                input.pi.cycle = ["model", "other"]
+                input.details.pi.cycle = ["model", "other"]
                     .into_iter()
                     .take(count)
                     .map(|name| yiwocode_protocol::native::cycle::Choice {
@@ -1246,7 +1337,7 @@ mod tests {
         ] {
             let mut input = reading(Status::Ready);
             input.workspace_tools = sandbox;
-            input.pi.tools.clone_from(&search);
+            input.details.pi.tools.clone_from(&search);
             let report = scope(Provider::Pi).report(input);
             assert_eq!(
                 yes(&report, "tools.listDirectory"),
@@ -1281,7 +1372,7 @@ mod tests {
         for workspace_tools in [true, false] {
             let mut input = reading(Status::Ready);
             input.workspace_tools = workspace_tools;
-            input.claude = Some(
+            input.details.claude = Some(
                 serde_json::from_value(serde_json::json!({
                     "resumed":false, "forkPending":false, "style":"default", "styles":["default"],
                     "appliedEffort":"low", "agents":[], "mcpServers":0, "commands":0, "settings":[]
@@ -1306,7 +1397,7 @@ mod tests {
             .expect("valid Claude session");
             info.history_probe = true;
             info.listing = listing;
-            input.claude = Some(info);
+            input.details.claude = Some(info);
             scope(Provider::Claude).report(input)
         };
         for report in [inspect(None), inspect(Some(Listing::HistoryUnavailable {}))] {
@@ -1439,6 +1530,60 @@ mod tests {
     }
 
     #[test]
+    fn agy_per_turn_options_are_scoped_to_current_authorized_idle_discovery() {
+        for (state, held, status, reported, expected) in [
+            ("idle", false, Status::Ready, true, true),
+            ("idle", true, Status::Ready, true, false),
+            ("running", false, Status::Ready, true, false),
+            ("idle", false, Status::SignedOut, true, false),
+            ("idle", false, Status::Ready, false, false),
+        ] {
+            let mut target = scope(Provider::Agy);
+            target.held = held;
+            target.state = state.into();
+            let mut input = reading(status);
+            input.details.agy_plan = reported;
+            input.details.agy_schema = reported;
+            let report = target.report(input);
+            for key in [
+                "permission.mode",
+                "execution.mode",
+                "output.structured",
+                "output.schema",
+            ] {
+                assert_eq!(
+                    yes(&report, key),
+                    expected,
+                    "{key} {state} {held} {reported}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn agy_usage_support_does_not_imply_a_native_measurement() {
+        let empty = scope(Provider::Agy).report(reading(Status::Ready));
+        for key in [
+            "usage",
+            "usage.input",
+            "usage.output",
+            "usage.thinking",
+            "usage.cacheRead",
+            "usage.total",
+        ] {
+            assert_eq!(empty.catalog.features[key].integration, Decision::Available);
+            assert_ne!(empty.catalog.features[key].reported, Decision::Available);
+            assert!(!yes(&empty, key));
+        }
+        let mut measured = scope(Provider::Agy);
+        measured.agy_usage = vec!["usage", "usage.input"];
+        let observed = measured.report(reading(Status::Ready));
+        assert!(yes(&observed, "usage.input"));
+        assert!(!yes(&observed, "usage.output"));
+        assert_ne!(empty.scope.generation, observed.scope.generation);
+    }
+
+    #[test]
     fn agy_discovery_is_live_evidence_only() {
         let mut absent = scope(Provider::Agy);
         absent.state = "running".into();
@@ -1523,7 +1668,7 @@ mod tests {
             let mut request = scope(Provider::Pi);
             request.held = held;
             let mut data = reading(Status::Ready);
-            data.pi.tree = Some(Tree {
+            data.details.pi.tree = Some(Tree {
                 name: None,
                 stats: Default::default(),
                 current: 1,

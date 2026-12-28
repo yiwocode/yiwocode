@@ -902,7 +902,7 @@ class TerminalTests(unittest.TestCase):
         self.assertIn(b"Effective 8", first)
         self.expect("Proposed 4", b"4")
         self.expect("y save policy", b"\r")
-        self.expect("Current password: ", b"y")
+        self.after_preview("Current password: ", b"y")
         self.expect("Policy saved", b"fixture-password\r")
 
         def settings():
@@ -911,13 +911,13 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(settings()["items"]["activeTurns"]["effective"], 4)
         self.expect("Proposed reset", b"r")
         self.assertIn(b"Projected limit 8", self.expect("y save policy", b"\r"))
-        self.expect("Current password: ", b"y")
+        self.after_preview("Current password: ", b"y")
         self.expect("Policy saved", b"fixture-password\r")
         self.assertEqual(settings()["revision"], 3)
         self.assertEqual(settings()["items"]["activeTurns"]["effective"], 8)
         self.expect("Proposed 2", b"2")
         self.expect("y save policy", b"\r")
-        self.expect("Current password: ", b"y")
+        self.after_preview("Current password: ", b"y")
         origin = {"Origin": f"http://127.0.0.1:{self.address[1]}"}
         csrf, cookies = self.request(self.address, "auth/csrf", 200, origin)
         pre = {**origin, "Cookie": "yiwo_pre=" + cookies["yiwo_pre"], "X-CSRF-Token": csrf["csrfToken"]}
@@ -3678,7 +3678,7 @@ class TerminalTests(unittest.TestCase):
                     self.expect("Enter reopen", b"l")
                     self.expect("Answer from host", b"\r")
                     self.expect("> next", b"next")
-                    self.expect("Running", b"\r")
+                    self.after_preview("Running", b"\r")
                     self.expect("Review interruption", b"\t")
                     preview = self.expect("> Cancel", b"s")
                     self.assertIn(b"RPi", preview)
@@ -4077,7 +4077,7 @@ if frame["method"] == "thread/start":
         self.expect("j/k choose again", b"r")
         self.assertNotIn(b"Selected", self.expect("j/k choose again", b"\r"))
         self.assertIn(b"Updated", self.expect("Enter select", b"k"))
-        self.expect("Selected", b"\r")
+        self.after_preview("Selected", b"\r")
         self.assertFalse(self.sessions())
         self.stop()
 

@@ -133,6 +133,11 @@ pub(super) async fn submit<S: CommandStore>(
             .flow
             .capability_plan(actor, command.session)
             .await;
+        if let (Some(deadline), Ok(authorized)) = (extension, &plan)
+            && authorized.scope.provider == crate::domain::native::Provider::Agy
+        {
+            deadline.set(16);
+        }
         let inspection = match plan {
             Ok(mut plan) => plan
                 .inspect(

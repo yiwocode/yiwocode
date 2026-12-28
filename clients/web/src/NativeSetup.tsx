@@ -55,6 +55,41 @@ function Models({
         model.serviceRevision !== profile.revision);
   return (
     <div className="model-fields">
+      {native.agyRoleCheckFailed && (
+        <p role="status">
+          {t(
+            "Cannot verify AGY roles. Check agy agent on the host, then check again.",
+            "无法核实角色。请在主机检查 agy agent 后复查。",
+          )}
+        </p>
+      )}
+      {native.provider === "agy" &&
+        (native.agyAgents.length > 0 || profile.revision !== 0) && (
+          <label>
+            {t("AGY agent", "AGY 角色")}
+            <select
+              value={profile.revision}
+              onChange={(e) =>
+                change({ ...profile, revision: Number(e.target.value) })
+              }
+            >
+              <option value={0}>{t("Default agent", "默认角色")}</option>
+              {profile.revision !== 0 &&
+                !native.agyAgents.some(
+                  (a) => a.revision === profile.revision,
+                ) && (
+                  <option disabled value={profile.revision}>
+                    {t("Agent unavailable", "原角色不可用")}
+                  </option>
+                )}
+              {native.agyAgents.map((a) => (
+                <option key={a.revision} value={a.revision}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       <label>
         {t("Model", "模型")}
         <select
@@ -286,7 +321,7 @@ export function NativeSetup({
       setNative(next);
       setEditing(undefined);
       if (
-        (agent === "pi" || agent === "rpi") &&
+        (agent === "pi" || agent === "rpi" || agent === "agy") &&
         agent === provider &&
         profile
       ) {
@@ -744,6 +779,7 @@ export function NativeSetup({
               profile &&
               (profile.slot === 0 &&
               (!fixed ||
+                provider === "agy" ||
                 rpi ||
                 (provider === "claude" &&
                   selectedModel &&
@@ -808,8 +844,8 @@ export function NativeSetup({
                         )
                       : provider === "agy"
                         ? t(
-                            "Check /status for tool support. Host rules may allow edits, commands, other files or network access. Requests needing approval are denied. Start a new session after a service restart.",
-                            "用 /status 查看工具支持。主机规则可能允许编辑、运行命令、访问其他文件或网络。需要审批时会被拒绝。服务重启后请新建会话。",
+                            "Check /status for tool support. Host rules may allow edits, commands, other files or network access. Requests needing approval are denied. Resume with the same host account.",
+                            "用 /status 查看工具支持。主机规则可能允许编辑、运行命令、访问其他文件或网络。需要审批时会被拒绝。请用同一主机账号接续会话。",
                           )
                         : provider === "claude"
                           ? t(

@@ -243,7 +243,10 @@ export async function sendCommand(
           action.type === "turn.interrupt" ||
           (action.type === "turn.start" &&
             (!action.payload.overrides ||
-              (state.native.provider === "claude" &&
+              ((state.native.provider === "claude" ||
+                (state.native.provider === "agy" &&
+                  ("outputFields" in action.payload.overrides ||
+                    "permissionMode" in action.payload.overrides))) &&
                 validChoice(action.payload.overrides)) ||
               ((state.native.provider === "pi" ||
                 state.native.provider === "rpi") &&

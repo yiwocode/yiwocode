@@ -1,5 +1,7 @@
 //! Explicit local AGY conversation selection. No user input is delivered
 //! until the host login, native init and workspace all match the binding.
+mod host;
+pub(crate) use host::catalog as agents;
 mod process;
 mod review;
 #[cfg(all(test, unix))]
@@ -14,27 +16,41 @@ use crate::{
         supervisor::{self, Owned},
     },
 };
-pub(crate) use process::probe;
+pub(crate) use process::{probe, probe_for};
 use std::{io, num::NonZeroU64, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{ChildStdin, ChildStdout},
     time::timeout,
 };
+use yiwocode_protocol::native::output::Fields;
 use zeroize::Zeroizing;
+
+pub(crate) enum Turn {
+    Ordinary,
+    Plan,
+    Structured(Fields),
+}
 
 // Permission arrays in --settings replace host rules in 1.5.30.
 // Never supply them. Headless Ask is a native refusal.
 #[cfg(any(target_os = "linux", windows))]
-fn options(model: &str) -> [&str; 6] {
-    [
+fn options<'a>(model: &'a str, effort: &'a str, embedded: bool, plan: bool) -> Vec<&'a str> {
+    let mut args = vec![
         "--mode",
-        "accept-edits",
+        if plan { "plan" } else { "accept-edits" },
         "--model",
         model,
         "--settings",
         r#"{"enableTerminalSandbox":true}"#,
-    ]
+    ];
+    if embedded {
+        args.push("--no-server");
+    }
+    if effort != "default" {
+        args.extend(["--effort", effort]);
+    }
+    args
 }
 type Result<T> = std::result::Result<T, Error>;
 #[derive(thiserror::Error)]
@@ -77,9 +93,16 @@ pub(crate) struct Live {
     revision: u16,
 }
 
-pub(crate) async fn create(path: &Path) -> Result<String> {
+pub(crate) async fn create(
+    path: &Path,
+    server: &str,
+    model: &str,
+    effort: &str,
+    revision: i64,
+) -> Result<String> {
     timeout(Duration::from_secs(22), async {
-        let mut live = Live::connect(path, None).await?;
+        let mut live =
+            Live::connect(path, server, model, effort, revision, None, Turn::Ordinary).await?;
         live.input.take();
         live.eof().await?;
         drop(live.guard.join().await?);
@@ -161,20 +184,44 @@ impl Live {
 
     pub(crate) async fn open(
         path: &Path,
-        stored: &str,
-        generation: i64,
-        position: i64,
+        server: &str,
+        model: &str,
+        effort: &str,
+        stored: (&str, i64, i64),
+        revision: i64,
+        turn: Turn,
     ) -> Result<Self> {
         timeout(
             Duration::from_secs(22),
-            Self::connect(path, Some((stored, generation, position))),
+            Self::connect(path, server, model, effort, revision, Some(stored), turn),
         )
         .await?
     }
 
-    async fn connect(path: &Path, stored: Option<(&str, i64, i64)>) -> Result<Self> {
-        let model = models::agy().ok_or(Error::Identity)?;
-        let (mut command, permit, account) = process::verify().await?;
+    async fn connect(
+        path: &Path,
+        server: &str,
+        model: &str,
+        effort: &str,
+        revision: i64,
+        stored: Option<(&str, i64, i64)>,
+        turn: Turn,
+    ) -> Result<Self> {
+        if !yiwocode_protocol::native::model_id(model)
+            || !yiwocode_protocol::native::agy_effort(effort)
+        {
+            return Err(Error::Identity);
+        }
+        let (mut command, permit, account) = process::verify(server).await?;
+        let (flags, permit) = process::flags(permit).await?;
+        let agent = host::selected(revision).await?;
+        let embedded = flags.embedded;
+        let (plan, fields) = match turn {
+            Turn::Ordinary => (false, None),
+            Turn::Plan if flags.plan => (true, None),
+            Turn::Structured(f) if flags.schema && f.valid() => (false, Some(f)),
+            _ => return Err(AgyError::Unsupported.into()),
+        };
         let mut rpc = Agy::local(
             NonZeroU64::MIN,
             &account,
@@ -185,16 +232,38 @@ impl Live {
         }
         #[cfg(any(target_os = "linux", windows))]
         {
-            rpc.coding = Some(Box::default());
+            let tools = rpc.coding.get_or_insert_with(Box::default);
+            tools.fields = fields;
             #[cfg(target_os = "linux")]
             {
-                command = worker::wrap(&command, &rpc);
+                command = worker::wrap(&command, &rpc, model, effort, embedded, plan)?;
             }
             #[cfg(windows)]
-            command.args(rpc.args()).args(options(model));
+            command
+                .args(rpc.args())
+                .args(options(model, effort, embedded, plan));
+            #[cfg(windows)]
+            if let Some(f) = rpc.coding.as_ref().and_then(|t| t.fields.as_ref()) {
+                command.arg("--json-schema").arg(f.schema().to_string());
+            }
         }
-        #[cfg(not(any(target_os="linux",windows)))]
-        command.args(rpc.args()).args(["--mode","plan","--model",model,"--settings",r#"{"permissions":{"deny":["read_file(*)","write_file(*)","read_url(*)","execute_url(*)","download_url(*)","command(*)","mcp(*)"]}}"#]);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            debug_assert!(!plan && fields.is_none());
+            if embedded {
+                command.arg("--no-server");
+            }
+            if effort != "default" {
+                command.args(["--effort", effort]);
+            }
+            command.args(rpc.args()).args(["--mode","plan","--model",model,"--settings",r#"{"permissions":{"deny":["read_file(*)","write_file(*)","read_url(*)","execute_url(*)","download_url(*)","command(*)","mcp(*)"]}}"#]);
+        }
+        if let Some(name) = agent.as_deref() {
+            #[cfg(target_os = "linux")]
+            command.env("YIWOCODE_AGY_WORKER_AGENT", name);
+            #[cfg(not(target_os = "linux"))]
+            command.args(["--agent", name]);
+        }
         command.current_dir(path).stdin(Stdio::piped());
         let child = Owned::launch(command, permit).await?;
         let mut live = Self {
@@ -213,12 +282,15 @@ impl Live {
         let init = yiwocode_protocol::checked_json(&line).map_err(AgyError::from)?;
         if init["event"] != "init"
             || init["init"]["model"] != model
-            || !init["init"]["agent"].is_null()
+            || match agent.as_deref() {
+                Some(expected) => init["init"]["agent"].as_str() != Some(expected),
+                None => !init["init"]["agent"].is_null(),
+            }
         {
             return Err(Error::Identity);
         }
         live.rpc.feed(live.rpc.identity.generation.get(), &line)?;
-        if !live.rpc.initialized || process::verify().await?.2 != account {
+        if !live.rpc.initialized || process::verify(server).await?.2 != account {
             return Err(Error::Identity);
         }
         Ok(live)
@@ -322,7 +394,12 @@ impl Live {
                         if let Some(tools) = &mut self.rpc.coding {
                             self.review.finish(&mut tools.events);
                         }
-                        self.terminal = Some(Event::Completed(None));
+                        let usage = self
+                            .rpc
+                            .coding
+                            .as_mut()
+                            .and_then(|tools| tools.usage.take());
+                        self.terminal = Some(Event::Completed(usage));
                     }
                     StreamEvent::TurnInterrupted => self.terminal = Some(Event::Interrupted),
                     StreamEvent::TurnFailed => self.terminal = Some(Event::Failed),
@@ -371,7 +448,12 @@ fn restore_requires_prior_exit_and_skips_occupied_indices() {
 #[test]
 #[cfg(any(target_os = "linux", windows))]
 fn agy_passes_the_host_model_as_one_argument() {
-    let args = options("new/alias:1");
+    let args = options("new/alias:1", "medium", true, false);
+    assert!(args.contains(&"accept-edits"));
+    let plan = options("custom", "default", true, true);
+    assert!(
+        plan.contains(&"plan") && !plan.contains(&"accept-edits") && !plan.contains(&"--effort")
+    );
     assert!(
         args.windows(2)
             .any(|pair| pair == ["--model", "new/alias:1"])

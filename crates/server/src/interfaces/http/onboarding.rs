@@ -95,6 +95,7 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> R
 
 pub(super) fn reply(catalog: Catalog) -> String {
     let Catalog {
+        agy_agents,
         workspace_tools,
         grant,
         directory,
@@ -149,6 +150,11 @@ pub(super) fn reply(catalog: Catalog) -> String {
         "git": directory.git, "canManage": grant.manage, "version": probe.version,
         "status": status, "models": models, "profiles": profiles
     });
+    match agy_agents {
+        Some(items) if !items.is_empty() => response["agyAgents"] = json!(items),
+        None => response["agyRoleCheckFailed"] = json!(true),
+        _ => (),
+    }
     if let Some(available) = workspace_tools {
         response["workspaceTools"] = json!(available);
     }

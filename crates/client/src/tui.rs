@@ -80,7 +80,7 @@ fn valid_grok_target(model: &str, effort: &str) -> bool {
     yiwocode_protocol::native::model_id(model) && effort == "default"
 }
 fn valid_agy_target(model: &str, effort: &str) -> bool {
-    yiwocode_protocol::native::model_id(model) && effort == "default"
+    yiwocode_protocol::native::model_id(model) && yiwocode_protocol::native::agy_effort(effort)
 }
 use crate::sessions::{valid_claude_target, valid_rpi_target};
 

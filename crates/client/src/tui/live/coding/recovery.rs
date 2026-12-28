@@ -99,8 +99,8 @@ impl Room {
             tr("Not sent to Grok. Check host login and history. If either changed, start a new session.","未发送给 Grok。请检查主机登录和历史，若已变化请新建会话。")
         } else if super::agy(self.snapshot()) {
             tr(
-                "Not sent to AGY. Check host access. Start a new session after a restart.",
-                "未发送给 AGY。请检查主机登录，服务重启后请新建会话。",
+                "Not sent to AGY. Check the original host account, model and conversation, then recheck /status.",
+                "未发送给 AGY。请核对原主机账号、模型和会话，再用 /status 复查。",
             )
         } else if super::claude(self.snapshot()) {
             tr(
