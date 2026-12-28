@@ -18,6 +18,7 @@ mod notifications;
 mod onboarding;
 mod preflight;
 mod projects;
+mod read_grants;
 mod replay;
 mod request;
 mod response;
@@ -398,6 +399,11 @@ where
                 "auth/login" | "auth/refresh" | "auth/reauth" | "auth/password" | "auth/mfa/enroll"
                 | "auth/mfa/verify" | "auth/mfa" | "auth/factor" | "projects" | "sessions",
             ) => true,
+            (&Method::PUT, path)
+                if path.starts_with("sessions/") && path.ends_with("/read-grants") =>
+            {
+                true
+            }
             (&Method::PATCH, "settings") => true,
             (
                 &Method::GET,
@@ -610,6 +616,32 @@ where
                 }
                 if path == "notifications" || notifications::target(path).is_some() {
                     return state.notifications(&session, &request, path).await;
+                }
+                if matches!(*method, Method::GET | Method::PUT)
+                    && let Some(key) = path
+                        .strip_prefix("sessions/")
+                        .and_then(|v| v.strip_suffix("/read-grants"))
+                {
+                    if session.binding.client != Client::Web
+                        || request::single(request.headers(), "x-yiwo-device")?.is_none()
+                    {
+                        return Err(Forbidden);
+                    }
+                    let id =
+                        crate::domain::authorization::SessionId::decode(key).ok_or(NotFound)?;
+                    let change = (method == Method::PUT)
+                        .then(|| read_grants::change(key, &data))
+                        .transpose()?;
+                    let flow = &mut state.flow;
+                    let current = flow
+                        .store
+                        .read_grants(&session, id, change, &flow.clock)
+                        .await
+                        .map_err(projects::error)?;
+                    if method == Method::PUT {
+                        self.changes.send_replace(());
+                    }
+                    return Ok(read_grants::response(key, current));
                 }
                 if path == "settings" {
                     return state.settings(&session, &request, &data).await;

@@ -1,3 +1,6 @@
+import { Panes, UnreadCount } from "./Workbench";
+import { Sidebar } from "./Navigator";
+import { navigation } from "./navigation";
 import { createPortal } from "react-dom";
 import { Worktrees } from "./Worktrees";
 import { NativeSetup } from "./NativeSetup";
@@ -143,7 +146,24 @@ function NewSession({
   );
 }
 
-export function Desk({ links, user, t, busy, expired }: Props) {
+export function Desk(props: Props) {
+  const [unread, showUnread] = useState("");
+  return (
+    <UnreadCount.Provider value={unread}>
+      <Workspace {...props} badge={showUnread} />
+    </UnreadCount.Provider>
+  );
+}
+
+function Workspace({
+  links,
+  user,
+  t,
+  busy,
+  expired,
+  badge,
+}: Props & { badge: (count: string) => void }) {
+  const [catalogCollapsed, collapseCatalog] = useState(false);
   const [view, setView] = useState<View>();
   const [unavailableDirectory, setUnavailableDirectory] = useState(false);
   const [managing, setManaging] = useState<boolean | "history">(false);
@@ -175,6 +195,32 @@ export function Desk({ links, user, t, busy, expired }: Props) {
     remember(user);
     drafts.clear();
     expired();
+  }
+  async function peerDenied(error: unknown, sid: string) {
+    if (
+      error instanceof IdentityChanged ||
+      (error instanceof Failure && error.status === 401)
+    ) {
+      clearIdentity();
+      return;
+    }
+    if (!(error instanceof Failure && [403, 404].includes(error.status)))
+      return;
+    const ticket = generation.current;
+    drafts.delete(sid);
+    seen.delete(sid);
+    try {
+      await current(user);
+      const fresh = await library(user);
+      if (ticket === generation.current) retain(fresh.sessions);
+    } catch (reason) {
+      if (
+        ticket === generation.current &&
+        (reason instanceof IdentityChanged ||
+          (reason instanceof Failure && [401, 403].includes(reason.status)))
+      )
+        clearIdentity();
+    }
   }
   async function show(load: () => Promise<View>, target?: string) {
     const ticket = ++generation.current;
@@ -310,6 +356,13 @@ export function Desk({ links, user, t, busy, expired }: Props) {
         return;
       }
       const host = panel.current;
+      const projectSearch = host?.querySelector<HTMLInputElement>(
+        '.project-list input[type="search"]',
+      );
+      if (projectSearch) {
+        projectSearch.focus();
+        return;
+      }
       const target = restoreAdd.current
         ? "[data-add-project]"
         : "[data-after-save]";
@@ -327,9 +380,41 @@ export function Desk({ links, user, t, busy, expired }: Props) {
   useEffect(() => {
     if (view && "catalog" in view) retain(view.catalog.sessions);
   }, [retain, view]);
+  useEffect(() => {
+    if (busy || pending || !view || !("catalog" in view)) return;
+    function shortcut(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.repeat ||
+        event.shiftKey ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      const key = event.key.toLowerCase();
+      const control = event.ctrlKey || event.metaKey;
+      const selector =
+        control && !event.altKey && key === "k"
+          ? ".catalog-search"
+          : !control && event.altKey && key === "n"
+            ? ".new-chat"
+            : undefined;
+      if (!selector) return;
+      const action = document.querySelector<HTMLElement>(
+        ".desk > .session-nav " + selector,
+      );
+      if (action) {
+        event.preventDefault();
+        action.click();
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [busy, pending, view]);
   // Check visibility even when a shared project has no shared sessions.
   useEffect(() => {
-    if (pending || !view || !("catalog" in view) || view.adding) return;
+    if (pending || !view || !("catalog" in view)) return;
     const ticket = generation.current;
     let live = true;
     const timer = window.setTimeout(
@@ -365,6 +450,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
         }
       },
       view.project ||
+        view.adding ||
         searching ||
         view.catalog.sessions.some((item) => item.shared)
         ? 2000
@@ -423,7 +509,32 @@ export function Desk({ links, user, t, busy, expired }: Props) {
     <button onClick={home}>{t("Refresh projects", "刷新项目")}</button>
   );
   return (
-    <section className="desk">
+    <section
+      className="desk"
+      aria-busy={pending}
+      data-catalog={!!view && "catalog" in view}
+    >
+      {view && "catalog" in view && (
+        <Sidebar
+          user={user}
+          catalog={view.catalog}
+          entries={navigation(view.catalog, seen)}
+          current={undefined}
+          t={t}
+          collapsed={catalogCollapsed}
+          add={() => {
+            if (!view.adding)
+              void show(async () => ({
+                catalog: await library(user),
+                adding: true,
+              }));
+          }}
+          switcher={() => {
+            search(true);
+            home();
+          }}
+        />
+      )}
       {links &&
         createPortal(
           <fieldset disabled={busy || pending}>
@@ -439,7 +550,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
               onClick={() => {
                 if (view && "room" in view && view.room.native)
                   document
-                    .querySelector<HTMLButtonElement>("#session-switch button")
+                    .querySelector<HTMLButtonElement>(".session-switch button")
                     ?.click();
                 else if (
                   view &&
@@ -458,6 +569,7 @@ export function Desk({ links, user, t, busy, expired }: Props) {
             </button>
             <AdministrationPanel user={user} t={t} expired={clearIdentity} />
             <Inbox
+              badge={badge}
               expired={clearIdentity}
               user={user}
               t={t}
@@ -478,6 +590,17 @@ export function Desk({ links, user, t, busy, expired }: Props) {
       <fieldset disabled={busy || pending}>
         {view && "catalog" in view && (
           <div className="crumb">
+            <button
+              className="catalog-toggle"
+              aria-label={
+                catalogCollapsed
+                  ? t("Expand sidebar", "展开侧栏")
+                  : t("Collapse sidebar", "收起侧栏")
+              }
+              onClick={() => collapseCatalog(!catalogCollapsed)}
+            >
+              ☰
+            </button>
             {target ? (
               <>
                 <button onClick={home}>{t("Projects", "项目")}</button> ›{" "}
@@ -581,46 +704,57 @@ export function Desk({ links, user, t, busy, expired }: Props) {
           {pending && <p role="status">{t("Loading…", "正在加载…")}</p>}
           {view &&
             ("room" in view ? (
-              <article className={view.room.native ? "conversation" : ""}>
-                {!view.room.native && (
+              <Panes
+                key={view.room.sid}
+                user={user}
+                room={view.room}
+                t={t}
+                denied={peerDenied}
+                render={(room, secondary, close, peerHash) => (
                   <>
-                    <button onClick={home}>
-                      {t("Back to projects", "返回项目")}
-                    </button>
-                    <code data-testid="session-id">{view.room.sid}</code>
+                    {!view.room.native && (
+                      <>
+                        <button onClick={home}>
+                          {t("Back to projects", "返回项目")}
+                        </button>
+                        <code data-testid="session-id">{view.room.sid}</code>
+                      </>
+                    )}
+                    <Room
+                      fromAlert={!secondary && !!view.request}
+                      key={JSON.stringify([
+                        user.serverId,
+                        user.deviceId,
+                        room.sid,
+                        room.bindingId,
+                        view.openedFromAlert,
+                      ])}
+                      drafts={drafts}
+                      hash={secondary ? peerHash : hash}
+                      seen={seen}
+                      retain={retain}
+                      home={home}
+                      add={() => {
+                        const returnTo = hash;
+                        history.pushState(null, "", location.pathname);
+                        void show(async () => ({
+                          catalog: await library(user),
+                          returnTo,
+                          adding: true,
+                        }));
+                      }}
+                      user={user}
+                      room={room}
+                      t={t}
+                      denied={(error) =>
+                        secondary
+                          ? (close(), void peerDenied(error, room.sid))
+                          : void show(() => Promise.reject(error), room.sid)
+                      }
+                    />
                   </>
                 )}
-                <Room
-                  fromAlert={!!view.request}
-                  key={JSON.stringify([
-                    user.serverId,
-                    user.deviceId,
-                    view.room.sid,
-                    view.room.bindingId,
-                    view.openedFromAlert,
-                  ])}
-                  drafts={drafts}
-                  hash={hash}
-                  seen={seen}
-                  retain={retain}
-                  home={home}
-                  add={() => {
-                    const returnTo = hash;
-                    history.pushState(null, "", location.pathname);
-                    void show(async () => ({
-                      catalog: await library(user),
-                      returnTo,
-                      adding: true,
-                    }));
-                  }}
-                  user={user}
-                  room={view.room}
-                  t={t}
-                  denied={(error) =>
-                    void show(() => Promise.reject(error), view.room.sid)
-                  }
-                />
-              </article>
+              />
             ) : view.adding ? (
               <RegisterProject
                 unavailable={setUnavailableDirectory}
@@ -835,7 +969,10 @@ export function Desk({ links, user, t, busy, expired }: Props) {
                         <FileReview
                           key={"files-" + chosen.id}
                           user={user}
-                          target={{ project: target.id, workspace: chosen.id }}
+                          target={{
+                            project: target.id,
+                            workspace: chosen.id,
+                          }}
                           t={t}
                         />
                         {chosen.branch ? (

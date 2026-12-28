@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { access, choose } from "./desk";
+import { access, choose, account } from "./desk";
 
 function button(page: Page, name: string) {
   return page.getByRole("button", { name, exact: true });
@@ -134,6 +134,7 @@ test("deny in Chinese dark mode invalidates the pending input", async ({
   await page.emulateMedia({ colorScheme: "dark" });
   await begin(page);
   await expect(button(page, "Deny")).toBeEnabled();
+  await account(page);
   await page.getByText("中文", { exact: true }).click();
   await expect(page.getByLabel(/请求输入/)).toBeVisible();
   await button(page, "拒绝").click();

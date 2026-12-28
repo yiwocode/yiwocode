@@ -40,6 +40,16 @@ def serve(root, args):
                 assert "--resume" in args
                 break
             operation = request["request"]["subtype"]
+            if operation == "initialize" and (root / "invalidate").exists():
+                import uuid
+                case = (root / "invalidate").read_text()
+                assert "--no-session-persistence" in args
+                sid = args[args.index("--session-id") + 1]
+                if case == "wrong":
+                    sid = str(uuid.uuid4())
+                for _ in range(2 if case == "repeat" else 1):
+                    print(json.dumps(dict(type="system", subtype="ui_invalidate",
+                                          session_id=sid, uuid=str(uuid.uuid4()))), flush=True)
             data = {
                 "initialize": dict(current_permission_mode="default", agents=[], commands=[],
                                    available_output_styles=["default"], output_style="default",

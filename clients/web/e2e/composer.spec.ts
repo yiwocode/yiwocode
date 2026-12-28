@@ -337,10 +337,9 @@ test("context stays with its draft through cancellation, stale versions, lost up
     });
     await expect(compose).toContainText("image.png");
     await button("Turn settings").click();
-    await expect(
-      page.getByRole("dialog").locator('button[aria-pressed="true"]'),
-    ).toBeFocused();
-    await button("high").click();
+    await button("High").click();
+    await button("test-model").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(compose).toContainText("This turn");
     await submit.click();
     await expect(compose).toContainText("unsupported");

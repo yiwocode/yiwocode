@@ -9,7 +9,8 @@ use zeroize::Zeroizing;
 use yiwocode_protocol::native::inspection::ClaudeSession;
 
 pub(super) struct Mode<'a> {
-    pub session: Option<&'a str>,
+    pub session: &'a str,
+    pub subscribe: bool,
     pub prior: Option<(&'a str, &'a std::path::Path)>,
     pub compact: bool,
     pub host: Option<&'a super::mcp::Host>,
@@ -82,7 +83,7 @@ pub(super) async fn inspect(
         // many remote viewers are watching a given durable turn.
         (
             "8",
-            if mode.session.is_some() && details.is_none() {
+            if mode.subscribe && details.is_none() {
                 "set_has_subscribers"
             } else {
                 ""
@@ -176,7 +177,7 @@ pub(super) async fn inspect(
                 && subtype == "initialize"
                 && record["type"] == "system"
                 && record["subtype"] == "ui_invalidate"
-                && mode.session.is_some_and(|s| record["session_id"] == s)
+                && record["session_id"] == mode.session
                 && record["uuid"].as_str().is_some_and(super::super::uuid)
             {
                 invalidated = true;
@@ -188,7 +189,7 @@ pub(super) async fn inspect(
                 && record["subtype"] == "status"
                 && record["permissionMode"] == "plan"
                 && record["status"].is_null()
-                && mode.session.is_some_and(|s| record["session_id"] == s)
+                && record["session_id"] == mode.session
             {
                 announced = true;
                 continue;

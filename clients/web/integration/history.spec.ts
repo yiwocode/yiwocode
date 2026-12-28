@@ -1,3 +1,4 @@
+import { account } from "./desk";
 import { test, expect } from "@playwright/test";
 import { access } from "./desk";
 
@@ -33,6 +34,7 @@ test("the owner sees no privacy claim on a shared session", async ({
   await expect(
     page.getByRole("heading", { name: "Session · mock", exact: true }),
   ).toBeVisible();
+  await account(page);
   await page.getByRole("button", { name: "中文" }).click();
   await expect(
     page.getByRole("heading", { name: "会话 · mock", exact: true }),
@@ -153,6 +155,7 @@ test("lost grant response and a stale owner are reconciled without retry", async
     await page
       .getByRole("button", { name: "Menu", exact: true })
       .press("Enter");
+    await account(page);
     await page.getByRole("button", { name: "中文" }).click();
     await expect(page.getByLabel("项目成员 ID")).toBeVisible();
     await page.getByRole("button", { name: "撤销 member" }).click();

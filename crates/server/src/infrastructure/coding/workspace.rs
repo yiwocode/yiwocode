@@ -252,6 +252,21 @@ impl Workspace {
         })
     }
 
+    // Only this sandboxed SDK operation is eligible. Never parse a display label.
+    pub(crate) fn pending_read(&self, key: u64) -> Option<&str> {
+        if self.provider != "Pi"
+            || self.direct.is_some()
+            || key != u64::from(self.ordinal)
+            || !self.events.is_empty()
+        {
+            return None;
+        }
+        match &self.waiting.as_ref()?.1 {
+            Some(Action::Load { path }) => Some(path),
+            _ => None,
+        }
+    }
+
     pub(crate) async fn decide(&mut self, key: u64, allow: bool) -> io::Result<()> {
         let ordinal = self.ordinal;
         if key != u64::from(ordinal) || !self.events.is_empty() {

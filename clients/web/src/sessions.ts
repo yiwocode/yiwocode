@@ -685,6 +685,7 @@ export function parseSnapshot(data: Data, server: string, sid: string) {
           turnId: text(active.turnId),
           state: text(active.state),
           source: source(active.attribution),
+          turnModel: turnModel(active.attribution),
         }
       : null,
   };

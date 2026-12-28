@@ -343,8 +343,20 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
             None,
         );
         let mut effort = "default";
+        // A catalog probe may receive a session-scoped notification before
+        // initialize. Give it its own nonpersistent ID and never adopt an ID
+        // reported by the process as authorization for a later binding.
+        let temporary;
+        let id = if let Some(t) = &target {
+            session(&t.binding)?
+        } else {
+            temporary = binding()?;
+            session(&temporary)?
+        };
+        if !target.is_some_and(|t| t.resume) {
+            cmd.args(["--session-id", id]);
+        }
         if let Some(t) = &target {
-            let id = session(&t.binding)?;
             cmd.current_dir(&t.directory);
             if let Some(source) = &t.fork {
                 if t.resume {
@@ -390,7 +402,8 @@ async fn discovery(mut request: Discovery) -> (Probe, Option<ClaudeSession>) {
                     .filter(|t| t.resume)
                     .map(|t| Result::Ok((session(&t.binding)?, t.directory.as_path())))
                     .transpose()?,
-                session: None,
+                session: id,
+                subscribe: false,
                 compact: false,
                 host: host.as_ref(),
             },
@@ -883,7 +896,8 @@ pub(super) async fn launch(
                     Purpose::Conversation { resume: true } | Purpose::Compact
                 )
                 .then_some((session, workspace)),
-                session: Some(session),
+                session,
+                subscribe: true,
                 compact: purpose == Purpose::Compact,
                 host: host.as_ref(),
             },

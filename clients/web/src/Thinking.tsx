@@ -1,3 +1,4 @@
+import { ThinkingModes } from "./ModelPicker";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
 import type { Copy } from "./Access";
 import type { Display } from "./display";
@@ -104,6 +105,7 @@ function Content({
         ) : (
           <strong>{label}</strong>
         )}
+        <ThinkingModes compact t={t} />
         {limited && <small>{t("Partial", "部分内容")}</small>}
         {open && paused && (
           <button
@@ -124,6 +126,13 @@ function Content({
           role="region"
           tabIndex={0}
           aria-label={t("Thinking content", "思考内容")}
+          onKeyDown={(e) => {
+            if (e.key !== "Home" && e.key !== "End") return;
+            e.preventDefault();
+            const end = e.key === "End";
+            e.currentTarget.scrollTop = end ? e.currentTarget.scrollHeight : 0;
+            pause(!end);
+          }}
           onScroll={({ currentTarget: node }) =>
             pause(node.scrollHeight - node.scrollTop - node.clientHeight > 2)
           }

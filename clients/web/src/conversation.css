@@ -362,6 +362,14 @@
 }
 .codex-decision {
   margin: 16px 0;
+  container-type: inline-size;
+}
+@container (max-width: 480px) {
+  .codex-decision:not(.question) footer:has(> button:nth-child(4)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+  }
 }
 .codex-decision > strong {
   display: block;
@@ -369,6 +377,7 @@
   font-weight: bold;
 }
 .codex-decision > div > * {
+  overflow-wrap: anywhere;
   padding: 12px 15px;
   margin: 0;
 }
@@ -421,7 +430,7 @@
   max-width: 20%;
   font-weight: 600;
 }
-#session-switch {
+.session-switch {
   margin-left: auto;
 }
 .conversation .crumb span[role="status"] {
@@ -477,7 +486,7 @@
     grid-row: 1;
     font-size: 12px;
   }
-  #operation-search {
+  .operation-search {
     justify-self: start;
   }
   .composer > footer > :is(button, strong) {
@@ -677,7 +686,7 @@
 }
 @media (max-width: 730px) {
   .composer-tools button,
-  #operation-search button {
+  .operation-search button {
     padding: 7px 4px;
   }
   .composer footer .primary {
@@ -1003,9 +1012,6 @@
   color: var(--ink);
   padding: 0 6px 4px;
   max-height: min(32dvh, 18rem);
-}
-.thinking-fixed {
-  height: min(16dvh, 6.8rem);
 }
 
 @media (max-height: 660px) {

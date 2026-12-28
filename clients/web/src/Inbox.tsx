@@ -13,6 +13,7 @@ import { library, type Snapshot } from "./sessions";
 import { navigation, type Entry } from "./navigation";
 
 type Props = {
+  badge: (count: string) => void;
   expired: () => void;
   user: Identity;
   t: Copy;
@@ -66,7 +67,7 @@ async function lost(user: Identity, error: unknown) {
   return confirmedLoss(error);
 }
 
-export function Inbox({ user, t, open, expired }: Props) {
+export function Inbox({ user, t, open, expired, badge }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [visible, show] = useState(false);
   const [cursor, page] = useState<string | null>(null);
@@ -264,11 +265,14 @@ export function Inbox({ user, t, open, expired }: Props) {
   }
 
   const unread = data?.items.filter((item) => !item.read).length;
+  const count =
+    unread && !cursor ? String(unread) + (data?.next ? "+" : "") : "";
+  useEffect(() => badge(count), [badge, count]);
   return (
     <>
       <button id="site-inbox" className="inbox-toggle" onClick={launch}>
         {t("Notifications", "通知")}
-        {!!unread && !cursor && " · " + unread + (data?.next ? "+" : "")}
+        {count && " · " + count}
       </button>
       <dialog
         ref={dialog}

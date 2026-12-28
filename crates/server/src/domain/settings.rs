@@ -152,6 +152,10 @@ impl Settings {
         matches!(self.configured("idleMinutes"), Some(Value::Number(n)) if now.saturating_sub(since)>=i64::from(n)*60)
     }
 
+    pub(crate) fn optional_reads(&self) -> bool {
+        matches!(self.configured("approval"), Some(Value::Choice("wait")))
+    }
+
     pub fn approval_deadline(&self, now: i64) -> Option<i64> {
         match (
             self.configured("approval"),

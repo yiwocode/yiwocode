@@ -31,7 +31,7 @@ test("create private, reload and reopen while another member cannot enumerate", 
   const other = await browser.newPage();
   try {
     await access(other, "peer");
-    await expect(other.getByText(/Studio/)).toBeVisible();
+    await expect(other.getByRole("link", { name: /Studio/ })).toBeVisible();
     await expect(other.getByText("No sessions")).toBeVisible();
     expect(
       await other.evaluate(
@@ -79,7 +79,7 @@ test("blocked profile and uncertain creation", async ({ page }) => {
   await page.getByText("Create private session").click();
   await expect(page.getByRole("alert")).toBeVisible();
   await page.getByText("Refresh projects").click();
-  await expect(page.getByText(/Studio/)).toBeVisible();
+  await expect(page.getByRole("link", { name: /Studio/ })).toBeVisible();
   expect(writes).toBe(1);
 });
 test("view-only workspace keeps the authorized list", async ({ page }) => {

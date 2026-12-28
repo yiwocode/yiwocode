@@ -23,6 +23,7 @@ mod parameters;
 mod profiles;
 mod projections;
 mod projects;
+mod read_grants;
 pub(crate) mod replay;
 mod revocation;
 mod sessions;

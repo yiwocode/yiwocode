@@ -1,6 +1,8 @@
+import { Pane } from "./Workbench";
 import { highlight } from "./highlight";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -615,6 +617,7 @@ export function ReviewPane({
   reviewOnly,
   quote,
 }: PaneProps) {
+  const { navigate } = useContext(Pane);
   const route = reviewRoute(hash);
   const [intent, request] = useState<Report | null>();
   const [fresh, refresh] = useState(0);
@@ -659,7 +662,7 @@ export function ReviewPane({
           !(e.target instanceof HTMLInputElement && e.target.value)
         ) {
           e.preventDefault();
-          location.hash = chat;
+          navigate(chat);
         }
       }}
     >

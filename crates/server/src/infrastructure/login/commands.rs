@@ -1,7 +1,7 @@
 //! Compare the normalized operation before checking the revision for a new
 //! request. The database writer lock covers authorization and receipt creation.
 
-mod decisions;
+pub(super) mod decisions;
 mod follow_up;
 mod interrupt;
 pub(super) mod queue;

@@ -106,13 +106,13 @@
   flex-shrink: 0;
   max-width: 52%;
 }
-#session-switch button {
+.session-switch button {
   display: grid;
   place-items: center;
   padding: 8px;
   color: var(--ink);
 }
-#operation-search button {
+.operation-search button {
   color: var(--action);
   padding: 9px;
 }

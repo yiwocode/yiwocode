@@ -2893,6 +2893,16 @@ class RpiReplayTests(NativeReplayTests):
         peer.write_text('#!/bin/sh\nexec ' + argv + ' "$@"\n')
         peer.chmod(0o700)
 
+    def test_claude_catalog_invalidation_is_bound_to_one_probe(self):
+        self.transfer_receiver()
+        path = "projects/" + self.project["id"] + "/native?provider=claude"
+        for case, expected in (("valid", "ready"), ("wrong", "unavailable"), ("repeat", "unavailable")):
+            (self.root / "invalidate").write_text(case)
+            result = self.request(self.address, path, 200, self.member)[0]
+            self.assertEqual(result["status"], expected, case)
+            self.assertEqual(bool(result["models"]), case == "valid")
+            self.assertFalse((self.root / "transfers").exists())
+
     def test_native_transfer_authority(self):
         from concurrent.futures import ThreadPoolExecutor
 

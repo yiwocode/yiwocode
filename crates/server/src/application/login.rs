@@ -24,6 +24,7 @@ pub(crate) mod onboarding;
 pub(crate) mod playback;
 pub(crate) mod preflight;
 pub(crate) mod projects;
+pub(crate) mod read_grants;
 pub(crate) mod replay;
 pub(crate) mod revocation;
 pub(crate) mod rpi;
@@ -204,6 +205,7 @@ impl PasswordSession {
 /// Host capabilities for completing restricted authentication over HTTP.
 pub(crate) trait SetupStore:
     administration::DirectoryStore
+    + read_grants::ReadGrantStore
     + audit::AuditStore
     + notifications::NotificationStore
     + settings::SettingsStore

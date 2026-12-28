@@ -1,3 +1,6 @@
+import { PermissionMenu } from "./ReadGrants";
+import { ModelPicker, ThinkingModes, type Model } from "./ModelPicker";
+import { Icon } from "./Workbench";
 import { downloadBranch } from "./branchExport";
 import {
   commandHint,
@@ -81,6 +84,7 @@ type Props = {
   previewFork: (request: BranchPreview | undefined) => void;
   queueNotice: ReactNode;
   onModelRepair: (() => void) | undefined;
+  transferPicker: import("./Handoff").TransferPicker;
   user: Identity;
   t: Copy;
   state: Snapshot;
@@ -106,6 +110,7 @@ export function NativeComposer({
   title,
   queueNotice,
   onModelRepair,
+  transferPicker,
   user,
   t,
   state,
@@ -148,7 +153,7 @@ export function NativeComposer({
       availability.has("input.projectFile"));
   const {
     draft,
-    inputs = emptyInputs,
+    inputs: explicit = emptyInputs,
     submitted,
     delivery,
   } = saved.data.composition;
@@ -289,6 +294,12 @@ export function NativeComposer({
     (route.kind === "literal" && availability.report?.literal);
   const valid =
     action && ordinary && plainMessage(draft) && fitsCommand(state, action);
+  // A binding-scoped default applies only to a new ordinary message.
+  // Queues and native actions have their own immutable delivery contracts.
+  const preference = saved.data.modelChoice;
+  const currentChoice = explicit.effort ? explicit : preference;
+  const inherited = ordinary && !active && !explicit.effort && preference;
+  const inputs = inherited ? { ...explicit, ...inherited } : explicit;
   const { items } = inputs;
   const upload = items.some((p) => "key" in p && p.upload === null);
   const [audience, show] = useState<Audience>();
@@ -477,19 +488,7 @@ export function NativeComposer({
       ? !fitsCommand(state, { type: "turn.start", payload })
       : !fitsTurn(state, draft, inputs));
   const [query, choose] = useState<string>();
-  const [pickerModels, listModels] = useState<
-    { id: string; efforts: string[] }[]
-  >([]);
-  const [picked, chooseModel] = useState("");
-  const [efforts, options] = useState<string[]>();
-  const activeLevel =
-    picked === (inputs.modelForTurn ?? target.model)
-      ? inputs.effort
-      : undefined;
-  const selectedLevel = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    if (efforts) selectedLevel.current?.focus({ preventScroll: true });
-  }, [efforts]);
+  const [menu, showModels] = useState<{ models: Model[]; once: boolean }>();
   const [deletion, confirmDelete] = useState<Device>();
   const [deleted, reportDelete] = useState("");
   function focus() {
@@ -521,21 +520,7 @@ export function NativeComposer({
       {t("Choose delivery", "选择发送方式")}
     </button>
   );
-  function chooseTurnModel(id: string) {
-    const next = pickerModels.find((m) => m.id === id);
-    if (next) {
-      chooseModel(next.id);
-      options(next.efforts);
-    }
-  }
-  function turnLevels(levels: string[]) {
-    if (picked !== target.model) return levels;
-    const at = piFamily ? levels.indexOf(target.effort) : -1;
-    return at < 0
-      ? ["", ...levels.filter((e) => e !== target.effort)]
-      : ["", ...levels.slice(at + 1), ...levels.slice(0, at)];
-  }
-  function configure() {
+  function configure(once = true) {
     void run(async (signal) => {
       const candidates = piFamily
         ? (await availability.recheck(signal)).turnCycle
@@ -548,9 +533,7 @@ export function NativeComposer({
           (m) => m.id === (inputs.modelForTurn ?? target.model),
         ) ?? candidates?.[0];
       if (!candidates || !initial) throw new Failure(422);
-      listModels(candidates);
-      chooseModel(initial.id);
-      options(initial.efforts);
+      showModels({ models: candidates, once });
     });
   }
 
@@ -583,14 +566,19 @@ export function NativeComposer({
     };
   }, [user, sid, hasItems, readOnly, retry, t]);
   useLayoutEffect(() => () => work.current?.abort(), []);
-  function save(next: TurnInputs, clearEffortCommand = false) {
+  function save(next: TurnInputs) {
+    if (
+      inherited &&
+      next.modelForTurn === inherited.modelForTurn &&
+      next.effort === inherited.effort
+    )
+      next = { ...next, effort: "", modelForTurn: undefined };
     const inputs =
       next.items.length || next.effort || next.invalid ? next : undefined;
     saved.save({
       composition: {
         ...saved.data.composition,
         inputs,
-        ...(clearEffortCommand && { draft: "" }),
       },
     });
   }
@@ -1076,7 +1064,7 @@ export function NativeComposer({
             if (
               next &&
               saved.data.composition.inputs ===
-                (inputs === emptyInputs ? undefined : inputs)
+                (explicit === emptyInputs ? undefined : explicit)
             ) {
               save({ ...inputs, items: next });
               warn("");
@@ -1260,135 +1248,80 @@ export function NativeComposer({
           )}
         </p>
       )}
-      {efforts && (
-        <Modal
-          label={t("Turn settings", "本轮参数")}
+      {menu && !readOnly && (
+        <ModelPicker
+          models={menu.models}
+          agent={agent}
+          t={t}
+          once={menu.once}
+          model={
+            (menu.once ? currentChoice : preference)?.modelForTurn ??
+            target.model
+          }
+          effort={
+            (menu.once ? currentChoice : preference)?.effort || target.effort
+          }
+          key={state.bindingId}
+          transfer={
+            !menu.once &&
+            !active &&
+            !state.handoff &&
+            (target.provider === "rpi" || target.provider === "claude")
+              ? {
+                  user,
+                  state,
+                  choose: (destination) => {
+                    if (!transferPicker.current?.(destination)) return false;
+                    showModels(undefined);
+                    return true;
+                  },
+                }
+              : undefined
+          }
           cancel={() => {
-            options(undefined);
+            showModels(undefined);
             focus();
           }}
-        >
-          <div className="palette-content">
-            <h2>
-              {pickerModels.length > 1
-                ? t("Model and reasoning for this turn", "本轮模型与推理强度")
-                : t("Reasoning for this turn", "本轮推理强度")}
-            </h2>
-            {pickerModels.length > 1 && (
-              <label>
-                {t("Model", "模型")}
-                <select
-                  value={picked}
-                  onChange={(ev) => chooseTurnModel(ev.target.value)}
-                >
-                  {pickerModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.id}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {pickerModels.length > 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const at = pickerModels.findIndex((m) => m.id === picked);
-                  chooseTurnModel(
-                    pickerModels[(at + 1) % pickerModels.length]!.id,
-                  );
-                }}
-              >
-                {t("Next model", "下一个模型")}
-              </button>
-            )}
-            <p>
-              {agent} · {target.model} · {target.host} / {target.root}
-            </p>
-            {picked !== target.model && (
-              <p>
-                {t(
-                  "On send, this model receives your message and current session context, including tool results. The next turn returns to the session model with the updated history. Select a reasoning level to apply.",
-                  "发送时，所选模型将收到消息及当前会话上下文，含工具结果。下一轮由会话模型接续更新后的历史。选择推理强度以应用。",
-                )}
-              </p>
-            )}
-            {piFamily && efforts.length > 1 && (
-              <p>
-                {t(
-                  "↑↓ Cycle reasoning · Enter to apply",
-                  "↑↓ 循环选择推理强度 · Enter 应用",
-                )}
-              </p>
-            )}
-            <div
-              id="palette-results"
-              onKeyDown={(event) => {
-                if (!piFamily || !["ArrowDown", "ArrowUp"].includes(event.key))
-                  return;
-                const buttons = Array.from(
-                  event.currentTarget.querySelectorAll("button"),
-                );
-                const at = buttons.findIndex((b) => b === event.target);
-                if (at < 0) return;
-                event.preventDefault();
-                buttons[
-                  (at + (event.key === "ArrowDown" ? 1 : buttons.length - 1)) %
-                    buttons.length
-                ]?.focus();
-              }}
-            >
-              {turnLevels(efforts).map((e, index) => (
-                <button
-                  key={e}
-                  ref={
-                    e === activeLevel ||
-                    (index === 0 &&
-                      pickerModels.length === 1 &&
-                      !efforts.includes(activeLevel ?? ""))
-                      ? selectedLevel
-                      : undefined
-                  }
-                  aria-pressed={e === activeLevel}
-                  data-selected={e === activeLevel}
-                  onClick={() => {
-                    save(
-                      {
-                        ...inputs,
-                        effort: e,
-                        modelForTurn:
-                          picked === target.model ? undefined : picked,
-                      },
-                      (target.provider === "claude" || piFamily) &&
-                        ["/effort", "/model"].includes(draft.trim()),
-                    );
-                    onModelRepair?.();
-                    options(undefined);
-                    focus();
-                  }}
-                >
-                  {e === "default" && target.provider === "claude"
-                    ? t("Claude Code default", "Claude Code 默认值")
-                    : e ||
-                      t("Session default", "会话默认值") +
-                        " · " +
-                        target.effort}
-                  {e === activeLevel ? " ✓" : ""}
-                </button>
-              ))}
-            </div>
-            <div className="foot">
-              <button
-                onClick={() => {
-                  options(undefined);
-                  focus();
-                }}
-              >
-                {t("Cancel", "取消")}
-              </button>
-            </div>
-          </div>
-        </Modal>
+          select={(id, level) => {
+            const modelForTurn = id === target.model ? undefined : id;
+            const effort =
+              menu.once && preference
+                ? modelForTurn === preference.modelForTurn &&
+                  level === preference.effort
+                  ? ""
+                  : level
+                : !modelForTurn && level === target.effort
+                  ? ""
+                  : level;
+            const clear =
+              (target.provider === "claude" || piFamily) &&
+              ["/effort", "/model"].includes(draft.trim());
+            const next = {
+              ...explicit,
+              modelForTurn: effort ? modelForTurn : undefined,
+              effort,
+            };
+            saved.save({
+              ...(!menu.once && {
+                modelChoice: effort ? { modelForTurn, effort } : undefined,
+              }),
+              composition: {
+                ...saved.data.composition,
+                inputs: menu.once
+                  ? effort || next.items.length || next.invalid
+                    ? next
+                    : undefined
+                  : explicit.items.length || explicit.invalid
+                    ? { ...explicit, effort: "", modelForTurn: undefined }
+                    : undefined,
+                ...(clear && { draft: "" }),
+              },
+            });
+            onModelRepair?.();
+            showModels(undefined);
+            focus();
+          }}
+        />
       )}
       {!readOnly &&
         ((active && !frozen) || state.controls.queue.length > 0) && (
@@ -2079,7 +2012,7 @@ export function NativeComposer({
               <button
                 type="button"
                 aria-haspopup="dialog"
-                id="session-capabilities"
+                data-action="session-capabilities"
                 aria-label={t("Session capabilities", "会话能力")}
                 onClick={() => inspect(true)}
               >
@@ -2100,7 +2033,7 @@ export function NativeComposer({
                   }}
                 />
                 <button
-                  id="open-context"
+                  data-action="open-context"
                   aria-label={t("Choose context", "选择上下文")}
                   aria-haspopup="dialog"
                   onClick={() => choose("")}
@@ -2131,7 +2064,7 @@ export function NativeComposer({
                 )}
               </>
             )}
-            <div id="operation-search" />
+            <div className="operation-search" />
             {enter &&
               !grokDraftOnly &&
               !readOnly &&
@@ -2155,18 +2088,28 @@ export function NativeComposer({
                     (availability.has("model.set") ||
                       !!inputs.modelForTurn))))) &&
             !readOnly ? (
-              <button
-                id="turn-effort"
-                className="turn-effort"
-                aria-label={t("Turn settings", "本轮参数")}
-                aria-haspopup="dialog"
-                disabled={busy}
-                onClick={configure}
-              >
-                {agent} · {inputs.modelForTurn ?? target.model} ·{" "}
-                {inputs.effort || target.effort}
-                {inputs.effort && t(" · This turn", " · 仅本轮")} ▾
-              </button>
+              <>
+                <button
+                  className="model-picker"
+                  title={t("Model and effort", "模型与思考强度")}
+                  disabled={busy}
+                  aria-haspopup="dialog"
+                  onClick={() => configure(false)}
+                >
+                  {agent} · {currentChoice?.modelForTurn ?? target.model} ⌄
+                </button>
+                <button
+                  data-action="turn-effort"
+                  className="turn-effort"
+                  aria-label={t("Turn settings", "本轮参数")}
+                  aria-haspopup="dialog"
+                  disabled={busy}
+                  onClick={() => configure()}
+                >
+                  {explicit.effort || preference?.effort || target.effort}
+                  {explicit.effort && t(" · This turn", " · 仅本轮")} ▾
+                </button>
+              </>
             ) : (
               <>
                 {agent} · {target.model} · {target.effort}
@@ -2234,7 +2177,11 @@ export function NativeComposer({
             <button
               key="new-turn"
               ref={sendControl}
-              className="primary"
+              className={
+                ordinary && !upload && !delivery
+                  ? "primary send-text"
+                  : "primary"
+              }
               disabled={
                 !ready ||
                 blocked ||
@@ -2250,6 +2197,7 @@ export function NativeComposer({
               }
               onClick={send}
             >
+              {ordinary && !upload && !delivery && <Icon name="send" />}
               {extension
                 ? listing
                   ? t("List commands", "查看命令")
@@ -2286,6 +2234,21 @@ export function NativeComposer({
           )}
         </footer>
       </div>
+      {!readOnly && (
+        <div className="conversation-status">
+          <span>{t("Thinking display", "思考显示")}</span>
+          <ThinkingModes t={t} compact />
+          <PermissionMenu />
+          {preference && (active || !ordinary) && (
+            <small>
+              {t(
+                "Model choice applies to new messages only",
+                "模型选择仅用于新消息",
+              )}
+            </small>
+          )}
+        </div>
+      )}
     </>
   );
 }

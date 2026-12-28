@@ -20,9 +20,14 @@ test("Pi delegation keeps the draft until an explicit send", async ({
   await runRoom(page, "subagent");
 });
 
+test("expired delivery keeps the chosen recipient on explicit new turn", async ({
+  page,
+}) => {
+  await runRoom(page, "retarget");
+});
 async function runRoom(
   page: Page,
-  scenario: "delivery" | "focus" | "subagent",
+  scenario: "delivery" | "focus" | "subagent" | "retarget",
 ) {
   const server = await preview({ preview: { host: "127.0.0.1", port: 0 } });
   try {
@@ -55,7 +60,10 @@ async function runRoom(
     };
     const attribution = {
       actor: { actorId: "a", clientKind: "web" },
-      execution: binding,
+      execution:
+        scenario === "retarget"
+          ? { ...binding, turnModel: "active-model" }
+          : binding,
     };
     const scope = { serverId, sessionId, epoch: "initial" };
     const events: object[] = [],
@@ -103,11 +111,12 @@ async function runRoom(
       recordedAt: 1700000000,
       read: false,
     };
-    if (scenario !== "delivery") {
+    if (scenario !== "delivery" && scenario !== "retarget") {
       state = "";
       approvalId = "";
     } else
       event("approval.requested", { approvalId, options: ["allow", "deny"] });
+    const changes: string[] = [];
     await page.route("**/api/v1/**", async (route) => {
       const request = route.request(),
         url = new URL(request.url()),
@@ -128,6 +137,34 @@ async function runRoom(
           },
         ]);
       if (path === "notifications") return list([item]);
+      if (scenario === "subagent" && path.endsWith("/read-grants")) {
+        if (request.method() === "PUT") {
+          const body = request.postDataJSON();
+          expect(body).toMatchObject({
+            version: changes.length,
+            expectedRevision: revision,
+            bindingId: binding.bindingId,
+            policy: 2,
+            project: 3,
+            acl: 4,
+          });
+          changes.push(body.mode);
+          if (changes.length === 1) return route.abort();
+        }
+        return reply({
+          sessionId,
+          bindingId: binding.bindingId,
+          version: changes.length,
+          revision,
+          policy: 2,
+          project: 3,
+          acl: 4,
+          pending: null,
+          enabled: true,
+          file: null,
+          workspace: changes.at(-1) === "workspace",
+        });
+      }
       if (path.endsWith("/capabilities")) {
         const current = report(binding, sessionId, revision, state || "idle");
         if (scenario === "subagent" && current.state === "idle") {
@@ -184,6 +221,22 @@ async function runRoom(
         }
         return reply(current);
       }
+      if (scenario === "retarget" && path.endsWith("/native"))
+        return reply({
+          ...binding,
+          workspaceId: project.workspaceId,
+          git: true,
+          canManage: false,
+          status: "ready",
+          version: "1",
+          profiles: [],
+          models: [binding.model, "next-model", "active-model"].map((id) => ({
+            id,
+            efforts: ["low", "high"],
+            defaultEffort: "low",
+            inputs: ["text"],
+          })),
+        });
       if (scenario === "subagent" && path.endsWith("/native"))
         return reply({
           ...binding,
@@ -357,8 +410,66 @@ async function runRoom(
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`http://127.0.0.1:${address.port}/#session/${sessionId}`);
+    if (scenario === "retarget") {
+      await expect(button("Later")).toBeVisible();
+      await draft.fill("retain");
+      await draft.press("Control+Shift+m");
+      const field = page.getByRole("searchbox");
+      await field.fill("next-model");
+      await button("Low").focus();
+      await page.keyboard.press("Tab");
+      await expect(button("High")).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(button("Turn settings")).toContainText("high");
+      const card = page.locator(".codex-decision");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(card).toContainText("active-model");
+      await expect(card).not.toContainText("next-model");
+      await page.reload();
+      await expect(card).toContainText("active-model");
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await choose("Platform queue");
+      event("approval.resolved", { approvalId, revision: ++revision });
+      approvalId = "";
+      event("turn.completed", { revision: ++revision });
+      state = "";
+      await expect(button("Send as new turn")).toBeEnabled();
+      await draft.press("Enter");
+      expect(commands).toHaveLength(0);
+      await button("Send as new turn").click();
+      await expect
+        .poll(() => commands.at(-1))
+        .toMatchObject({
+          type: "turn.start",
+          payload: {
+            overrides: { modelForTurn: "next-model", reasoning: "high" },
+          },
+        });
+      expect(commands).toHaveLength(1);
+      return;
+    }
     if (scenario === "subagent") {
       await expect(button("Choose context")).toBeVisible();
+      await draft.fill("Retain this draft");
+      const permissions = page.locator('[data-action="read-permissions"]');
+      const access = page.getByRole("dialog", { name: "Session permissions" });
+      await permissions.click();
+      await expect(access).toContainText("host/model");
+      await button("No approval for workspace reads…").click();
+      await page.keyboard.press("Escape");
+      await expect(access).toBeHidden();
+      expect(changes).toEqual([]);
+      await permissions.click();
+      await button("No approval for workspace reads…").click();
+      await button("Confirm no approval for reads").click();
+      await expect(access).toContainText("Change unconfirmed");
+      await access.getByRole("button", { name: "Refresh" }).click();
+      await expect(access).toContainText("No approval for future");
+      await button("Revoke and ask when needed").click();
+      await expect(access).toContainText("Ask when needed");
+      await access.getByRole("button", { name: "Close" }).click();
+      expect(changes).toEqual(["workspace", "ask"]);
+      await expect(draft).toHaveValue("Retain this draft");
       await draft.fill(" 中文 🧭");
       await draft.press("Home");
       await draft.press("@");
@@ -407,7 +518,7 @@ async function runRoom(
         templateAvailable = enabled;
         await button("Find actions").click();
         await page
-          .getByPlaceholder("Type an action name")
+          .getByRole("textbox", { name: "Search", exact: true })
           .fill(enabled ? "retry" : "pi settings");
         await page
           .getByRole("button", { name: /^\/status/ })
@@ -479,35 +590,43 @@ async function runRoom(
       await expect(
         page.getByRole("dialog", { name: "Turn settings" }),
       ).toBeVisible();
-      await button("Next model").click();
-      await expect(page.getByRole("dialog").locator("select")).toHaveValue(
-        "host/second",
-      );
-      await button("Next model").click();
-      await expect(page.getByRole("dialog").locator("select")).toHaveValue(
-        "host/model",
-      );
-      await page
-        .getByRole("dialog")
-        .locator("select")
-        .selectOption("host/second");
-      await expect(
-        page.getByText(/On send, this model receives/),
-      ).toBeVisible();
-      await button("Cancel").click();
+      await button("High").click();
+      await button("Full").click();
+      await page.keyboard.press("Escape");
       await expect(draft).toHaveValue("/model");
       await expect(draft).toBeFocused();
-      await button("Turn settings").click();
+      await draft.fill("Unsent");
+      await draft.press("Control+Shift+m");
+      const modelDialog = page.getByRole("dialog", {
+        name: "Model and effort",
+      });
       await expect(
-        page.getByRole("button", { name: /Session default/ }),
-      ).toBeFocused();
+        modelDialog.getByRole("button", { name: "Full" }),
+      ).toHaveAttribute("aria-pressed", "true");
+      await expect(button("Low")).toHaveAttribute("aria-pressed", "true");
+      await button("Compact").click();
+      await button("High").click();
+      await modelDialog.getByRole("searchbox").fill("second");
+      await expect(button("High")).toHaveAttribute("aria-pressed", "true");
+      await button("host/second").click();
+      await expect(modelDialog).toBeHidden();
+      await expect(draft).toBeFocused();
+      await expect(draft).toHaveValue("Unsent");
+      await expect(page.locator(".model-picker")).toContainText("host/second");
+      await expect(button("Turn settings")).toContainText("high");
+      await draft.press("Control+Shift+m");
+      await modelDialog.getByRole("searchbox").fill("host/model");
+      await page.keyboard.press("ArrowRight");
+      await expect(button("High")).toBeFocused();
       await page.keyboard.press("ArrowUp");
-      await expect(button("high")).toBeFocused();
-      await page.keyboard.press("ArrowDown");
-      await expect(
-        page.getByRole("button", { name: /Session default/ }),
-      ).toBeFocused();
-      await button("high").click();
+      await expect(button("Low")).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(modelDialog).toBeHidden();
+      await expect(page.locator(".model-picker")).toContainText("host/model");
+      expect(commands).toHaveLength(0);
+      await button("Turn settings").click();
+      await button("High").click();
+      await button("host/model").click();
       await draft.fill("Count these items");
       await button("Find actions").click();
       await page.getByRole("button", { name: /Delegate this draft/ }).click();
@@ -756,7 +875,7 @@ async function runRoom(
     await expect(button("Collapse thinking")).toBeVisible();
     await expect(draft).toHaveValue("ordinary draft");
     await button("Later").click();
-    await page.locator("#site-inbox").click();
+    await button("Inbox").click();
     await expect(page.locator(".inbox")).toContainText("Repair boundary tests");
     await page.setViewportSize({ width: 390, height: 844 });
     await button("Open approval").click();
@@ -775,7 +894,7 @@ async function runRoom(
       revision: ++revision,
     });
     await expect(button("Allow once")).toHaveCount(0);
-    await page.locator("#site-inbox").click();
+    await button("Inbox").click();
     await button("Open approval").click();
     await expect(page.getByText(/no longer pending/)).toBeVisible();
     await button("Close notifications").click();

@@ -262,6 +262,16 @@ impl Running {
                     .approval_deadline(now);
                 sqlx::query("INSERT INTO coding_approvals(request_id,detail,allow_once,expires_at) VALUES(?,?,?,?)")
                     .bind(&request).bind(detail).bind(allow).bind(deadline).execute(&mut **tx).await?;
+                if allow && let Some(path) = self.optional_read(key) {
+                    one(
+                        sqlx::query("INSERT INTO optional_reads(request_id,path) VALUES(?,?)")
+                            .bind(&request)
+                            .bind(path)
+                            .execute(&mut **tx)
+                            .await?
+                            .rows_affected(),
+                    )?;
+                }
                 one(sqlx::query("UPDATE turns SET state='waiting_approval' WHERE command_id=? AND state='running'")
                     .bind(command).execute(&mut **tx).await?.rows_affected())?;
                 cx.append(
@@ -273,6 +283,10 @@ impl Running {
                 )
                 .await?;
                 self.decision = Some((key, false));
+                return Ok(Some(false));
+            }
+            Event::Resolved(key) if self.permitted_read == Some(key) => {
+                self.permitted_read = None;
                 return Ok(Some(false));
             }
             // The adapter has matched this withdrawal to a native ticket.
