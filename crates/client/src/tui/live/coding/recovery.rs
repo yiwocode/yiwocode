@@ -96,7 +96,7 @@ impl Room {
         self.notice = if super::acp(self.snapshot()) {
             tr("Not sent. Check host. F4 to archive and verify ACP history.","未发送。请检查主机。按 F4 归档并核对 ACP 历史。")
         } else if super::grok(self.snapshot()) {
-            tr("Not sent to Grok. Check host login and history. If either changed, start a new session.","未发送给 Grok。请检查主机登录和历史，若已变化请新建会话。")
+            tr("Not sent to Grok. Check login and history. If the source changed, fork again from the source.","未发送给 Grok。请检查登录和历史。原会话有变化时请从原会话重新建分支。")
         } else if super::agy(self.snapshot()) {
             tr(
                 "Not sent to AGY. Check the original host account, model and conversation, then recheck /status.",

@@ -169,13 +169,20 @@ pub(super) async fn plan(
     } else {
         None
     };
-    let forkable = provider == Provider::Codex
+    let forkable = provider == Provider::Grok
         && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM codex_fork_sources WHERE session_id=?)",
+            "SELECT EXISTS(SELECT 1 FROM grok_fork_sources WHERE session_id=?)",
         )
         .bind(session.encode())
         .fetch_one(&mut *tx)
         .await?
+        || provider == Provider::Codex
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM codex_fork_sources WHERE session_id=?)",
+            )
+            .bind(session.encode())
+            .fetch_one(&mut *tx)
+            .await?
         || provider == Provider::Rpi && super::super::composer::rpi_saved(&mut tx, session).await?
         || provider == Provider::Pi
             && sqlx::query_scalar::<_, bool>(
@@ -235,7 +242,29 @@ pub(super) async fn plan(
     } else {
         None
     };
-    let agy_usage = if provider == Provider::Agy {
+    use super::super::coding::grok::{Parent, pending};
+    let grok_parent = if provider == Provider::Grok && !resume {
+        pending(&mut tx, row.try_get("binding_id")?).await?
+    } else {
+        Parent::None
+    };
+    stamp.update([u8::from(grok_parent == Parent::Stale)]);
+    let last = if provider == Provider::Grok && forkable {
+        sqlx::query_as::<_,(String,String,Option<String>)>(
+         "SELECT h.request_id,h.digest,json_extract(e.payload,'$.nativeUsage.grok')
+          FROM grok_fork_sources s JOIN grok_history h USING(command_id)
+          LEFT JOIN events e ON e.session_id=s.session_id AND e.command_id=s.command_id AND e.kind='turn.completed'
+          WHERE s.session_id=? AND s.binding_id=?")
+            .bind(session.encode()).bind(row.try_get::<&str,_>("binding_id")?).fetch_optional(&mut *tx).await?
+    } else {
+        None
+    };
+    let observed_usage = if provider == Provider::Grok {
+        counters(
+            last.as_ref().and_then(|(_, _, usage)| usage.as_deref()),
+            true,
+        )
+    } else if provider == Provider::Agy {
         let last = sqlx::query_scalar::<_, Option<String>>(
             "SELECT json_extract(e.payload,'$.nativeUsage.agy') FROM events e
              JOIN commands c ON e.command_id=c.command_id AND c.session_id=e.session_id
@@ -247,13 +276,16 @@ pub(super) async fn plan(
         .fetch_optional(&mut *tx)
         .await?
         .flatten();
-        agy_counters(last.as_deref())
+        counters(last.as_deref(), false)
     } else {
         vec![]
     };
     let scope = Scope {
-        agy_usage,
+        observed_usage,
         pi_compactable,
+        grok_compactable: provider == Provider::Grok
+            && forkable
+            && super::super::composer::grok_compactable(&mut tx, session).await?,
         read_state,
         rewind,
         forkable,
@@ -310,7 +342,56 @@ pub(super) async fn plan(
             })
         }) as Exporter
     });
-    let inspection = if provider == Provider::Agy {
+    let inspection = if provider == Provider::Grok {
+        let idle = scope.state == "idle" && !scope.held;
+        let native: String = row.try_get("native_id")?;
+        let model = scope.model.clone();
+        Some(Box::new(
+            move |_| -> crate::application::login::capabilities::Inspection {
+                Box::pin(async move {
+                    use crate::domain::native::Status;
+                    use crate::infrastructure::grok::live;
+                    let mut probe = live::probe_binding(Some(&native)).await;
+                    if !idle || probe.status != Status::Ready {
+                        return (probe, Details::default());
+                    }
+                    let inspection = tokio::task::spawn_blocking(move || {
+                        let origin = match grok_parent {
+                            Parent::Stale => return None,
+                            Parent::None => None,
+                            Parent::Pinned { parent, digest } => Some((parent, digest)),
+                        };
+                        let (plan, agent_host) = live::inspect(
+                            &directory,
+                            &native,
+                            origin,
+                            last.as_ref().map(|(_, digest, _)| digest.as_str()),
+                        )
+                        .ok()?;
+                        let context = last.and_then(|(request, digest, _)| {
+                            live::context(&directory, &native, &model, &request, &digest).ok()
+                        });
+                        Some((plan, context, agent_host))
+                    })
+                    .await;
+                    let Ok(Some((grok_plan, grok_context, grok_agent_host))) = inspection else {
+                        probe.status = Status::Unavailable;
+                        probe.models.clear();
+                        return (probe, Details::default());
+                    };
+                    (
+                        probe,
+                        Details {
+                            grok_plan,
+                            grok_agent_host,
+                            grok_context,
+                            ..Default::default()
+                        },
+                    )
+                })
+            },
+        ) as _)
+    } else if provider == Provider::Agy {
         let revision = scope.profile_revision;
         let native: String = row.try_get("native_id")?;
         Some(Box::new(
@@ -412,7 +493,7 @@ pub(super) async fn plan(
     })
 }
 
-fn agy_counters(raw: Option<&str>) -> Vec<&'static str> {
+fn counters(raw: Option<&str>, grok: bool) -> Vec<&'static str> {
     let Some(serde_json::Value::Object(totals)) = raw.and_then(|s| serde_json::from_str(s).ok())
     else {
         return vec![];
@@ -422,9 +503,13 @@ fn agy_counters(raw: Option<&str>) -> Vec<&'static str> {
         ("input", "usage.input"),
         ("output", "usage.output"),
         ("cache_read", "usage.cacheRead"),
+        ("cache_write", "usage.cacheWrite"),
         ("reasoning", "usage.thinking"),
         ("total", "usage.total"),
     ] {
+        if field == "cache_write" && !grok {
+            continue;
+        }
         if totals
             .get(field)
             .and_then(|v| v.as_u64())
@@ -441,6 +526,7 @@ fn agy_counters(raw: Option<&str>) -> Vec<&'static str> {
 
 #[test]
 fn agy_zero_is_observed_but_absent_counters_are_unknown() {
+    let agy_counters = |raw| counters(raw, false);
     assert!(agy_counters(None).is_empty());
     assert!(agy_counters(Some(r#"{"output":null,"total":-1}"#)).is_empty());
     assert_eq!(
@@ -455,5 +541,17 @@ fn agy_zero_is_observed_but_absent_counters_are_unknown() {
             "usage.total",
             "usage"
         ]
+    );
+}
+
+#[test]
+fn grok_observes_only_the_present_valid_counters() {
+    assert!(counters(None, true).is_empty());
+    assert_eq!(
+        counters(
+            Some(r#"{"input":null,"output":1,"cache_write":0,"cache_read":-1,"total":"2"}"#),
+            true
+        ),
+        ["usage.output", "usage.cacheWrite", "usage"]
     );
 }

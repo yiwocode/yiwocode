@@ -4,6 +4,7 @@
 mod agy;
 mod events;
 mod grok;
+use crate::infrastructure::login::coding::grok as forks;
 mod history;
 mod pi;
 mod residents;
@@ -44,6 +45,7 @@ type Root = std::sync::Arc<crate::infrastructure::roots::Parent>;
 
 #[derive(PartialEq, Eq)]
 struct Target {
+    grok_parent: forks::Parent,
     session_choice: bool,
     compact: bool,
     output: Option<yiwocode_protocol::native::turn::Choice>,
@@ -106,7 +108,7 @@ async fn target(
     let Some(parent) = parent else {
         return Ok(None);
     };
-    let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
+    let Some(row)=sqlx::query("SELECT b.binding_id,c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
         cs.selected_model IS NOT NULL AS session_choice,cs.service_revision AS profile_revision,coalesce(cs.selected_model,b.model) AS model,b.native_id,b.namespace,
         CASE WHEN b.namespace IN ('pi-native','rpi-native') AND c.operation='turn.start'
             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.resource') END AS resource,
@@ -116,7 +118,7 @@ async fn target(
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].type') IS 'native_command'
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].name') IS NOT 'compact'
             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0]') END AS local_part,
-        CASE WHEN b.namespace IN ('claude-native','pi-native','rpi-native','codex-native') AND c.operation='turn.start' THEN
+        CASE WHEN b.namespace IN ('claude-native','pi-native','rpi-native','codex-native','grok-native') AND c.operation='turn.start' THEN
             json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].type') IS 'native_command'
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].name') IS 'compact'
             ELSE 0 END AS compact,
@@ -126,7 +128,7 @@ async fn target(
         CASE WHEN b.namespace IN ('pi-native','codex-native') AND c.operation='turn.start' THEN
           json_type(CAST(c.canonical AS TEXT),'$.payload.overrides.subagent') IS 'true'
         ELSE 0 END AS subagent,
-        CASE WHEN b.namespace IN ('claude-native','agy-native') AND c.operation='turn.start' THEN
+        CASE WHEN b.namespace IN ('claude-native','agy-native','grok-native') AND c.operation='turn.start' THEN
           CASE WHEN json_type(CAST(c.canonical AS TEXT),'$.payload.overrides.reasoning') IS NULL THEN
               json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides') END END AS output,
         EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported
@@ -189,6 +191,11 @@ async fn target(
         return Ok(None);
     };
     Ok(Some(Target {
+        grok_parent: if row.try_get::<&str, _>("namespace")? == "grok-native" {
+            forks::pending(db, row.try_get("binding_id")?).await?
+        } else {
+            forks::Parent::None
+        },
         compact: row.try_get("compact")?,
         session_choice: row.try_get("session_choice")?,
         profile_revision: row.try_get("profile_revision")?,
@@ -309,10 +316,11 @@ fn admitted(target: &Target, raw: &[u8]) -> ProjectResult<(bool, bool)> {
                 && value["payload"] == op.payload(),
         ));
     }
-    let extended = matches!(
-        target.namespace.as_str(),
-        "codex-native" | "claude-native" | "pi-native" | "rpi-native"
-    ) && super::super::composer::extended(raw)?;
+    let extended = target.compact
+        || matches!(
+            target.namespace.as_str(),
+            "codex-native" | "claude-native" | "pi-native" | "rpi-native"
+        ) && super::super::composer::extended(raw)?;
     let allowed = if extended {
         match super::super::composer::action(&target.namespace, raw) {
             Ok(_) => true,
@@ -651,11 +659,16 @@ impl Preparing {
             return Ok(false);
         };
         let raw = Zeroizing::new(raw);
-        if target(&mut tx, job, now, scope, store.2.as_ref())
-            .await?
+        let current = target(&mut tx, job, now, scope, store.2.as_ref()).await?;
+        // A parent can advance during asynchronous preparation. Apply the
+        // same failure or FIFO block as a stale parent at first admission.
+        let stale = current
             .as_ref()
-            != Some(&self.target)
-        {
+            .is_some_and(|t| t.grok_parent == forks::Parent::Stale);
+        if stale {
+            self.target.grok_parent = forks::Parent::Stale;
+        }
+        if current.as_ref() != Some(&self.target) {
             transition(&mut tx, job, Step::Cancel, now).await?;
             commit(tx).await?;
             return Ok(true);
@@ -663,7 +676,7 @@ impl Preparing {
         // Old clients and persisted queue entries may predate slash routing.
         // Refuse before opening a thread, reserving a writer or starting an attempt.
         let (extended, allowed) = admitted(&self.target, &raw)?;
-        let result = if !allowed {
+        let result = if stale || !allowed {
             Err(Error::Unsupported)
         } else if let Some(prepared) = result {
             prepared
@@ -738,7 +751,12 @@ impl Preparing {
         }
         let (delivery, effort) = if let Some(checked) = checked {
             checked
-        } else if extended && matches!(live, Live::Claude(_) | Live::Pi(_) | Live::Rpi(_)) {
+        } else if extended
+            && matches!(
+                live,
+                Live::Claude(_) | Live::Pi(_) | Live::Rpi(_) | Live::Grok(_)
+            )
+        {
             let input =
                 super::super::composer::prepare(&mut tx, job.session, store.2.as_ref(), &raw)
                     .await?;

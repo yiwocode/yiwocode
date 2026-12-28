@@ -524,6 +524,7 @@ export function NativeSetup({
           `无法获取 ${name} 模型，请检查主机连接后重新检测。`,
         ),
   };
+  const config = provider === "grok" ? native?.grokHost : undefined;
   const ready = native?.status === "ready";
   const defaultChoice = native && defaults(native);
   const selectedModel = native?.models.find(
@@ -700,6 +701,28 @@ export function NativeSetup({
             </button>
           ))}
         </div>
+        {config && (
+          <details className="notice">
+            <summary>{t("Grok host configuration", "Grok 主机配置")}</summary>
+            <p>
+              {config.projectTrusted
+                ? t("Project trusted by Grok", "Grok 已信任此项目")
+                : t("Project not trusted by Grok", "Grok 未信任此项目")}
+            </p>
+            <p>
+              {t("Instructions", "指令")} {config.instructions} ·{" "}
+              {t("Agents", "Agent")} {config.agents} · {t("Plugins", "插件")}{" "}
+              {config.plugins} · MCP {config.mcp} · {t("Skills", "技能")}{" "}
+              {config.skills} · {t("Hooks", "钩子")} {config.hooks}
+            </p>
+            <p>
+              {t(
+                "These counts describe configuration only. Run grok inspect in this directory on the host, then recheck here.",
+                "计数只反映配置。请在主机的该目录运行 grok inspect，然后在此重新检测。",
+              )}
+            </p>
+          </details>
+        )}
         <div className="actions">
           <button
             ref={recheck}
@@ -780,6 +803,7 @@ export function NativeSetup({
               (profile.slot === 0 &&
               (!fixed ||
                 provider === "agy" ||
+                provider === "grok" ||
                 rpi ||
                 (provider === "claude" &&
                   selectedModel &&

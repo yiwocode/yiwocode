@@ -3,6 +3,7 @@ import {
   piLocal,
   type LocalPart,
   validChoice,
+  grokTool,
   type Choice,
 } from "./structured";
 import { matchesResource, type PromptResource } from "./promptResource";
@@ -180,19 +181,21 @@ export async function sendCommand(
       check(
         ((state.native.provider === "claude" ||
           state.native.provider === "pi" ||
-          state.native.provider === "rpi") &&
+          state.native.provider === "rpi" ||
+          state.native.provider === "grok") &&
           action.type === "turn.start" &&
           !state.active &&
           !action.payload.overrides &&
           action.payload.content.length === 1 &&
           action.payload.content[0]?.type === "native_command" &&
           (action.payload.content[0].name === "compact" ||
-            ((state.native.provider === "claude"
-              ? !piLocal(action.payload.content[0].name) ||
-                piLocal(action.payload.content[0].name)?.action === "rename"
-              : state.native.provider === "rpi"
-                ? ["rename", "bash"].includes(action.payload.content[0].name)
-                : !!piLocal(action.payload.content[0].name)) &&
+            (state.native.provider !== "grok" &&
+              (state.native.provider === "claude"
+                ? !piLocal(action.payload.content[0].name) ||
+                  piLocal(action.payload.content[0].name)?.action === "rename"
+                : state.native.provider === "rpi"
+                  ? ["rename", "bash"].includes(action.payload.content[0].name)
+                  : !!piLocal(action.payload.content[0].name)) &&
               validLocal(action.payload.content[0])))) ||
           ((state.native.provider === "pi" ||
             state.native.provider === "rpi") &&
@@ -243,8 +246,13 @@ export async function sendCommand(
           action.type === "turn.interrupt" ||
           (action.type === "turn.start" &&
             (!action.payload.overrides ||
+              (state.native.provider === "grok" &&
+                grokTool(action.payload.overrides)) ||
               ((state.native.provider === "claude" ||
-                (state.native.provider === "agy" &&
+                (state.native.provider === "grok" &&
+                  "appendPreset" in action.payload.overrides) ||
+                ((state.native.provider === "agy" ||
+                  state.native.provider === "grok") &&
                   ("outputFields" in action.payload.overrides ||
                     "permissionMode" in action.payload.overrides))) &&
                 validChoice(action.payload.overrides)) ||

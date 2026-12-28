@@ -94,8 +94,11 @@ enum Phase {
 pub struct Grok {
     identity: GrokResume,
     resumed: bool,
-    live: bool,
+    live_model: Option<String>,
     rate_limited: bool,
+    compactable: bool,
+    compact: Option<bool>,
+    compact_started: bool,
     tools: Option<Box<tools::Tools>>,
     pending: std::collections::VecDeque<super::coding::Event>,
     phase: Phase,
@@ -125,8 +128,11 @@ impl Grok {
     }
     fn from_identity(identity: GrokResume) -> Self {
         Self {
-            live: false,
+            live_model: None,
             rate_limited: false,
+            compactable: false,
+            compact: None,
+            compact_started: false,
             tools: None,
             pending: Default::default(),
             resumed: identity.request.is_some(),

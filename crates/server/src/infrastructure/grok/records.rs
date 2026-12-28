@@ -11,10 +11,47 @@ impl Grok {
         {
             return Err(GrokError::Protocol);
         }
+        if v["type"] == "available_commands" {
+            if let Some(tools) = &mut self.tools {
+                tools.inventory(&v["tools"])?;
+            }
+            self.compactable = v["commands"]
+                .as_array()
+                .is_some_and(|commands| commands.iter().any(|command| command == "compact"));
+            return Ok(());
+        }
+        // A manual compaction is a control exchange. Only its dedicated
+        // completion frame, followed by a correlated end, is acceptable.
+        if let Some(seen) = self.compact {
+            return match v["type"].as_str() {
+                Some("auto_compact_started")
+                    if !seen
+                        && !self.compact_started
+                        && self.compactable
+                        && v.get("percentage").is_some_and(Value::is_null) =>
+                {
+                    self.compact_started = true;
+                    Ok(())
+                }
+                Some("auto_compact_completed") if !seen && self.compactable => {
+                    self.compact = Some(true);
+                    Ok(())
+                }
+                Some("end")
+                    if seen
+                        && self.compactable
+                        && v.get("usage").is_none()
+                        && v.get("modelUsage").is_none() =>
+                {
+                    self.end(v)
+                }
+                _ => Err(GrokError::Protocol),
+            };
+        }
         match v["type"].as_str() {
             Some("thought") if self.phase == Phase::Streaming => {
                 let part = v["data"].as_str().ok_or(GrokError::Protocol)?;
-                if self.live && !part.is_empty() {
+                if self.live_model.is_some() && !part.is_empty() {
                     self.pending
                         .push_back(super::super::coding::Event::Thinking(
                             crate::domain::display::thinking::Signal::Delta(part.into()),
@@ -23,7 +60,9 @@ impl Grok {
                 Ok(())
             }
             Some("error")
-                if self.live && self.phase == Phase::Streaming && v["cwd"] == self.identity.cwd =>
+                if self.live_model.is_some()
+                    && self.phase == Phase::Streaming
+                    && v["cwd"] == self.identity.cwd =>
             {
                 // The CLI may exit here without a request ID or terminal record.
                 // Surface only an advisory. Never allow continuation or resend.
@@ -35,13 +74,19 @@ impl Grok {
                         "rate_limit",
                         "rate-limit",
                         "too many requests",
+                        "high load: [resource_exhausted]",
                     ]
                     .iter()
                     .any(|s| message.contains(s))
                 });
                 Err(GrokError::Uncertain)
             }
-            Some("available_commands") => Ok(()),
+
+            Some("plan") if self.tools.is_some() && self.phase == Phase::Streaming => self
+                .tools
+                .as_mut()
+                .ok_or(GrokError::State)?
+                .plan(&v["entries"]),
             Some("tool_call" | "tool_call_update")
                 if self.tools.is_some() && self.phase == Phase::Streaming =>
             {
@@ -63,7 +108,7 @@ impl Grok {
                     return Err(GrokError::Limit);
                 }
                 self.text.push_str(part);
-                if self.live && !part.is_empty() {
+                if self.live_model.is_some() && !part.is_empty() {
                     self.pending
                         .push_back(super::super::coding::Event::Text(part.into()));
                 }
@@ -82,7 +127,7 @@ impl Grok {
                     })
                     .ok_or(GrokError::Protocol)?;
                 self.phase = Phase::Pending(id.into());
-                if self.live {
+                if self.live_model.is_some() {
                     self.pending
                         .push_back(super::super::coding::Event::Thinking(
                             crate::domain::display::thinking::Signal::Transition,
@@ -144,10 +189,14 @@ impl Grok {
             .as_str()
             .filter(|s| uuid(s))
             .ok_or(GrokError::Protocol)?;
-        if self.live
+        if self.compact.is_none()
+            && self.live_model.is_some()
             && !v["modelUsage"].as_object().is_some_and(|m| {
                 m.len() == 1
-                    && crate::infrastructure::models::grok().is_some_and(|id| m.contains_key(id))
+                    && self
+                        .live_model
+                        .as_ref()
+                        .is_some_and(|id| m.contains_key(id))
             })
             || v["sessionId"] != self.identity.session
             || v["cwd"] != self.identity.cwd
@@ -158,6 +207,14 @@ impl Grok {
                 .is_some_and(|old| old.eq_ignore_ascii_case(request))
         {
             return Err(GrokError::Protocol);
+        }
+        if self.compact == Some(true) {
+            if self.phase != Phase::Streaming || v["stopReason"] != "end_turn" {
+                return Err(GrokError::Protocol);
+            }
+            self.phase = Phase::End;
+            self.identity.request = Some(request.into());
+            return Ok(());
         }
         self.phase = match (&self.phase, v["stopReason"].as_str()) {
             (Phase::Streaming, Some("end_turn"))

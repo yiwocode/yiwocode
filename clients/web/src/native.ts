@@ -1,4 +1,4 @@
-import { id, request, type Identity } from "./api";
+import { id, record, request, type Identity } from "./api";
 import {
   check,
   checkAcpTarget,
@@ -69,12 +69,36 @@ export const agentNames = {
 };
 export type Provider = keyof typeof agentNames;
 
+function grokConfiguration(raw: unknown) {
+  const view = record(raw);
+  check(
+    Object.keys(view).length === 7 && typeof view.projectTrusted === "boolean",
+  );
+  const count = (key: string) => {
+    const n = sequence(view[key]);
+    check(n <= 65535);
+    return n;
+  };
+  return {
+    projectTrusted: view.projectTrusted,
+    instructions: count("instructions"),
+    agents: count("agents"),
+    plugins: count("plugins"),
+    mcp: count("mcp"),
+    hooks: count("hooks"),
+    skills: count("skills"),
+  };
+}
+
 export function parseNative(
   data: Record<string, unknown>,
   workspaceId: string,
   provider: Provider = "codex",
 ) {
   const { status, git, canManage } = data;
+  check(
+    data.grokHost === undefined || (provider === "grok" && canManage === true),
+  );
   const revision =
     provider === "acp" && status === "ready"
       ? sequence(data.profileRevision)
@@ -192,6 +216,20 @@ export function parseNative(
       );
       for (const level of model.efforts) checkAgyTarget(model.id, level);
     }
+  } else if (provider === "grok") {
+    check(
+      profiles.length === 0 &&
+        models.length <= 512 &&
+        (status === "ready" || models.length === 0),
+    );
+    for (const model of models) {
+      check(
+        model.inputs.length === 1 &&
+          model.defaultEffort === "default" &&
+          model.efforts[0] === "default",
+      );
+      for (const level of model.efforts) checkGrokTarget(model.id, level);
+    }
   } else if (provider !== "codex") {
     check(
       profiles.length === 0 && models.length === (status === "ready" ? 1 : 0),
@@ -204,8 +242,6 @@ export function parseNative(
       );
       if (provider === "acp") {
         checkAcpTarget(model.id, model.defaultEffort);
-      } else if (provider === "grok") {
-        checkGrokTarget(model.id, model.defaultEffort);
       } else {
         check(model.defaultEffort === "default");
         for (const level of model.efforts) checkClaudeTarget(model.id, level);
@@ -217,6 +253,10 @@ export function parseNative(
     revision,
     agyAgents,
     agyRoleCheckFailed: data.agyRoleCheckFailed === true,
+    grokHost:
+      data.grokHost === undefined
+        ? undefined
+        : grokConfiguration(data.grokHost),
     workspaceTools: data.workspaceTools === true,
     host: safeText(data.host),
     root: safeText(data.root),

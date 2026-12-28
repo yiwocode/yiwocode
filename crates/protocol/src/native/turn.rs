@@ -236,6 +236,18 @@ impl Choice {
             Self::OutputFields(_) => "output.structured",
         }
     }
+    /// A single explicitly selected Grok operation. Never pass arbitrary names
+    /// to the native tool filter. Unknown names may leave other tools enabled.
+    pub fn grok_tool(&self) -> Option<&'static str> {
+        let Self::ToolSet(names) = self else {
+            return None;
+        };
+        let [name] = names.as_slice() else {
+            return None;
+        };
+        grok_tool(name)
+    }
+
     /// Check syntax and public limits without granting any capability.
     pub fn valid(&self) -> bool {
         match self {
@@ -270,6 +282,7 @@ impl Choice {
             Self::McpRead(item) => item.valid() && item.resource.is_some(),
             Self::McpReconnect(item) | Self::McpCall(item) | Self::McpTool(item) => item.valid(),
             Self::PromptSuggestions(_) => true,
+            _ if self.grok_tool().is_some() => true,
             _ if self.cron() => true,
             Self::ToolSet(names) if names.iter().any(|s| s == "NotebookEdit") => {
                 names.len() == 2 && names.iter().any(|s| s == "Read")
@@ -314,6 +327,7 @@ impl Choice {
     pub fn available(&self, info: &ClaudeSession) -> bool {
         self.valid()
             && match self {
+                _ if self.grok_tool().is_some() => false,
                 _ if self.cron() => info.resumed,
                 Self::Local(op) if !op.claude_local() => false,
                 Self::Local(op) if op.history_edit() => {
@@ -633,4 +647,34 @@ fn web_search_uses_the_shared_explicit_selection_without_other_tools() {
     assert_eq!(text, "public question");
     assert!(!Choice::ToolSet(vec!["Read".into(), "WebSearch".into()]).valid());
     assert!(!Choice::DenyTools(vec!["WebSearch".into()]).valid());
+}
+
+/// The host rechecks availability for each turn. No general flag forwarding.
+pub fn grok_tool(name: &str) -> Option<&'static str> {
+    [
+        "list_dir",
+        "grep",
+        "todo_write",
+        "web_fetch",
+        "ask_user_question",
+    ]
+    .into_iter()
+    .find(|v| *v == name)
+}
+#[test]
+fn one_grok_tool_cannot_be_mixed_or_excluded() {
+    for name in [
+        "list_dir",
+        "grep",
+        "todo_write",
+        "web_fetch",
+        "ask_user_question",
+    ] {
+        let input = format!("/tools {name} public task");
+        let (choice, prompt) = parse(&input).unwrap();
+        assert_eq!(choice.grok_tool(), Some(name));
+        assert_eq!(prompt, "public task");
+        assert!(!Choice::DenyTools(vec![name.into()]).valid());
+        assert!(!Choice::ToolSet(vec![name.into(), "Read".into()]).valid());
+    }
 }

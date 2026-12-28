@@ -38,6 +38,27 @@ impl Host for SetupHost {
     > {
         Box::pin(crate::infrastructure::agy::live::agents())
     }
+    fn grok_options(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = crate::application::login::onboarding::GrokOptions> + Send + '_>>
+    {
+        Box::pin(crate::infrastructure::grok::live::options())
+    }
+    fn grok_host(
+        &self,
+        root: String,
+        identity: String,
+    ) -> Pin<Box<dyn Future<Output = Option<yiwocode_protocol::native::GrokHost>> + Send + '_>>
+    {
+        let parent = self.0.clone();
+        Box::pin(async move {
+            let path = tokio::task::spawn_blocking(move || parent.coding_path(&root, &identity))
+                .await
+                .ok()?
+                .ok()?;
+            crate::infrastructure::grok::live::configuration(path).await
+        })
+    }
     fn claude_shell(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         Box::pin(crate::infrastructure::claude::live::shell_available())
     }

@@ -175,7 +175,10 @@ export function describeCommand(
   draft: string,
   t: Copy,
   codexHas?: (feature: string) => boolean,
+  provider?: string,
 ) {
+  if (provider === "grok" && name === "tools")
+    return t("Grok · one tool and task", "Grok · 单个工具和任务");
   if (codexHas) {
     const routes = codexCommands.filter(
       (e) => e.name === name && codexHas(e.feature),

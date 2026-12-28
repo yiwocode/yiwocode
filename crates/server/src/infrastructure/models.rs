@@ -19,11 +19,6 @@ pub(crate) fn agy() -> Option<&'static str> {
         .as_deref()
 }
 
-pub(crate) fn grok() -> Option<&'static str> {
-    static ID: OnceLock<Option<String>> = OnceLock::new();
-    ID.get_or_init(|| read(GROK_ENV, "grok-4.7")).as_deref()
-}
-
 pub(crate) fn claude() -> Option<&'static str> {
     static ID: OnceLock<Option<String>> = OnceLock::new();
     ID.get_or_init(|| {

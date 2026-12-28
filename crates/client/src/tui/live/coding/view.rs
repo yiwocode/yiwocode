@@ -234,6 +234,8 @@ impl Room {
                         "RPi"
                     } else if super::codex(state) {
                         "Codex"
+                    } else if super::grok(state) {
+                        "Grok"
                     } else if pi {
                         "Pi"
                     } else {
@@ -245,7 +247,12 @@ impl Room {
             );
             wrap(
                 &mut frame.rows,
-                if pi || super::codex(state) {
+                if super::grok(state) {
+                    tr(
+                        "Grok copies history on the first message in the new private session. Files stay shared. Plan mode carries over. If the original changes first, branch again. Nothing is sent now.",
+                        "在新私有会话中首次发送消息时，Grok 会复制历史。文件仍共用，规划模式会保留。如果原会话先有变化，请重新创建分支。本次不发送。",
+                    )
+                } else if pi || super::codex(state) {
                     tr(
                         "Copy native history to a new private session on the same model and worktree. The original, draft and files stay unchanged.",
                         "复制原生历史到新私有会话。沿用当前模型和工作树，原会话、草稿和文件保持不变。",
@@ -418,6 +425,16 @@ impl Room {
                 tr(
                     "Native history copied. Inspect /tree before continuing.",
                     "已复制原生历史。继续前可用 /tree 查看。",
+                ),
+                width,
+            );
+        }
+        if self.coding.capabilities.grok_plan() {
+            wrap(
+                &mut footer,
+                tr(
+                    "Grok plan active · Start a new session for edits",
+                    "Grok 规划中 · 编辑请新建会话",
                 ),
                 width,
             );

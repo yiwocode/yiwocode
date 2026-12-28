@@ -1,6 +1,14 @@
 //! Typed operations for a single authorized catalog generation.
 //! This module never executes commands or grants access to resources.
 
+/// Grok effort spellings. Native model discovery further restricts the set.
+pub fn grok_effort(value: &str) -> bool {
+    matches!(
+        value,
+        "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+    )
+}
+
 /// Opaque native model identifier, never a command-line option.
 pub fn model_id(id: &str) -> bool {
     !id.is_empty()
@@ -87,6 +95,19 @@ use crate::{
     error::ErrorCode,
 };
 use serde::{Deserialize, Serialize};
+
+/// Administrator-only counts. A configured tool is not an execution grant.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GrokHost {
+    pub project_trusted: bool,
+    pub instructions: u16,
+    pub agents: u16,
+    pub plugins: u16,
+    pub mcp: u16,
+    pub hooks: u16,
+    pub skills: u16,
+}
 
 /// Contract selected by the registry, never by an arbitrary client string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

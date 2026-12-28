@@ -317,9 +317,11 @@ impl CommandStore for Store {
                     ("rpi", Choice::Local(op)) => op.rpi_local(),
                     ("codex" | "codex-1" | "codex-2", Choice::Local(op)) => op.codex_local(),
                     ("claude", Choice::Local(op)) => op.claude_local(),
-                    ("agy", Choice::PermissionMode(mode)) => mode == "plan",
-                    ("agy", Choice::OutputFields(fields)) => fields.valid(),
-                    ("claude", _) => true,
+                    ("grok", choice) if choice.grok_tool().is_some() => true,
+                    ("grok", Choice::AppendPreset(name)) => name == "outline",
+                    ("agy" | "grok", Choice::PermissionMode(mode)) => mode == "plan",
+                    ("agy" | "grok", Choice::OutputFields(fields)) => fields.valid(),
+                    ("claude", choice) => choice.grok_tool().is_none(),
                     _ => false,
                 };
                 if !allowed {
@@ -343,7 +345,13 @@ impl CommandStore for Store {
             {
                 if !matches!(
                     super::coding::namespace(&profile),
-                    Some("codex-native" | "claude-native" | "pi-native" | "rpi-native")
+                    Some(
+                        "codex-native"
+                            | "claude-native"
+                            | "pi-native"
+                            | "rpi-native"
+                            | "grok-native"
+                    )
                 ) {
                     return Err(Error::Unsupported);
                 }

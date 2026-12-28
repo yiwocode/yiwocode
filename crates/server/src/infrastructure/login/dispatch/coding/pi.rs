@@ -172,6 +172,7 @@ pub(super) async fn finish(
 #[cfg(test)]
 fn test_target() -> Target {
     Target {
+        grok_parent: super::forks::Parent::None,
         session_choice: false,
         compact: false,
         output: None,

@@ -1,7 +1,7 @@
 //! One verified completion per native generation. Never reuse an older
 //! digest after a lost, interrupted or otherwise uncertain submission.
 use super::{Error, Live, ProjectResult, Store, Target, Task, native_error};
-use crate::infrastructure::grok::live::Live as Grok;
+use crate::infrastructure::grok::live::{Live as Grok, Start};
 use sqlx::SqliteConnection;
 
 pub(super) async fn prepare(
@@ -9,11 +9,16 @@ pub(super) async fn prepare(
     target: &Target,
     command: &str,
 ) -> ProjectResult<Task> {
+    use crate::infrastructure::grok::live::Turn;
+    use yiwocode_protocol::native::turn::Choice;
     let tools = tools_enabled(&mut store.0, command).await?;
+    let output = target.output.clone();
     let cwd = target.directory.clone();
     let id = target.thread.clone();
-    let valid = crate::infrastructure::models::grok() == Some(target.model.as_str())
-        && target.effort == "default";
+    let model = target.model.clone();
+    let effort = target.effort.clone();
+    let valid = yiwocode_protocol::native::model_id(&model)
+        && yiwocode_protocol::native::grok_effort(&effort);
     let previous=sqlx::query_as::<_,(i64,Option<String>,Option<String>)>(
         "SELECT n.generation,h.request_id,h.digest FROM native_leases n
          LEFT JOIN bindings b ON b.namespace=n.namespace AND b.native_id=n.native_id
@@ -22,19 +27,39 @@ pub(super) async fn prepare(
          LEFT JOIN grok_history h ON h.command_id=a.command_id
          WHERE n.namespace='grok-native' AND n.native_id=? ORDER BY a.generation DESC LIMIT 1")
         .bind(&id).fetch_optional(&mut store.0).await?;
+    // A recorded fork must never fall back to creating an empty history.
+    use crate::infrastructure::login::coding::grok::Parent;
+    let branch = target.grok_parent.clone();
     Ok(Box::pin(async move {
+        let turn = match &output {
+            None => Turn::Ordinary,
+            Some(choice @ Choice::ToolSet(_)) if tools => {
+                Turn::Selected(choice.grok_tool().ok_or(Error::Unsupported)?)
+            }
+            Some(Choice::AppendPreset(name)) if name == "outline" => Turn::Outline,
+            Some(Choice::PermissionMode(mode)) if tools && mode == "plan" => Turn::Plan,
+            Some(Choice::OutputFields(fields)) if fields.valid() => {
+                Turn::Structured(fields.clone())
+            }
+            _ => return Err(Error::Unsupported),
+        };
         if !valid {
             return Err(Error::Conflict);
         }
-        let (generation, prior) = match previous {
-            None => (1, None),
-            Some((n, Some(request), Some(hash))) => (
-                n.checked_add(1).ok_or(Error::Conflict)?,
-                Some((request, hash)),
-            ),
+        let start = match previous {
+            None => match branch {
+                Parent::None => Start::New,
+                Parent::Pinned { parent, digest } => Start::Branch { parent, digest },
+                Parent::Stale => return Err(Error::Conflict),
+            },
+            Some((n, Some(request), Some(digest))) => Start::Resume {
+                generation: n.checked_add(1).ok_or(Error::Conflict)?,
+                request,
+                digest,
+            },
             _ => return Err(Error::Conflict),
         };
-        let peer = Grok::open(&cwd, &id, generation, prior, tools)
+        let peer = Grok::open(&cwd, &id, start, tools, &model, &effort, turn)
             .await
             .map_err(native_error)?;
         Ok((Live::Grok(Box::new(peer)), None))
@@ -57,8 +82,14 @@ pub(super) async fn finish(
     .bind(request)
     .bind(digest)
     .bind(request)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
+    if peer.compactable && n.rows_affected() == 1 {
+        sqlx::query("INSERT INTO grok_compactable(command_id) VALUES(?)")
+            .bind(command)
+            .execute(db)
+            .await?;
+    }
     Ok(n.rows_affected() == 1)
 }
 

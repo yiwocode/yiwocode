@@ -90,6 +90,12 @@ pub(super) fn capabilities(report: crate::application::login::capabilities::Repo
     if let Some(role) = report.agy_role {
         body["agyRole"] = json!(role);
     }
+    if let Some((used, limit)) = report.grok_context {
+        body["grokContext"] = json!({"used":used,"limit":limit});
+    }
+    if report.grok_plan {
+        body["grokPlan"] = json!(true);
+    }
     if let Some(host) = report.agy {
         body["agyHost"] = json!(host);
     }

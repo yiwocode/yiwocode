@@ -77,7 +77,7 @@ fn valid_acp_target(model: &str, effort: &str) -> bool {
 }
 
 fn valid_grok_target(model: &str, effort: &str) -> bool {
-    yiwocode_protocol::native::model_id(model) && effort == "default"
+    yiwocode_protocol::native::model_id(model) && yiwocode_protocol::native::grok_effort(effort)
 }
 fn valid_agy_target(model: &str, effort: &str) -> bool {
     yiwocode_protocol::native::model_id(model) && yiwocode_protocol::native::agy_effort(effort)

@@ -307,6 +307,7 @@ async fn check_integrity(db: &mut SqliteConnection) -> DatabaseResult<()> {
 }
 
 const NATIVE_NOTIFICATION_SCHEMA: &str = include_str!("database/050_native_notifications.sql");
+const GROK_FORKS_SCHEMA: &str = include_str!("database/066_grok_forks.sql");
 const READ_GRANTS_SCHEMA: &str = include_str!("database/065_read_grants.sql");
 const CODEX_SERVICES_SCHEMA: &str = include_str!("database/064_codex_services.sql");
 const RPI_TRANSFERS_SCHEMA: &str = include_str!("database/063_rpi_transfers.sql");
@@ -378,7 +379,7 @@ async fn check_identity_schema(db: &mut SqliteConnection) -> DatabaseResult<usiz
         db,
         RENEWAL_SCHEMA,
         MANAGED_BRANCH_SCHEMA,
-        Some(READ_GRANTS_SCHEMA),
+        Some(GROK_FORKS_SCHEMA),
     )
     .await
 }
@@ -389,7 +390,8 @@ async fn verify_identity_objects(
     worktrees: &str,
     interactions: Option<&str>,
 ) -> DatabaseResult<usize> {
-    let grants = interactions == Some(READ_GRANTS_SCHEMA);
+    let grok_forks = interactions == Some(GROK_FORKS_SCHEMA);
+    let grants = grok_forks || interactions == Some(READ_GRANTS_SCHEMA);
     let codex_services = grants || interactions == Some(CODEX_SERVICES_SCHEMA);
     let rpi_transfers = codex_services || interactions == Some(RPI_TRANSFERS_SCHEMA);
     let pi_branches = rpi_transfers || interactions == Some(PI_BRANCHES_SCHEMA);
@@ -425,6 +427,7 @@ async fn verify_identity_objects(
     // interior semicolons. SQLite stores the text without its final terminator.
     expected.extend(
         [
+            if grok_forks { GROK_FORKS_SCHEMA } else { "" },
             if grants { READ_GRANTS_SCHEMA } else { "" },
             if codex_services {
                 CODEX_SERVICES_SCHEMA
@@ -668,7 +671,7 @@ async fn verify_identity_objects(
              'device_families','device_tokens','device_audit','device_management_audit','audit_queries',
              'recovery_audit','account_audit','projects','workspaces','project_audit','project_members','membership_audit','project_ancestors',
              'sessions','session_creation_audit','bindings','native_leases','commands','turns','events','outbox','items',
-             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','coding_opens','active_coding','native_transfers','coding_turns','pi_history','pi_branches','pi_history_effects','pi_branch_sources','grok_history','grok_tool_scopes','claude_forks','claude_fork_sources','claude_checkpoints','coding_approvals','optional_reads','read_grants','read_attempts','coding_inputs','input_formats','codex_profile_services','codex_settings','native_queue_turns','coding_command_models','codex_forks','codex_fork_sources','coding_services','native_profile_edits','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','administration_receipts','notifications','notification_access','visible_notifications','retention_batches','attachment_links','attachment_tombstones','compact_items','compact_candidates','retained_events')
+             'dispatch_grants','dispatch_claims','dispatch_attempts','dispatch_audit','dispatch_resolutions','coding_opens','active_coding','native_transfers','coding_turns','pi_history','pi_branches','pi_history_effects','pi_branch_sources','grok_history','grok_tool_scopes','grok_forks','grok_compactable','grok_fork_sources','claude_forks','claude_fork_sources','claude_checkpoints','coding_approvals','optional_reads','read_grants','read_attempts','coding_inputs','input_formats','codex_profile_services','codex_settings','native_queue_turns','coding_command_models','codex_forks','codex_fork_sources','coding_services','native_profile_edits','profile_versions','profile_edits','current_profiles','session_parameters','turn_parameters','history_imports','history_items','session_transitions','archived_sessions','session_shares','current_session_views','queue_entries','queue_events','dispatch_candidates','session_controls','current_responders','interaction_requests','live_requests','attachments','handoff_holds','handoff_log','available_dispatch','active_bindings','session_access_versions','handoff_attempts','handoff_outcomes','handoff_closures','unresolved_handoffs','worktree_attempts','worktree_results','managed_worktrees','git_previews','git_attempts','git_results','settings_revisions','approval_deadlines','history_holds','ready_dispatch','administration_receipts','notifications','notification_access','visible_notifications','retention_batches','attachment_links','attachment_tombstones','compact_items','compact_candidates','retained_events')
          ORDER BY sql LIMIT ?",
     )
     .bind(expected.len() as i64 + 1)
@@ -941,6 +944,10 @@ const PLAN: &[migrations::Migration] = &[
         version: 65,
         sql: READ_GRANTS_SCHEMA,
     },
+    migrations::Migration {
+        version: 66,
+        sql: GROK_FORKS_SCHEMA,
+    },
 ];
 pub(crate) async fn open(path: DatabasePath) -> DatabaseResult<SqliteConnection> {
     let mut db = open_with(path, PLAN, recovery::LOCAL).await?;
@@ -1002,6 +1009,14 @@ async fn open_with(
             } else if step.sql == PI_TOOLS_SCHEMA {
                 verify_identity_objects(&mut db, RENEWAL_SCHEMA, MANAGED_BRANCH_SCHEMA, None)
                     .await?;
+            } else if step.sql == GROK_FORKS_SCHEMA {
+                verify_identity_objects(
+                    &mut db,
+                    RENEWAL_SCHEMA,
+                    MANAGED_BRANCH_SCHEMA,
+                    Some(READ_GRANTS_SCHEMA),
+                )
+                .await?;
             } else if step.sql == READ_GRANTS_SCHEMA {
                 verify_identity_objects(
                     &mut db,

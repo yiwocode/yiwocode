@@ -136,7 +136,7 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
             if (input.fork_from.is_some()
                 && !matches!(
                     input.profile_id.as_str(),
-                    "codex" | "codex-1" | "codex-2" | "claude" | "pi" | "rpi"
+                    "codex" | "codex-1" | "codex-2" | "claude" | "grok" | "pi" | "rpi"
                 ))
                 || input.profile_id.is_empty()
                 || input

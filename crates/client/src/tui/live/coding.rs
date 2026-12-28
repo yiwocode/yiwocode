@@ -950,7 +950,13 @@ impl Room {
             codex_choice(&self.draft)
         } else if matches!(action, Command::Send)
             && (claude(state)
-                || (agy(state)
+                || (grok(state)
+                    && self.draft.trim_start().starts_with("/tools ")
+                    && self.coding.capabilities.has("tools.select"))
+                || (grok(state)
+                    && self.draft.trim_start().starts_with("/append ")
+                    && self.coding.capabilities.has("prompt.append"))
+                || ((agy(state) || grok(state))
                     && ((self.draft.trim_start().starts_with("/json ")
                         && self.coding.capabilities.has("output.structured"))
                         || (self.draft.trim_start().starts_with("/mode ")
@@ -1090,7 +1096,16 @@ impl Room {
             Err(
                 error @ (Error::Conflict | Error::RateLimited | Error::Status(400 | 413 | 422)),
             ) => {
-                self.notice = if matches!(error, Error::Status(422))
+                self.notice = if grok(self.snapshot())
+                    && matches!(action, Command::Send)
+                    && matches!(error, Error::Conflict | Error::Status(422))
+                {
+                    self.coding.capabilities.invalidate();
+                    tr(
+                        "Not sent. Check /status. New login? Start a new session.",
+                        "未发送。请检查 /status。更换登录后请新建会话。",
+                    )
+                } else if matches!(error, Error::Status(422))
                     && agy(self.snapshot())
                     && matches!(action, Command::Send)
                 {

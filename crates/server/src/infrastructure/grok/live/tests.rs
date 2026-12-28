@@ -13,7 +13,7 @@ async fn fixture(ending: &str) -> Live {
         .await
         .unwrap();
     let mut reader = Grok::new(NonZeroU64::MIN, "owner", "/work", ID).unwrap();
-    reader.live = true;
+    reader.live_model = Some("fixture".into());
     reader.prompt("request").unwrap();
     Live {
         generation: 1,
@@ -21,11 +21,14 @@ async fn fixture(ending: &str) -> Live {
         child: Some(child),
         reader: Some(reader),
         history: None,
+        fields: None,
+        effort: "default".into(),
         prompt: Zeroizing::default(),
         turn: "one".into(),
         started: false,
         checking: None,
         denied: false,
+        compactable: false,
         terminal: None,
         request: None,
         usage: None,
@@ -53,10 +56,7 @@ async fn truncated_stdout_separates_thought_from_answer_and_refuses_resume() {
 async fn unexpected_model_rejects_completion_and_stale_interrupt() {
     let mut live = fixture("").await;
     assert!(live.interrupt("earlier").is_err());
-    let unexpected = match super::models::grok() {
-        Some("other") => "different",
-        _ => "other",
-    };
+    let unexpected = "other";
     let frame = serde_json::json!({"type":"end","sessionId":ID,"requestId":"01234567-0123-4567-8901-0123456789ac","cwd":"/work","stopReason":"end_turn","modelUsage":{(unexpected):{}}});
     let reader = live.reader.as_mut().unwrap();
     reader

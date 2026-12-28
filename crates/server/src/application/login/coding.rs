@@ -36,7 +36,7 @@ impl Selection {
             _ => false,
         };
         if self.origin.as_ref().is_some_and(|source| {
-            !(matches!(c.profile.as_str(), "codex" | "codex-1" | "codex-2")
+            !(matches!(c.profile.as_str(), "codex" | "codex-1" | "codex-2" | "grok")
                 && !source.clear
                 && source.position.is_none()
                 || c.profile == "claude" && source.position.is_none()
@@ -60,7 +60,8 @@ impl Selection {
                 } else if c.profile == "agy" {
                     valid_model(model) && yiwocode_protocol::native::agy_effort(&self.effort)
                 } else if c.profile == "grok" {
-                    yiwocode_protocol::native::model_id(model) && self.effort == "default"
+                    yiwocode_protocol::native::model_id(model)
+                        && yiwocode_protocol::native::grok_effort(&self.effort)
                 } else if c.profile == "claude" {
                     yiwocode_protocol::native::model_id(model)
                         && (self.effort == "default"
@@ -135,4 +136,28 @@ impl<S: CodingStore> LoginFlow<S> {
         selection.validate()?;
         self.store.plan(actor, selection, &*self.clock).await
     }
+}
+
+#[test]
+fn grok_open_validates_explicit_effort_without_changing_other_profiles() {
+    use crate::domain::authorization::WorkspaceId;
+    let mut selection = Selection {
+        origin: None,
+        input: Create {
+            workspace: WorkspaceId::decode("00000000000000000000000000000002").unwrap(),
+            profile: "grok".into(),
+            model: Some("grok-4.7".into()),
+            profile_revision: Some(1),
+            overrides: None,
+            title: "Test".into(),
+            key: "a".repeat(32),
+        },
+        effort: "low".into(),
+    };
+    assert!(selection.validate().is_ok());
+    selection.effort = "--help".into();
+    assert!(selection.validate().is_err());
+    selection.input.profile = "acp".into();
+    selection.effort = "low".into();
+    assert!(selection.validate().is_err());
 }

@@ -46,6 +46,8 @@ impl Drop for Pending {
 }
 struct Report {
     agent: Option<String>,
+    grok_plan: bool,
+    grok_directory: bool,
     connection_bound: bool,
     resources: Vec<Resource>,
     cycle: Vec<CycleChoice>,
@@ -220,6 +222,10 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
             "Check host connection and any existing native history. Ctrl+R.",
             "请检查主机连接和已有的原生历史，按 Ctrl+R 重试。",
         ),
+        "unavailable" if super::grok(state) => tr(
+            "Check history. New login? New session. Source changed? Fork again.",
+            "请检查历史。更换登录后请新建会话，原会话有变化时请重新建分支。",
+        ),
         "unavailable" if acp => tr(
             "Check the ACP host. Restore the original session if disconnected.",
             "请检查 ACP 主机。断开后需恢复原会话。",
@@ -249,7 +255,32 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
             observed.push(name.to_owned());
         }
     }
+    let grok_plan = match data.get("grokPlan") {
+        None => false,
+        Some(Value::Bool(true))
+            if super::grok(state) && turn(state) == "idle" && data["status"] == "ready" =>
+        {
+            true
+        }
+        _ => return None,
+    };
     let mut notices = Vec::new();
+    if let Some(value) = data.get("grokContext") {
+        let used = u32::try_from(value["used"].as_u64()?).ok()?;
+        let limit = u32::try_from(value["limit"].as_u64()?).ok()?;
+        if !super::grok(state)
+            || turn(state) != "idle"
+            || data["status"] != "ready"
+            || value.as_object()?.len() != 2
+            || limit == 0
+        {
+            return None;
+        }
+        notices.push(ui_format!(
+            "Grok context · {used} / {limit} tokens",
+            "Grok 上下文 · {used} / {limit} 词元"
+        ));
+    }
     let mut details = Vec::new();
     if let Some(value) = data.get("agyHost") {
         if !super::agy(state)
@@ -633,6 +664,10 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
     };
     Some(Report {
         agent,
+        grok_plan,
+        grok_directory: features
+            .get("tools.listDirectory")
+            .is_some_and(|item| item["integration"]["state"] == "available"),
         connection_bound: acp,
         resources,
         cycle,
@@ -655,6 +690,8 @@ impl Menu {
     pub(super) fn enable(&mut self, feature: &'static str) {
         self.report = Some(Report {
             agent: None,
+            grok_plan: false,
+            grok_directory: false,
             connection_bound: false,
             claude: None,
             ready: true,
@@ -793,6 +830,9 @@ impl Menu {
     }
     pub(super) fn agent(&self) -> Option<&str> {
         self.report.as_ref()?.agent.as_deref()
+    }
+    pub(super) fn grok_plan(&self) -> bool {
+        self.report.as_ref().is_some_and(|r| r.grok_plan)
     }
     pub(super) fn branch_pending(&self) -> bool {
         self.claude().is_some_and(|s| s.fork_pending)
@@ -1236,6 +1276,8 @@ impl Room {
             Ok(Ok(data)) => decode(data, self.replay.snapshot(), pending.lookup),
             Ok(Err(Error::Denied | Error::Status(403))) => Some(Report {
                 agent: None,
+                grok_plan: false,
+                grok_directory: false,
                 connection_bound: false,
                 claude: None,
                 message: tr(
@@ -1311,14 +1353,14 @@ impl Room {
                 && self.coding.capabilities.has("session.fork")
                 && !self.coding.capabilities.branch_points().is_empty();
         }
-        (super::claude(state) || super::codex(state))
+        (super::claude(state) || super::codex(state) || super::grok(state))
             && !state.shared
             && state.active_turn.is_none()
             && state.state.as_str() != "archived"
             && self.position.delivery.is_none()
             && self.position.uncertain.is_none()
             && self.coding.capabilities.has("session.fork")
-            && (super::codex(state) && !clear
+            && ((super::codex(state) || super::grok(state)) && !clear
                 || self.coding.capabilities.claude().is_some_and(|info| {
                     info.resumed
                         && (!clear
@@ -1354,10 +1396,20 @@ impl Room {
                 items.push("effort");
             }
             let menu = &self.coding.capabilities;
-            if super::agy(self.snapshot()) && menu.has("permission.mode") {
+            if (super::agy(self.snapshot()) || super::grok(self.snapshot()))
+                && menu.has("permission.mode")
+            {
                 items.push("mode");
             }
-            if super::agy(self.snapshot()) && menu.has("output.structured") {
+            if super::grok(self.snapshot()) && menu.has("tools.select") {
+                items.push("tools");
+            }
+            if super::grok(self.snapshot()) && menu.has("prompt.append") {
+                items.push("append");
+            }
+            if (super::agy(self.snapshot()) || super::grok(self.snapshot()))
+                && menu.has("output.structured")
+            {
                 items.push("json");
             }
             if super::codex(self.snapshot()) {
@@ -1683,10 +1735,40 @@ impl Room {
                 _ => (),
             }
         }
-        if super::agy(self.snapshot())
+        if super::grok(self.snapshot())
+            && self.draft.trim_start().starts_with("/tools ")
+            && self.editor_active()
+        {
+            if !self
+                .coding
+                .capabilities
+                .report
+                .as_ref()
+                .is_some_and(|r| r.grok_directory)
+            {
+                return Some(tr("Cannot isolate list_dir. /tools grep task · todo_write, ask_user_question (no reply), web_fetch (external, public only)","无法单独启用 list_dir。/tools grep 任务 · todo_write、ask_user_question（无法回答）、web_fetch（外部，仅公开信息）").into());
+            }
+            return Some(tr("/tools name task · list_dir, grep, todo_write, ask_user_question (no reply) or web_fetch (external, public data only)","/tools 名称 任务 · list_dir、grep、todo_write、ask_user_question（无法交互回答）或 web_fetch（外部请求，仅限公开信息）").into());
+        }
+        if super::grok(self.snapshot())
+            && self.draft.trim_start().starts_with("/append ")
+            && self.editor_active()
+        {
+            return Some(
+                tr(
+                    "/append outline task · Numbered outline without tools",
+                    "/append outline 任务 · 生成编号提纲，禁用工具",
+                )
+                .into(),
+            );
+        }
+        if (super::agy(self.snapshot()) || super::grok(self.snapshot()))
             && self.draft.trim_start().starts_with("/mode ")
             && self.editor_active()
         {
+            if super::grok(self.snapshot()) {
+                return Some(tr("/mode plan task · Grok keeps planning on resume and forks. Use a new session for edits.","/mode plan 任务 · Grok 在续聊和分支中保留规划模式。编辑请新建会话。").into());
+            }
             return Some(
                 tr(
                     "/mode plan task · AGY planning for this turn. Host rules apply.",
@@ -1695,7 +1777,8 @@ impl Room {
                 .into(),
             );
         }
-        if (super::claude(self.snapshot()) || super::agy(self.snapshot()))
+        if (super::claude(self.snapshot())
+            || (super::agy(self.snapshot()) || super::grok(self.snapshot())))
             && self.draft.trim_start().starts_with("/json ")
             && self.editor_active()
         {
@@ -1848,6 +1931,15 @@ impl Room {
                         "Claude · review code · Read and ReportFindings",
                         "Claude · 代码审查 · Read 和 ReportFindings",
                     ),
+                    "tools" if super::grok(self.snapshot()) => {
+                        tr("Grok · one tool and task", "Grok · 单个工具和任务")
+                    }
+                    "append" if super::grok(self.snapshot()) => {
+                        tr("Grok · outline and task", "Grok · 提纲和任务")
+                    }
+                    "mode" if super::grok(self.snapshot()) => {
+                        tr("Plan in this session", "在此会话中规划")
+                    }
                     "mode" if !super::claude(self.snapshot()) => {
                         tr("Plan this turn", "规划本轮任务")
                     }
@@ -1891,6 +1983,9 @@ impl Room {
                     "fork" if super::codex(self.snapshot()) => {
                         tr("Codex · private branch", "Codex · 私有分支")
                     }
+                    "fork" if super::grok(self.snapshot()) => {
+                        tr("Grok · private branch", "Grok · 私有分支")
+                    }
                     "fork" => tr("Claude · private branch", "Claude · 私有分支"),
                     "effort" if super::rpi(self.snapshot()) => {
                         tr("RPi · this turn", "RPi · 仅本轮")
@@ -1918,6 +2013,9 @@ impl Room {
                         "Pi · session tree and current entry",
                         "Pi · 会话树与当前位置",
                     ),
+                    "compact" if super::grok(self.snapshot()) => {
+                        tr("Grok · compact history", "Grok · 压缩历史")
+                    }
                     "compact" if pi(self.snapshot()) => {
                         tr("Pi · compress context", "Pi · 压缩上下文")
                     }
@@ -2445,19 +2543,42 @@ impl Room {
         if let Some(name) = action_name(&self.draft)
             && name.strip_prefix('/').and_then(shortcuts::action).is_some()
             && (super::claude(self.replay.snapshot())
-                || (super::agy(self.replay.snapshot()) && matches!(name, "/json" | "/mode"))
+                || (super::grok(self.replay.snapshot()) && matches!(name, "/append" | "/tools"))
+                || ((super::agy(self.replay.snapshot()) || super::grok(self.replay.snapshot()))
+                    && matches!(name, "/json" | "/mode"))
                 || ((pi(self.replay.snapshot()) || super::rpi(self.replay.snapshot()))
                     && name == "/rename"))
             && self.position.delivery.is_none()
             && self.replay.snapshot().active_turn.is_none()
         {
+            if super::grok(self.replay.snapshot())
+                && menu
+                    .choice(&self.draft)
+                    .is_some_and(|(choice, _)| choice.grok_tool() == Some("list_dir"))
+                && !menu.report.as_ref().is_some_and(|r| r.grok_directory)
+            {
+                menu.refusal = true;
+                self.notice = tr(
+                    "Cannot isolate list_dir here. Edit the task. Nothing sent.",
+                    "此处无法单独启用 list_dir。请修改任务。未发送。",
+                )
+                .into();
+                return Command::Stay;
+            }
             if !self.position.context.active()
                 && let Some((choice, _)) = menu.choice(&self.draft)
                 && menu.has(choice.feature())
                 && (!choice.requires_shell() || menu.has("tools.shell"))
                 && (pi(self.replay.snapshot())
                     || super::rpi(self.replay.snapshot())
-                    || (super::agy(self.replay.snapshot())
+                    || (super::grok(self.replay.snapshot()) && choice.grok_tool().is_some())
+                    || (super::grok(self.replay.snapshot())
+                        && matches!(
+                            choice,
+                            yiwocode_protocol::native::turn::Choice::AppendPreset(_)
+                        ))
+                    || ((super::agy(self.replay.snapshot())
+                        || super::grok(self.replay.snapshot()))
                         && matches!(
                             choice,
                             yiwocode_protocol::native::turn::Choice::OutputFields(_)

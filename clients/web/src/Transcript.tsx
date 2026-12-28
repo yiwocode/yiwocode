@@ -113,8 +113,8 @@ function result(event: Stream, t: Copy, agent: string) {
       if (agent === "Grok")
         return event.refusedRequest
           ? t(
-              "Not sent to Grok. Check host login and history. If either changed, start a new session.",
-              "未发送给 Grok。请检查主机登录和历史，若已变化请新建会话。",
+              "Not sent to Grok. Check login and history. If the source changed, fork again from the source.",
+              "未发送给 Grok。请检查登录和历史。原会话有变化时请从原会话重新建分支。",
             )
           : t(
               "Grok stopped. Check the host and any partial reply.",
