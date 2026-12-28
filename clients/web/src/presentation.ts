@@ -1,0 +1,151 @@
+import { createContext, useEffect, useState } from "react";
+export type Permission = "ask" | "view" | "plan";
+export type ThinkingMode = "compact" | "fixed" | "status";
+export const ChangeThinking = createContext<(mode: ThinkingMode) => void>(
+  () => {},
+);
+export const ThinkingPreference = createContext<ThinkingMode>("compact");
+export type Presentation = {
+  theme: string;
+  zh: boolean;
+  enter: boolean;
+  notify?: boolean;
+  trace?: boolean;
+  still?: boolean;
+  side?: boolean;
+  size?: number;
+  servers?: { url: string; name: string }[];
+  permission?: Permission;
+  preferred?: {
+    agent: string;
+    id: string;
+    effort: string;
+    project?: string;
+    slot?: number;
+    revision?: number;
+  };
+  thinking: ThinkingMode;
+};
+async function storageKey(owner: string) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(owner),
+  );
+  return (
+    "yiwo.appearance." +
+    Array.from(new Uint8Array(digest), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("")
+  );
+}
+function load(key: string): Presentation | undefined {
+  let data;
+  try {
+    data = JSON.parse(localStorage.getItem(key) ?? "null");
+  } catch {
+    return undefined;
+  }
+  if (
+    data &&
+    ["dark", "light", "system"].includes(data.theme) &&
+    typeof data.zh === "boolean" &&
+    typeof data.enter === "boolean"
+  )
+    return {
+      ...(Array.isArray(data.servers) && {
+        servers: data.servers.filter(
+          (item: unknown) =>
+            !!item &&
+            typeof item === "object" &&
+            "url" in item &&
+            typeof item.url === "string" &&
+            "name" in item &&
+            typeof item.name === "string",
+        ),
+      }),
+      notify: data.notify !== false,
+      permission:
+        data.permission === "view" || data.permission === "plan"
+          ? data.permission
+          : "ask",
+      trace: data.trace !== false,
+      still: data.still === true,
+      side: data.side !== false,
+      size: [14, 15, 17].includes(data.size) ? data.size : 15,
+      ...(typeof data.preferred?.agent === "string" &&
+      typeof data.preferred.id === "string" &&
+      typeof data.preferred.effort === "string"
+        ? { preferred: data.preferred }
+        : {}),
+      theme: data.theme,
+      zh: data.zh,
+      enter: data.enter,
+      thinking:
+        data.thinking === "fixed" || data.thinking === "status"
+          ? data.thinking
+          : "compact",
+    };
+}
+
+export function usePresentation(owner: string) {
+  const [choices, setChoices] = useState(() => new Map<string, Presentation>());
+  const [unavailable, setUnavailable] = useState<string>();
+  const [stored, setStored] = useState<{
+    owner: string;
+    key: string;
+    value: Presentation | undefined;
+  }>();
+  useEffect(() => {
+    if (!owner) return;
+    let current = true;
+    void storageKey(owner)
+      .then((key) => {
+        if (current) setStored({ owner, key, value: load(key) });
+      })
+      .catch(() => {
+        if (current) {
+          setStored(undefined);
+          setUnavailable(owner);
+        }
+      });
+    return () => {
+      current = false;
+    };
+  }, [owner]);
+  const saved = stored?.owner === owner ? stored : undefined;
+  const value: Presentation = choices.get(owner) ??
+    saved?.value ?? {
+      theme: "system",
+      zh: navigator.language.startsWith("zh"),
+      enter: true,
+      thinking: "compact" as const,
+    };
+  function choose(next: Presentation) {
+    setChoices((previous) => {
+      const result = new Map(previous);
+      result.delete(owner);
+      result.set(owner, next);
+      if (result.size > 64) {
+        const oldest = result.keys().next();
+        if (!oldest.done) result.delete(oldest.value);
+      }
+      return result;
+    });
+  }
+  function save(next: Presentation) {
+    if (!saved) return false;
+    try {
+      localStorage.setItem(saved.key, JSON.stringify(next));
+    } catch {
+      return false;
+    }
+    choose(next);
+    return true;
+  }
+  return {
+    value,
+    choose,
+    save,
+    ready: !!saved || unavailable === owner || choices.has(owner),
+  };
+}

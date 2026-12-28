@@ -1,4 +1,4 @@
-import { account } from "./desk";
+import { account, refresh } from "./desk";
 import { DatabaseSync } from "node:sqlite";
 import { chromium, expect, test } from "@playwright/test";
 import { access } from "./desk";
@@ -28,7 +28,7 @@ test("the same browser profile survives service restart and rotates once across 
     const url = process.env.YIWO_SETTINGS!;
     if (process.env.YIWO_SETTINGS_STAGE === "edit") {
       await access(page, "peer", url);
-      await expect(page.locator(".desk")).toBeVisible();
+      await expect(page.locator("#nav")).toBeVisible();
       await verifyLifetime();
       return;
     }
@@ -39,31 +39,31 @@ test("the same browser profile survives service restart and rotates once across 
     });
     await Promise.all([page.goto(url), other.goto(url)]);
     for (const tab of [page, other])
-      await expect(tab.locator(".desk")).toBeVisible();
+      await expect(tab.locator("#nav")).toBeVisible();
     expect(rotations).toBe(1);
-    const draft = page.getByLabel("Draft", { exact: true });
+    await page.locator("#main .primary").click();
+    const draft = page.getByLabel("Project directory", { exact: true });
     await draft.fill("unsent");
     await context.setOffline(true);
-    await page.getByText("Refresh projects").click();
-    await expect(page.getByRole("alert").first()).toBeVisible();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Offline" }),
+    ).toBeVisible();
     await context.setOffline(false);
-    await page.getByText("Refresh projects").click();
     await expect(draft).toHaveValue("unsent");
+    await page.keyboard.press("Escape");
     await context.clearCookies({ name: "yiwo_session" });
-    await page.getByText("Refresh projects").click();
+    await refresh(page);
     await expect.poll(() => rotations).toBe(2);
-    await expect(page.getByText("Refresh projects")).toBeEnabled();
-    await expect(draft).toHaveValue("unsent");
     await verifyLifetime();
     const closing = await context.newPage();
     await closing.goto(url);
-    await expect(closing.locator(".desk")).toBeVisible();
+    await expect(closing.locator("#nav")).toBeVisible();
     await context.clearCookies({ name: "yiwo_session" });
     const db = new DatabaseSync(process.env.YIWO_PROFILE_DB!);
     try {
       db.exec("BEGIN IMMEDIATE");
       const pending = closing.waitForRequest("**/auth/refresh");
-      await closing.getByText("Refresh projects").click();
+      await refresh(closing);
       await pending;
       await closing.close();
     } finally {

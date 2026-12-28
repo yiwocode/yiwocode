@@ -69,9 +69,7 @@ export function useReading(
       } else {
         // On a short screen begin a long decision at the requester and
         // scope. Scrolling to the end would reveal Allow before the request.
-        const card = el.querySelector<HTMLElement>(
-          ".codex-decision:not(.question)",
-        );
+        const card = el.querySelector<HTMLElement>(".decision:not(.question)");
         el.scrollTop =
           card && card.offsetHeight > height
             ? el.scrollTop +
@@ -87,7 +85,7 @@ export function useReading(
     function unfold(event: MouseEvent) {
       const row =
         event.target instanceof Element
-          ? event.target.closest<HTMLElement>(".tool-output:not([open])")
+          ? event.target.closest<HTMLElement>(".trace details:not([open])")
           : null;
       if (!el || !row || saved.data.reading) return;
       saved.save({
@@ -188,7 +186,7 @@ export function useReading(
     state.controls.input?.id,
   ]);
   function focusRequest() {
-    const card = log.current?.querySelector<HTMLElement>(".codex-decision");
+    const card = log.current?.querySelector<HTMLElement>(".decision");
     if (!card) return;
     request.current = card;
     restore.current?.();

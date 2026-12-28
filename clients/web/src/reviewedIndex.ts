@@ -39,7 +39,45 @@ export function changesSince(previous: Row[], next: Row[]) {
 }
 
 // The provider reports full object IDs. Git can abbreviate the same pair.
-// Require an ordinary text edit with no mode change and identical hunks.
+// RPi omits unchanged context. Compare all changed lines at their original
+// and resulting coordinates, rejecting incomplete or unsupported hunks.
+function edits(patch: string) {
+  const rows = patch.split("\n");
+  if (rows.pop() !== "") return;
+  const result = rows.slice(0, 2);
+  let before = 0,
+    after = 0,
+    left = 0,
+    right = 0;
+  for (const row of rows.slice(2)) {
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
+    if (header) {
+      if (left || right) return;
+      before = Number(header[1]);
+      after = Number(header[3]);
+      left = Number(header[2] ?? 1);
+      right = Number(header[4] ?? 1);
+    } else {
+      if (!/^[ +-]/.test(row)) return;
+      if (row[0] !== " ") result.push((row[0] === "+" ? after : before) + row);
+      if (row[0] !== "+") {
+        before++;
+        left--;
+      }
+      if (row[0] !== "-") {
+        after++;
+        right--;
+      }
+      if (left < 0 || right < 0) return;
+    }
+  }
+  if (!left && !right && result.length > 2) return result.join("\n");
+}
+
+function sameChanges(a: string, b: string) {
+  const changes = edits(a);
+  return changes !== undefined && changes === edits(b);
+}
 export function matchesReport(reported: string, current: string) {
   const report =
     /^(diff --git [^\n]+\n)index ([0-9a-f]{40})\.\.([0-9a-f]{40})(?: 100644)?\n(--- a\/[^\n]+\n\+\+\+ b\/[^\n]+\n@@ [\s\S]+)$/.exec(
@@ -55,7 +93,7 @@ export function matchesReport(reported: string, current: string) {
     report[1] === git[1] &&
     report[2]!.startsWith(git[2]!) &&
     report[3]!.startsWith(git[3]!) &&
-    report[4] === git[4] &&
+    sameChanges(report[4]!, git[4]!) &&
     !current.includes("\ndiff --git ")
   );
 }

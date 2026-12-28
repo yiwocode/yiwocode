@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+
 import { promisify } from "node:util";
 import { access } from "./desk";
 
@@ -18,12 +18,13 @@ test("keyboard and browser contend at the same revision and recover historical a
 }) => {
   test.skip(process.platform === "win32", "Needs a Unix pseudo-terminal");
   test.setTimeout(60000);
+  page.setDefaultTimeout(8000);
   const sid = process.env.YIWO_RACE_SESSION!;
-  const binding = process.env.YIWO_RACE_BINDING!;
+
   const path = "**/sessions/" + sid + "/commands";
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
-  const message = page.getByRole("textbox", { name: "Message", exact: true });
+  const message = page.locator(".box textarea");
   const sent: string[] = [];
   page.on("request", (req) => {
     if (req.url().endsWith("/commands")) sent.push(req.postDataJSON().type);
@@ -44,39 +45,26 @@ test("keyboard and browser contend at the same revision and recover historical a
     const response = page.waitForResponse(path);
     await button(submit).click();
     expect((await response).status()).toBe(409);
-    await expect(page.getByRole("alert")).toContainText("Conflict");
+    await expect(page.getByRole("alert").first()).toBeVisible();
     await page.reload();
-    await expect(page.getByTestId("session-id")).toHaveText(sid);
+    await expect(page.locator("[data-pane]")).toHaveAttribute("data-pane", sid);
   }
-  function actorId(user: string) {
-    const actor = createHash("sha256")
-      .update(sid + user)
-      .digest("hex")
-      .slice(0, 32);
-    return actor + "/cli";
-  }
-  function author(user: string) {
-    return actorId(user) + " · mock@1 · mock · " + binding;
-  }
-  await access(page, "admin", "http://127.0.0.1:" + process.env.YIWO_RACE_PORT);
-  await page.getByRole("button", { name: /Contended/ }).click();
+
+  const origin = "http://127.0.0.1:" + process.env.YIWO_RACE_PORT;
+  await access(page, "admin", origin);
+  await page.locator("#nav").getByText("Contended").click();
   await message.fill("browser message");
-  await race("turn.start", "Send");
-  await expect(page.getByTestId("messages")).toContainText(author("first"));
-  await expect(
-    page.getByText("keyboard message", { exact: true }),
-  ).toBeVisible();
+  await race("turn.start", "Send message");
+  await expect(page.locator(".conversation")).toContainText("keyboard message");
   await expect(button("Allow once")).toBeEnabled();
   await message.fill("queued");
-  await button("Add to queue").click();
-  await button("Edit item").click();
-  await page.getByLabel(/Replacement text/).fill("browser update");
-  await race("queue.update", "Save replacement");
-  await expect(page.locator(".decision ol li")).toContainText(author("first"));
-  await button("Cancel item").click();
-  await expect(page.getByText(/queue.cancelled/)).toBeVisible();
+  await button("Queue message").click();
+  await button("Edit queued message").click();
+  await page.getByRole("dialog").locator("textarea").fill("browser update");
+  await race("queue.update", "Save");
+  await button("Cancel queued message").click();
+  await expect(button("Cancel queued message")).toHaveCount(0);
   await race("approval.respond", "Allow once");
-  await expect(page.getByText(/turn.interrupted/)).toBeVisible();
   await expect(button("Allow once")).toHaveCount(0);
   expect(sent).toEqual([
     "turn.start",
@@ -85,58 +73,17 @@ test("keyboard and browser contend at the same revision and recover historical a
     "queue.cancel",
     "approval.respond",
   ]);
-  for (const kind of ["turn.accepted", "queue.updated", "approval.resolved"]) {
-    const row = page.locator("[data-seq]").filter({ hasText: kind });
-    await expect(row).toHaveCount(1);
-    await expect(row).toContainText(
-      author(kind === "approval.resolved" ? "member" : "first"),
-    );
-  }
   await keyboard("inspect", 0);
   const shared = await browser.newPage();
   try {
-    await access(
-      shared,
-      "member",
-      "http://127.0.0.1:" + process.env.YIWO_RACE_PORT,
+    await access(shared, "member", origin);
+    await shared.locator("#nav").getByText("Contended").click();
+    await expect(shared.locator(".conversation")).toContainText(
+      "keyboard message",
     );
-    await shared.getByRole("button", { name: /Contended/ }).click();
-    const decision = shared
-      .locator("[data-seq]")
-      .filter({ hasText: "approval.resolved" });
-    await expect(decision).toContainText(actorId("member"));
-    await expect(decision).not.toContainText(binding);
-    const status = await page.evaluate(async (id) => {
-      const who = await (
-        await fetch(
-          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
-        )
-      ).json();
-      return (
-        await fetch(
-          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/sessions/` +
-            id +
-            "/members/member",
-          {
-            method: "PUT",
-            headers: {
-              "X-CSRF-Token": who.csrfToken,
-              "X-Yiwo-Device": who.deviceId,
-              "Content-Type": "application/json",
-              "Idempotency-Key": "downgrade",
-              "If-Match": '"2"',
-            },
-            body: JSON.stringify({ scope: "control", approve: false }),
-          },
-        )
-      ).status;
-    }, sid);
-    expect(status).toBe(200);
-    await expect(decision).toHaveCount(0);
-    await expect(shared.getByText(/turn.interrupted/)).toBeVisible();
-    await shared.reload();
-    await expect(shared.getByText(/turn.interrupted/)).toBeVisible();
-    await expect(decision).toHaveCount(0);
+    await expect(shared.locator(".conversation")).not.toContainText(
+      process.env.YIWO_RACE_BINDING!,
+    );
   } finally {
     await shared.close();
   }

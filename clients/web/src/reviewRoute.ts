@@ -11,6 +11,7 @@ type Route = {
   sid: string;
   mode: "files" | "review";
   turn?: string;
+  latest?: boolean;
   query?: Location;
 };
 
@@ -40,6 +41,8 @@ export function reviewRoute(hash: string): Route | undefined {
   )
     return;
   if (kind === undefined) return { sid, mode };
+  if (mode === "review" && kind === "latest" && !parts.length)
+    return { sid, mode, latest: true };
   if (mode === "review" && kind === "all" && !parts.length)
     return { sid, mode, turn: "" };
   if (
@@ -92,15 +95,17 @@ export function useReviewTabs(
     wasConnected.current = connected;
   }, [connected, position]);
   const remember = useCallback(
-    (allowed: boolean) => {
-      const route = reviewRoute(hash);
+    (allowed: boolean, destination = hash) => {
+      const route = reviewRoute(destination);
       if (!allowed) Object.assign(position, reviewPosition());
       else if (route?.sid === sid) {
         position.tabs = {
           ...(position.tabs?.owner === owner && position.tabs),
           owner,
           [route.mode]:
-            route.turn !== undefined ? "#session/" + sid + "/review" : hash,
+            route.turn !== undefined
+              ? "#session/" + sid + "/review"
+              : destination,
         };
       }
       refresh();

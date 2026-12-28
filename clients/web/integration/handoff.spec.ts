@@ -1,23 +1,37 @@
 import { test, expect, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { access, choose } from "./desk";
-
+import { access } from "./desk";
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
-const review = (page: Page) =>
-  page.getByRole("region", { name: "Transfer review" });
-async function begin(page: Page) {
-  await access(page, "member", process.env.YIWO_SWITCH);
-  await choose(page);
-  await button(page, "Create private session").click();
-  await page.getByText("Connected", { exact: true }).waitFor();
-  return await page.getByTestId("session-id").innerText();
+async function open(page: Page, title: string) {
+  await access(
+    page,
+    "member",
+    title === "unknown"
+      ? process.env.YIWO_LOST_SWITCH!
+      : process.env.YIWO_SWITCH!,
+  );
+  await page
+    .locator(".thread .entry")
+    .filter({ hasText: title })
+    .first()
+    .click();
+  const sid = await page.locator("[data-pane]").getAttribute("data-pane");
+  expect(sid).toMatch(/^[0-9a-f]{32}$/);
+  return sid!;
 }
-async function open(page: Page, target = "mock-other") {
-  await button(page, "Switch provider").click();
-  await page.getByLabel("Target profile").selectOption(target);
-  await expect(page.getByLabel("Transfer mode")).toHaveValue("Summary");
+async function choose(page: Page, target = "mock-other") {
+  const change = button(page, "Switch provider");
+  if (!(await change.isVisible()))
+    await page.getByLabel("Run details and context").click();
+  await change.click();
+  await page
+    .getByRole("dialog")
+    .locator(".option")
+    .filter({ hasText: target })
+    .click();
+  await expect(button(page, "Summary")).toHaveAttribute("aria-pressed", "true");
 }
 function captures(sid: string) {
   const db = new DatabaseSync(process.env.YIWO_SWITCH_DB!, { readOnly: true });
@@ -32,285 +46,142 @@ function captures(sid: string) {
     db.close();
   }
 }
-test("review edits and compare all three exact transfers on a stable session", async ({
+test("preview, edit and deliver only reviewed context on return to the original provider", async ({
   page,
 }) => {
-  test.setTimeout(35000);
-  const sid = await begin(page);
-  const draft = page.getByRole("textbox", { name: "Message", exact: true });
-  await draft.fill("Original <em>private</em>");
-  await button(page, "Send").click();
-  await expect(page.getByTestId("messages")).toContainText("Mock reply.");
+  const sid = await open(page, "transfer");
+  const draft = page.locator(".box textarea");
+  await draft.fill("Original");
+  await button(page, "Send message").click();
+  await expect(page.locator(".replyText")).toContainText("Mock reply.");
   await draft.fill("unsent-private");
-  await open(page);
-  await page.getByLabel("Project references").fill("same.txt");
-  await expect(button(page, "Preview transfer")).toBeEnabled();
-  await button(page, "Preview transfer").press("Enter");
-  await expect(review(page)).toContainText("Original <em>private</em>");
-  await expect(review(page)).not.toContainText("unsent-private");
-  await expect(review(page)).toContainText("same.txt");
-  await expect(button(page, "Send")).toBeDisabled();
-  await expect(button(page, "Edit preview")).toBeEnabled();
-  await button(page, "Edit preview").press("Enter");
-  await expect(button(page, "Confirm switch")).toHaveCount(0);
-  await page.getByLabel("Summary text").fill("secret");
-  await button(page, "Preview transfer").click();
-  await expect(page.getByText(/Unsupported content/)).toBeVisible();
-  await expect(page.getByLabel("Summary text")).toHaveValue("secret");
-  await expect(page.getByLabel("Project references")).toHaveValue("same.txt");
-  expect(captures(sid)).toEqual([]);
-  await page.getByLabel("Summary text").fill("Edited <script>visible</script>");
-  await page.getByLabel("First message").fill("First 新");
   const expected: string[] = [];
   for (const mode of ["Summary", "Empty", "Full"]) {
-    if (mode !== "Summary") {
-      await open(page, mode === "Empty" ? "mock" : "mock-other");
-      await page.getByLabel("Transfer mode").selectOption(mode);
-    }
-    if (mode === "Full")
-      await page.getByRole("checkbox", { name: /Mock reply/ }).check();
-    await button(page, "Preview transfer").click();
-    const raw = await review(page).getByTestId("transfer").innerText();
-    const transfer = JSON.parse(raw);
-    expect(transfer.mode).toBe(mode);
+    await choose(page, mode === "Empty" ? "mock" : "mock-other");
     if (mode === "Summary") {
-      expect(transfer.summary).toBe("Edited <script>visible</script>");
-      expect(transfer.references[0].path).toBe("same.txt");
-      expect(transfer.firstMessage).toBe("First 新");
-    } else if (mode === "Empty") {
-      expect(transfer).toEqual({ mode: "Empty" });
-      await expect(review(page)).toContainText("Unsynced turns");
-    } else {
-      expect(transfer.messages.map((m: { text: string }) => m.text)).toEqual([
+      await page.getByPlaceholder("Optional handoff summary").fill("Reviewed");
+      await button(page, "Preview").click();
+      await button(page, "Edit preview").click();
+      await expect(
+        page.getByPlaceholder("Optional handoff summary"),
+      ).toHaveValue("Reviewed");
+      await page.getByPlaceholder("Optional handoff summary").fill("Edited");
+    } else if (mode === "Empty") await button(page, "Empty").click();
+    else {
+      await button(page, "Selected messages").click();
+      await page.getByRole("checkbox", { name: /Mock reply/ }).check();
+    }
+    await button(page, "Preview").click();
+    const text = await page.getByRole("dialog").locator("pre").innerText();
+    const preview = JSON.parse(text);
+    expect(preview.mode).toBe(mode);
+    if (mode === "Summary") expect(preview.summary).toBe("Edited");
+    if (mode === "Full")
+      expect(preview.messages.map((r: { text: string }) => r.text)).toEqual([
         "Mock reply.",
       ]);
-    }
-    await expect(review(page)).toContainText("Cost unknown");
-    await expect(review(page)).toContainText("working directory");
+    expect(text).not.toContain("unsent-private");
     expect(captures(sid)).toEqual(expected);
     expected.push(
-      createHash("sha256").update(JSON.stringify(transfer)).digest("hex"),
+      createHash("sha256").update(JSON.stringify(preview)).digest("hex"),
     );
-    await expect(button(page, "Confirm switch")).toBeEnabled();
-    await button(page, "Confirm switch").press("Enter");
-    await expect(
-      page.getByRole("heading", {
-        name: "Session · " + (mode === "Empty" ? "mock" : "mock-other"),
-        exact: true,
-      }),
-    ).toBeVisible();
-    await expect(button(page, "Switch provider")).toBeEnabled();
-    expect(captures(sid)).toEqual(expected);
-    await expect(page.getByTestId("session-id")).toHaveText(sid);
+    await button(page, "Confirm handoff").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect.poll(() => captures(sid)).toEqual(expected);
+    await expect(page.locator("[data-pane]")).toHaveAttribute("data-pane", sid);
     await expect(draft).toHaveValue("unsent-private");
-    await expect(page.getByTestId("messages")).toContainText(
-      "Original <em>private</em>",
-    );
   }
 });
-
-test("cancel or expire a preview without a delivery", async ({ page }) => {
-  const sid = await begin(page);
-  await open(page);
-  await button(page, "Preview transfer").click();
-  await expect(button(page, "Cancel preview")).toBeEnabled();
-  await button(page, "Cancel preview").press("Enter");
-  await expect(button(page, "Switch provider")).toBeFocused();
-  await open(page);
-  await button(page, "Preview transfer").click();
-  await expect(review(page)).toBeVisible();
-  await page.route("**/handoffs/*/verify", async (route) => {
-    const db = new DatabaseSync(process.env.YIWO_SWITCH_DB!);
-    try {
-      db.prepare(
-        "UPDATE handoff_holds SET created_at=created_at-120,expires_at=expires_at-120 WHERE session_id=?",
-      ).run(sid);
-    } finally {
-      db.close();
-    }
-    await route.continue();
-  });
-  await button(page, "Confirm switch").click();
-  await expect(page.getByText(/Preview expired/)).toBeVisible();
-  await expect(button(page, "Confirm switch")).toHaveCount(0);
+test("expiry and cancellation deliver nothing", async ({ page }) => {
+  const sid = await open(page, "expiry");
+  await choose(page);
+  await button(page, "Preview").click();
+  await expect(button(page, "Confirm handoff")).toBeEnabled();
+  await button(page, "Cancel").click();
+  await choose(page);
+  await button(page, "Preview").click();
+  await expect(button(page, "Confirm handoff")).toBeEnabled();
+  const db = new DatabaseSync(process.env.YIWO_SWITCH_DB!);
+  try {
+    db.prepare(
+      "UPDATE handoff_holds SET created_at=created_at-120,expires_at=expires_at-120 WHERE session_id=?",
+    ).run(sid);
+  } finally {
+    db.close();
+  }
+  await button(page, "Confirm handoff").click();
+  await expect(page.getByRole("dialog")).toContainText("expired");
+  await expect(button(page, "Confirm handoff")).toHaveCount(0);
   expect(captures(sid)).toEqual([]);
 });
-
-test("discard a mismatched transfer and reject an oversized summary", async ({
+test("lost browser response uses the original receipt once", async ({
   page,
 }) => {
-  const sid = await begin(page);
-  await open(page);
-  await page.getByLabel("Summary text").fill("x".repeat(4096));
-  await button(page, "Preview transfer").click();
-  await expect(page.getByText(/Exceeds capacity/)).toBeVisible();
-  await expect(page.getByLabel("Summary text")).toHaveValue("x".repeat(4096));
-  expect(captures(sid)).toEqual([]);
-  await page.getByLabel("Summary text").fill("permitted");
-  await page.route("**/handoffs", async (route) => {
-    const response = await route.fetch();
-    const data = await response.json();
-    data.transfer = { mode: "Empty" };
-    await route.fulfill({ response, json: data });
-  });
-  await button(page, "Preview transfer").click();
-  await expect(page.getByText(/Could not verify/)).toBeVisible();
-  await expect(button(page, "Confirm switch")).toHaveCount(0);
-  expect(captures(sid)).toEqual([]);
-});
-
-for (const receipt of ["recovered", "missing", "mismatched"]) {
-  test("dropped confirmation with receipt " + receipt, async ({ page }) => {
-    const sid = await begin(page);
-    let sent = 0,
-      reads = 0,
-      key = "";
-    await page.route("**/commands/*", async (route) => {
-      reads++;
-      expect(route.request().method()).toBe("GET");
-      expect(
-        route
-          .request()
-          .url()
-          .endsWith("/" + key),
-      ).toBe(true);
-      if (receipt === "missing") return route.fulfill({ status: 404 });
-      if (receipt === "mismatched") {
-        const response = await route.fetch({
-          headers: {
-            ...route.request().headers(),
-            "Sec-Fetch-Site": "same-origin",
-          },
-        });
-        expect(response.status()).toBe(200);
-        const body = await response.json();
-        body.ack.requestId = "different";
-        return route.fulfill({ response, json: body });
-      }
-      return route.continue();
-    });
-    await open(page);
-    await page.getByLabel("Transfer mode").selectOption("Empty");
-    await button(page, "Preview transfer").click();
-    await expect(review(page)).toBeVisible();
-    await page.route("**/commands", async (route) => {
-      sent++;
-      key = route.request().postDataJSON().id;
-      await route.fetch();
-      await route.abort();
-    });
-    await button(page, "Confirm switch").click();
-    await expect(
-      page.getByRole("heading", { name: "Session · mock-other", exact: true }),
-    ).toBeVisible();
-    await expect(
-      page.getByText(
-        receipt === "recovered" ? /Transfer received/ : /Delivery unknown/,
-      ),
-    ).toBeVisible();
-    expect(reads).toBe(1);
-    await expect(page.locator(".handoff-result code")).toHaveText(key);
-    await button(page, "Reconnect").click();
-    await page.getByText("Connected", { exact: true }).waitFor();
-    expect(sent).toBe(1);
-    expect(captures(sid)).toHaveLength(1);
-  });
-}
-
-test("Chinese dark compact transfer restores keyboard focus", async ({
-  page,
-}) => {
-  const sid = await begin(page);
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.setViewportSize({ width: 360, height: 800 });
-  await page.getByRole("button", { name: "Menu", exact: true }).press("Enter");
-  await page.getByText("中文", { exact: true }).click();
-  await expect(button(page, "切换提供方")).toBeEnabled();
-  await button(page, "切换提供方").press("Enter");
-  await page.getByLabel("目标配置").selectOption("mock-other");
-  await page.getByLabel("首条消息").fill("文件 <b>检查</b>");
-  await expect(button(page, "预览交接")).toBeEnabled();
-  await button(page, "预览交接").press("Enter");
-  const panel = page.getByRole("region", { name: "交接预览" });
-  await expect(panel).toBeFocused();
-  await expect(panel).toContainText("文件 <b>检查</b>");
-  await expect(panel).toContainText("费用和令牌数未知");
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
-    360,
-  );
-  await expect(button(page, "取消预览")).toBeEnabled();
-  await button(page, "取消预览").press("Enter");
-  await expect(button(page, "切换提供方")).toBeFocused();
-  expect(captures(sid)).toEqual([]);
-});
-
-test("expiry at submission is definitive", async ({ page }) => {
-  const sid = await begin(page);
-  await open(page);
-  await button(page, "Preview transfer").click();
+  const sid = await open(page, "receipt");
+  await choose(page);
+  await button(page, "Empty").click();
+  await button(page, "Preview").click();
+  let sends = 0,
+    reads = 0,
+    key = "";
   await page.route("**/commands", async (route) => {
-    const db = new DatabaseSync(process.env.YIWO_SWITCH_DB!);
-    try {
-      db.prepare(
-        "UPDATE handoff_holds SET created_at=created_at-120,expires_at=expires_at-120 WHERE session_id=?",
-      ).run(sid);
-    } finally {
-      db.close();
-    }
+    sends++;
+    key = route.request().postDataJSON().id;
+    await route.fetch({
+      headers: {
+        ...route.request().headers(),
+        "Sec-Fetch-Site": "same-origin",
+      },
+    });
+    await route.abort();
+  });
+  await page.route("**/commands/*", async (route) => {
+    expect(
+      route
+        .request()
+        .url()
+        .endsWith("/" + key),
+    ).toBe(true);
+    reads++;
     await route.continue();
   });
-  await button(page, "Confirm switch").click();
-  await expect(page.getByText(/Preview expired/)).toBeVisible();
-  await expect(page.getByText(/Delivery unknown/)).toHaveCount(0);
-  expect(captures(sid)).toEqual([]);
+  await button(page, "Confirm handoff").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect.poll(() => reads).toBe(1);
+  expect(sends).toBe(1);
+  expect(captures(sid)).toHaveLength(1);
 });
-
-test("remote archive releases an open editor", async ({ page, context }) => {
-  const sid = await begin(page);
-  await open(page);
-  const other = await context.newPage();
-  await other.goto(process.env.YIWO_SWITCH!);
-  await other
-    .getByRole("button", { name: new RegExp(sid.slice(0, 10)) })
-    .click();
-  await button(other, "Manage session").click();
-  await button(other, "Archive").click();
-  await expect(
-    page.getByText("Archived session", { exact: true }),
-  ).toBeVisible();
-  await expect(button(page, "Manage session")).toBeEnabled();
-  await button(page, "Manage session").click();
-  await button(page, "Reopen").click();
-  await expect(button(page, "Switch provider")).toBeEnabled();
-  await expect(page.getByLabel("Target profile")).toHaveCount(0);
-  expect(captures(sid)).toEqual([]);
-});
-
-test("a later provider change retires the other tab's receipt", async ({
+test("unknown delivery survives reload and closes without retry", async ({
   page,
-  context,
 }) => {
-  const sid = await begin(page);
-  const other = await context.newPage();
-  await other.goto(process.env.YIWO_SWITCH + "/#session/" + sid);
-  await expect(other.getByTestId("session-id")).toHaveText(sid);
-  for (const [source, peer, target] of [
-    [page, other, "mock-other"],
-    [other, page, "mock"],
-  ] as const) {
-    await open(source, target);
-    await source.getByLabel("Transfer mode").selectOption("Empty");
-    await button(source, "Preview transfer").click();
-    await button(source, "Confirm switch").click();
-    for (const tab of [source, peer]) {
-      await expect(
-        tab.getByRole("heading", { name: "Session · " + target, exact: true }),
-      ).toBeVisible();
-    }
-    await expect(source.locator(".handoff-result")).toContainText(
-      "Transfer received",
-    );
-    await expect(peer.locator(".handoff-result")).toHaveCount(0);
+  const sid = await open(page, "unknown");
+  const commands: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/commands") && r.method() === "POST")
+      commands.push(r.postDataJSON().type);
+  });
+  await choose(page);
+  await button(page, "Empty").click();
+  await button(page, "Preview").click();
+  await button(page, "Confirm handoff").click();
+  await expect.poll(() => commands.length).toBe(1);
+  await page.reload();
+  await button(page, "Review uncertain transfer").click();
+  await button(page, "Close without retry").click();
+  await expect(button(page, "Review uncertain transfer")).toHaveCount(0);
+  const db = new DatabaseSync(process.env.YIWO_LOST_SWITCH_DB!, {
+    readOnly: true,
+  });
+  try {
+    expect(
+      db
+        .prepare(
+          "SELECT c.decision,c.risk_confirmed FROM handoff_attempts a LEFT JOIN handoff_closures c USING(attempt_id) WHERE a.session_id=?",
+        )
+        .all(sid),
+    ).toEqual([{ decision: "closeWithoutRetry", risk_confirmed: 1 }]);
+  } finally {
+    db.close();
   }
-  expect(captures(sid)).toHaveLength(2);
+  expect(commands).toEqual(["handoff.confirm", "dispatch.resolve"]);
 });

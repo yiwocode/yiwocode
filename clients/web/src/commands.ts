@@ -161,12 +161,7 @@ export function fitsCommand(state: Snapshot, action: Action) {
   return new TextEncoder().encode(JSON.stringify(body)).byteLength <= 16 * 1024;
 }
 
-export async function sendCommand(
-  user: Identity,
-  state: Snapshot,
-  id: string,
-  action: Action,
-) {
+export function validateCommand(state: Snapshot, action: Action) {
   if (action.type === "dispatch.resolve") {
     check(
       !state.shared &&
@@ -324,6 +319,14 @@ export async function sendCommand(
     if (action.type === "turn.interrupt")
       check(action.payload.turnId === state.active?.turnId);
   }
+}
+export async function sendCommand(
+  user: Identity,
+  state: Snapshot,
+  id: string,
+  action: Action,
+) {
+  validateCommand(state, action);
   const route = "sessions/" + state.sid + "/commands";
   try {
     const reply = await request(route, user, envelope(state, id, action));

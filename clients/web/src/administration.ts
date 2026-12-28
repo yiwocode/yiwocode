@@ -153,6 +153,45 @@ function devicePath(owner: Account | null) {
   return owner ? "users/" + id(owner.id) + "/devices" : "devices";
 }
 
+export async function membership(
+  user: Identity,
+  project: string,
+  signal: AbortSignal,
+) {
+  await current(user);
+  let acl: number | null = null;
+  const grants = new Map<string, Scope>();
+  let next: string | null = null;
+  for (let i = 0; i < 100; i++) {
+    const path =
+      "projects/" +
+      id(project) +
+      "/members" +
+      (next ? "?cursor=" + id(next) : "");
+    const raw = await request(
+      path,
+      user,
+      undefined,
+      undefined,
+      undefined,
+      signal,
+    );
+    const members = page(raw, entry);
+    const observed = revision(raw.aclRevision);
+    if (acl !== null && acl !== observed) throw new Failure(409);
+    acl = observed;
+    for (const item of members.items) {
+      check(!grants.has(item.id));
+      grants.set(item.id, item.scope);
+    }
+    next = members.next;
+    if (!next) break;
+  }
+  check(!next && acl !== null);
+  await current(user);
+  return { acl, grants };
+}
+
 export async function load(
   user: Identity,
   query: Query,
@@ -187,26 +226,9 @@ export async function load(
     }
     const projects = await projectList(user, signal);
     const project = projects.find((p) => p.id === query.project);
-    let acl: number | null = null;
-    const grants = new Map<string, Scope>();
-    if (query.project) {
-      check(project);
-      let next: string | null = null;
-      for (let n = 0; n < 100; n++) {
-        const raw = await read("projects/" + project.id + "/members", next);
-        const members = page(raw, entry);
-        const observed = revision(raw.aclRevision);
-        if (acl !== null && acl !== observed) throw new Failure(409);
-        acl = observed;
-        for (const item of members.items) {
-          check(!grants.has(item.id));
-          grants.set(item.id, item.scope);
-        }
-        next = members.next;
-        if (!next) break;
-      }
-      check(!next);
-    }
+    const { acl, grants } = project
+      ? await membership(user, project.id, signal)
+      : { acl: null, grants: new Map<string, Scope>() };
     await current(user);
     return {
       area: "accounts" as const,

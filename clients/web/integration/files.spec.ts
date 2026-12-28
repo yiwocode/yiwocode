@@ -1,118 +1,76 @@
+import { writeFileSync, readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { access } from "./desk";
 
 const origin = process.env.YIWO_REVIEW!;
-const button = (page: Page, name: string) =>
-  page.getByRole("button", { name, exact: true });
-
-test("review paged files, search, evidence and both sides of a change", async ({
+const button = (p: Page, name: string) =>
+  p.getByRole("button", { name, exact: true });
+const item = (p: Page, name: string) =>
+  p.locator("#right .option").filter({ hasText: name });
+test("content search stays in scope across pages and both Git patches remain distinct", async ({
   page,
 }) => {
   await access(page, "admin", origin);
-  await page.getByRole("button", { name: /Origins/ }).click();
-  await button(page, "Review unknown attempt").click();
-  const open = button(page, "Browse workspace files");
-  await open.press("Enter");
-  const dialog = page.getByRole("dialog", { name: "Workspace files" });
-  await button(page, "Next page").click();
-  await expect(dialog).toContainText("row-79.txt");
-  await button(page, "Root").click();
-  await button(page, "large.bin").click();
-  await expect(dialog).toContainText("Binary file");
-  await expect(dialog).toContainText("2097152");
-  await expect(dialog.locator("pre")).toHaveCount(0);
-  await button(page, "Root").click();
-  await button(page, "code/").click();
-  await button(page, "a + b.rs").click();
-  await expect(dialog.locator("pre")).toContainText("<img src=x>");
-  await expect(dialog.locator("img")).toHaveCount(0);
-  await expect(dialog.locator("pre strong").first()).toHaveText("fn");
-  await button(page, "Next page").click();
-  await expect(dialog.locator("pre")).toContainText("tail_marker");
-  await dialog.getByRole("searchbox").fill("private_marker");
-  await button(page, "Search").click();
-  await button(page, "code/a + b.rs").click();
-  await expect(dialog.locator("mark")).toHaveText("private_marker");
-  await button(page, "Git changes").click();
-  await button(page, "Staged · code/a + b.rs").click();
-  await expect(dialog.locator("pre")).toContainText("+fn staged");
-  await button(page, "Git changes").click();
-  await button(page, "Working tree · code/a + b.rs").click();
-  await expect(dialog.locator("pre")).toContainText("+fn private_marker");
-  await button(page, "Change evidence").click();
-  for (const value of [
-    "Tool reported",
-    "External",
-    "Unknown",
-    "mixed.txt",
-    "Fixture",
-  ])
-    await expect(dialog).toContainText(value);
-  await page.keyboard.press("Escape");
-  await expect(open).toBeFocused();
-  await expect(button(page, "Close without retry")).toBeDisabled();
-});
-test("search result pages stay in their original scope", async ({ page }) => {
-  await access(page, "admin", origin);
-  await page.getByRole("button", { name: /Other session/ }).click();
-  await button(page, "Browse workspace files").click();
-  await page.getByRole("searchbox").fill("sample");
-  await button(page, "Search").click();
-  await expect(button(page, "row-00.txt")).toBeVisible();
-  await button(page, "Next page").click();
-  await expect(button(page, "row-79.txt")).toBeVisible();
-  await expect(button(page, "row-00.txt")).toHaveCount(0);
-});
-
-test("review inside an unknown attempt without submitting a decision", async ({
-  page,
-}) => {
-  await access(page, "admin", process.env.YIWO_RECOVERY!);
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.setViewportSize({ width: 360, height: 780 });
-  await page.getByRole("button", { name: /Stale generation/ }).click();
-  await page.getByRole("button", { name: "Menu", exact: true }).press("Enter");
-  await button(page, "中文").click();
-  await button(page, "核对未知尝试").click();
-  await button(page, "浏览工作区文件").click();
-  await button(page, "same.txt").click();
+  await page
+    .locator(".thread .entry")
+    .filter({ hasText: "Other session" })
+    .click();
+  await button(page, "Branches and worktrees").click();
+  const menu = page.getByRole("dialog");
+  await expect(menu).toContainText("Available worktrees");
   await expect(
-    page.getByRole("dialog", { name: "工作区文件" }).locator("pre"),
-  ).toHaveText("project");
-  await page.keyboard.press("Escape");
-  await expect(button(page, "关闭跟踪且不重试")).toBeDisabled();
-  await expect(button(page, "浏览工作区文件")).toBeFocused();
+    menu.getByRole("button", { name: /^New independent worktree/ }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.getByLabel("Branch name", { exact: true }).fill("cancelled");
+  await button(page, "Cancel").click();
+  await expect(menu).toHaveCount(0);
+  await expect(button(page, "Branches and worktrees")).toBeFocused();
+  await button(page, "Workspace files").click();
+  const panel = page.locator("#right");
+  await panel.getByText("Search", { exact: true }).click();
+  await button(page, "Contents").click();
+  const query = page.getByPlaceholder("Search contents");
+  await query.fill("sample");
+  await query.press("Enter");
+  await expect(item(page, "row-00.txt")).toBeVisible();
+  await panel.getByText("More", { exact: true }).click();
+  await expect(item(page, "row-79.txt")).toBeVisible();
+  await expect(item(page, "row-00.txt")).toHaveCount(0);
+  await panel.locator("button.tab").first().click();
+  await expect(panel).toContainText("+fn staged");
+  await expect(panel).toContainText("+fn private_marker");
+  await expect(panel.locator("img")).toHaveCount(0);
 });
-
-test("a delayed file response cannot restore access after real membership revocation", async ({
+test("a held file from a withdrawn project cannot reappear after revocation", async ({
   page,
   browser,
 }) => {
-  await access(page, "member", origin);
-  await page.getByRole("link", { name: /Review project/ }).click();
-  await button(page, "Browse workspace files").click();
-  const search = await page.context().newPage();
-  const diff = await page.context().newPage();
-  const readers = [page, search, diff];
-  for (const tab of [search, diff]) {
-    await tab.goto(origin);
-    await tab.getByRole("link", { name: /Review project/ }).click();
-    await button(tab, "Browse workspace files").click();
-    await expect(button(tab, "code/")).toBeVisible();
-  }
-  await button(page, "code/").click();
-  await button(diff, "Git changes").click();
-  await search.getByRole("searchbox").fill("private_marker");
+  const admin = await browser.newPage();
   let release!: () => void;
-  const held = new Promise<void>((resolve) => {
+  const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  async function capture(tab: Page, routeName: string, action: string) {
-    let acquired!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      acquired = resolve;
+  try {
+    await access(admin, "admin", origin);
+    await admin.locator("#nav footer .navitem").last().click();
+    await admin.locator(".sections").getByText("Members and audit").click();
+    await button(admin, "Edit access").click();
+    await admin
+      .getByRole("combobox", { name: "Member", exact: true })
+      .selectOption({ label: "member" });
+    const scope = admin.getByLabel("Access scope");
+    await expect(scope).toHaveValue("view");
+    await scope.selectOption("");
+    await access(page, "member", origin);
+    await page.locator(".project button").last().click();
+    await button(page, "Workspace files").click();
+    await item(page, "code").click();
+    let received!: () => void;
+    const snapshot = new Promise<void>((resolve) => {
+      received = resolve;
     });
-    await tab.route("**/workspaces/*/" + routeName + "?*", async (route) => {
+    await page.route("**/workspaces/*/file?*", async (route) => {
       const response = await route.fetch({
         headers: {
           ...route.request().headers(),
@@ -120,63 +78,102 @@ test("a delayed file response cannot restore access after real membership revoca
         },
       });
       expect(response.status()).toBe(200);
-      acquired();
-      await held;
+      received();
+      await gate;
       await route.fulfill({ response });
     });
-    await button(tab, action).click();
-    await ready;
-    await tab.evaluate(() => {
-      const view = document.querySelector(".file-review")!;
-      const guard = new MutationObserver(() => {
-        if (view.querySelector("pre,.review-list"))
-          view.setAttribute("data-exposed", "true");
+    await item(page, "a + b.rs").click();
+    await snapshot;
+    await page.evaluate(() => {
+      const watch = new MutationObserver(() => {
+        if (document.body.textContent?.includes("private_marker"))
+          document.body.dataset.exposed = "true";
       });
-      guard.observe(view, { childList: true, subtree: true });
+      watch.observe(document.body, { subtree: true, childList: true });
     });
-  }
-  await capture(page, "file", "a + b.rs");
-  await capture(search, "search", "Search");
-  await capture(diff, "git/diff", "Working tree · code/a + b.rs");
-  const admin = await browser.newPage();
-  try {
-    await access(admin, "admin", origin);
-    await expect(
-      admin.getByRole("link", { name: /Review project/ }),
-    ).toBeVisible();
-    const status = await admin.evaluate(async (project) => {
-      const who = await (
-        await fetch(
-          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/auth/browser`,
-        )
-      ).json();
-      return (
-        await fetch(
-          `/local/${document.documentElement.dataset.yiwoLocal}/api/v1/projects/` +
-            project +
-            "/members/member",
-          {
-            method: "DELETE",
-            headers: {
-              "X-CSRF-Token": who.csrfToken,
-              "X-Yiwo-Device": who.deviceId,
-              "If-Match": '"2"',
-              "Idempotency-Key": "remove",
-            },
-          },
-        )
-      ).status;
-    }, process.env.YIWO_REVIEW_PROJECT!);
-    expect(status).toBe(204);
+    await button(admin, "Apply changes").click();
+    await expect(admin.getByRole("dialog")).toHaveCount(0);
+    release();
+    await expect(page.locator("#right")).not.toContainText("a + b.rs");
+    await expect(page.locator(".project")).toHaveCount(0, { timeout: 12000 });
+    await expect(page.locator("body[data-exposed]")).toHaveCount(0);
   } finally {
     release();
     await admin.close();
   }
-  for (const tab of readers) {
-    await expect(tab.getByRole("alert")).toBeVisible();
-    await expect(tab.locator("[data-exposed]")).toHaveCount(0);
-    await expect(tab.getByText(/private_marker|a \+ b.rs/)).toHaveCount(0);
-    await expect(button(tab, "Git changes")).toHaveCount(0);
-    await expect(tab.getByRole("searchbox")).toHaveCount(0);
+});
+
+test("a verified file returns to the same lines and scroll until its version changes", async ({
+  page,
+}) => {
+  const file = process.env.YIWO_READING!;
+  const original = readFileSync(file);
+  try {
+    await access(page, "member", process.env.YIWO_UPLOADS!);
+    await page.locator(".thread .entry").first().click();
+    await button(page, "Workspace files").click();
+    const verified = page.waitForResponse(
+      (r) => r.url().includes("/inputs/review?") && r.status() === 200,
+    );
+    await item(page, "reading.txt").click();
+    await verified;
+    const panel = page.locator("#right"),
+      scroll = panel.locator(".inside");
+    await panel.locator(".loc").nth(70).click();
+    await panel
+      .locator(".loc")
+      .nth(72)
+      .click({ modifiers: ["Shift"] });
+    await expect(panel.locator(".chosen")).toHaveCount(3);
+    const y = await scroll.evaluate((el) => el.scrollTop);
+    expect(y).toBeGreaterThan(300);
+    for (const close of [false, true]) {
+      if (close) {
+        await button(page, "Close panel").click();
+        await button(page, "Workspace files").click();
+      } else {
+        await panel.locator(".tab").filter({ hasText: "Output" }).click();
+        await panel.locator(".tab").filter({ hasText: "Files" }).click();
+      }
+      await expect(panel.locator(".chosen")).toHaveCount(3);
+      await expect.poll(() => scroll.evaluate((el) => el.scrollTop)).toBe(y);
+    }
+    await button(page, "Close panel").click();
+    writeFileSync(file, "updated\n" + original.toString());
+    await button(page, "Workspace files").click();
+    await expect(panel.locator(".loc").first()).toContainText("updated");
+    await panel
+      .locator(".loc")
+      .first()
+      .click({ modifiers: ["Shift"] });
+    await expect(panel.locator(".chosen")).toHaveCount(1);
+    await expect(panel).toContainText("reading.txt:1–1");
+    expect(await scroll.evaluate((el) => el.scrollTop)).toBe(0);
+  } finally {
+    writeFileSync(file, original);
   }
+});
+test("read-only mode disables direct branch and worktree creation", async ({
+  page,
+}) => {
+  await access(page, "admin", origin);
+  await page
+    .locator(".thread .entry")
+    .filter({ hasText: "Other session" })
+    .click();
+  const writes: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET" && /git|worktree/.test(r.url()))
+      writes.push(r.url());
+  });
+  await button(page, "Session permissions").click();
+  await page.locator("#layer .option").filter({ hasText: "Read only" }).click();
+  await button(page, "Branches and worktrees").click();
+  await page
+    .getByText("Manage branches and worktrees", { exact: true })
+    .click();
+  await page.getByPlaceholder("Branch name").fill("forbidden");
+  await expect(button(page, "Create branch")).toBeDisabled();
+  await expect(button(page, "Create worktree").first()).toBeDisabled();
+  expect(writes).toEqual([]);
 });

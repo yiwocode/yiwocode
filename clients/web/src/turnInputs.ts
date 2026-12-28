@@ -13,7 +13,7 @@ import {
   snapshot,
   type Snapshot,
 } from "./sessions";
-import { pathOf } from "./workspace";
+import { pathOf, reviewPage } from "./workspace";
 
 type Meta = ReturnType<typeof metadata>;
 // A symbol cannot enter JSON storage. Reloaded device selections need a fresh
@@ -48,7 +48,7 @@ export const emptyInputs: TurnInputs = {
 };
 export type Audience = Awaited<ReturnType<typeof viewers>>;
 
-export function limits(items: Pick[]) {
+export function limits(items: { size: number }[]) {
   if (items.length > 8 || items.reduce((n, p) => n + p.size, 0) > 524288)
     throw new Failure(413);
 }
@@ -462,4 +462,38 @@ function turnAction(
       }),
     },
   };
+}
+
+// Before a session exists the workspace read API supplies file bytes, but
+// only a session may issue a reference version. Bind the later receipt to
+// exactly the bytes selected in the new-session composer.
+export type Selection =
+  Pick | { pendingPath: string; size: number; sha256: string };
+export async function selectReference(
+  user: Identity,
+  target: Target,
+  pendingPath: string,
+  signal: AbortSignal,
+) {
+  let offset = 0,
+    content = "";
+  for (;;) {
+    const page = await reviewPage(
+      user,
+      target.workspaceId,
+      { project: target.id, workspace: target.workspaceId },
+      { kind: "file", path: pendingPath, offset },
+      signal,
+    );
+    if (page.kind !== "file" || page.size > 262144) throw new Failure(413);
+    content += page.content;
+    if (page.next === null) break;
+    offset = page.next;
+  }
+  const bytes = new TextEncoder().encode(content);
+  const sha256 = Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+  return { pendingPath, size: bytes.length, sha256 };
 }

@@ -41,3 +41,13 @@ test("matching staged content cannot establish ownership across checkouts", () =
   expect(sameCheckout(base, { ...base, branch: "other" })).toBe(false);
   expect(sameCheckout(base, { ...base, head: "a".repeat(40) })).toBe(false);
 });
+
+test("zero-context reports still require the entire edit at the exact lines", () => {
+  const reported = patch.replace("-1 +1", "-2,1 +2,1");
+  const current = live.replace("-1 +1 @@", "-1,2 +1,2 @@\n context");
+  expect(matchesReport(reported, current)).toBe(true);
+  expect(matchesReport(patch, current)).toBe(false);
+  expect(matchesReport(reported, current + "@@ -4 +4 @@\n-a\n+b\n")).toBe(
+    false,
+  );
+});
