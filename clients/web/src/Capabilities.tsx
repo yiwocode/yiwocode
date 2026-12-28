@@ -278,6 +278,7 @@ export function useCapabilities(
   user: Identity,
   state: Snapshot,
   connected: boolean,
+  refusedCommand?: string,
 ) {
   const [attempt, setAttempt] = useState(0);
   const [requested, lookup] = useState<{ scope: string; query: string }>();
@@ -285,6 +286,7 @@ export function useCapabilities(
     scope: string;
     report?: Report;
     denied?: boolean;
+    missing?: boolean;
   }>();
   const scopeFor = (id: number) =>
     JSON.stringify([
@@ -300,6 +302,7 @@ export function useCapabilities(
       state.profileRevision,
       state.revision,
       state.active?.state,
+      refusedCommand,
       id,
     ]);
   const scope = scopeFor(attempt);
@@ -332,6 +335,7 @@ export function useCapabilities(
             setAnswer({
               scope,
               denied: error instanceof Failure && error.status === 403,
+              missing: error instanceof Failure && error.status === 404,
             });
         });
     }, 160);
@@ -345,6 +349,7 @@ export function useCapabilities(
   return {
     report,
     denied: current?.denied,
+    missing: current?.missing,
     loading: live && !current,
     inspect: (name: string) => {
       const query = lookupQuery(name);

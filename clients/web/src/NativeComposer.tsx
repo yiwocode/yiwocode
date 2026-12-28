@@ -137,6 +137,12 @@ export function NativeComposer({
     active?.state === "unknown";
   const agent = agentNames[target.provider];
   const piFamily = target.provider === "pi" || target.provider === "rpi";
+  const legacyService =
+    target.provider === "rpi" &&
+    state.profileRevision === 1 &&
+    availability.report?.status === "unsupported";
+  const needsCheck =
+    !readOnly && !active && (availability.missing || legacyService);
   const grokDraftOnly =
     target.provider === "grok" &&
     !active &&
@@ -1730,6 +1736,29 @@ export function NativeComposer({
                 )}
           </div>
         )}
+        {needsCheck && (
+          <div role="alert">
+            {legacyService
+              ? t(
+                  "RPi service unverified. Older sessions may lack a service address. Ask the host administrator to verify the original API and address before restoring the binding.",
+                  "无法核实 RPi 服务。旧会话可能未记录服务地址。请让管理员核对原 API 和地址，确认后恢复绑定。",
+                )
+              : t(
+                  "Cannot verify the workspace. Ask the administrator to check the original --project-root on the server.",
+                  "无法核实工作区。请让管理员检查服务启动时的 --project-root 是否指向原项目根目录。",
+                )}{" "}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                availability.refresh();
+                focus();
+              }}
+            >
+              {t("Check again", "重新检查")}
+            </button>
+          </div>
+        )}
         {notice === compactHint
           ? !submitted?.compact &&
             draft.trim() === "/compact" && (
@@ -2221,6 +2250,7 @@ export function NativeComposer({
               }
               disabled={
                 !ready ||
+                (needsCheck && ordinary) ||
                 blocked ||
                 busy ||
                 inputs.invalid ||
