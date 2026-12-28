@@ -1,6 +1,7 @@
 //! Each key can start at most one thread. The durable attempt precedes the
 //! native write. A lost response cannot create an executable binding.
 pub(super) mod forks;
+pub(super) mod grok;
 mod pi;
 use super::{Store, authorization::current_authority, locations, step_up::one};
 use crate::{
@@ -33,6 +34,7 @@ use std::{path::PathBuf, time::Instant};
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct Target {
+    grok_branch: Option<grok::Source>,
     fork: Option<forks::Source>,
     codex_branch: Option<forks::CodexSource>,
     pi_branch: Option<pi::Source>,
@@ -160,7 +162,13 @@ pub(super) async fn target(
     } else {
         None
     };
-    let (fork, pi_branch) = if is_codex {
+    let is_grok = input.profile == "grok";
+    let grok_branch = if is_grok {
+        grok::resolve(db, actor, selection).await?
+    } else {
+        None
+    };
+    let (fork, pi_branch) = if is_codex || is_grok {
         (None, None)
     } else if matches!(input.profile.as_str(), "pi" | "rpi") {
         (
@@ -171,6 +179,7 @@ pub(super) async fn target(
         (forks::resolve(db, actor, selection).await?, None)
     };
     Ok(Target {
+        grok_branch,
         codex_branch,
         fork,
         pi_branch,
@@ -263,7 +272,13 @@ impl CodingStore for Store {
             }
             Provider::Pi => crate::infrastructure::pi::live::probe().await,
             Provider::Agy => crate::infrastructure::agy::live::probe().await,
-            Provider::Grok => crate::infrastructure::grok::live::probe().await,
+            Provider::Grok => {
+                use crate::infrastructure::grok::live;
+                if t.grok_branch.is_some() && !live::options().await.fork {
+                    return Err(Error::Conflict);
+                }
+                live::probe_binding(t.grok_branch.as_ref().map(|s| s.native.as_str())).await
+            }
             Provider::Claude => match &t.fork {
                 Some(source) => source.inspect(t).await?,
                 None => crate::infrastructure::claude::live::probe_new(&t.effort).await,
@@ -441,9 +456,16 @@ impl CodingStore for Store {
                     .await
                     .map_err(native_error)?
             }
-            Prepared::Grok => crate::infrastructure::grok::live::create(&t.path)
-                .await
-                .map_err(native_error)?,
+            Prepared::Grok => crate::infrastructure::grok::live::create(
+                &t.path,
+                &t.model,
+                &t.effort,
+                t.grok_branch
+                    .as_ref()
+                    .map(|s| (s.native.clone(), s.digest.clone())),
+            )
+            .await
+            .map_err(native_error)?,
             Prepared::Agy => crate::infrastructure::agy::live::create(
                 &t.path, &t.server, &t.model, &t.effort, t.revision,
             )
@@ -529,6 +551,17 @@ impl CodingStore for Store {
             .bind(source.command)
             .bind(source.revision)
             .bind(source.setting)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected())?;
+        }
+        if let Some(source) = expected.grok_branch {
+            one(sqlx::query(
+                "INSERT INTO grok_forks(session_id,command_id,source_revision) VALUES(?,?,?)",
+            )
+            .bind(id.encode())
+            .bind(source.command)
+            .bind(source.revision)
             .execute(&mut *tx)
             .await?
             .rows_affected())?;

@@ -162,6 +162,13 @@ pub(super) async fn finish(
     }
     let mut catalog = Catalog {
         agy_agents: observation.agy_agents,
+        grok_host: observation.grok_host.filter(|_| {
+            grant.manage
+                && matches!(
+                    observation.request,
+                    Request::Native(_, Intent::Inspect(crate::domain::native::Provider::Grok, _))
+                )
+        }),
         workspace_tools: observation.workspace_tools,
         grant,
         directory: observation.directory,

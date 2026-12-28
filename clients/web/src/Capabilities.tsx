@@ -30,6 +30,8 @@ type TurnDefaults = {
 type Report = {
   state: string;
   agyRole?: { state: string; name?: string } | undefined;
+  grokPlan?: boolean;
+  grokContext?: { used: number; limit: number } | undefined;
   agyHost?: ReturnType<typeof agyHost> | undefined;
   defaults?: TurnDefaults | undefined;
   resources?: PromptResource[] | undefined;
@@ -120,6 +122,33 @@ export function parseReport(
       agyRole = { state: stateName };
     }
   }
+  let grokContext;
+  if (data.grokContext !== undefined) {
+    const pair = record(data.grokContext);
+    const { used, limit } = pair;
+    check(
+      state.native.provider === "grok" &&
+        data.status === "ready" &&
+        data.state === "idle" &&
+        Object.keys(pair).length === 2 &&
+        typeof used === "number" &&
+        Number.isSafeInteger(used) &&
+        used >= 0 &&
+        used <= 4294967295 &&
+        typeof limit === "number" &&
+        Number.isSafeInteger(limit) &&
+        limit > 0 &&
+        limit <= 4294967295,
+    );
+    grokContext = { used, limit };
+  }
+  if (data.grokPlan !== undefined)
+    check(
+      data.grokPlan === true &&
+        state.native.provider === "grok" &&
+        data.status === "ready" &&
+        data.state === "idle",
+    );
   if (data.agyHost !== undefined)
     check(
       state.native.provider === "agy" &&
@@ -244,6 +273,8 @@ export function parseReport(
         ? undefined
         : claudeSession(data.claudeSession),
     agyRole,
+    grokPlan: data.grokPlan === true,
+    grokContext,
     agyHost: data.agyHost === undefined ? undefined : agyHost(data.agyHost),
     observed: observed as string[] | undefined,
     status: text(data.status),
@@ -471,6 +502,11 @@ export function reason(
     return t(
       "Check the host connection and any existing native history, then retry.",
       "请检查主机连接和已有的原生历史后重试。",
+    );
+  if (agent === "Grok" && status === "unavailable")
+    return t(
+      "Check the Grok login and history. If the source changed, create a new branch from it. For a different login, start a new session.",
+      "请检查 Grok 登录和历史。若原会话已变化，请从原会话重新建分支。更换账号后需新建会话。",
     );
   if (agent === "ACP" && status === "unavailable")
     return t(
@@ -739,6 +775,15 @@ export function CapabilityDetails({
                 )}
               </li>
             )}
+          {report?.grokContext && !loading && (
+            <li>
+              <code>{t("Grok context", "Grok 上下文")}</code>
+              <span>
+                {report.grokContext.used} / {report.grokContext.limit}{" "}
+                {t("tokens", "词元")}
+              </span>
+            </li>
+          )}
           {hostRows.map((row) => (
             <li key={row}>
               <code>{agent}</code>

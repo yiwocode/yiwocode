@@ -972,7 +972,12 @@ async function runRoom(
         (response) =>
           response.url().includes("/commands/") && response.status() === 404,
       );
-    await Promise.all([missingReceipt(), page.reload()]);
+    // The old room can still return a 404 while navigation starts.
+    // Only count the restored room's lookup after the new document commits.
+    const restoredLookup = page
+      .waitForEvent("framenavigated", (frame) => frame === page.mainFrame())
+      .then(missingReceipt);
+    await Promise.all([restoredLookup, page.reload()]);
     await expect(button("Check receipt")).toBeVisible();
     await expect(button("Interrupt")).toBeEnabled();
     await Promise.all([missingReceipt(), button("Check receipt").click()]);

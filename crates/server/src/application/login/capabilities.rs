@@ -21,6 +21,7 @@ pub(crate) struct Scope {
     pub rewind: bool,
     pub forkable: bool,
     pub pi_compactable: bool,
+    pub grok_compactable: bool,
     pub session: SessionId,
     pub binding: String,
     pub profile: String,
@@ -44,7 +45,7 @@ pub(crate) struct Scope {
     pub pending_mcp: bool,
     pub acp_observed: crate::domain::native::AcpObservations,
     pub pending_codex: Option<&'static str>,
-    pub agy_usage: Vec<&'static str>,
+    pub observed_usage: Vec<&'static str>,
     // None denotes the text-only transport. An empty list awaits a live inventory.
     pub agy_tools: Option<Vec<&'static str>>,
 }
@@ -66,6 +67,9 @@ pub(crate) struct PiReading {
 use yiwocode_protocol::native::host::AgyHost;
 #[derive(Default)]
 pub(crate) struct Details {
+    pub grok_agent_host: bool,
+    pub grok_plan: bool,
+    pub grok_context: Option<(u32, u32)>,
     pub agy_schema: bool,
     pub agy_plan: bool,
     pub claude: Option<ClaudeSession>,
@@ -91,6 +95,7 @@ pub(crate) struct Plan {
 }
 
 pub(crate) struct Reading {
+    grok: super::onboarding::GrokOptions,
     details: Details,
     probe: Probe,
     workspace_tools: bool,
@@ -98,6 +103,8 @@ pub(crate) struct Reading {
 
 pub(crate) struct Report {
     pub agy_role: Option<yiwocode_protocol::native::host::AgyRole>,
+    pub grok_plan: bool,
+    pub grok_context: Option<(u32, u32)>,
     pub agy: Option<AgyHost>,
     pub defaults: Option<yiwocode_protocol::native::defaults::TurnDefaults>,
     pub resources: Vec<yiwocode_protocol::native::resource::Resource>,
@@ -151,10 +158,35 @@ impl Report {
             }
             Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::PermissionMode(
                 ref mode,
-            )) if self.scope.provider == Provider::Agy && mode == "plan" => "permission.mode",
+            )) if matches!(self.scope.provider, Provider::Agy | Provider::Grok)
+                && mode == "plan" =>
+            {
+                "permission.mode"
+            }
             Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::OutputFields(
                 ref fields,
-            )) if self.scope.provider == Provider::Agy && fields.valid() => "output.structured",
+            )) if matches!(self.scope.provider, Provider::Agy | Provider::Grok)
+                && fields.valid() =>
+            {
+                "output.structured"
+            }
+            Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::AppendPreset(
+                ref name,
+            )) if self.scope.provider == Provider::Grok && name == "outline" => "prompt.append",
+            Intent::NativeChoice(ref choice)
+                if self.scope.provider == Provider::Grok && choice.grok_tool().is_some() =>
+            {
+                if choice.grok_tool() == Some("list_dir")
+                    && !self
+                        .catalog
+                        .features
+                        .get("tools.listDirectory")
+                        .is_some_and(|f| f.integration == Decision::Available)
+                {
+                    return Err(Error::Unsupported);
+                }
+                "tools.select"
+            }
             Intent::NativeChoice(ref choice)
                 if self.claude.as_ref().is_some_and(|v| choice.available(v)) =>
             {
@@ -238,7 +270,17 @@ impl Plan {
                 Provider::Claude => self.host.claude_shell().await,
                 _ => false,
             };
+        let grok = if self.scope.provider == Provider::Grok
+            && self.scope.state == "idle"
+            && !self.scope.held
+            && probe.status == Status::Ready
+        {
+            self.host.grok_options().await
+        } else {
+            Default::default()
+        };
         Ok(Reading {
+            grok,
             details,
             probe,
             workspace_tools,
@@ -255,6 +297,7 @@ impl Plan {
 impl Scope {
     fn report(mut self, reading: Reading) -> Report {
         let Reading {
+            grok,
             details:
                 Details {
                     claude,
@@ -263,6 +306,9 @@ impl Scope {
                     agy_role,
                     agy_schema,
                     agy_plan,
+                    grok_plan,
+                    grok_agent_host,
+                    grok_context,
                 },
             mut probe,
             workspace_tools,
@@ -373,6 +419,7 @@ impl Scope {
             self.rewind as u8,
             self.forkable as u8,
             self.pi_compactable as u8,
+            self.grok_compactable as u8,
             tree.is_some() as u8,
             self.imported as u8,
             self.pending_mcp as u8,
@@ -435,7 +482,18 @@ impl Scope {
             }
         }
         if self.provider == Provider::Grok {
-            stamp.update([u8::from(cfg!(any(target_os = "linux", windows)))]);
+            stamp.update([
+                u8::from(cfg!(any(target_os = "linux", windows))),
+                u8::from(grok.rules),
+                u8::from(grok.selection),
+                u8::from(grok.bundled_directory),
+                u8::from(grok.fork),
+                u8::from(grok_agent_host),
+                u8::from(grok_plan),
+                u8::from(grok_context.is_some()),
+                u8::from(grok.plan),
+                u8::from(grok.schema),
+            ]);
         }
         if self.provider == Provider::Agy {
             stamp.update([
@@ -444,7 +502,12 @@ impl Scope {
                 u8::from(agy_plan),
             ]);
         }
-        for feature in self.agy_tools.iter().flatten().chain(self.agy_usage.iter()) {
+        for feature in self
+            .agy_tools
+            .iter()
+            .flatten()
+            .chain(self.observed_usage.iter())
+        {
             stamp.update((feature.len() as u64).to_be_bytes());
             stamp.update(feature.as_bytes());
         }
@@ -486,6 +549,63 @@ impl Scope {
                 }
             }
             Provider::Grok => {
+                implemented.extend([
+                    "session.fork",
+                    "session.compact.start",
+                    "context.used",
+                    "context.limit",
+                    "usage",
+                    "usage.input",
+                    "usage.output",
+                    "usage.thinking",
+                    "usage.cacheRead",
+                    "usage.cacheWrite",
+                    "usage.total",
+                ]);
+                if idle && ready && self.forkable {
+                    observations.extend(self.observed_usage.iter().copied());
+                    if grok_context.is_some() {
+                        observations.extend(["context.used", "context.limit"]);
+                    }
+                }
+                if self.grok_compactable {
+                    supplied.push("session.compact.start");
+                    if idle && ready {
+                        enabled.push("session.compact.start");
+                    }
+                }
+                if grok.selection {
+                    if !grok.bundled_directory && !grok_agent_host {
+                        implemented.push("tools.listDirectory");
+                    }
+                    implemented.extend(["tools.search", "tools.manageTask", "tools.webFetch"]);
+                }
+                if grok.selection && idle && ready && !grok_plan {
+                    implemented.push("tools.select");
+                    supplied.push("tools.select");
+                    enabled.push("tools.select");
+                }
+                if grok.rules && idle && ready {
+                    implemented.push("prompt.append");
+                    supplied.push("prompt.append");
+                    enabled.push("prompt.append");
+                }
+                if grok.plan && idle && ready {
+                    implemented.extend(["permission.mode", "execution.mode"]);
+                    supplied.extend(["permission.mode", "execution.mode"]);
+                    enabled.extend(["permission.mode", "execution.mode"]);
+                }
+                if grok.schema && idle && ready {
+                    implemented.extend(["output.schema", "output.structured"]);
+                    supplied.extend(["output.schema", "output.structured"]);
+                    enabled.extend(["output.schema", "output.structured"]);
+                }
+                if grok.fork && !grok_agent_host {
+                    supplied.push("session.fork");
+                    if idle && ready && self.forkable {
+                        enabled.push("session.fork");
+                    }
+                }
                 observations.push("thinking.text");
                 if cfg!(any(target_os = "linux", windows)) {
                     observations.push("toolEvents");
@@ -504,7 +624,7 @@ impl Scope {
                     "usage.cacheRead",
                     "usage.total",
                 ]);
-                observations.extend(self.agy_usage.iter().copied());
+                observations.extend(self.observed_usage.iter().copied());
                 if agy_plan && idle {
                     implemented.extend(["permission.mode", "execution.mode"]);
                     supplied.extend(["permission.mode", "execution.mode"]);
@@ -588,7 +708,10 @@ impl Scope {
                 }
             }
         }
-        if !matches!(self.provider, Provider::Agy | Provider::Acp) {
+        if !matches!(
+            self.provider,
+            Provider::Agy | Provider::Acp | Provider::Grok
+        ) {
             observations.extend(["usage", "usage.input", "usage.output"]);
         }
         if matches!(
@@ -1161,6 +1284,12 @@ impl Scope {
             } else {
                 None
             },
+            grok_context: if self.provider == Provider::Grok && ready && idle && self.forkable {
+                grok_context
+            } else {
+                None
+            },
+            grok_plan: self.provider == Provider::Grok && ready && idle && grok_plan,
             agy: if self.provider == Provider::Agy && ready && idle {
                 agy
             } else {
@@ -1200,6 +1329,7 @@ mod tests {
             rewind: false,
             forkable: false,
             pi_compactable: false,
+            grok_compactable: false,
             session: 1.into(),
             binding: "one".into(),
             profile: "test".into(),
@@ -1223,12 +1353,13 @@ mod tests {
             pending_mcp: false,
             pending_codex: None,
             acp_observed: Default::default(),
-            agy_usage: vec![],
+            observed_usage: vec![],
             agy_tools: None,
         }
     }
     fn reading(status: Status) -> Reading {
         Reading {
+            grok: Default::default(),
             details: Details {
                 pi: PiReading {
                     defaults: None,
@@ -1513,6 +1644,65 @@ mod tests {
     }
 
     #[test]
+    fn grok_counters_need_a_verified_latest_completion() {
+        for (current, status, state, expected) in [
+            (true, Status::Ready, "idle", true),
+            (false, Status::Ready, "idle", false),
+            (true, Status::Unavailable, "idle", false),
+            (true, Status::Ready, "running", false),
+        ] {
+            let mut session = scope(Provider::Grok);
+            session.forkable = current;
+            session.state = state.into();
+            let mut reading = reading(status);
+            reading.details.grok_context = Some((0, 1024));
+            session.observed_usage = vec!["usage", "usage.cacheWrite", "usage.thinking"];
+            let report = session.report(reading);
+            for feature in [
+                "context.used",
+                "context.limit",
+                "usage",
+                "usage.cacheWrite",
+                "usage.thinking",
+            ] {
+                assert_eq!(yes(&report, feature), expected, "{feature}");
+            }
+            for feature in [
+                "usage.total",
+                "usage.input",
+                "usage.output",
+                "usage.cacheRead",
+            ] {
+                assert_eq!(
+                    report.catalog.features[feature].integration,
+                    Decision::Available
+                );
+                assert!(!yes(&report, feature));
+            }
+        }
+        let mut compacted = scope(Provider::Grok);
+        compacted.forkable = true;
+        let report = compacted.report(reading(Status::Ready));
+        assert!(!yes(&report, "usage"));
+        assert!(!yes(&report, "context.used"));
+    }
+
+    #[test]
+    fn grok_directory_needs_an_isolated_native_selector() {
+        for (bundled, host) in [(false, false), (true, false), (false, true)] {
+            let mut input = reading(Status::Ready);
+            input.grok.selection = true;
+            input.grok.bundled_directory = bundled;
+            input.details.grok_agent_host = host;
+            let report = scope(Provider::Grok).report(input);
+            assert_eq!(
+                report.catalog.features["tools.listDirectory"].integration == Decision::Available,
+                !bundled && !host
+            );
+            assert!(yes(&report, "tools.select"));
+        }
+    }
+    #[test]
     fn grok_reports_tools_without_granting_permission() {
         let ready = scope(Provider::Grok).report(reading(Status::Ready));
         let integrated = cfg!(any(target_os = "linux", windows));
@@ -1526,6 +1716,73 @@ mod tests {
         }
         for key in ["approval", "approval.allowOnce", "approval.deny"] {
             assert!(!yes(&ready, key));
+        }
+    }
+
+    #[test]
+    fn grok_single_tool_does_not_grant_effects_or_cross_plan_and_busy_boundaries() {
+        for (enabled, plan, state, expected) in [
+            (true, false, "idle", true),
+            (true, true, "idle", false),
+            (true, false, "running", false),
+            (false, false, "idle", false),
+        ] {
+            let mut target = scope(Provider::Grok);
+            target.state = state.into();
+            let mut input = reading(Status::Ready);
+            input.grok.selection = enabled;
+            input.details.grok_plan = plan;
+            let report = target.report(input);
+            assert_eq!(yes(&report, "tools.select"), expected);
+            for name in [
+                "tools.listDirectory",
+                "tools.search",
+                "tools.manageTask",
+                "tools.webFetch",
+            ] {
+                assert!(!yes(&report, name));
+            }
+        }
+    }
+    #[test]
+    fn grok_options_require_current_host_and_authorized_idle_session() {
+        for (state, held, status, reported, expected) in [
+            ("idle", false, Status::Ready, true, true),
+            ("idle", true, Status::Ready, true, false),
+            ("running", false, Status::Ready, true, false),
+            ("idle", false, Status::SignedOut, true, false),
+            ("idle", false, Status::Ready, false, false),
+        ] {
+            let mut target = scope(Provider::Grok);
+            target.forkable = true;
+            target.grok_compactable = reported;
+            target.held = held;
+            target.state = state.into();
+            let mut input = reading(status);
+            input.grok.rules = reported;
+            input.grok.plan = reported;
+            input.grok.fork = reported;
+            input.details.grok_plan = reported;
+            input.details.grok_context = reported.then_some((123, 1000));
+            input.grok.schema = reported;
+            let report = target.report(input);
+            assert_eq!(yes(&report, "prompt.append"), expected);
+            assert_eq!(report.grok_plan, expected);
+            assert_eq!(report.grok_context, expected.then_some((123, 1000)));
+            assert_eq!(yes(&report, "session.compact.start"), expected);
+            for key in [
+                "session.fork",
+                "permission.mode",
+                "execution.mode",
+                "output.structured",
+                "output.schema",
+            ] {
+                assert_eq!(
+                    yes(&report, key),
+                    expected,
+                    "{key} {state} {held} {reported}"
+                );
+            }
         }
     }
 
@@ -1576,7 +1833,7 @@ mod tests {
             assert!(!yes(&empty, key));
         }
         let mut measured = scope(Provider::Agy);
-        measured.agy_usage = vec!["usage", "usage.input"];
+        measured.observed_usage = vec!["usage", "usage.input"];
         let observed = measured.report(reading(Status::Ready));
         assert!(yes(&observed, "usage.input"));
         assert!(!yes(&observed, "usage.output"));

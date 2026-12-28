@@ -41,6 +41,7 @@ async fn observe(
     });
     Ok(Observation {
         agy_agents: Some(vec![]),
+        grok_host: None,
         workspace_tools: None,
         request: plan.request,
         grant: plan.grant,

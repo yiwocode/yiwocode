@@ -1112,6 +1112,20 @@ test("Claude and Pi keep device inputs and turn choices scoped to the selected a
         payload: { ...compact, overrides: { subagent: true } },
       }),
     ).rejects.toThrow();
+    const grok = {
+      ...state,
+      native: { ...state.native!, provider: "grok" as const },
+    };
+    await sendCommand(user, grok, requestId, {
+      type: "turn.start",
+      payload: compact,
+    });
+    await expect(
+      sendCommand(user, grok, requestId, {
+        type: "turn.start",
+        payload: { ...compact, overrides: { reasoning: "low" } },
+      }),
+    ).rejects.toThrow();
     const minimal = { content: parts, overrides: { reasoning: "minimal" } };
     await sendCommand(user, pi, requestId, {
       type: "turn.start",
@@ -1134,7 +1148,15 @@ test("Claude and Pi keep device inputs and turn choices scoped to the selected a
       type: "turn.start",
       payload: mixed,
     });
-    expect(sent).toEqual([payload, once, compact, compact, minimal, mixed]);
+    expect(sent).toEqual([
+      payload,
+      once,
+      compact,
+      compact,
+      compact,
+      minimal,
+      mixed,
+    ]);
   } finally {
     vi.unstubAllGlobals();
   }

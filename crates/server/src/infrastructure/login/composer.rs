@@ -39,7 +39,7 @@ pub(super) async fn plan(
        JOIN active_coding x USING(session_id,workspace_id,owner_id)
        JOIN workspaces w USING(workspace_id) JOIN projects p USING(project_id)
        WHERE s.session_id=? AND p.parent_identity=? AND p.removed=0
-         AND b.namespace IN ('codex-native','claude-native','pi-native','rpi-native') AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
+         AND b.namespace IN ('codex-native','claude-native','pi-native','rpi-native','grok-native') AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
          AND NOT EXISTS(SELECT 1 FROM archived_sessions a WHERE a.session_id=s.session_id)")
        .bind(session.encode()).bind(&parent.identity).fetch_optional(&mut *db).await?.ok_or(Error::Unsupported)?;
     let reader =
@@ -49,6 +49,7 @@ pub(super) async fn plan(
         profile_revision: row.try_get("profile_revision")?,
         provider: match row.try_get::<&str, _>("namespace")? {
             "codex-native" => Provider::Codex,
+            "grok-native" => Provider::Grok,
             "claude-native" => Provider::Claude,
             "pi-native" => Provider::Pi,
             "rpi-native" => Provider::Rpi,
@@ -345,7 +346,11 @@ pub(super) async fn prepare(
             return Err(Error::Unsupported);
         }
     let mut pi_branch = None;
-    if plan.scope.provider == Provider::Rpi && matches!(action, Action::Compact) {
+    if plan.scope.provider == Provider::Grok {
+        if !matches!(action, Action::Compact) || !grok_compactable(db, session).await? {
+            return Err(Error::Unsupported);
+        }
+    } else if plan.scope.provider == Provider::Rpi && matches!(action, Action::Compact) {
         if !rpi_saved(db, session).await? {
             return Err(Error::Unsupported);
         }
@@ -469,6 +474,7 @@ impl Prepared {
         };
         if scope.provider != Provider::Codex {
             let report = match scope.provider {
+                Provider::Grok => crate::infrastructure::grok::live::probe().await,
                 Provider::Claude => crate::infrastructure::claude::live::probe().await,
                 Provider::Pi => {
                     let resource = match &self.action {
@@ -547,7 +553,7 @@ impl Prepared {
                                 .any(|(_, file)| file.media() == "image/png"))
                         && if matches!(
                             scope.provider,
-                            Provider::Claude | Provider::Pi | Provider::Rpi
+                            Provider::Claude | Provider::Pi | Provider::Rpi | Provider::Grok
                         ) {
                             m.efforts.contains(&effort)
                         } else {
@@ -573,8 +579,10 @@ impl Prepared {
         }
         let files = self.plan.inspect(self.action.paths()).await?;
         let delivery = assemble(namespace(scope.provider)?, self.action, files, self.uploads)?;
-        if matches!(scope.provider, Provider::Claude | Provider::Pi)
-            && matches!(delivery, Delivery::Compact)
+        if matches!(
+            scope.provider,
+            Provider::Claude | Provider::Pi | Provider::Grok
+        ) && matches!(delivery, Delivery::Compact)
         {
             return Ok((delivery, effort));
         }
@@ -619,6 +627,7 @@ fn namespace(provider: Provider) -> ProjectResult<&'static str> {
         Provider::Pi => Ok("pi-native"),
         Provider::Claude => Ok("claude-native"),
         Provider::Codex => Ok("codex-native"),
+        Provider::Grok => Ok("grok-native"),
         _ => Err(Error::Unsupported),
     }
 }
@@ -746,4 +755,24 @@ pub(super) fn description(body: &[u8]) -> ProjectResult<Zeroizing<String>> {
             Ok(prompt)
         }
     }
+}
+
+// The new compact turn can already be accepted at preparation time. Only the
+// last completed generation of this binding can authorize the operation.
+pub(super) async fn grok_compactable(
+    db: &mut SqliteConnection,
+    session: SessionId,
+) -> ProjectResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM active_bindings b
+      JOIN native_leases n ON n.native_id=b.native_id AND n.namespace=b.namespace
+      JOIN commands c ON c.binding_id=b.binding_id AND c.session_id=b.session_id
+      JOIN dispatch_attempts a ON a.command_id=c.command_id AND a.generation=n.generation
+      JOIN grok_compactable h ON h.command_id=c.command_id
+      JOIN turns t ON t.command_id=c.command_id AND t.state='completed'
+      WHERE b.namespace='grok-native' AND b.session_id=?)",
+    )
+    .bind(session.encode())
+    .fetch_one(db)
+    .await?)
 }

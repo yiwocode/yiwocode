@@ -1690,3 +1690,27 @@ async fn read_grants_start_empty_and_preserve_the_previous_database() -> sqlx::R
     assert!(super::check_identity_schema(&mut db).await.is_err());
     db.close().await
 }
+
+#[tokio::test]
+async fn grok_forks_preserve_history_and_detect_schema_drift() -> sqlx::Result<()> {
+    let fixture = Fixture::new("grok-forks");
+    fixture.run(&super::PLAN[..65]).await.unwrap();
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    let data = fixture.0.join("data");
+    assert!(before == fs::read(data.join("yiwocode.v65.recovery")).unwrap());
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    super::check_identity_schema(&mut db).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM grok_forks")
+        .fetch_one(&mut db)
+        .await?;
+    assert_eq!(count, 0);
+    let offers: i64 = sqlx::query_scalar("SELECT count(*) FROM grok_compactable")
+        .fetch_one(&mut db)
+        .await?;
+    assert_eq!(offers, 0);
+    db.execute("DROP TRIGGER grok_fork_no_update").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await
+}

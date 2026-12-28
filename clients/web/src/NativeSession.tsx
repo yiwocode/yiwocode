@@ -73,6 +73,7 @@ type Props = {
     conflict: boolean;
     refused?: boolean;
     resourceRefused?: boolean;
+    grokRefused?: boolean;
   } | null;
   children: ReactNode;
   handoff: ReactNode;
@@ -671,7 +672,10 @@ export function NativeSession(props: Props) {
     !busy &&
     workspace
   ) {
-    if (target.provider === "codex" && availability.has("session.fork"))
+    if (
+      (target.provider === "codex" || target.provider === "grok") &&
+      availability.has("session.fork")
+    )
       branches.push("fork");
     if (
       target.provider === "claude" &&
@@ -719,7 +723,22 @@ export function NativeSession(props: Props) {
     notice.code === "UNSUPPORTED_CAPABILITY";
   const warning = notice && (
     <div role="alert">
-      {missingTarget && !notice.recovered ? (
+      {notice.grokRefused ? (
+        <>
+          {t(
+            "Not sent to Grok. Check the current turn, login and history. If the login changed, start a new session. If the source changed, create a new branch.",
+            "未发送给 Grok。请检查当前轮次、登录和历史。更换登录后请新建会话，原会话有变化时请重新创建分支。",
+          )}
+          <button
+            onClick={() => {
+              availability.refresh();
+              inspect(true);
+            }}
+          >
+            {t("Recheck /status", "复查 /status")}
+          </button>
+        </>
+      ) : missingTarget && !notice.recovered ? (
         t(
           "The requested resource could not be found.",
           "找不到本次请求所需的资源。",
@@ -786,33 +805,35 @@ export function NativeSession(props: Props) {
       ) : (
         errorHint(notice.code, t)
       )}{" "}
-      {notice.recovered
-        ? t(
-            "Message not sent. Your draft was kept.",
-            "消息未发送，已保留草稿。",
-          )
-        : notice.refused && !notice.conflict
-          ? t("Request refused.", "请求被拒绝。")
-          : notice.conflict && notice.request
-            ? notice.request === state.controls.approval ||
-              notice.request === state.controls.input?.id
-              ? t(
-                  "The session changed. Review the current request.",
-                  "会话已变化。请核对当前请求。",
-                )
-              : t(
-                  "Already handled or expired. Check the current turn.",
-                  "请求已处理或过期，请核对当前轮次。",
-                )
-            : notice.conflict
-              ? t(
-                  "Request expired. Check the current turn.",
-                  "请求已过期，请核对当前轮次。",
-                )
-              : t(
-                  "Result unconfirmed. Check activity before retrying.",
-                  "结果未确认。重试前请核对活动。",
-                )}
+      {notice.grokRefused
+        ? null
+        : notice.recovered
+          ? t(
+              "Message not sent. Your draft was kept.",
+              "消息未发送，已保留草稿。",
+            )
+          : notice.refused && !notice.conflict
+            ? t("Request refused.", "请求被拒绝。")
+            : notice.conflict && notice.request
+              ? notice.request === state.controls.approval ||
+                notice.request === state.controls.input?.id
+                ? t(
+                    "The session changed. Review the current request.",
+                    "会话已变化。请核对当前请求。",
+                  )
+                : t(
+                    "Already handled or expired. Check the current turn.",
+                    "请求已处理或过期，请核对当前轮次。",
+                  )
+              : notice.conflict
+                ? t(
+                    "Request expired. Check the current turn.",
+                    "请求已过期，请核对当前轮次。",
+                  )
+                : t(
+                    "Result unconfirmed. Check activity before retrying.",
+                    "结果未确认。重试前请核对活动。",
+                  )}
       {notice.refused || notice.conflict ? (
         <button onClick={props.dismiss}>{t("Dismiss", "关闭提示")}</button>
       ) : (
@@ -1128,7 +1149,8 @@ export function NativeSession(props: Props) {
             (target.provider === "claude" ||
               target.provider === "codex" ||
               target.provider === "pi" ||
-              target.provider === "rpi") &&
+              target.provider === "rpi" ||
+              target.provider === "grok") &&
             availability.has("session.compact.start")
               ? () => {
                   props.submit({

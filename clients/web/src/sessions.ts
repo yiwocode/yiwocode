@@ -556,7 +556,19 @@ export function nativeModel(id: string) {
 }
 
 export function checkGrokTarget(model: string, effort: string) {
-  check(nativeModel(model) && effort === "default");
+  check(
+    nativeModel(model) &&
+      [
+        "default",
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+      ].includes(effort),
+  );
 }
 export function checkAgyTarget(model: string, effort: string) {
   check(

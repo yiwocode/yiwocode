@@ -164,6 +164,7 @@ function BoundRoom({
     conflict: boolean;
     refused: boolean;
     resourceRefused?: boolean;
+    grokRefused?: boolean;
     code: string;
   } | null>(null);
   const outcome = useRef<HTMLParagraphElement>(null);
@@ -551,6 +552,11 @@ function BoundRoom({
         ...(action.type === "input.respond" && {
           request: action.payload.inputId,
         }),
+        grokRefused:
+          state.native?.provider === "grok" &&
+          action.type === "turn.start" &&
+          refused &&
+          (error.status === 409 || error.status === 422),
         recovered:
           refused &&
           error.status === 404 &&

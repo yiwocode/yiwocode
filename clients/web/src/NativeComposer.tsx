@@ -221,10 +221,30 @@ export function NativeComposer({
       }
     for (const name of branches)
       offered.push({ id: name, name, source: "native", generation });
-    if (target.provider === "agy" && availability.has("permission.mode"))
+    if (
+      (target.provider === "agy" || target.provider === "grok") &&
+      availability.has("permission.mode")
+    )
       offered.push({ id: "mode", name: "mode", generation, source: "native" });
-    if (target.provider === "agy" && availability.has("output.structured"))
+    if (
+      (target.provider === "agy" || target.provider === "grok") &&
+      availability.has("output.structured")
+    )
       offered.push({ id: "json", name: "json", generation, source: "native" });
+    if (target.provider === "grok" && availability.has("tools.select"))
+      offered.push({
+        id: "tools",
+        name: "tools",
+        generation,
+        source: "native",
+      });
+    if (target.provider === "grok" && availability.has("prompt.append"))
+      offered.push({
+        id: "append",
+        name: "append",
+        generation,
+        source: "native",
+      });
     if (target.provider === "claude" && availability.report?.claude)
       for (const { name, feature, gate } of choices) {
         if (!availability.has(feature)) continue;
@@ -279,6 +299,7 @@ export function NativeComposer({
     if (
       (target.provider === "claude" ||
         target.provider === "codex" ||
+        target.provider === "grok" ||
         piFamily) &&
       availability.has("session.compact.start")
     )
@@ -367,7 +388,11 @@ export function NativeComposer({
   const mode =
     route.kind === "action" &&
     (target.provider === "claude" ||
-      (target.provider === "agy" &&
+      (target.provider === "grok" &&
+        ((route.entry.id === "tools" && availability.has("tools.select")) ||
+          (route.entry.id === "append" &&
+            availability.has("prompt.append")))) ||
+      ((target.provider === "agy" || target.provider === "grok") &&
         ((route.entry.id === "json" && availability.has("output.structured")) ||
           (route.entry.id === "mode" &&
             availability.has("permission.mode"))))) &&
@@ -459,7 +484,14 @@ export function NativeComposer({
     route.kind === "unknown"
       ? draft.trimStart().slice(1).split(/\s/u)[0]
       : undefined;
+  const directoryUnavailable =
+    target.provider === "grok" &&
+    mode === "tools" &&
+    availability.report?.features.get("tools.listDirectory")?.integration !==
+      "available";
   const outputBlocked =
+    (directoryUnavailable &&
+      /^\/tools list_dir(?:\s|$)/u.test(draft.trimStart())) ||
     (exporting &&
       (!format ||
         !availability.has("session.export." + format) ||
@@ -1207,20 +1239,25 @@ export function NativeComposer({
               </label>
             )}
             <p>
-              {piFamily || target.provider === "codex"
+              {target.provider === "grok"
                 ? t(
-                    "The new private session shares this worktree and model. History is copied locally. Your original, draft and files stay unchanged.",
-                    "新私有会话共用当前工作树和模型。历史在本地复制。原会话、草稿和文件保持不变。",
+                    "Grok will copy the current history when you send the first message in the new private session. Both sessions share files. Plan mode carries over. If the original changes first, create a new branch. Nothing is sent now.",
+                    "在新私有会话中首次发送消息时，Grok 会复制当前历史。两个会话共用文件，规划模式会保留。如果原会话先有变化，请重新创建分支。本次不发送消息。",
                   )
-                : fork.name === "clear"
+                : piFamily || target.provider === "codex"
                   ? t(
-                      "Claude Code will run /clear on a private copy of the last completed turn. Your original session and files stay available. The new session shares the worktree. No draft or files will be sent.",
-                      "Claude Code 将在上次完成轮次的私有副本中执行 /clear。原会话和文件保留，新会话共用工作树。本次不发送草稿或文件。",
+                      "The new private session shares this worktree and model. History is copied locally. Your original, draft and files stay unchanged.",
+                      "新私有会话共用当前工作树和模型。历史在本地复制。原会话、草稿和文件保持不变。",
                     )
-                  : t(
-                      "Claude Code will use this history in a new private session on the same worktree. Files stay shared. The first message saves the native branch. Your draft and files are not sent.",
-                      "Claude Code 将在同一工作树的新私有会话中使用此处的历史。工作文件仍共用。发送首条消息时保存原生分支。本次不发送草稿或文件。",
-                    )}
+                  : fork.name === "clear"
+                    ? t(
+                        "Claude Code will run /clear on a private copy of the last completed turn. Your original session and files stay available. The new session shares the worktree. No draft or files will be sent.",
+                        "Claude Code 将在上次完成轮次的私有副本中执行 /clear。原会话和文件保留，新会话共用工作树。本次不发送草稿或文件。",
+                      )
+                    : t(
+                        "Claude Code will use this history in a new private session on the same worktree. Files stay shared. The first message saves the native branch. Your draft and files are not sent.",
+                        "Claude Code 将在同一工作树的新私有会话中使用此处的历史。工作文件仍共用。发送首条消息时保存原生分支。本次不发送草稿或文件。",
+                      )}
             </p>
             <button
               onClick={() => {
@@ -1627,16 +1664,54 @@ export function NativeComposer({
                 )}
           </div>
         )}
-        {!readOnly && mode === "mode" && target.provider === "agy" && (
+        {!readOnly &&
+          mode === "mode" &&
+          (target.provider === "agy" || target.provider === "grok") && (
+            <p role="status">
+              {target.provider === "grok"
+                ? t(
+                    "/mode plan followed by a task · Grok keeps planning on resume and forks. Start a new session for edits.",
+                    "输入 /mode plan 和任务 · Grok 在续聊和分支中保留规划模式。编辑请新建会话。",
+                  )
+                : t(
+                    "/mode plan followed by a task · AGY planning mode for this turn only. Host rules still apply.",
+                    "输入 /mode plan 和任务 · 只在本轮使用 AGY 规划模式。仍遵循主机规则。",
+                  )}
+            </p>
+          )}
+        {!readOnly &&
+          mode === "json" &&
+          (target.provider === "agy" || target.provider === "grok") && (
+            <p role="status">{jsonHint(output, t)}</p>
+          )}
+        {!readOnly && target.provider === "grok" && mode === "tools" && (
+          <p role="status">
+            {directoryUnavailable
+              ? t(
+                  "This host cannot isolate list_dir. Choose one tool and task instead, e.g. /tools grep find a word. Other choices are todo_write, ask_user_question (no interactive answers) and web_fetch (external, public data only).",
+                  "当前主机不能单独启用 list_dir。请选择一项工具和任务，例如 /tools grep 查找文字。也可选 todo_write、ask_user_question（无法交互回答）或 web_fetch（向外部发起请求，仅限公开信息）。",
+                )
+              : t(
+                  "/tools name task · Choose list_dir, grep, todo_write, ask_user_question (no interactive answers) or web_fetch (external requests, public data only). This turn only.",
+                  "/tools 名称 任务 · 仅本轮选择 list_dir、grep、todo_write、ask_user_question（无法交互回答）或 web_fetch（向外部发起请求，仅限公开信息）。",
+                )}
+          </p>
+        )}
+        {!readOnly && target.provider === "grok" && mode === "append" && (
           <p role="status">
             {t(
-              "/mode plan followed by a task · AGY planning mode for this turn only. Host rules still apply.",
-              "输入 /mode plan 和任务 · 只在本轮使用 AGY 规划模式。仍遵循主机规则。",
+              "/append outline task · Ask Grok for a short numbered outline without tools",
+              "/append outline 任务 · 让 Grok 以简短编号提纲回答，禁用工具",
             )}
           </p>
         )}
-        {!readOnly && mode === "json" && target.provider === "agy" && (
-          <p role="status">{jsonHint(output, t)}</p>
+        {availability.report?.grokPlan && (
+          <p role="status">
+            {t(
+              "Grok plan active · Start a new session for edits",
+              "Grok 规划中 · 编辑请新建会话",
+            )}
+          </p>
         )}
         {!readOnly && mode && info && (
           <div role="status">
@@ -1876,6 +1951,7 @@ export function NativeComposer({
                           target.provider === "codex"
                             ? availability.has
                             : undefined,
+                          target.provider,
                         )}
                 </span>
                 <small>

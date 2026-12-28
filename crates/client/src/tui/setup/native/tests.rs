@@ -429,3 +429,40 @@ async fn agy_agent_is_a_session_choice_and_cannot_disappear_silently() {
     form.data.agy_agents.clear();
     assert!(form.verified().is_none());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn grok_cycles_only_efforts_for_the_selected_model() {
+    let target =
+        crate::Target::new("local", "http://127.0.0.1:1", &"a".repeat(32), "admin").unwrap();
+    let wire = Wire::new(&target);
+    let mut form = setup(Agent::Rpi);
+    form.agent = Agent::Grok;
+    let input = json!({
+        "host":"local", "root":"project", "workspaceId":"ws", "git":true,
+        "canManage":false, "status":"ready","profiles":[],
+        "models":[{"id":"one", "inputs":["text"], "efforts":["default","high","low"], "defaultEffort":"default"},
+                  {"id":"two", "inputs":["text"], "efforts":["default"], "defaultEffort":"default"}]
+    });
+    form.data = Catalog::decode(&serde_json::to_vec(&input).unwrap(), "ws", Agent::Grok).unwrap();
+    form.choice = form.data.default_profile(Agent::Grok);
+    form.selected = form.choice.clone();
+    let mut frame = compact();
+    assert!(form.render(&mut frame));
+    let risk = frame
+        .rows
+        .iter()
+        .find(|row| row.contains("/status"))
+        .unwrap();
+    assert!(risk.contains(tr("network", "网络")));
+    assert!(risk.width() <= frame.width);
+    for (key, model, level) in [
+        (Key::Char('['), "one", "low"),
+        (Key::Char(']'), "one", "default"),
+        (Key::Char(']'), "one", "high"),
+        (Key::Right, "two", "default"),
+    ] {
+        form.input(&wire, "", &press(key), true).await.unwrap();
+        let row = form.verified().unwrap();
+        assert_eq!((&*row.model, &*row.effort), (model, level));
+    }
+}

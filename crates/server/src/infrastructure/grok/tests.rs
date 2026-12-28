@@ -160,3 +160,46 @@ fn private_thoughts_are_validated_and_excluded_from_visible_text() {
     assert!(matches!(g.finish(true), Ok(GrokOutcome::Completed {text,..}) if text=="public"));
     assert!(send(&mut open(), json!({"type":"thought","data":{}})).is_err());
 }
+
+#[test]
+fn manual_compaction_requires_live_offer_one_receipt_and_correlated_end() {
+    let advertised = json!({"type":"available_commands","commands":["compact"]});
+    let receipt = json!({"type":"auto_compact_completed"});
+    let manual = || {
+        let mut g = open();
+        g.live_model = Some("example".into());
+        g.compact = Some(false);
+        g
+    };
+    let mut g = manual();
+    send(&mut g, advertised.clone()).unwrap();
+    send(&mut g, receipt.clone()).unwrap();
+    send(&mut g, end("end_turn")).unwrap();
+    assert!(matches!(g.finish(true), Ok(GrokOutcome::Completed { .. })));
+    for frames in [
+        vec![receipt.clone()],
+        vec![advertised.clone(), end("end_turn")],
+        vec![advertised.clone(), receipt.clone(), receipt.clone()],
+        vec![
+            advertised.clone(),
+            receipt.clone(),
+            json!({"type":"available_commands","commands":[]}),
+            end("end_turn"),
+        ],
+        vec![advertised.clone(), receipt.clone(), end("cancelled")],
+        vec![
+            advertised.clone(),
+            receipt.clone(),
+            json!({"type":"text","data":"unexpected"}),
+        ],
+        vec![
+            advertised,
+            receipt.clone(),
+            json!({"type":"end","sessionId":ID,"cwd":"/other","requestId":REQUEST,"stopReason":"end_turn"}),
+        ],
+    ] {
+        let mut g = manual();
+        assert!(frames.into_iter().any(|v| send(&mut g, v).is_err()));
+    }
+    assert!(send(&mut open(), receipt).is_err());
+}

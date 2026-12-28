@@ -53,6 +53,16 @@ pub(crate) struct Directory {
     pub directories: Vec<String>,
 }
 
+#[derive(Default, Clone, Copy)]
+pub(crate) struct GrokOptions {
+    pub selection: bool,
+    pub bundled_directory: bool,
+    pub fork: bool,
+    pub plan: bool,
+    pub schema: bool,
+    pub rules: bool,
+}
+
 pub(crate) trait Host: Send + Sync {
     fn agy_agents(
         &self,
@@ -61,6 +71,17 @@ pub(crate) trait Host: Send + Sync {
             dyn Future<Output = Option<Vec<yiwocode_protocol::native::host::AgyAgent>>> + Send + '_,
         >,
     >;
+    fn grok_options(&self) -> Pin<Box<dyn Future<Output = GrokOptions> + Send + '_>> {
+        Box::pin(std::future::ready(GrokOptions::default()))
+    }
+    fn grok_host(
+        &self,
+        _root: String,
+        _identity: String,
+    ) -> Pin<Box<dyn Future<Output = Option<yiwocode_protocol::native::GrokHost>> + Send + '_>>
+    {
+        Box::pin(std::future::ready(None))
+    }
     fn claude_shell(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         Box::pin(std::future::ready(false))
     }
@@ -80,6 +101,7 @@ pub(crate) struct Plan {
 
 pub(crate) struct Observation {
     pub agy_agents: Option<Vec<yiwocode_protocol::native::host::AgyAgent>>,
+    pub grok_host: Option<yiwocode_protocol::native::GrokHost>,
     pub workspace_tools: Option<bool>,
     pub request: Request,
     pub grant: Grant,
@@ -89,6 +111,7 @@ pub(crate) struct Observation {
 
 pub(crate) struct Catalog {
     pub agy_agents: Option<Vec<yiwocode_protocol::native::host::AgyAgent>>,
+    pub grok_host: Option<yiwocode_protocol::native::GrokHost>,
     pub workspace_tools: Option<bool>,
     pub grant: Grant,
     pub directory: Directory,
@@ -114,6 +137,7 @@ impl Plan {
 
     pub async fn inspect(self) -> ProjectResult<Observation> {
         let mut directory = self.directory().await?;
+        let mut grok_host = None;
         let mut probe = if matches!(self.request, Request::Native(..)) {
             let probe = self
                 .host
@@ -122,6 +146,17 @@ impl Plan {
                     _ => Provider::Codex,
                 })
                 .await;
+            if matches!(
+                self.request,
+                Request::Native(_, Intent::Inspect(Provider::Grok, _))
+            ) && self.grant.manage
+                && let Some(identity) = &self.grant.identity
+            {
+                grok_host = self
+                    .host
+                    .grok_host(self.grant.root.clone(), identity.clone())
+                    .await;
+            }
             directory = self.directory().await?;
             Some(probe)
         } else {
@@ -162,6 +197,7 @@ impl Plan {
         };
         Ok(Observation {
             agy_agents,
+            grok_host,
             workspace_tools,
             request: self.request,
             grant: self.grant,

@@ -199,7 +199,7 @@ test("Claude Code binds just the verified text model and supports login recovery
   }
 });
 
-test("Grok only accepts its host-bound text target", () => {
+test("Grok validates every model reported by its host", () => {
   const target = {
     id: "grok-4.7",
     inputs: ["text"],
@@ -219,6 +219,38 @@ test("Grok only accepts its host-bound text target", () => {
       "grok",
     );
   expect(read({ status: "missingModel", models: [] }).models).toEqual([]);
+  const grokHost = {
+    projectTrusted: false,
+    agents: 3,
+    plugins: 0,
+    mcp: 1,
+    hooks: 0,
+    skills: 0,
+    instructions: 0,
+  };
+  expect(read({ canManage: true, grokHost }).grokHost).toEqual(grokHost);
+  expect(() => read({ canManage: false, grokHost })).toThrow();
+  expect(() =>
+    read({ canManage: true, grokHost: { ...grokHost, mcp: 65536 } }),
+  ).toThrow();
+  expect(() =>
+    read({ canManage: true, grokHost: { ...grokHost, env: "private" } }),
+  ).toThrow();
+  const alternative = { ...target, id: "local/v2" };
+  expect(read({ models: [target, alternative] }).models).toEqual([
+    target,
+    alternative,
+  ]);
+  expect(() => read({ models: [target, target] })).toThrow();
+  expect(
+    read({ models: [{ ...target, efforts: ["default", "low"] }] }).models[0]
+      ?.efforts,
+  ).toEqual(["default", "low"]);
+  expect(() =>
+    read({
+      models: [target, { ...alternative, efforts: ["default", "invalid"] }],
+    }),
+  ).toThrow();
   expect(read({}).models).toEqual([target]);
   expect(
     read({ models: [{ ...target, id: "next/model:1" }] }).models[0]?.id,
@@ -1420,4 +1452,40 @@ test("explains ACP recovery only after an authorized reply", () => {
     "original history",
   );
   expect(reason("denied", (en) => en, "ACP")).toContain("Access denied");
+});
+
+test("Tool suggestions distinguish Grok from Claude before completion", () => {
+  const hint = (provider: string, zh = false) =>
+    describeCommand(
+      "tools",
+      "/too",
+      (en, cn) => (zh ? cn : en),
+      undefined,
+      provider,
+    );
+  expect(hint("grok")).toBe("Grok · one tool and task");
+  expect(hint("grok", true)).toBe("Grok · 单个工具和任务");
+  expect(hint("claude")).toBe("Select tools · names and task");
+});
+
+test("Grok accepts a single named operation and no arbitrary tool flags", () => {
+  for (const name of [
+    "grep",
+    "list_dir",
+    "todo_write",
+    "web_fetch",
+    "ask_user_question",
+  ]) {
+    expect(turn("/tools " + name + " public task", undefined)).toEqual({
+      prompt: "public task",
+      choice: { toolSet: [name] },
+    });
+  }
+  for (const draft of [
+    "/tools grep,Read test",
+    "/tools --allow test",
+    "/tools web_fetch  ",
+    "/tools Read test",
+  ])
+    expect(turn(draft, undefined)).toBeUndefined();
 });

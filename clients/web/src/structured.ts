@@ -154,6 +154,21 @@ export function fetchPage(page: unknown): page is string {
     )
   );
 }
+export function grokTool(value: object): boolean {
+  return (
+    Object.keys(value).length === 1 &&
+    "toolSet" in value &&
+    Array.isArray(value.toolSet) &&
+    value.toolSet.length === 1 &&
+    [
+      "list_dir",
+      "grep",
+      "todo_write",
+      "ask_user_question",
+      "web_fetch",
+    ].includes(value.toolSet[0])
+  );
+}
 export function validChoice(value: object): boolean {
   if (Object.keys(value).length !== 1) return false;
   if ("fileCheckpoint" in value) return value.fileCheckpoint === true;
@@ -426,6 +441,14 @@ export function turn(
   if (json)
     return { prompt: json.prompt, choice: { outputFields: json.fields } };
   if (!scope) {
+    const selected = /^\/tools (\S+)\s([\s\S]+)$/u.exec(draft.trimStart());
+    if (selected?.[1] && selected[2]?.trim()) {
+      const choice = { toolSet: [selected[1]] };
+      if (grokTool(choice)) return { prompt: selected[2], choice };
+    }
+    const outline = /^\/append outline\s([\s\S]+)$/u.exec(draft.trimStart());
+    if (outline?.[1]?.trim())
+      return { prompt: outline[1], choice: { appendPreset: "outline" } };
     const match = /^\/mode plan\s([\s\S]+)$/u.exec(draft.trimStart());
     if (match?.[1]?.trim())
       return { prompt: match[1], choice: { permissionMode: "plan" } };

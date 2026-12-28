@@ -46,6 +46,7 @@ enum Status {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Catalog {
+    grok_host: Option<yiwocode_protocol::native::GrokHost>,
     #[serde(default)]
     agy_role_check_failed: bool,
     #[serde(default)]
@@ -73,6 +74,7 @@ impl Catalog {
             || (data.agy_role_check_failed && !data.agy_agents.is_empty())
             || ((data.agy_role_check_failed || !data.agy_agents.is_empty())
                 && (agent != Agent::Agy || data.status != Status::Ready))
+            || data.grok_host.is_some() && (agent != Agent::Grok || !data.can_manage)
             || data.workspace_id != workspace
             || !label(&data.host)
             || data.root.is_empty()
@@ -145,6 +147,20 @@ impl Catalog {
                                 })
                         })
                 }
+                models if agent == Agent::Grok => {
+                    data.status == Status::Ready
+                        && models.iter().enumerate().all(|(i, m)| {
+                            m.service_revision.is_none()
+                                && m.inputs == ["text"]
+                                && m.default_effort == "default"
+                                && m.efforts.first() == Some(&m.default_effort)
+                                && m.efforts.iter().enumerate().all(|(j, level)| {
+                                    crate::tui::valid_grok_target(&m.id, level)
+                                        && !m.efforts[..j].contains(level)
+                                })
+                                && !models[..i].iter().any(|v| v.id == m.id)
+                        })
+                }
                 [model] => {
                     data.status == Status::Ready
                         && model.inputs == ["text"]
@@ -152,9 +168,6 @@ impl Catalog {
                         && match agent {
                             Agent::Acp => {
                                 crate::tui::valid_acp_target(&model.id, &model.default_effort)
-                            }
-                            Agent::Grok => {
-                                crate::tui::valid_grok_target(&model.id, &model.default_effort)
                             }
                             Agent::Claude => {
                                 model.default_effort == "default"
@@ -167,7 +180,9 @@ impl Catalog {
                                         &model.default_effort,
                                     )
                             }
-                            Agent::Pi | Agent::Rpi | Agent::Agy | Agent::Codex => false,
+                            Agent::Pi | Agent::Rpi | Agent::Codex | Agent::Grok | Agent::Agy => {
+                                false
+                            }
                         }
                 }
                 _ => false,
@@ -350,6 +365,27 @@ fn agy_catalog_validates_the_entire_model_list() {
     assert!(decode(&data).is_err());
 }
 
+#[test]
+fn grok_catalog_preserves_multiple_host_choices() {
+    use serde_json::json;
+    let mut data = json!({"host":"host","root":"test","workspaceId":"ws","git":true,"canManage":false,"status":"ready","profiles":[],
+        "models":[{"id":"one","inputs":["text"],"efforts":["default"],"defaultEffort":"default"},
+            {"id":"local/v2","inputs":["text"],"efforts":["default"],"defaultEffort":"default"}]});
+    let decode =
+        |v: &serde_json::Value| Catalog::decode(&serde_json::to_vec(v).unwrap(), "ws", Agent::Grok);
+    assert!(decode(&data).is_ok());
+    data["grokHost"] = json!({"projectTrusted":false,"instructions":0,"agents":3,"mcp":1,"plugins":0,"skills":0,"hooks":0});
+    assert!(decode(&data).is_err());
+    data["canManage"] = json!(true);
+    assert!(decode(&data).is_ok());
+    data["models"][1]["efforts"] = json!(["default", "high", "low"]);
+    assert!(decode(&data).is_ok());
+    data["models"][1]["efforts"] = json!(["default", "--debug"]);
+    assert!(decode(&data).is_err());
+    data["models"][1]["efforts"] = json!(["default"]);
+    data["models"][1]["id"] = json!("one");
+    assert!(decode(&data).is_err());
+}
 #[test]
 fn rpi_catalog_checks_each_model_and_effort() {
     use serde_json::json;
@@ -984,8 +1020,10 @@ impl Setup {
                 return Ok(Some(Action::Worktrees));
             }
             Key::Left | Key::Right | Key::Char('m')
-                if matches!(self.agent, Agent::Pi | Agent::Rpi | Agent::Agy)
-                    && self.data.status == Status::Ready
+                if matches!(
+                    self.agent,
+                    Agent::Pi | Agent::Rpi | Agent::Agy | Agent::Grok
+                ) && self.data.status == Status::Ready
                     && (self.view == View::Reselect || (ready && self.verified().is_some())) =>
             {
                 self.change(true, pressed != Key::Left);
@@ -1014,7 +1052,7 @@ impl Setup {
             Key::Char('[' | ']')
                 if matches!(
                     self.agent,
-                    Agent::Claude | Agent::Pi | Agent::Rpi | Agent::Agy
+                    Agent::Claude | Agent::Pi | Agent::Rpi | Agent::Agy | Agent::Grok
                 ) && ready
                     && self.verified().is_some() =>
             {
@@ -1136,6 +1174,45 @@ impl Setup {
         if !self.message.is_empty() {
             wrap(&mut frame.rows, &self.message, width);
         }
+        if self.view != View::Stale
+            && let Some(summary) = &data.grok_host
+        {
+            let trust = if summary.project_trusted {
+                tr("Trusted", "已信任")
+            } else {
+                tr("Untrusted", "未信任")
+            };
+            wrap(
+                &mut frame.rows,
+                &ui_format!(
+                    "  Grok config · {trust} · Instructions {} · Agents {}",
+                    "  Grok 配置 · {trust} · 指令 {} · Agent {}",
+                    summary.instructions,
+                    summary.agents
+                ),
+                width,
+            );
+            wrap(
+                &mut frame.rows,
+                &ui_format!(
+                    "  Plugins {} · MCP {} · Skills {} · Hooks {}",
+                    "  插件 {} · MCP {} · 技能 {} · 钩子 {}",
+                    summary.plugins,
+                    summary.mcp,
+                    summary.skills,
+                    summary.hooks
+                ),
+                width,
+            );
+            wrap(
+                &mut frame.rows,
+                tr(
+                    "  Run grok inspect in this folder on the host. Press r to recheck.",
+                    "  在主机该目录运行 grok inspect。按 r 重新检查。",
+                ),
+                width,
+            );
+        }
         if self.view == View::Stale || data.status != Status::Ready {
             frame.rows.push(String::new());
             frame.rows.push(ui_format!(
@@ -1211,7 +1288,10 @@ impl Setup {
                     width,
                 );
             }
-            if matches!(self.agent, Agent::Pi | Agent::Rpi | Agent::Agy) {
+            if matches!(self.agent, Agent::Pi | Agent::Rpi | Agent::Agy)
+                || (self.agent == Agent::Grok
+                    && (data.models.len() > 1 || data.models.iter().any(|m| m.efforts.len() > 1)))
+            {
                 frame.rows.push(
                     tr(
                         "  m or ← → model   [ or ] thinking level",
@@ -1235,11 +1315,6 @@ impl Setup {
                         "  Review file operations · Answer questions · /status for shell",
                         "  审批文件操作 · 回答问题 · 用 /status 查看命令执行能力",
                     )
-                } else if self.agent == Agent::Grok {
-                    tr(
-                        "  Check /status for tools · Host rules may allow edits, shell, other files or network access",
-                        "  用 /status 查看工具支持 · 主机可能允许编辑、运行命令、访问其他文件或网络",
-                    )
                 } else if self.agent == Agent::Acp {
                     tr(
                         "  Text only · Permission requests denied · Host profile checked at creation",
@@ -1262,7 +1337,7 @@ impl Setup {
                     } else {
                         tr("  Text input · Review workspace tool requests","  文本输入 · 工作区工具需要审批")
                     }
-                } else if self.agent == Agent::Agy {
+                } else if matches!(self.agent, Agent::Agy | Agent::Grok) {
                     tr("  Host may allow edits, commands, other files and network · /status","  主机可能允许编辑、运行命令、访问其他文件或网络 · /status")
                 } else {
                     tr("  Text only · No tools", "  仅文本 · 无工具")
