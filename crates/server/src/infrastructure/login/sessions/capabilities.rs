@@ -24,7 +24,7 @@ pub(super) async fn plan(
     let row=sqlx::query(
         "SELECT s.workspace_id,s.revision,b.native_id,b.binding_id,
         b.since_revision>1 OR (b.namespace='claude-native' AND EXISTS(SELECT 1 FROM history_imports i WHERE i.session_id=s.session_id)) OR EXISTS(SELECT 1 FROM claude_forks f WHERE f.session_id=s.session_id AND f.cleared=1) OR EXISTS(SELECT 1 FROM commands prior JOIN dispatch_attempts a USING(command_id)
-          WHERE prior.binding_id=b.binding_id AND prior.operation IN ('turn.start','queue.add','queue.update')) AS resume,b.profile_id,b.profile_revision,b.model,b.namespace,x.effort,
+          WHERE prior.binding_id=b.binding_id AND prior.operation IN ('turn.start','queue.add','queue.update')) AS resume,b.profile_id,b.profile_revision,cs.selected_model IS NOT NULL AS session_choice,cs.service_revision AS service_revision,coalesce(cs.selected_model,b.model) AS model,b.namespace,coalesce(cs.selected_effort,x.effort) AS effort,
         b.since_revision=1 AND EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported, coalesce(t.state,'idle') AS state,coalesce(n.generation,0) AS lease,
         (EXISTS(SELECT 1 FROM handoff_holds h WHERE h.session_id=s.session_id) OR EXISTS(SELECT 1 FROM unresolved_handoffs h WHERE h.session_id=s.session_id)
          OR (b.namespace='grok-native' AND t.state IS NULL AND n.generation IS NOT NULL AND NOT EXISTS(
@@ -39,7 +39,7 @@ pub(super) async fn plan(
               WHERE e.session_id=t.session_id AND e.turn_id=t.turn_id AND e.command_id=t.command_id
               AND e.kind='turn.started' AND json_extract(e.payload,'$.correlated')=1 ORDER BY e.seq DESC LIMIT 1)
         END AS live
-        FROM sessions s JOIN active_bindings b USING(session_id)
+        FROM sessions s JOIN active_bindings b USING(session_id) JOIN coding_services cs USING(session_id)
         JOIN workspaces w ON w.workspace_id=s.workspace_id
         JOIN active_coding x ON x.session_id=s.session_id AND x.owner_id=s.owner_id AND x.workspace_id=s.workspace_id
          AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
@@ -169,8 +169,14 @@ pub(super) async fn plan(
     } else {
         None
     };
-    let forkable = provider == Provider::Rpi
-        && super::super::composer::rpi_saved(&mut tx, session).await?
+    let forkable = provider == Provider::Codex
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM codex_fork_sources WHERE session_id=?)",
+        )
+        .bind(session.encode())
+        .fetch_one(&mut *tx)
+        .await?
+        || provider == Provider::Rpi && super::super::composer::rpi_saved(&mut tx, session).await?
         || provider == Provider::Pi
             && sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT 1 FROM pi_branch_sources WHERE session_id=?)",
@@ -220,7 +226,9 @@ pub(super) async fn plan(
         provider,
         binding: row.try_get("binding_id")?,
         profile: row.try_get("profile_id")?,
+        session_choice: row.try_get("session_choice")?,
         profile_revision: row.try_get("profile_revision")?,
+        service_revision: row.try_get("service_revision")?,
         generation: data_encoding::HEXLOWER.encode(&stamp.finalize()),
         model: row.try_get("model")?,
         effort: row.try_get("effort")?,

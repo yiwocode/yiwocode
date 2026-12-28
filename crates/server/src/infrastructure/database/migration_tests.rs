@@ -1629,3 +1629,46 @@ async fn rpi_transfer_upgrade_checks_the_previous_trigger_and_preserves_the_back
     assert!(drift.run(super::PLAN).await.is_err());
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn codex_service_upgrade_binds_existing_profile_edits_and_detects_drift() -> sqlx::Result<()>
+{
+    let fixture = Fixture::new("codex-services");
+    fixture.run(&super::PLAN[..63]).await.unwrap();
+    let data = fixture.0.join("data");
+    {
+        let _lock = data::lock(&data).unwrap();
+        let mut db = options(&fixture.file()).connect().await?;
+        db.execute("INSERT INTO users VALUES ('owner','owner','Admin','$argon2id$fixture',1);
+          INSERT INTO projects(project_id,owner_id,name,parent_identity,root,root_identity,create_key)
+            VALUES(printf('%032d',1),'owner','test','parent','demo','root','request');
+          INSERT INTO native_profile_edits VALUES(printf('%032d',1),1,4,'codex','test','example','low','owner',zeroblob(16),'server',zeroblob(32),0)").await?;
+        db.close().await?;
+    }
+    let before = fs::read(fixture.file()).unwrap();
+    fixture.run(super::PLAN).await.unwrap();
+    assert!(before == fs::read(data.join("yiwocode.v63.recovery")).unwrap());
+    let _lock = data::lock(&data).unwrap();
+    let mut db = options(&fixture.file()).connect().await?;
+    let row: (i64, i64) =
+        sqlx::query_as("SELECT revision,service_revision FROM codex_profile_services")
+            .fetch_one(&mut db)
+            .await?;
+    assert_eq!(row, (4, 1));
+    for statement in [
+        "UPDATE codex_profile_services SET service_revision=2",
+        "INSERT OR REPLACE INTO codex_profile_services VALUES(printf('%032d',1),1,4,3)",
+        "DELETE FROM codex_profile_services",
+    ] {
+        assert!(db.execute(statement).await.is_err());
+    }
+    super::check_identity_schema(&mut db).await.unwrap();
+    db.execute("SAVEPOINT settings_drift").await?;
+    db.execute("DROP TRIGGER codex_settings_no_update").await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.execute("ROLLBACK TO settings_drift").await?;
+    db.execute("DROP TRIGGER codex_profile_services_delete")
+        .await?;
+    assert!(super::check_identity_schema(&mut db).await.is_err());
+    db.close().await
+}

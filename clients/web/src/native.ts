@@ -50,6 +50,7 @@ export type Target = {
   managed?: boolean;
 };
 export type Profile = {
+  serviceRevision?: number | undefined;
   slot: number;
   revision: number;
   name: string;
@@ -109,7 +110,9 @@ export function parseNative(
         new Set(efforts).size === efforts.length,
     );
     const serviceRevision =
-      provider === "pi" || (provider === "rpi" && row.serviceRevision != null)
+      provider === "pi" ||
+      ((provider === "codex" || provider === "rpi") &&
+        row.serviceRevision != null)
         ? sequence(row.serviceRevision)
         : undefined;
     return {
@@ -131,6 +134,8 @@ export function parseNative(
     return {
       slot,
       revision,
+      serviceRevision:
+        row.serviceRevision == null ? undefined : sequence(row.serviceRevision),
       name: safeText(row.name),
       model: safeText(row.model),
       effort: safeText(row.effort),
@@ -203,12 +208,14 @@ export async function createNative(
   );
   const id = profile.slot ? "codex-" + profile.slot : native.provider;
   const revision =
-    profile.slot ||
-    native.provider === "acp" ||
-    native.provider === "pi" ||
-    native.provider === "rpi"
-      ? profile.revision || 1
-      : 1;
+    native.provider === "codex" && !profile.slot
+      ? (profile.serviceRevision ?? 1)
+      : profile.slot ||
+          native.provider === "acp" ||
+          native.provider === "pi" ||
+          native.provider === "rpi"
+        ? profile.revision || 1
+        : 1;
   const { model, effort } = profile;
   const project = Array.from(target.name).slice(0, 100).join("");
   const started = new Date().toISOString().slice(0, 19).replace("T", " ");
@@ -243,8 +250,10 @@ export function available(native: Native, profile: Profile) {
     native.models.some(
       (m) =>
         m.id === profile.model &&
-        (m.serviceRevision === undefined ||
-          m.serviceRevision === profile.revision) &&
+        (native.provider === "codex"
+          ? m.serviceRevision === profile.serviceRevision
+          : m.serviceRevision === undefined ||
+            m.serviceRevision === profile.revision) &&
         m.efforts.includes(profile.effort),
     )
   );
@@ -254,6 +263,7 @@ export function matching(native: Native, profile: Profile) {
   return native.profiles.find(
     (p) =>
       p.slot === profile.slot &&
+      p.serviceRevision === profile.serviceRevision &&
       p.name === profile.name &&
       p.model === profile.model &&
       p.effort === profile.effort,

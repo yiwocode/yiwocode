@@ -429,7 +429,10 @@ impl Tools {
             return Err(CodexError::Protocol.into());
         }
         Ok(tool
-            || matches!(item["type"].as_str(), Some("imageView" | "sleep"))
+            || matches!(
+                item["type"].as_str(),
+                Some("imageView" | "sleep" | "mcpToolCall")
+            )
             || matches!(
                 method,
                 "item/commandExecution/outputDelta"
@@ -493,6 +496,46 @@ impl Tools {
         }
         let item = &p["item"];
         let id = field(&item["id"])?;
+        if item["type"] == "mcpToolCall" {
+            let name = field(&item["tool"])?;
+            let server = field(&item["server"])?;
+            if ![name, server]
+                .iter()
+                .all(|s| s.len() <= 128 && safe_label(s))
+            {
+                return Err(CodexError::Protocol.into());
+            }
+            // A host-configured tool may handle secrets. Neither arguments,
+            // tool errors, structured output nor OAuth data are UI text.
+            let (start, stage, text) = match (method, item["status"].as_str()) {
+                ("item/started", Some("inProgress")) if p["startedAtMs"].is_i64() => (
+                    Some(self.next_ordinal()?),
+                    ToolStage::Started("MCP"),
+                    format!("{server} · {name}\n"),
+                ),
+                ("item/completed", Some("completed"))
+                    if p["completedAtMs"].is_i64()
+                        && item["result"].is_object()
+                        && item["error"].is_null() =>
+                {
+                    (
+                        None,
+                        ToolStage::Completed(None),
+                        "MCP call completed".into(),
+                    )
+                }
+                ("item/completed", Some("failed" | "declined")) if p["completedAtMs"].is_i64() => {
+                    (None, ToolStage::Failed, "MCP call did not complete".into())
+                }
+                _ => return Err(CodexError::Protocol.into()),
+            };
+            let ordinal = adapter.observation(item, start)?;
+            return Ok(Some(Event::Tool {
+                ordinal,
+                stage,
+                text,
+            }));
+        }
         if let Some(kind @ ("imageView" | "sleep")) = item["type"].as_str() {
             let (label, description) = if kind == "imageView" {
                 (

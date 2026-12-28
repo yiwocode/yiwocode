@@ -1,4 +1,5 @@
-import { textOnlyCommand } from "./structured";
+import { describeCommand } from "./commandCopy";
+import { codexCommands, codexArgument, textOnlyCommand } from "./structured";
 import {
   commandHint,
   reviewUnavailable,
@@ -1321,4 +1322,38 @@ test("bundled selectors preserve prompts and bind only exact arguments", () => {
     choice: { language: "English" },
     prompt: " text",
   });
+});
+
+test("Codex keeps inspections separate from explicit mutations", () => {
+  for (const [query, action] of [
+    ["goal", "goal set example"],
+    ["goal", "goal clear"],
+    ["memory", "memory off"],
+  ]) {
+    expect(codexArgument(query!)?.syntax).toBe("none");
+    expect(codexArgument(action!)?.method).toBeDefined();
+    expect(codexArgument(action!)?.method).not.toBe(
+      codexArgument(query!)?.method,
+    );
+  }
+  for (const invalid of [
+    "thread/delete",
+    "goal set  two",
+    "goal clear now",
+    "history other",
+    "review\nrename bad",
+  ])
+    expect(codexArgument(invalid)).toBeUndefined();
+});
+
+test("Codex completions describe the enabled native route", () => {
+  for (const route of codexCommands)
+    expect(
+      describeCommand(
+        route.name,
+        "/",
+        (en) => en,
+        (id) => id === route.feature,
+      ),
+    ).toBe(route.hint.en);
 });

@@ -404,14 +404,7 @@ fn coding_command(
     command
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn native_queue_requires_an_active_turn_and_original_authority() -> sqlx::Result<()> {
-    use crate::application::login::{
-        replay::Data,
-        sessions::{Operation, Output},
-    };
-    use serde_json::json;
-    let root = Root::new("native-queue");
+async fn queue_service(root: &Root) -> sqlx::Result<PasswordService> {
     let mut service = root.open().await;
     seed(&mut service).await?;
     seed_coding(&mut service).await?;
@@ -424,6 +417,69 @@ async fn native_queue_requires_an_active_turn_and_original_authority() -> sqlx::
         .execute(service.db())
         .await?;
     service.flow.store.2 = Some(parent);
+    Ok(service)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn codex_queue_waits_for_a_definite_session_model() -> sqlx::Result<()> {
+    use crate::application::login::{
+        replay::Data,
+        sessions::{Operation, Output},
+    };
+    use serde_json::json;
+    let root = Root::new("codex-selection-queue");
+    let mut service = queue_service(&root).await?;
+    let first = actor(&mut service, 1).await;
+    let second = actor(&mut service, 2).await;
+    let id = SessionId::from(4);
+    let add = |key, rev, text: &str| {
+        coding_command(
+            key,
+            rev,
+            "queue.add",
+            json!({"bindingId":format!("{:032x}",5),"content":[{"type":"text","text":text}]}),
+        )
+    };
+    let update = coding_command(
+        "model",
+        1,
+        "turn.start",
+        json!({"content":[{"type":"native_command","name":"codex","argument":"session-model local-next high"}]}),
+    );
+    let start = service.flow.submit(&first, &update).await.unwrap();
+    assert!(matches!(
+        service
+            .flow
+            .submit(&second, &add("pending", start.revision, "later"))
+            .await,
+        Err(Error::Conflict)
+    ));
+    let Output::Recovery(view) = service
+        .flow
+        .sessions(&first, Operation::Recovery(id, None))
+        .await
+        .unwrap()
+    else {
+        panic!("expected recovery")
+    };
+    let Data::Snapshot { queue, active, .. } = view.data else {
+        panic!("expected snapshot")
+    };
+    assert!(queue.is_empty());
+    assert!(!active.unwrap().queue_allowed);
+    service.close().await.unwrap();
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_queue_requires_an_active_turn_and_original_authority() -> sqlx::Result<()> {
+    use crate::application::login::{
+        replay::Data,
+        sessions::{Operation, Output},
+    };
+    use serde_json::json;
+    let root = Root::new("native-queue");
+    let mut service = queue_service(&root).await?;
     let first = actor(&mut service, 1).await;
     let second = actor(&mut service, 2).await;
     let id = SessionId::from(4);
@@ -482,10 +538,12 @@ async fn native_queue_requires_an_active_turn_and_original_authority() -> sqlx::
     else {
         panic!("expected snapshot")
     };
-    let Data::Snapshot { queue, .. } = view.data else {
+    let Data::Snapshot { queue, active, .. } = view.data else {
         panic!("expected snapshot")
     };
+    assert!(active.unwrap().queue_allowed);
     assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].origin.turn_model.as_deref(), Some("example"));
     assert!(queue[0].text.as_deref().map(String::as_str) == Some("later"));
     let stop = coding_command("stop", 3, "turn.interrupt", json!({"turnId":start.turn_id}));
     service.flow.submit(&second, &stop).await.unwrap();
@@ -509,6 +567,7 @@ async fn native_queue_requires_an_active_turn_and_original_authority() -> sqlx::
             json!({"entryId":entry.turn_id,"content":[{"type":"text","text":"replace"}]}),
         )
     };
+    let directory = root.0.with_file_name("allowed");
     fs::rename(directory.join("root"), directory.join("original")).unwrap();
     fs::create_dir(directory.join("root")).unwrap();
     assert!(matches!(

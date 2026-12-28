@@ -277,6 +277,9 @@ async fn codex_target_checks_notifications_before_opening_or_resuming() {
             let mut reply = response();
             reply["result"]["thread"]["environments"] = json!([local_environment()]);
             peer.send(reply).await;
+            if resume.is_none() && !conflict {
+                peer.send(json!({"id":11,"result":{}})).await;
+            }
             assert_eq!(live.opened().await.is_err(), conflict);
             assert_eq!(live.start("check", "low").await.is_err(), conflict);
         }

@@ -123,7 +123,11 @@ impl Room {
                     capabilities(&access, &ws, prompts)
                         .await?
                         .into_iter()
-                        .take(1)
+                        .take(if super::codex(access.state) {
+                            usize::MAX
+                        } else {
+                            1
+                        })
                         .map(|m| (m.id, m.efforts))
                         .collect()
                 };
@@ -240,6 +244,7 @@ impl Room {
                 }
                 Key::Up | Key::Down
                     if (super::pi(self.replay.snapshot())
+                        || super::codex(self.replay.snapshot())
                         || super::rpi(self.replay.snapshot())) =>
                 {
                     let first = usize::from(*current != 0);
@@ -416,14 +421,15 @@ impl Room {
         let ws = workspace(&access).await?;
         let models = capabilities(&access, &ws, prompts).await?;
         let model = if let Some(id) = &ctx.turn_model {
-            if !(super::pi(state) || super::rpi(state))
-                || !self
-                    .coding
-                    .capabilities
-                    .cycle()
-                    .iter()
-                    .skip(1)
-                    .any(|r| &r.id == id)
+            if !super::codex(state)
+                && (!(super::pi(state) || super::rpi(state))
+                    || !self
+                        .coding
+                        .capabilities
+                        .cycle()
+                        .iter()
+                        .skip(1)
+                        .any(|r| &r.id == id))
             {
                 return Err(Error::Status(422));
             }

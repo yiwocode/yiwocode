@@ -146,6 +146,10 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
             "Install on the server host, then recheck.",
             "请在服务主机上安装后重新检查。",
         ),
+        "unsupported" if super::codex(state) => tr(
+            "Restore the original Codex service, then Ctrl+R, or start a new session.",
+            "请恢复原先的 Codex 服务后按 Ctrl+R 复查，或新建会话。",
+        ),
         "unsupported" if super::rpi(state) => tr(
             "RPi unverified. Restore API and URL, then Ctrl+R, or start a new session.",
             "无法核实 RPi 服务。请恢复原 API 和地址后复查，或新建会话。",
@@ -1160,19 +1164,20 @@ impl Room {
                 && self.coding.capabilities.has("session.fork")
                 && !self.coding.capabilities.branch_points().is_empty();
         }
-        super::claude(state)
+        (super::claude(state) || super::codex(state))
             && !state.shared
             && state.active_turn.is_none()
             && state.state.as_str() != "archived"
             && self.position.delivery.is_none()
             && self.position.uncertain.is_none()
             && self.coding.capabilities.has("session.fork")
-            && self.coding.capabilities.claude().is_some_and(|info| {
-                info.resumed
-                    && (!clear
-                        || self.coding.capabilities.has("display.clear")
-                            && info.session_actions.iter().any(|a| a == "clear"))
-            })
+            && (super::codex(state) && !clear
+                || self.coding.capabilities.claude().is_some_and(|info| {
+                    info.resumed
+                        && (!clear
+                            || self.coding.capabilities.has("display.clear")
+                                && info.session_actions.iter().any(|a| a == "clear"))
+                }))
     }
 
     fn slash_items(&self) -> Vec<&'static str> {
@@ -1202,6 +1207,16 @@ impl Room {
                 items.push("effort");
             }
             let menu = &self.coding.capabilities;
+            if super::codex(self.snapshot()) {
+                if menu.has("agent.delegate") {
+                    items.push("subagent");
+                }
+                for entry in shortcuts::codex_commands() {
+                    if menu.has(entry.feature) && !items.contains(&entry.name) {
+                        items.push(entry.name);
+                    }
+                }
+            }
             if pi(self.snapshot()) || super::rpi(self.snapshot()) {
                 for entry in shortcuts::pi_commands() {
                     if menu.has(entry.feature)
@@ -1273,6 +1288,23 @@ impl Room {
     }
 
     pub(super) fn slash_hint(&self) -> Option<String> {
+        if self.editor_active()
+            && super::codex(self.snapshot())
+            && let Some(name) = self
+                .draft
+                .trim_start()
+                .strip_prefix('/')
+                .and_then(|s| s.split(' ').next())
+        {
+            let hints = shortcuts::codex_commands()
+                .iter()
+                .filter(|e| e.name == name && self.coding.capabilities.has(e.feature))
+                .map(|e| tr(e.hint.en, e.hint.zh))
+                .collect::<Vec<_>>();
+            if !hints.is_empty() {
+                return Some(hints.join(" · "));
+            }
+        }
         if self.editor_active()
             && pi(self.snapshot())
             && let Some((entry, _)) = shortcuts::pi_arguments(&self.draft)
@@ -1543,6 +1575,17 @@ impl Room {
             .skip(cursor.unwrap_or_default())
             .take(3)
             .map(|(i, n)| {
+                if super::codex(self.snapshot())
+                    && let Some(route) = shortcuts::codex_commands()
+                        .iter()
+                        .find(|e| e.name == *n && self.coding.capabilities.has(e.feature))
+                {
+                    let label = tr(route.hint.en, route.hint.zh);
+                    return format!(
+                        "{}/{n} Codex · {label}",
+                        if cursor == Some(i) { ">" } else { "" }
+                    );
+                }
                 let description = match *n {
                     "template" if super::rpi(self.snapshot()) => {
                         tr("RPi · host prompt", "RPi · 主机提示模板")
@@ -1674,12 +1717,18 @@ impl Room {
                     "fork" if pi(self.snapshot()) => {
                         tr("Pi · branch at an answer", "Pi · 从回复处分叉")
                     }
+                    "fork" if super::codex(self.snapshot()) => {
+                        tr("Codex · private branch", "Codex · 私有分支")
+                    }
                     "fork" => tr("Claude · private branch", "Claude · 私有分支"),
                     "effort" if super::rpi(self.snapshot()) => {
                         tr("RPi · this turn", "RPi · 仅本轮")
                     }
                     "effort" if pi(self.snapshot()) => tr("Pi · this turn", "Pi · 仅本轮"),
                     "effort" => tr("Claude · this turn", "Claude · 仅本轮"),
+                    "subagent" if super::codex(self.snapshot()) => {
+                        tr("Codex · isolated task", "Codex · 独立任务")
+                    }
                     "subagent" => tr("Pi · task", "Pi · 任务"),
                     "extension" => tr(
                         "Host commands · list or /name args",
@@ -2156,6 +2205,27 @@ impl Room {
             self.notice = format!("{} · /status", report.message);
             return Command::Stay;
         }
+        if super::codex(self.replay.snapshot())
+            && let Some(name) = draft.strip_prefix('/').and_then(|s| s.split(' ').next())
+            && shortcuts::codex_commands().iter().any(|e| e.name == name)
+        {
+            if self.position.delivery.is_none()
+                && self.position.uncertain.is_none()
+                && self.replay.snapshot().active_turn.is_none()
+                && !self.position.context.active()
+                && let Some((choice, _)) = super::codex_choice(&self.draft)
+                && menu.has(choice.feature())
+            {
+                return action;
+            }
+            menu.refusal = true;
+            self.notice = tr(
+                "Check syntax and /status. Use an idle thread without files or overrides.",
+                "请核对语法与 /status，在空闲线程中移除附件和本轮设置。",
+            )
+            .into();
+            return Command::Stay;
+        }
         if (pi(self.replay.snapshot()) || super::rpi(self.replay.snapshot()))
             && menu.resource(&self.draft).is_some()
         {
@@ -2241,7 +2311,7 @@ impl Room {
             return Command::Stay;
         }
         if self.draft.starts_with("/subagent ")
-            && pi(self.replay.snapshot())
+            && (pi(self.replay.snapshot()) || super::codex(self.replay.snapshot()))
             && menu.has("agent.delegate")
             && self.position.delivery.is_none()
         {
@@ -2541,6 +2611,17 @@ mod tests {
         assert!(!room.completes_on_tab());
         room.insert_coding("蓝");
         assert!(matches!(room.slash_submit(Command::Send), Command::Send));
+    }
+
+    #[test]
+    fn codex_completions_describe_the_enabled_native_route() {
+        for entry in shortcuts::codex_commands() {
+            let mut room = super::super::tests::room(1, "");
+            room.coding.capabilities.enable(entry.feature);
+            room.draft = format!("/{}", &entry.name[..1]);
+            let hint = room.slash_hint().unwrap();
+            assert!(hint.contains(entry.hint.en), "{hint}");
+        }
     }
 
     #[test]

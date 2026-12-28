@@ -172,6 +172,7 @@ pub(super) async fn finish(
 #[cfg(test)]
 fn test_target() -> Target {
     Target {
+        session_choice: false,
         compact: false,
         output: None,
         subagent: true,

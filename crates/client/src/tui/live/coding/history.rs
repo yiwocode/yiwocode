@@ -345,7 +345,7 @@ pub(super) fn sender(state: &Snapshot, user: bool, origin: Option<&Attribution>)
         "claude" => "Claude Code",
         other => other,
     };
-    if matches!(exec.provider.as_str(), "pi" | "rpi")
+    if matches!(exec.provider.as_str(), "pi" | "rpi" | "codex")
         && let Some(model) = &exec.turn_model
     {
         return format!("{provider} · {}", model.as_str());
@@ -574,6 +574,18 @@ mod tests {
     use super::super::tests::{render, room};
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn codex_reply_keeps_the_selected_model_when_reopened() {
+        let room = room(11, "Answer");
+        let event = json!({"attribution":{"execution":{"bindingId":"original","profileId":"codex",
+            "provider":"codex","profileRevision":1,"turnModel":"local-next"}},"payload":{}});
+        let origin = activity_attribution(&event).unwrap();
+        assert_eq!(
+            sender(room.snapshot(), false, origin.as_ref()),
+            "Codex · local-next"
+        );
+    }
 
     #[test]
     fn pi_turn_model_survives_return_to_a_different_default() {

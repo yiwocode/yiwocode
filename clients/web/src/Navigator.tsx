@@ -491,10 +491,16 @@ function Palette({
           {
             id: "subagent",
             native: true,
-            label: t(
-              "/subagent · Delegate this draft to Pi",
-              "/subagent · 委派这份草稿给 Pi",
-            ),
+            label:
+              state.native?.provider === "codex"
+                ? t(
+                    "/subagent · Delegate this draft to Codex",
+                    "/subagent · 委派这份草稿给 Codex",
+                  )
+                : t(
+                    "/subagent · Delegate this draft to Pi",
+                    "/subagent · 委派这份草稿给 Pi",
+                  ),
             action: subagent,
           },
         ]

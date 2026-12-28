@@ -411,9 +411,28 @@ impl Room {
             )
             && previous.binding.host == state.binding.host
             && previous.binding.root == state.binding.root;
+        // A confirmed native settings change replaces only the session
+        // default. Preserve unsent edits for review just as after a transfer.
+        let settings_changed = switched
+            && previous.epoch == state.epoch
+            && !previous.shared
+            && !state.shared
+            && coding::enabled(previous)
+            && coding::enabled(state)
+            && previous.binding.binding_id == state.binding.binding_id
+            && previous.binding.profile_id == state.binding.profile_id
+            && previous.binding.profile_revision == state.binding.profile_revision
+            && previous.binding.provider == state.binding.provider
+            && state
+                .binding
+                .provider
+                .as_ref()
+                .is_some_and(|p| p.as_str() == "codex")
+            && previous.binding.host == state.binding.host
+            && previous.binding.root == state.binding.root;
         // A private transfer can be reopened through resume, even if a
         // modal must close or a subsequent history read is interrupted.
-        if transferred {
+        if transferred || settings_changed {
             self.invalidated = false;
         }
         // Never route a partially typed member ID to room shortcuts on a
@@ -435,6 +454,7 @@ impl Room {
             panel.stale(state);
         }
         if !transferred
+            && !settings_changed
             && (self.coding() || coding::enabled(state))
             && (switched || self.coding() != coding::enabled(state))
             && !((self.tools.is_some() || previous.binding.profile_id.as_str() == "acp")
@@ -501,7 +521,7 @@ impl Room {
             self.coding.refresh(previous, state);
             self.activity = rows;
             self.replay = replay;
-            if transferred {
+            if transferred || settings_changed {
                 self.coding = coding::Editor::default();
                 let old = std::mem::take(&mut self.position);
                 let text = std::mem::take(&mut self.draft);

@@ -20,6 +20,7 @@ struct Choice {
     action: String,
     workspace_id: String,
     slot: u8,
+    service_revision: Option<i64>,
     revision: i64,
     name: String,
     model: String,
@@ -72,6 +73,7 @@ pub(super) fn decode(request: &hyper::Request<()>, path: &str, body: &[u8]) -> R
                 let workspace = WorkspaceId::decode(&input.workspace_id).ok_or(InvalidArgument)?;
                 let profile = Profile {
                     slot: input.slot,
+                    service_revision: input.service_revision,
                     revision: input.revision,
                     name: input.name,
                     model: input.model,
@@ -132,10 +134,14 @@ pub(super) fn reply(catalog: Catalog) -> String {
     let profiles = profiles
         .into_iter()
         .map(|p| {
-            json!({
+            let mut item = json!({
                 "slot": p.slot, "name": p.name, "revision": p.revision,
                 "model": p.model, "effort": p.effort
-            })
+            });
+            if let Some(revision) = p.service_revision {
+                item["serviceRevision"] = json!(revision);
+            }
+            item
         })
         .collect::<Vec<_>>();
     let mut response = json!({

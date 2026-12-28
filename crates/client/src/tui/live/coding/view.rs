@@ -232,6 +232,8 @@ impl Room {
                     "{} · {} · {target}",
                     if rpi(state) {
                         "RPi"
+                    } else if super::codex(state) {
+                        "Codex"
                     } else if pi {
                         "Pi"
                     } else {
@@ -243,7 +245,7 @@ impl Room {
             );
             wrap(
                 &mut frame.rows,
-                if pi {
+                if pi || super::codex(state) {
                     tr(
                         "Copy native history to a new private session on the same model and worktree. The original, draft and files stay unchanged.",
                         "复制原生历史到新私有会话。沿用当前模型和工作树，原会话、草稿和文件保持不变。",
@@ -967,6 +969,18 @@ impl Room {
             return false;
         }
 
+        if super::codex(state)
+            && state.active_turn.is_none()
+            && self.draft.starts_with("/subagent ")
+        {
+            footer.push(
+                tr(
+                    " Codex subagent · Shared worktree, no chat history · Extra model usage",
+                    " Codex 子代理 · 共用工作树，不传聊天记录 · 额外使用模型额度",
+                )
+                .into(),
+            );
+        }
         if super::pi(state) && state.active_turn.is_none() && self.draft.starts_with("/subagent ") {
             footer.push(
                 tr(

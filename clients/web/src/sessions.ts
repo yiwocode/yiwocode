@@ -329,9 +329,12 @@ export function turnModel(value: unknown): string | undefined {
   if (group === undefined) return;
   const exec = record(group);
   if (exec.turnModel === undefined) return;
-  check(exec.provider === "pi" || exec.provider === "rpi");
   const model = text(exec.turnModel);
-  checkProviderModel(model);
+  if (exec.provider === "codex") check(nativeModel(model));
+  else {
+    check(exec.provider === "pi" || exec.provider === "rpi");
+    checkProviderModel(model);
+  }
   return model;
 }
 function message(data: Data, open: boolean) {

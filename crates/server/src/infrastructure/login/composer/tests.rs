@@ -23,6 +23,7 @@ fn plan(file: File, binding: &str) -> Plan {
         picker: None,
         reader: Arc::new(file),
         scope: Scope {
+            session_choice: false,
             profile_revision: 1,
             provider: Provider::Codex,
             binding: binding.into(),
@@ -261,7 +262,7 @@ async fn claude_suggestions_never_authorize_paths_or_replace_project_bytes() {
 }
 
 #[test]
-fn model_for_turn_is_explicit_and_limited_to_pi_and_rpi() {
+fn model_for_turn_is_explicit_and_scoped_to_the_provider() {
     let message = |fields: Value| {
         serde_json::to_vec(&json!({"type":"turn.start","payload":{
         "content":[{"type":"text","text":"hello"}],"overrides":fields}}))
@@ -271,9 +272,15 @@ fn model_for_turn_is_explicit_and_limited_to_pi_and_rpi() {
     assert!(action("pi-native", &raw).is_ok());
     assert!(description(&raw).unwrap().contains("fixture/two"));
     assert!(action("rpi-native", &raw).is_ok());
-    for other in ["claude-native", "codex-native"] {
-        assert!(action(other, &raw).is_err());
-    }
+    assert!(action("codex-native", &raw).is_ok());
+    assert!(
+        action(
+            "codex-native",
+            &message(json!({"modelForTurn":"custom","reasoning":"default"}))
+        )
+        .is_ok()
+    );
+    assert!(action("claude-native", &raw).is_err());
     for invalid in [
         json!({"modelForTurn":"fixture/two"}),
         json!({"modelForTurn":"two","reasoning":"medium"}),

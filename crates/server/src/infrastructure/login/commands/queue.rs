@@ -90,8 +90,7 @@ pub(super) async fn change(
     let (entry, operation, kind) = match action {
         Queue::Add { binding: target } => {
             if *target != binding || (native && !sqlx::query_scalar::<_,bool>(
-                "SELECT EXISTS(SELECT 1 FROM turns t JOIN commands c USING(command_id,session_id)
-                  WHERE t.session_id=? AND c.binding_id=? AND t.state IN ('accepted','running','waiting_input','waiting_approval'))")
+                "SELECT EXISTS(SELECT 1 FROM native_queue_turns WHERE session_id=? AND binding_id=?)")
                 .bind(&id).bind(&binding).fetch_one(&mut **tx).await?) {
                 return Err(Error::Conflict);
             }

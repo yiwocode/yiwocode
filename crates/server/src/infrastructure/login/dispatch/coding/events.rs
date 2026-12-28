@@ -24,7 +24,7 @@ impl Running {
         if let super::Live::Pi(peer) = &self.process {
             cx.pi_limit = peer.limit_failure;
         }
-        if (matches!(self.process, super::Live::Pi(_))
+        if (matches!(self.process, super::Live::Pi(_) | super::Live::Codex(_))
             || matches!(&self.process,super::Live::Rpi(peer) if peer.correlated()))
             && !self.target.compact
             && !self.target.subagent
@@ -70,7 +70,10 @@ impl Running {
                 if self.live_input >= 64
                     || key.generation != self.lease.generation
                     || key.turn != self.target.turn
-                    || !matches!(self.process, super::Live::Pi(_) | super::Live::Rpi(_))
+                    || !matches!(
+                        self.process,
+                        super::Live::Pi(_) | super::Live::Rpi(_) | super::Live::Codex(_)
+                    )
                 {
                     return Ok(None);
                 }
@@ -303,6 +306,13 @@ impl Running {
                     return Ok(None);
                 }
                 if self.stopping.is_none() {
+                    if let super::Live::Codex(peer) = &self.process
+                        && let Some((model, effort)) = peer.model_change()
+                    {
+                        one(sqlx::query("INSERT INTO codex_settings(command_id,binding_id,revision,model,effort)
+                            SELECT command_id,binding_id,revision,?,? FROM commands WHERE command_id=?")
+                            .bind(model).bind(effort).bind(command).execute(&mut **tx).await?.rows_affected())?;
+                    }
                     if let super::Live::Claude(peer) = &self.process
                         && let Some(uuid) = &peer.checkpoint
                     {

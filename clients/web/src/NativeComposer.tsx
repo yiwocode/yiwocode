@@ -8,6 +8,8 @@ import {
   turn,
   choices,
   textOnlyCommand,
+  codexCommands,
+  codexArgument,
   piCommands,
   piPart,
 } from "./structured";
@@ -186,11 +188,12 @@ export function NativeComposer({
   ];
   if (target.provider === "rpi")
     offered.push({ id: "mcp", source: "platform", name: "mcp", generation });
+  // An expired delivery still blocks Enter-to-send. It must not hide
+  // the current idle actions when the user explicitly starts a new turn.
   const idle =
     ready &&
     !blocked &&
     !active &&
-    !delivery &&
     !submitted &&
     !state.controls.blocksStart &&
     !workState.busy;
@@ -232,6 +235,18 @@ export function NativeComposer({
         source: "native",
         generation,
       });
+    if (target.provider === "codex" && availability.has("agent.delegate"))
+      offered.push({
+        id: "subagent",
+        name: "subagent",
+        source: "native",
+        generation,
+      });
+    if (target.provider === "codex")
+      for (const { name, feature } of codexCommands) {
+        if (availability.has(feature) && !offered.some((e) => e.name === name))
+          offered.push({ id: name, name, source: "native", generation });
+      }
     if (piFamily) {
       for (const { name, feature, kind } of piCommands) {
         if (!availability.has(feature)) continue;
@@ -307,10 +322,9 @@ export function NativeComposer({
   const picker = useRef<HTMLInputElement>(null);
   const hasItems = items.length > 0;
   const child =
-    target.provider === "pi" &&
+    (target.provider === "pi" || target.provider === "codex") &&
     draft.startsWith("/subagent ") &&
-    !active &&
-    !delivery;
+    !active;
   const blockedDelegation =
     child && (hasItems || !!inputs.effort || !delegation(draft));
   const resources =
@@ -373,12 +387,28 @@ export function NativeComposer({
     );
   const emptySummary =
     destination && argument.endsWith(" summary") && !destination.canSummarize;
+  const codexRoutes =
+    target.provider === "codex" && route.kind === "action"
+      ? codexCommands.filter(
+          (e) => e.name === route.entry.id && availability.has(e.feature),
+        )
+      : [];
+  const codexArg = draft.trimStart().slice(1);
+  const codexAction = codexRoutes.length ? codexArgument(codexArg) : undefined;
   const output =
-    selected && permitted && (!navigating || (destination && !emptySummary))
-      ? { native: selected }
-      : mode
-        ? turn(draft, info, availability.has("tools.shell"), mcp)
-        : undefined;
+    codexAction && availability.has(codexAction.feature)
+      ? {
+          native: {
+            type: "native_command",
+            name: "codex",
+            argument: codexArg,
+          } as const,
+        }
+      : selected && permitted && (!navigating || (destination && !emptySummary))
+        ? { native: selected }
+        : mode
+          ? turn(draft, info, availability.has("tools.shell"), mcp)
+          : undefined;
   const unavailableFetch = fetchUnavailable(
     draft,
     !mode &&
@@ -413,7 +443,13 @@ export function NativeComposer({
     !!unavailableName ||
     !!unavailableFetch ||
     unavailableReview ||
-    ((!!mode || extension || report || shell || naming || navigating) &&
+    ((codexRoutes.length > 0 ||
+      !!mode ||
+      extension ||
+      report ||
+      shell ||
+      naming ||
+      navigating) &&
       (!output ||
         hasItems ||
         !!inputs.effort ||
@@ -503,11 +539,14 @@ export function NativeComposer({
     void run(async (signal) => {
       const candidates = piFamily
         ? (await availability.recheck(signal)).turnCycle
-        : [await capabilities(user, project, state, signal)];
+        : target.provider === "codex"
+          ? (await capabilities(user, project, state, signal)).models
+          : [await capabilities(user, project, state, signal)];
       signal.throwIfAborted();
       const initial =
-        candidates?.find((m) => m.id === inputs.modelForTurn) ??
-        candidates?.[0];
+        candidates?.find(
+          (m) => m.id === (inputs.modelForTurn ?? target.model),
+        ) ?? candidates?.[0];
       if (!candidates || !initial) throw new Failure(422);
       listModels(candidates);
       chooseModel(initial.id);
@@ -681,7 +720,7 @@ export function NativeComposer({
           user,
           project.workspaceId,
           {
-            id: piFamily ? target.provider : "claude",
+            id: state.profile,
             model: target.model,
             revision: state.profileRevision,
           },
@@ -926,6 +965,18 @@ export function NativeComposer({
       return;
     }
     if (availability.report && availability.report.status !== "ready") {
+      if (
+        target.provider === "codex" &&
+        ordinary &&
+        !hasItems &&
+        !inputs.effort &&
+        availability.report.status === "unsupported"
+      ) {
+        // A host repair can leave the client with stale discovery. The
+        // server checks the original recipient and grant on every attempt.
+        submit({ type: "turn.start", payload });
+        return;
+      }
       warn(
         piFamily ? piStatusHint : reason(availability.report.status, t, agent),
       );
@@ -1145,7 +1196,7 @@ export function NativeComposer({
               </label>
             )}
             <p>
-              {piFamily
+              {piFamily || target.provider === "codex"
                 ? t(
                     "The new private session shares this worktree and model. History is copied locally. Your original, draft and files stay unchanged.",
                     "新私有会话共用当前工作树和模型。历史在本地复制。原会话、草稿和文件保持不变。",
@@ -1522,6 +1573,16 @@ export function NativeComposer({
             )}
           </div>
         )}
+        {!readOnly && codexRoutes.length > 0 && (
+          <div role="status">
+            {hasItems || inputs.effort
+              ? t(
+                  "Remove files and turn settings first.",
+                  "请先移除附件和本轮设置。",
+                )
+              : codexRoutes.map((e) => t(e.hint.en, e.hint.zh)).join(" · ")}
+          </div>
+        )}
         {!readOnly && navigating && (
           <div role="status">
             {hasItems || inputs.effort
@@ -1638,8 +1699,8 @@ export function NativeComposer({
         {!readOnly && child && inputs.effort && (
           <div role="alert">
             {t(
-              "Pi subagents use the session’s reasoning level.",
-              "Pi 子任务使用会话默认推理强度。",
+              "Subagents use the session’s reasoning level.",
+              "子任务使用会话默认推理强度。",
             )}
             <button
               type="button"
@@ -1697,10 +1758,15 @@ export function NativeComposer({
         )}
         {!readOnly && child && !hasItems && !inputs.effort && (
           <div role="status">
-            {t(
-              "Allow one Pi subagent to receive this task only. Uses additional model quota.",
-              "允许一个 Pi 子 Agent 仅接收本次任务，会额外使用模型额度。",
-            )}
+            {target.provider === "codex"
+              ? t(
+                  "Allow a Codex subagent in this worktree without chat history. Uses additional model quota.",
+                  "允许 Codex 子代理在当前工作树执行，不传聊天记录，额外使用模型额度。",
+                )
+              : t(
+                  "Allow one Pi subagent to receive this task only. Uses additional model quota.",
+                  "允许一个 Pi 子 Agent 仅接收本次任务，会额外使用模型额度。",
+                )}
           </div>
         )}
         {notice === compactHint
@@ -1807,7 +1873,14 @@ export function NativeComposer({
                     ? t("Use a host skill", "使用主机技能")
                     : entry.name === "template"
                       ? t("Expand a host prompt", "展开主机提示模板")
-                      : describeCommand(entry.name, draft, t)}
+                      : describeCommand(
+                          entry.name,
+                          draft,
+                          t,
+                          target.provider === "codex"
+                            ? availability.has
+                            : undefined,
+                        )}
                 </span>
                 <small>
                   {entry.source === "platform" ? "YiwoCode" : agent}

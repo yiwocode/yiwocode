@@ -83,7 +83,8 @@ async fn resolve(permit: Permit) -> Result<Option<(Permit, Host)>, Error> {
 }
 
 pub(super) async fn discover(version: &mut Option<String>) -> Result<Probe, Error> {
-    let Ok(permit) = SLOTS.try_acquire() else {
+    // Share the existing probe deadline with concurrent capability reads.
+    let Ok(permit) = SLOTS.acquire().await else {
         return Ok(blocked(Status::Unavailable, None));
     };
     let Some((permit, host)) = resolve(permit).await? else {
@@ -96,9 +97,9 @@ pub(super) async fn discover(version: &mut Option<String>) -> Result<Probe, Erro
     let probe = inspect(version, &mut output, child.input.ok_or(CodexError::State)?).await?;
     if probe.status != Status::Ready {
         // An account refusal can precede the other outstanding reply. Stdin
-        // is closed. Drain at most one bounded reply under the probe deadline
+        // is closed. Drain both outstanding bounded replies under the probe deadline
         // so a broken pipe cannot obscure the actual login recovery.
-        let limit = super::MAX_FRAME as u64;
+        let limit = 2 * super::MAX_FRAME as u64;
         let bytes = tokio::io::copy(&mut output.take(limit + 1), &mut tokio::io::sink()).await?;
         if bytes > limit {
             return Err(CodexError::Limit.into());
@@ -108,8 +109,9 @@ pub(super) async fn discover(version: &mut Option<String>) -> Result<Probe, Erro
     Ok(probe)
 }
 
-pub(in crate::infrastructure::codex) async fn launch_turn()
--> Result<(ChildStdout, ChildStdin, Guard), Error> {
+pub(in crate::infrastructure::codex) async fn launch_turn(
+    delegate: bool,
+) -> Result<(ChildStdout, ChildStdin, Guard), Error> {
     static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
     let permit = RUNNING.try_acquire().map_err(|_| CodexError::Limit)?;
     let (permit, host) = resolve(permit).await?.ok_or(CodexError::Unsupported)?;
@@ -119,7 +121,7 @@ pub(in crate::infrastructure::codex) async fn launch_turn()
         "--stdio",
         "--disable",
         "apps",
-        "--disable",
+        if delegate { "--enable" } else { "--disable" },
         "multi_agent",
         "--enable",
         "default_mode_request_user_input",

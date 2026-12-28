@@ -3065,7 +3065,7 @@ class TerminalTests(unittest.TestCase):
             self.expect(marker, keys)
 
         def attach(file):
-            step('Device path', b'\t/attach\r')
+            step('Device path', b'\t/attach device\r')
             step('Enter upload and send', b'\x1b[200~' + str(file).encode() + b'\x1b[201~\r')
 
         step("> Compare", b'Compare ')
@@ -3104,7 +3104,7 @@ class TerminalTests(unittest.TestCase):
         step("r check upload", b'\x1b[B')
         step("Storage verified", b'r')
         step("Enter send", b'\x1b')
-        step("Request refused", b'\r')
+        step("Not sent. Check the original service, login and model. Recheck /status.", b'\r')
         self.assertEqual(len(uploaded), 1)
         step("x remove", b'\t/manage\r')
         step("d delete", b'\x1b[B')
@@ -3394,6 +3394,13 @@ class TerminalTests(unittest.TestCase):
                     item = dict(turnId=turn, bindingId="c"*32, source="toolReported", seq=3,
                                 files=[dict(path="example.txt", patch=patch)])
                     return self.reply(200, dict(items=[item], partial=False))
+                if composer and self.path.endswith("/capabilities"):
+                    available = dict(state="available")
+                    ready = dict(reported=available, integration=available, effective=available)
+                    features = {"turn.start": ready, "session.compact.start": ready}
+                    return self.reply(200, dict(binding, sessionId=sid, revision=snap["revision"],
+                        state="idle", generation="a"*64, literal=True, status="ready", version="1",
+                        capabilityCatalog=dict(mode="native", features=features)))
                 if composer and self.path.endswith("/inputs/review?path=example.txt"):
                     item = dict(path="example.txt", name="example.txt", mediaType="text/plain", size=6,
                                 sha256=hashlib.sha256(b"REMOTE").hexdigest(), version=version[0] * 64,
@@ -3536,7 +3543,7 @@ class TerminalTests(unittest.TestCase):
                     self.expect("r replace", b"\t/files\r")
                     self.expect("example.txt:1", b"r")
                     self.expect("> Explain")
-                    fresh_enter("Request refused")
+                    fresh_enter("Not sent. Check the original service, login and model. Recheck /status.")
                     self.assertEqual(len(posted), 1)
                     self.assertEqual(posted[-1]["payload"]["content"][1],
                                      dict(type="line_reference", path="example.txt",
@@ -3876,6 +3883,7 @@ answer("initialized")
 login = Path(__file__).with_name("login")
 account = dict(type=login.read_text()) if login.exists() else None
 answer("account/read",dict(account=account,requiresOpenaiAuth=True))
+answer("config/read",dict(config={}))
 frame=json.loads(input())
 if frame["method"] == "model/list":
     assert sys.argv[1:] == ["app-server", "--stdio"]
@@ -3894,6 +3902,8 @@ else:
     with Path(__file__).with_name("roots").open("a") as out:
         print(cwd,file=out)
 print(json.dumps(dict(id=frame["id"],result=result)),flush=True)
+if frame["method"] == "thread/start":
+    answer("thread/name/set",{})
 """)
         binary.chmod(0o700)
         self.service_settings["PATH"] = str(self.root)
@@ -4026,13 +4036,13 @@ print(json.dumps(dict(id=frame["id"],result=result)),flush=True)
         self.start()
         self.choose()
         self.expect("Enter project", b"p")
-        self.assertIn(b"Sign in to Codex with ChatGPT on the host", self.expect("r recheck", b"\r"))
+        self.assertIn(b"Configure Codex access on the host", self.expect("r recheck", b"\r"))
         login = self.root / "login"
-        login.write_text("apiKey")
+        login.write_text("unrecognized")
         for key in (b"r", b"c", b"\r"):
             blocked = self.expect("r recheck", key)
             self.assertIn(b"Unsupported login", blocked)
-            self.assertIn(b"Sign in to Codex with ChatGPT on the host", blocked)
+            self.assertIn(b"Configure Codex access on the host", blocked)
             self.assertNotIn(b"create private session", blocked)
         self.assertFalse(self.sessions())
         login.write_text("chatgpt")

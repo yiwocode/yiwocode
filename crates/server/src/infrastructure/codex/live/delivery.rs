@@ -74,7 +74,8 @@ struct Params<'a> {
     thread_id: &'a str,
     additional_context: Value,
     input: Vec<Part<'a>>,
-    effort: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    effort: Option<&'a str>,
     model: &'a str,
     cwd: &'a str,
     approval_policy: Value,
@@ -121,7 +122,7 @@ impl Live {
                     "kind":"application", "value":QUESTION_TRANSPORT
                 }}),
                 input,
-                effort,
+                effort: (effort != "default").then_some(effort),
                 model: &self.model,
                 cwd: &self.cwd,
                 approval_policy: policy(),
@@ -145,6 +146,10 @@ impl Live {
             return Err(CodexError::State.into());
         }
         let frame = match input {
+            Delivery::Codex {
+                argument,
+                operation,
+            } => self.operation_request(argument, operation)?,
             Delivery::Message(parts) => {
                 let frame = self.message(parts, effort)?;
                 // Codex echoes userMessage twice. Allow only the expected

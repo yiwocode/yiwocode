@@ -44,6 +44,7 @@ type Root = std::sync::Arc<crate::infrastructure::roots::Parent>;
 
 #[derive(PartialEq, Eq)]
 struct Target {
+    session_choice: bool,
     compact: bool,
     output: Option<yiwocode_protocol::native::turn::Choice>,
     subagent: bool,
@@ -105,23 +106,23 @@ async fn target(
         return Ok(None);
     };
     let Some(row)=sqlx::query("SELECT c.user_id,f.credential_version,f.admin,f.has_factor,w.project_id,w.workspace_id,
-        b.profile_revision,b.model,b.native_id,b.namespace,
+        cs.selected_model IS NOT NULL AS session_choice,cs.service_revision AS profile_revision,coalesce(cs.selected_model,b.model) AS model,b.native_id,b.namespace,
         CASE WHEN b.namespace IN ('pi-native','rpi-native') AND c.operation='turn.start'
             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.resource') END AS resource,
-        CASE WHEN b.namespace IN ('rpi-native','pi-native') AND c.operation='turn.start'
+        CASE WHEN b.namespace IN ('rpi-native','pi-native','codex-native') AND c.operation='turn.start'
             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model,
-        CASE WHEN b.namespace IN ('claude-native','pi-native','rpi-native') AND c.operation='turn.start'
+        CASE WHEN b.namespace IN ('claude-native','pi-native','rpi-native','codex-native') AND c.operation='turn.start'
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].type') IS 'native_command'
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].name') IS NOT 'compact'
             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0]') END AS local_part,
-        CASE WHEN b.namespace IN ('claude-native','pi-native','rpi-native') AND c.operation='turn.start' THEN
+        CASE WHEN b.namespace IN ('claude-native','pi-native','rpi-native','codex-native') AND c.operation='turn.start' THEN
             json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].type') IS 'native_command'
             AND json_extract(CAST(c.canonical AS TEXT),'$.payload.content[0].name') IS 'compact'
             ELSE 0 END AS compact,
         CASE WHEN b.namespace IN ('claude-native','pi-native','rpi-native') AND c.operation='turn.start'
             THEN coalesce(json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.reasoning'),x.effort)
-            ELSE x.effort END AS effort,x.directory,p.root,p.root_identity,c.turn_id,
-        CASE WHEN b.namespace='pi-native' AND c.operation='turn.start' THEN
+            ELSE coalesce(cs.selected_effort,x.effort) END AS effort,x.directory,p.root,p.root_identity,c.turn_id,
+        CASE WHEN b.namespace IN ('pi-native','codex-native') AND c.operation='turn.start' THEN
           json_type(CAST(c.canonical AS TEXT),'$.payload.overrides.subagent') IS 'true'
         ELSE 0 END AS subagent,
         CASE WHEN b.namespace='claude-native' AND c.operation='turn.start' THEN
@@ -133,6 +134,7 @@ async fn target(
         JOIN workspaces w ON w.workspace_id=s.workspace_id
         JOIN projects p ON p.project_id=w.project_id AND p.removed=0 AND p.parent_identity=?
         JOIN active_bindings b ON b.binding_id=c.binding_id AND b.session_id=c.session_id AND b.namespace=CASE b.profile_id WHEN 'rpi' THEN 'rpi-native' WHEN 'claude' THEN 'claude-native' WHEN 'pi' THEN 'pi-native' WHEN 'grok' THEN 'grok-native' WHEN 'agy' THEN 'agy-native' WHEN 'acp' THEN 'acp-native' ELSE 'codex-native' END
+        JOIN coding_services cs ON cs.session_id=c.session_id
         JOIN active_coding x ON x.session_id=c.session_id AND x.owner_id=c.user_id AND x.workspace_id=w.workspace_id
          AND x.profile_id=b.profile_id AND x.profile_revision=b.profile_revision AND x.model=b.model
         JOIN device_families f ON f.login_id=c.login_id AND f.user_id=c.user_id AND f.server_id=c.server_id
@@ -187,6 +189,7 @@ async fn target(
     };
     Ok(Some(Target {
         compact: row.try_get("compact")?,
+        session_choice: row.try_get("session_choice")?,
         profile_revision: row.try_get("profile_revision")?,
         subagent: row.try_get("subagent")?,
         output: if let Some(encoded) = row.try_get::<Option<String>, _>("local_part")? {
@@ -297,7 +300,8 @@ fn admitted(target: &Target, raw: &[u8]) -> ProjectResult<(bool, bool)> {
             serde_json::from_slice(raw).map_err(|e| Failure::Storage(Box::new(e)))?;
         return Ok((
             false,
-            ((target.namespace == "claude-native" && !op.pi_only())
+            ((target.namespace == "codex-native" && op.codex_local())
+                || (target.namespace == "claude-native" && op.claude_local())
                 || (target.namespace == "pi-native" && op.pi_local())
                 || (target.namespace == "rpi-native" && op.rpi_local()))
                 && value["type"] == "turn.start"
@@ -554,7 +558,9 @@ async fn schedule(
             }),
             false,
         )
-    } else if let Some(index) = store.4.idle.iter().position(|r| r.session == session) {
+    } else if !target.subagent
+        && let Some(index) = store.4.idle.iter().position(|r| r.session == session)
+    {
         let live = store.4.idle.swap_remove(index).live;
         (
             Box::pin(async move {
@@ -566,10 +572,19 @@ async fn schedule(
             false,
         )
     } else {
+        let service = target.profile_revision;
+        let delegate = target.subagent;
+        if delegate {
+            store.4.idle.retain(|r| r.session != session);
+        }
         (
-            Box::pin(async {
+            Box::pin(async move {
                 Ok((
-                    Live::Codex(Box::new(Codex::prepare().await.map_err(native_error)?)),
+                    Live::Codex(Box::new(
+                        Codex::prepare_turn(service, delegate)
+                            .await
+                            .map_err(native_error)?,
+                    )),
                     None,
                 ))
             }),
@@ -688,7 +703,7 @@ impl Preparing {
                 .open(
                     &self.target.directory,
                     &self.target.model,
-                    Some(&self.target.thread),
+                    (!self.target.subagent).then_some(self.target.thread.as_str()),
                 )
                 .await;
             self.opening = false;
@@ -744,16 +759,53 @@ impl Preparing {
                 None
             };
             tx.rollback().await?;
+            let service = self.target.profile_revision;
             let model = self.target.model.clone();
+            let delegate = self.target.subagent;
+            let session_choice = self.target.session_choice;
             let effort = self.target.effort.clone();
+            let local = match &self.target.output {
+                Some(yiwocode_protocol::native::turn::Choice::Local(
+                    yiwocode_protocol::native::local::Local::Codex(argument),
+                )) => Some(Delivery::Codex {
+                    argument: argument.clone(),
+                    operation: format!("rpc-{}", self.target.turn),
+                }),
+                None => None,
+                _ => return Err(Failure::InvalidState.into()),
+            };
             self.pending = Pending::Receiver(Box::pin(async move {
-                let checked = if let Some(input) = input {
+                let checked = if let Some(local) = local {
+                    super::super::composer::verify_model(
+                        &model,
+                        &effort,
+                        false,
+                        service,
+                        session_choice,
+                    )
+                    .await?;
+                    (local, effort)
+                } else if let Some(input) = input {
                     input.materialize().await?
                 } else {
-                    super::super::composer::verify_model(&model, &effort, false).await?;
+                    super::super::composer::verify_model(
+                        &model,
+                        &effort,
+                        false,
+                        service,
+                        session_choice,
+                    )
+                    .await?;
                     let text = playback::command_text(&raw)?;
-                    let literal = super::super::commands::ordinary("codex-native", &text)
-                        .ok_or(Error::Unsupported)?;
+                    let literal = if delegate {
+                        let task = text.strip_prefix("/subagent ").ok_or(Error::Invalid)?;
+                        std::borrow::Cow::Owned(format!(
+                            "Use one native subagent with the current model and no forked context to complete this task. Wait for the result and report it. Task:\n{task}"
+                        ))
+                    } else {
+                        super::super::commands::ordinary("codex-native", &text)
+                            .ok_or(Error::Unsupported)?
+                    };
                     (
                         Delivery::Message(vec![Input::Text(Zeroizing::new(literal.into_owned()))]),
                         effort,
@@ -778,6 +830,11 @@ impl Preparing {
         };
         if self.target.namespace == "claude-native" && effort != self.target.effort {
             return Err(Failure::InvalidState.into());
+        }
+        if let Live::Codex(peer) = &mut live
+            && let Some(model) = &self.target.turn_model
+        {
+            peer.select_model(model).map_err(native_error)?;
         }
         if let Live::Rpi(peer) = &mut live
             && let Err(err) = peer.stage_prompt(&delivery)
@@ -1049,6 +1106,7 @@ impl Running {
                 Some(Err(_) | Ok(Event::Completed(_) | Event::Failed | Event::Interrupted))
             )
             && match &self.process {
+                Live::Codex(peer) => peer.accepts_input(),
                 Live::Pi(peer) => peer.accepts_input(),
                 Live::Rpi(peer) => peer.accepts_input(),
                 _ => false,
@@ -1071,6 +1129,7 @@ impl Running {
                     return Ok((true, false));
                 };
                 if match &mut self.process {
+                    Live::Codex(peer) => peer.steer(mode, input).await.is_ok(),
                     Live::Pi(peer) => peer.submit(mode, input).await.is_ok(),
                     Live::Rpi(peer) => peer.submit(mode, input).await.is_ok(),
                     _ => false,

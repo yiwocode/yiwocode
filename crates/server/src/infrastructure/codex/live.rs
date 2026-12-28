@@ -1,8 +1,11 @@
 //! One supervised app-server, private thread and operation. The caller owns
 //! authority, durable dispatch records and recovery after uncertain writes.
+mod delegation;
 mod delivery;
+mod operations;
 mod permissions;
 mod questions;
+mod steer;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -43,8 +46,15 @@ pub(crate) struct Live {
     adapter: Codex,
     cwd: String,
     model: String,
+    provider: String,
+    fork_parent: Option<String>,
     tools: tools::Tools,
+    delegate: Option<delegation::Delegate>,
     compact: Option<Compaction>,
+    steering: Option<steer::Pending>,
+    steered: bool,
+    operation: Option<operations::Operation>,
+    results: std::collections::VecDeque<Event>,
     interrupt: bool,
     acknowledged: bool,
     message_started: bool,
@@ -95,9 +105,13 @@ fn failure_stage(frame: &Value) -> &'static str {
 impl Live {
     /// Check the host executable and existing native login without sending
     /// a user task. Dropping this owner closes its pipes and cancels the worker.
-    pub(crate) async fn prepare() -> Result<Self> {
+    pub(crate) async fn prepare(service: i64) -> Result<Self> {
+        Self::prepare_turn(service, false).await
+    }
+
+    pub(crate) async fn prepare_turn(service: i64, delegate: bool) -> Result<Self> {
         timeout(SETUP, async {
-            let (read, write, guard) = process::launch_turn().await?;
+            let (read, write, guard) = process::launch_turn(delegate).await?;
             let mut live = Self::connected(Box::new(read), Box::new(write), Some(guard));
             let init = live.initialize()?;
             live.send(&init).await?;
@@ -114,6 +128,13 @@ impl Live {
             if super::probe::login_status(&account)? != crate::domain::native::Status::Ready {
                 return Err(CodexError::Rejected.into());
             }
+            live.send(&line(super::probe::config_request())?).await?;
+            let recipient = super::probe::Recipient::read(&live.response(10).await?)?;
+            if recipient.revision.unwrap_or(1) != service {
+                return Err(CodexError::Unsupported.into());
+            }
+            live.provider = recipient.provider;
+            live.delegate = delegate.then(Default::default);
             Ok(live)
         })
         .await?
@@ -141,8 +162,15 @@ impl Live {
             adapter: Codex::fresh(NonZeroU64::MIN),
             cwd: String::new(),
             model: String::new(),
+            provider: "openai".into(),
+            fork_parent: None,
             tools: tools::Tools::default(),
+            delegate: None,
             compact: None,
+            steering: None,
+            steered: false,
+            operation: None,
+            results: Default::default(),
             interrupt: false,
             acknowledged: false,
             message_started: false,
@@ -234,7 +262,7 @@ impl Live {
         for _ in 0..128 {
             let mut frame = self.read().await?;
             if frame.get("id").is_none() {
-                if id == 3 && frame["method"] == "thread/settings/updated" {
+                if matches!(id, 3 | 11) && frame["method"] == "thread/settings/updated" {
                     let params = &frame["params"];
                     let thread = params["threadId"]
                         .as_str()
@@ -260,7 +288,7 @@ impl Live {
             }
             if conflicts
                 .iter()
-                .any(|s| frame["result"]["thread"]["id"] == s.as_str())
+                .any(|s| frame["result"]["thread"]["id"] == s.as_str() || s == &self.adapter.thread)
             {
                 return Err(CodexError::Protocol.into());
             }
@@ -277,6 +305,30 @@ impl Live {
         model: &str,
         thread: Option<&str>,
     ) -> Result<()> {
+        self.open_thread(workspace, model, thread, None).await
+    }
+
+    pub(crate) async fn fork(
+        &mut self,
+        workspace: &Path,
+        model: &str,
+        parent: &str,
+        turn: &str,
+    ) -> Result<()> {
+        if !identifier(turn) || turn.len() > 128 {
+            return Err(CodexError::State.into());
+        }
+        self.open_thread(workspace, model, Some(parent), Some(turn))
+            .await
+    }
+
+    async fn open_thread(
+        &mut self,
+        workspace: &Path,
+        model: &str,
+        thread: Option<&str>,
+        cutoff: Option<&str>,
+    ) -> Result<()> {
         let cwd = workspace
             .to_str()
             .filter(|s| safe_label(s))
@@ -291,22 +343,41 @@ impl Live {
         }
         self.cwd = cwd.into();
         self.model = model.into();
-        let mut params = json!({"cwd":cwd,"model":model,"modelProvider":"openai",
+        let mut params = json!({"cwd":cwd,"model":model,"modelProvider":self.provider,
             "sandbox":"workspace-write","approvalPolicy":policy(),"approvalsReviewer":"user",
             "config":{"sandbox_workspace_write":{"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true,
                 "writable_roots":[],"network_access":false},"web_search":"disabled"}});
         let method = if let Some(id) = thread {
-            self.adapter.thread = id.into();
             params["threadId"] = json!(id);
             params["excludeTurns"] = json!(true);
-            "thread/resume"
+            if let Some(last) = cutoff {
+                params["lastTurnId"] = json!(last);
+                self.fork_parent = Some(id.into());
+                "thread/fork"
+            } else {
+                self.adapter.thread = id.into();
+                "thread/resume"
+            }
         } else {
-            params["ephemeral"] = json!(false);
+            params["ephemeral"] = json!(self.delegate.is_some());
+            if self.delegate.is_some() {
+                params["config"]["agents"] = json!({"max_threads":1,"max_depth":1});
+            }
             "thread/start"
         };
         self.adapter.phase = Phase::Resuming;
         self.send(&line(json!({"id":3,"method":method,"params":params}))?)
             .await
+    }
+
+    /// Each receiver is used for one delivery. A later turn resumes with
+    /// the session default. Keep the same provider and sandbox.
+    pub(crate) fn select_model(&mut self, model: &str) -> Result<()> {
+        if self.adapter.phase != Phase::Ready || !valid_model(model) {
+            return Err(CodexError::State.into());
+        }
+        self.model = model.to_owned();
+        Ok(())
     }
 
     /// Await proof of the exact thread, effective policy, model and directory
@@ -323,12 +394,16 @@ impl Live {
             .filter(|s| identifier(s) && s.len() <= 128)
             .ok_or(CodexError::Protocol)?;
         if (!self.adapter.thread.is_empty() && id != self.adapter.thread)
+            || self
+                .fork_parent
+                .as_ref()
+                .is_some_and(|parent| id == parent || thread["forkedFromId"] != parent.as_str())
             || thread["status"]["type"] != "idle"
-            || thread["ephemeral"] != false
+            || thread["ephemeral"] != self.delegate.is_some()
             || thread["cwd"] != self.cwd
             || !self.matches_environment(&thread["environments"])
             || !self.matches_scope(&result, &result["sandbox"])
-            || thread["modelProvider"] != "openai"
+            || thread["modelProvider"] != self.provider
             || (!thread["model"].is_null() && thread["model"] != self.model)
             || !thread["turns"].as_array().is_some_and(Vec::is_empty)
             || result
@@ -337,8 +412,20 @@ impl Live {
         {
             return Err(CodexError::Protocol.into());
         }
+        let fresh =
+            self.adapter.thread.is_empty() && self.fork_parent.is_none() && self.delegate.is_none();
         self.adapter.thread = id.into();
         self.adapter.phase = Phase::Ready;
+        if fresh {
+            // Codex otherwise drops a new, empty thread when the process
+            // closes. A neutral native title materializes it without a turn
+            // or disclosing the private platform title to the agent.
+            self.send(&line(json!({"id":11,"method":"thread/name/set","params":{"threadId":id,"name":"YiwoCode"}}))?).await?;
+            let receipt = timeout(SETUP, self.response(11)).await??;
+            if !receipt.as_object().is_some_and(|o| o.is_empty()) {
+                return Err(CodexError::Protocol.into());
+            }
+        }
         Ok(id.into())
     }
 
@@ -362,7 +449,7 @@ impl Live {
     fn matches_scope(&self, settings: &Value, policy_value: &Value) -> bool {
         settings["cwd"] == self.cwd
             && settings["model"] == self.model
-            && settings["modelProvider"] == "openai"
+            && settings["modelProvider"] == self.provider
             && settings["approvalPolicy"] == policy()
             && settings["approvalsReviewer"] == "user"
             && policy_value["type"] == "workspaceWrite"
@@ -422,6 +509,9 @@ impl Live {
     /// Cancellation-safe while waiting for the next frame. The turn supervisor
     /// owns inactivity, pending approval and interruption deadlines.
     pub(crate) async fn next(&mut self) -> Result<Event> {
+        if let Some(event) = self.results.pop_front() {
+            return Ok(event);
+        }
         if !matches!(self.adapter.phase, Phase::Starting | Phase::Active) {
             return Err(CodexError::State.into());
         }
@@ -449,12 +539,16 @@ impl Live {
 
     /// A model capacity, never the thread total or a guess at occupancy.
     pub(crate) fn window(&self) -> Option<(u16, Option<u64>)> {
-        (self.adapter.phase == Phase::Active && self.window.0 > 0).then_some(self.window)
+        (self.delegate.is_none() && self.adapter.phase == Phase::Active && self.window.0 > 0)
+            .then_some(self.window)
     }
 
     fn event(&mut self, frame: Value) -> Result<Option<Event>> {
         let p = &frame["params"];
         let Some(method) = frame["method"].as_str() else {
+            if frame["id"] == 12 {
+                return self.steer_reply(&frame);
+            }
             if frame["id"] == 5 && self.interrupt && !self.acknowledged {
                 self.acknowledged = true;
                 return Ok(None);
@@ -467,8 +561,16 @@ impl Live {
                 {
                     return Err(CodexError::Protocol.into());
                 }
+                if self.operation.is_some() {
+                    return self
+                        .operation_refused(error["code"].as_i64().ok_or(CodexError::Protocol)?)
+                        .map(Some);
+                }
                 self.adapter.close();
                 return Ok(Some(Event::Failed));
+            }
+            if self.operation.is_some() {
+                return self.operation_result(&frame["result"]).map(Some);
             }
             if self.compact.is_some() {
                 // The compact reply carries no turn ID. Pair the single
@@ -502,6 +604,9 @@ impl Live {
             )?));
         }
         if p["threadId"] != self.adapter.thread {
+            if let Some(delegate) = &mut self.delegate {
+                delegate.observe(method, p)?;
+            }
             return Ok(None);
         }
         if method == "thread/settings/updated" {
@@ -512,6 +617,17 @@ impl Live {
         }
         if method == "model/rerouted" {
             return Err(CodexError::Unsupported.into());
+        }
+        if self.operation.is_some()
+            && matches!(
+                method,
+                "turn/started" | "turn/completed" | "item/agentMessage/delta"
+            )
+            || self.operation.is_some()
+                && matches!(method, "item/started" | "item/completed")
+                && !self.tools.handles(method, p)?
+        {
+            return self.review_event(method, p);
         }
         if method == "turn/started" {
             return self.begin(&p["turn"], false);
@@ -573,6 +689,14 @@ impl Live {
                     compact.item(method, p, &mut self.adapter)?;
                     return Ok(None);
                 }
+                if p["item"]["type"] == "collabAgentToolCall" {
+                    return self.delegate.as_mut().ok_or(CodexError::Protocol)?.call(
+                        &mut self.adapter,
+                        method,
+                        &p["item"],
+                        &self.model,
+                    );
+                }
                 if method == "turn/plan/updated" {
                     return Ok(Some(self.tools.plan(p)?));
                 }
@@ -612,12 +736,21 @@ impl Live {
             "turn/completed" => {}
             _ => return Ok(None),
         }
-        let totals = if method == "turn/completed" {
+        let totals = if method == "turn/completed" && self.delegate.is_none() {
             crate::infrastructure::coding::NativeTotals::codex(self.adapter.thread_usage())
         } else {
             None
         };
+        if method == "turn/completed" && self.steering.is_some() {
+            return Err(CodexError::Protocol.into());
+        }
         let event = self.adapter.notify(method, p)?;
+        if method == "item/completed"
+            && p["item"]["type"] == "userMessage"
+            && !p["item"]["clientId"].is_null()
+        {
+            return self.steer_echo(&p["item"]);
+        }
         if p["item"]["type"] == "reasoning" {
             use crate::domain::display::thinking::Signal;
             match method {
@@ -641,6 +774,11 @@ impl Live {
                 Some(Event::Text(separator.into()))
             }
             Some(CodexEvent::Stream(StreamEvent::Text(s))) => Some(Event::Text(s)),
+            Some(CodexEvent::Stream(StreamEvent::TurnCompleted))
+                if self.delegate.as_ref().is_some_and(|d| !d.completed) =>
+            {
+                Some(Event::Failed)
+            }
             Some(CodexEvent::Stream(StreamEvent::TurnCompleted)) => Some(Event::Completed(totals)),
             Some(CodexEvent::Stream(StreamEvent::TurnFailed)) => Some(Event::Failed),
             Some(CodexEvent::Stream(StreamEvent::TurnInterrupted)) => Some(Event::Interrupted),

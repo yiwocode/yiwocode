@@ -27,8 +27,8 @@ pub(super) async fn claim(
             AND n.holder=d.holder AND n.generation=a.generation
          WHERE t.session_id=? AND t.turn_id=? AND t.state='running' AND o.state='attempting'
          AND ((b.namespace='mock-local' AND b.native_id=CASE b.since_revision WHEN 1 THEN t.session_id ELSE b.binding_id END)
-          OR (b.namespace='pi-native' AND b.profile_id='pi' AND b.since_revision=1) OR (b.namespace='rpi-native' AND b.profile_id='rpi')) AND c.user_id=? AND c.server_id=?")
-        .bind(action.operation()).bind(&id).bind(turn).bind(&actor.user).bind(server)
+          OR (b.namespace='codex-native' AND ?='turn.steer') OR (b.namespace='pi-native' AND b.profile_id='pi' AND b.since_revision=1) OR (b.namespace='rpi-native' AND b.profile_id='rpi')) AND c.user_id=? AND c.server_id=?")
+        .bind(action.operation()).bind(&id).bind(turn).bind(action.operation()).bind(&actor.user).bind(server)
         .fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?;
     if !capable {
         return Err(Error::Unsupported);
@@ -36,7 +36,10 @@ pub(super) async fn claim(
     if used {
         return Err(Error::Conflict);
     }
-    if matches!(profile.as_str(), "pi" | "rpi") {
+    if matches!(
+        profile.as_str(),
+        "pi" | "rpi" | "codex" | "codex-1" | "codex-2"
+    ) {
         super::queue::validate_text(input, &profile)?;
     }
     let revision:i64=sqlx::query_scalar("UPDATE sessions SET revision=revision+1 WHERE session_id=? AND revision=? AND revision<9007199254740991 RETURNING revision")
