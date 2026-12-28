@@ -514,7 +514,14 @@ export function NativeSession(props: Props) {
     unsent,
   } = props;
   const { active, shared, archived, sid } = state;
-  const availability = useCapabilities(user, state, connected);
+  // A host restart can invalidate the workspace without changing its revision.
+  const missingTarget = notice?.refused && notice.code === "NOT_FOUND";
+  const availability = useCapabilities(
+    user,
+    state,
+    connected,
+    missingTarget ? notice.command : undefined,
+  );
   const composition = props.saved.data.composition;
   // A cached Ready result predating the refusal cannot prove recovery.
   const serviceRefusal = useRef<string | null>(null);
@@ -712,7 +719,12 @@ export function NativeSession(props: Props) {
     notice.code === "UNSUPPORTED_CAPABILITY";
   const warning = notice && (
     <div role="alert">
-      {modelRefused ? (
+      {missingTarget && !notice.recovered ? (
+        t(
+          "The requested resource could not be found.",
+          "找不到本次请求所需的资源。",
+        )
+      ) : modelRefused ? (
         t(
           "Check the one-turn model and inputs. In Turn settings, reselect a model or use the session default.",
           "请核对本轮模型和输入。在本轮设置中重选模型或恢复会话默认值。",

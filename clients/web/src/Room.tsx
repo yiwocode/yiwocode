@@ -504,11 +504,11 @@ function BoundRoom({
       const refused =
         error instanceof Failure &&
         !!error.code &&
-        [400, 403, 409, 410, 413, 422, 426, 429].includes(error.status);
+        [400, 403, 404, 409, 410, 413, 422, 426, 429].includes(error.status);
       if (
         state.native &&
         error instanceof Failure &&
-        error.status === 403 &&
+        (error.status === 403 || error.status === 404) &&
         !(error instanceof IdentityChanged)
       ) {
         // A write refusal does not imply that the conversation is hidden.
@@ -551,6 +551,12 @@ function BoundRoom({
         ...(action.type === "input.respond" && {
           request: action.payload.inputId,
         }),
+        recovered:
+          refused &&
+          error.status === 404 &&
+          !!nativeDraft &&
+          action.type === "turn.start" &&
+          action.payload.content[0]?.type === "text",
         resourceRefused:
           refused &&
           (error.code === "PREVIEW_EXPIRED" ||
