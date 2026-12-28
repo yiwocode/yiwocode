@@ -47,6 +47,10 @@ enum Status {
 #[serde(rename_all = "camelCase")]
 struct Catalog {
     #[serde(default)]
+    agy_role_check_failed: bool,
+    #[serde(default)]
+    agy_agents: Vec<yiwocode_protocol::native::host::AgyAgent>,
+    #[serde(default)]
     workspace_tools: bool,
     host: String,
     root: String,
@@ -65,7 +69,11 @@ impl Catalog {
         let mut data: Self = yiwocode_protocol::http::decode(1, raw)?;
         let label =
             |s: &str| !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control);
-        if data.workspace_id != workspace
+        if !yiwocode_protocol::native::host::AgyAgent::valid_list(&data.agy_agents)
+            || (data.agy_role_check_failed && !data.agy_agents.is_empty())
+            || ((data.agy_role_check_failed || !data.agy_agents.is_empty())
+                && (agent != Agent::Agy || data.status != Status::Ready))
+            || data.workspace_id != workspace
             || !label(&data.host)
             || data.root.is_empty()
             || data.root.len() > 4096
@@ -123,6 +131,20 @@ impl Catalog {
                                 })
                         })
                 }
+                models if agent == Agent::Agy => {
+                    data.status == Status::Ready
+                        && models.iter().enumerate().all(|(i, m)| {
+                            m.inputs == ["text"]
+                                && m.service_revision.is_none()
+                                && m.efforts.len() <= 2
+                                && m.efforts.iter().any(|e| e == "default")
+                                && !models[..i].iter().any(|other| other.id == m.id)
+                                && m.efforts.iter().enumerate().all(|(j, level)| {
+                                    crate::tui::valid_agy_target(&m.id, level)
+                                        && !m.efforts[..j].contains(level)
+                                })
+                        })
+                }
                 [model] => {
                     data.status == Status::Ready
                         && model.inputs == ["text"]
@@ -133,9 +155,6 @@ impl Catalog {
                             }
                             Agent::Grok => {
                                 crate::tui::valid_grok_target(&model.id, &model.default_effort)
-                            }
-                            Agent::Agy => {
-                                crate::tui::valid_agy_target(&model.id, &model.default_effort)
                             }
                             Agent::Claude => {
                                 model.default_effort == "default"
@@ -148,7 +167,7 @@ impl Catalog {
                                         &model.default_effort,
                                     )
                             }
-                            Agent::Pi | Agent::Rpi | Agent::Codex => false,
+                            Agent::Pi | Agent::Rpi | Agent::Agy | Agent::Codex => false,
                         }
                 }
                 _ => false,
@@ -317,6 +336,21 @@ impl Catalog {
 }
 
 #[test]
+fn agy_catalog_validates_the_entire_model_list() {
+    use serde_json::json;
+    let mut data = json!({"host":"test","root":"sample","workspaceId":"ws","git":true,"canManage":false,"status":"ready","profiles":[],
+        "models":[{"id":"variant-low","inputs":["text"],"efforts":["default","low"],"defaultEffort":"low"},
+            {"id":"custom/v2","inputs":["text"],"efforts":["default"],"defaultEffort":"default"}]});
+    let decode =
+        |v: &serde_json::Value| Catalog::decode(&serde_json::to_vec(v).unwrap(), "ws", Agent::Agy);
+    assert!(decode(&data).is_ok());
+    data["models"][1]["efforts"] = json!(["default", "invalid"]);
+    assert!(decode(&data).is_err());
+    data["models"][1] = data["models"][0].clone();
+    assert!(decode(&data).is_err());
+}
+
+#[test]
 fn rpi_catalog_checks_each_model_and_effort() {
     use serde_json::json;
     let catalog = json!({
@@ -481,12 +515,43 @@ impl Setup {
         self.selected = None;
     }
 
+    fn restore_agy(&mut self, previous: &Profile) {
+        // Keep the requested identity through repeated checks, even if the
+        // host temporarily reports an empty or unreadable role catalog.
+        self.choice = Some(previous.clone());
+        self.selected = self.choice.clone();
+        if self.verified().is_none() {
+            self.stale(if self.data.status == Status::Ready {
+                tr(
+                    "Role or model unavailable. Restore it and press r, or d to select defaults.",
+                    "角色或模型不可用。恢复后按 r 复查，或按 d 改选默认项。",
+                )
+            } else {
+                tr(
+                    "Restore AGY access on the host and press r to recheck.",
+                    "请在主机恢复 AGY 访问权限后按 r 复查。",
+                )
+            });
+        }
+    }
+
+    fn available(&self, row: &Profile) -> bool {
+        self.data.supports(row)
+            && (self.agent != Agent::Agy
+                || row.revision == 0
+                || self
+                    .data
+                    .agy_agents
+                    .iter()
+                    .any(|a| a.revision as u64 == row.revision))
+    }
+
     fn verified(&self) -> Option<&Profile> {
         self.selected.as_ref().filter(|row| {
             self.view == View::Session
                 && !self.title.editing()
                 && self.choice.as_ref() == Some(row)
-                && self.data.supports(row)
+                && self.available(row)
         })
     }
 
@@ -496,7 +561,7 @@ impl Setup {
             (Agent::Acp, 0) => ("acp", row.revision),
             (Agent::Pi, 0) => ("pi", row.revision),
             (Agent::Grok, 0) => ("grok", 1),
-            (Agent::Agy, 0) => ("agy", 1),
+            (Agent::Agy, 0) => ("agy", row.revision.max(1)),
             (Agent::Claude, 0) => ("claude", 1),
             (Agent::Rpi, 0) => ("rpi", row.revision.max(1)),
             (Agent::Codex, 0) => ("codex", row.service_revision.unwrap_or(1)),
@@ -834,6 +899,12 @@ impl Setup {
                 }
                 fresh.title = std::mem::take(&mut self.title);
                 fresh.choosing = self.choosing;
+                if agent == Agent::Agy
+                    && agent == self.agent
+                    && let Some(previous) = &self.choice
+                {
+                    fresh.restore_agy(previous);
+                }
                 if matches!(agent, Agent::Pi | Agent::Rpi)
                     && agent == self.agent
                     && let Some(previous) = &self.choice
@@ -893,12 +964,27 @@ impl Setup {
             Key::Char('h') if !editing && self.workspace.default => {
                 return Ok(Some(Action::Histories(self.project.clone())));
             }
+            Key::Char('d')
+                if self.agent == Agent::Agy
+                    && self.view == View::Stale
+                    && self.data.status == Status::Ready
+                    && self.choice.as_ref().is_some_and(|row| !self.available(row)) =>
+            {
+                self.choice = self.data.default_profile(self.agent);
+                self.selected = self.choice.clone();
+                self.view = View::Session;
+                self.message = tr(
+                    "Default AGY role and model selected. Review before creating.",
+                    "已选择默认 AGY 角色和模型，请核对后再创建。",
+                )
+                .into();
+            }
             _ if self.view == View::Stale => (),
             Key::Char('t') if !editing && self.view != View::Reselect => {
                 return Ok(Some(Action::Worktrees));
             }
             Key::Left | Key::Right | Key::Char('m')
-                if matches!(self.agent, Agent::Pi | Agent::Rpi)
+                if matches!(self.agent, Agent::Pi | Agent::Rpi | Agent::Agy)
                     && self.data.status == Status::Ready
                     && (self.view == View::Reselect || (ready && self.verified().is_some())) =>
             {
@@ -906,12 +992,30 @@ impl Setup {
                 self.selected = self.choice.clone();
                 self.view = View::Session;
             }
+            Key::Char('a')
+                if self.agent == Agent::Agy
+                    && ready
+                    && self.verified().is_some()
+                    && !self.data.agy_agents.is_empty() =>
+            {
+                if let Some(row) = &mut self.choice {
+                    let roles = &self.data.agy_agents;
+                    let next = roles
+                        .iter()
+                        .position(|r| r.revision as u64 == row.revision)
+                        .map_or(0, |i| i + 1);
+                    row.revision = roles.get(next).map_or(0, |r| r.revision as u64);
+                    self.selected = self.choice.clone();
+                }
+            }
             Key::Enter if self.agent != Agent::Codex && ready => {
                 return self.create(wire, token).await;
             }
             Key::Char('[' | ']')
-                if matches!(self.agent, Agent::Claude | Agent::Pi | Agent::Rpi)
-                    && ready
+                if matches!(
+                    self.agent,
+                    Agent::Claude | Agent::Pi | Agent::Rpi | Agent::Agy
+                ) && ready
                     && self.verified().is_some() =>
             {
                 self.change(false, pressed == Key::Char(']'));
@@ -1081,7 +1185,33 @@ impl Setup {
                 &ui_format!("  Thinking   {}", "  思考等级   {}", row.effort),
                 width,
             );
-            if matches!(self.agent, Agent::Pi | Agent::Rpi) {
+            if self.agent == Agent::Agy && data.agy_role_check_failed {
+                wrap(
+                    &mut frame.rows,
+                    tr(
+                        "  Can't verify AGY roles. Check agy agent on the host, then r.",
+                        "  无法核实角色。请在主机检查 agy agent 后按 r。",
+                    ),
+                    width,
+                );
+            }
+            if self.agent == Agent::Agy && !data.agy_agents.is_empty() {
+                let role = data
+                    .agy_agents
+                    .iter()
+                    .find(|r| r.revision as u64 == row.revision)
+                    .map_or(tr("Default agent", "默认角色"), |a| a.name.as_str());
+                wrap(
+                    &mut frame.rows,
+                    &ui_format!(
+                        "  Agent      {}   a change",
+                        "  角色       {}   a 切换",
+                        role
+                    ),
+                    width,
+                );
+            }
+            if matches!(self.agent, Agent::Pi | Agent::Rpi | Agent::Agy) {
                 frame.rows.push(
                     tr(
                         "  m or ← → model   [ or ] thinking level",
@@ -1191,6 +1321,11 @@ impl Setup {
                         tr(
                             "  Operations needing approval stop. If login or history changes, start a new session.",
                             "  需要审批时操作会停止。登录或历史发生变化后请新建会话。",
+                        )
+                    } else if self.agent == Agent::Agy {
+                        tr(
+                            "  Approval requests are denied. Resume with the same host account.",
+                            "  需要审批的操作会被拒绝。请用同一主机账号接续会话。",
                         )
                     } else if self.agent == Agent::Acp {
                         tr(

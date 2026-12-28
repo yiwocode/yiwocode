@@ -128,7 +128,7 @@ pub(super) fn enabled(state: &Snapshot) -> bool {
         }
         Some(Agent::Agy) => {
             provider.as_str() == "agy"
-                && b.profile_revision == 1
+                && (b.profile_revision == 1 || (1 << 52..1 << 53).contains(&b.profile_revision))
                 && crate::tui::valid_agy_target(model.as_str(), effort.as_str())
         }
         Some(Agent::Claude) => {
@@ -950,6 +950,11 @@ impl Room {
             codex_choice(&self.draft)
         } else if matches!(action, Command::Send)
             && (claude(state)
+                || (agy(state)
+                    && ((self.draft.trim_start().starts_with("/json ")
+                        && self.coding.capabilities.has("output.structured"))
+                        || (self.draft.trim_start().starts_with("/mode ")
+                            && self.coding.capabilities.has("permission.mode"))))
                 || (pi(state) || rpi(state))
                     && (self.draft.trim_start().starts_with("/rename ")
                         || self.draft.trim_start().starts_with("/extension ")
@@ -1082,11 +1087,24 @@ impl Room {
                 .into();
                 return self.refresh_after_write(wire, token).await;
             }
-            Err(Error::Conflict | Error::RateLimited | Error::Status(400 | 413 | 422)) => {
-                self.notice = tr(
-                    "Request refused or changed. Review the current session.",
-                    "请求被拒绝或已失效。请核对当前会话。",
-                )
+            Err(
+                error @ (Error::Conflict | Error::RateLimited | Error::Status(400 | 413 | 422)),
+            ) => {
+                self.notice = if matches!(error, Error::Status(422))
+                    && agy(self.snapshot())
+                    && matches!(action, Command::Send)
+                {
+                    self.coding.capabilities.invalidate();
+                    tr(
+                        "Not sent. Check AGY login, model and role. Tab → /status to recheck.",
+                        "未发送。请检查 AGY 登录、模型和角色，再用 Tab → /status 复查。",
+                    )
+                } else {
+                    tr(
+                        "Request refused or changed. Review the current session.",
+                        "请求被拒绝或已失效。请核对当前会话。",
+                    )
+                }
                 .into();
                 let refusal = self.notice.clone();
                 self.refresh_after_write(wire, token).await?;

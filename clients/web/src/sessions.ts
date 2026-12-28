@@ -559,7 +559,12 @@ export function checkGrokTarget(model: string, effort: string) {
   check(nativeModel(model) && effort === "default");
 }
 export function checkAgyTarget(model: string, effort: string) {
-  check(nativeModel(model) && effort === "default");
+  check(
+    nativeModel(model) &&
+      ["default", "none", "low", "medium", "high", "xhigh", "max"].includes(
+        effort,
+      ),
+  );
 }
 export function checkClaudeTarget(model: string, effort: string) {
   check(
@@ -608,7 +613,7 @@ function nativeTarget(binding: Data) {
     binding.provider === provider &&
       (provider === "codex" || provider === "acp" || rpi
         ? revision > 0
-        : revision === 1),
+        : revision === 1 || (provider === "agy" && revision >= 2 ** 52)),
   );
   const model = safeText(binding.model);
   const effort = safeText(binding.effort);

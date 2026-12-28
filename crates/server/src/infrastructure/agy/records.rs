@@ -72,13 +72,30 @@ impl Agy {
                 .identity
                 .occupied_step
                 .is_some_and(|last| index <= last)
-            || !step["subagent_info"].is_null()
             || !step["error"].is_null()
         {
             return Err(AgyError::Protocol);
         }
+        if step["step_type"] == "subagent" {
+            let tools = self.coding.as_mut().ok_or(AgyError::Unsupported)?;
+            if tools.format_start.is_some() || !matches!(self.phase, Phase::Input | Phase::Response)
+            {
+                return Err(AgyError::Protocol);
+            }
+            if tools.subagent(step, index)? {
+                self.identity.last_step = Some(index);
+            }
+            self.phase = Phase::Input;
+            return Ok(());
+        }
+        if !step["subagent_info"].is_null() {
+            return Err(AgyError::Protocol);
+        }
         if let Some(tools) = &mut self.coding {
-            if step["step_type"] == "tool" && matches!(self.phase, Phase::Input | Phase::Response) {
+            if tools.format_start.is_none()
+                && step["step_type"] == "tool"
+                && matches!(self.phase, Phase::Input | Phase::Response)
+            {
                 if tools.update(step, index, &self.identity.cwd)? {
                     if step["state"] == "ERROR" {
                         self.identity.occupied_step = Some(index);
@@ -106,7 +123,40 @@ impl Agy {
                 events.push(StreamEvent::TurnStarted);
                 self.phase = Phase::Input;
             }
+            // AGY may add a formatting request after the initial response.
+            // This is not a second dispatch. Only accept it once and only
+            // while explicitly waiting for a structured result.
+            (Some("user_input"), Phase::Response)
+                if done
+                    && step["text_delta"].is_null()
+                    && let Some(tools) = &mut self.coding
+                    && tools.fields.is_some()
+                    && tools.format_start.is_none() =>
+            {
+                tools.format_start = Some(self.text.len());
+                self.phase = Phase::Input;
+            }
+            (Some("finish"), Phase::Response)
+                if done
+                    && step["text_delta"].is_null()
+                    && self.coding.as_ref().is_some_and(|t| t.fields.is_some()) =>
+            {
+                self.phase = Phase::Checkpoint;
+            }
             (Some("system_message"), Phase::Input) if done && step["text_delta"].is_null() => {}
+            (Some("system_message"), Phase::Response)
+                if done
+                    && step["text_delta"].is_null()
+                    && self
+                        .coding
+                        .as_ref()
+                        .is_some_and(|tools| tools.child_notice && tools.fields.is_none()) =>
+            {
+                if let Some(tools) = &mut self.coding {
+                    tools.child_notice = false;
+                }
+                self.phase = Phase::Input;
+            }
             (Some("agent_response"), Phase::Input | Phase::Output(_)) => {
                 if self.phase == Phase::Input {
                     self.phase = Phase::Output(index);
@@ -122,7 +172,9 @@ impl Agy {
                     }
                     if !delta.is_empty() {
                         self.text.push_str(delta);
-                        events.push(StreamEvent::Text(delta.into()));
+                        if !self.coding.as_ref().is_some_and(|t| t.fields.is_some()) {
+                            events.push(StreamEvent::Text(delta.into()));
+                        }
                     }
                 }
                 if done {
@@ -169,6 +221,21 @@ impl Agy {
                     && (result["error"].is_null() || result["error"] == "")
                     && result["finished_reason"].is_null() =>
             {
+                if let Some(tools) = &mut self.coding {
+                    if let Some(fields) = &tools.fields {
+                        let value = &result["structured_output"];
+                        let final_text = &self.text[tools.format_start.unwrap_or(0)..];
+                        if self.phase != Phase::Checkpoint
+                            || fields.schema() != result["json_schema"]
+                            || !fields.accepts(value)
+                            || yiwocode_protocol::checked_json(final_text.as_bytes())? != *value
+                        {
+                            return Err(AgyError::Protocol);
+                        }
+                        events.push(StreamEvent::Text(final_text.into()));
+                    }
+                    tools.usage = usage(&result["usage"]);
+                }
                 self.text.zeroize();
                 self.completed = self.completed.checked_add(1).ok_or(AgyError::Limit)?;
                 self.phase = Phase::Idle;
@@ -200,5 +267,64 @@ impl Agy {
             _ => return Err(AgyError::Protocol),
         }
         Ok(())
+    }
+}
+
+// Explicit continuation reports conversation counters. A cache read may
+// exceed the input count. Never add or subtract fields to infer a turn.
+fn usage(value: &Value) -> Option<crate::infrastructure::coding::NativeTotals> {
+    let map = value.as_object()?;
+    let count = |key| match map.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(v) => v
+            .as_u64()
+            .filter(|v| *v <= crate::domain::display::MAX)
+            .map(Some),
+    };
+    let input = count("input_tokens")?;
+    let output = count("output_tokens")?;
+    let reasoning = count("thinking_tokens")?;
+    let cache_read = count("cache_read_tokens")?;
+    let total = count("total_tokens")?;
+    [input, output, reasoning, cache_read, total]
+        .iter()
+        .any(Option::is_some)
+        .then_some(crate::infrastructure::coding::NativeTotals::Agy {
+            input,
+            output,
+            reasoning,
+            cache_read,
+            total,
+        })
+}
+
+#[test]
+fn agy_usage_is_binding_scoped_and_disjoint_from_other_providers() {
+    use crate::domain::display::{Content, Scope};
+    let counters = serde_json::json!({"input_tokens":0,"cache_read_tokens":17,"thinking_tokens":7,"private":"secret"});
+    let totals = usage(&counters).unwrap();
+    assert!(!serde_json::to_string(&totals).unwrap().contains("private"));
+    assert!(totals.metrics("grok", "t").is_none());
+    let metrics = usage(&counters).unwrap().metrics("agy", "t").unwrap();
+    assert_eq!(metrics.len(), 3);
+    assert!(metrics.iter().all(|i| matches!(
+        i.content,
+        Content::Metric {
+            scope: Scope::Binding,
+            ..
+        }
+    )));
+    assert!(
+        metrics
+            .iter()
+            .any(|i| i.key == "usage.input"
+                && matches!(i.content, Content::Metric { value: 0., .. }))
+    );
+    for value in [
+        serde_json::json!({}),
+        serde_json::json!({"input_tokens":1,"output_tokens":-1}),
+        serde_json::json!({"total_tokens":9007199254740992_u64}),
+    ] {
+        assert!(usage(&value).is_none());
     }
 }

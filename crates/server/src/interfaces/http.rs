@@ -285,7 +285,7 @@ where
         let connection = builder
             .serve_connection(TokioIo::new(stream), service)
             .with_upgrades();
-        // Only an authenticated native open or transfer confirmation can
+        // Only an authorized native inspection, open or transfer confirmation can
         // extend the ordinary connection deadline for the host handshake.
         tokio::pin!(connection);
         let result = match timeout(CONNECTION_LIMIT, &mut connection).await {
@@ -690,11 +690,19 @@ where
                     drop(state);
                     use yiwocode_protocol::native::listing::Lookup;
                     let context = Lookup::decode(request.uri().query()).ok_or(InvalidArgument)?;
+                    use crate::domain::native::Provider;
+                    let host_check = plan.scope.provider == Provider::Agy
+                        && context == Lookup::Host
+                        && plan.scope.state == "idle"
+                        && !plan.scope.held;
                     if context != Lookup::Basic
-                        && (plan.scope.provider != crate::domain::native::Provider::Claude
-                            || plan.inspection.is_none())
+                        && (plan.inspection.is_none()
+                            || !(host_check || plan.scope.provider == Provider::Claude))
                     {
                         return Err(InvalidArgument);
+                    }
+                    if plan.scope.provider == crate::domain::native::Provider::Agy {
+                        extended.set(16);
                     }
                     let reading = plan.inspect(context).await.map_err(projects::error)?;
                     let mut state = service.lock().await;
@@ -909,6 +917,16 @@ where
                         .map_err(projects::error)?;
                     if let Output::PlanSetup(plan) = result {
                         drop(state);
+                        use crate::application::login::onboarding::{Intent, Request};
+                        if matches!(
+                            plan.request,
+                            Request::Native(
+                                _,
+                                Intent::Inspect(crate::domain::native::Provider::Agy, _)
+                            )
+                        ) {
+                            extended.set(16);
+                        }
                         let observation = plan.inspect().await.map_err(projects::error)?;
                         return service
                             .lock()

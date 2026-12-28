@@ -234,7 +234,7 @@ test("Grok only accepts its host-bound text target", () => {
     expect(() => read(changes)).toThrow();
 });
 
-test("AGY only accepts its host-bound text target", () => {
+test("AGY checks every discovered text model and effort", () => {
   const target = {
     id: "gemini-4-neon-low",
     inputs: ["text"],
@@ -253,6 +253,33 @@ test("AGY only accepts its host-bound text target", () => {
       workspaceId,
       "agy",
     );
+  const alternative = {
+    ...target,
+    id: "alternate-medium",
+    efforts: ["default", "medium"],
+    defaultEffort: "medium",
+  };
+  const role = { name: "atlas-reader", revision: 2 ** 52 + 5 };
+  expect(read({ agyAgents: [role] }).agyAgents).toEqual([role]);
+  for (const agyAgents of [
+    [role, role],
+    [{ ...role, name: "--mode" }],
+    [{ ...role, revision: 1 }],
+  ])
+    expect(() => read({ agyAgents })).toThrow();
+  expect(read({ models: [target, alternative] }).models).toEqual([
+    target,
+    alternative,
+  ]);
+  for (const bad of [
+    target,
+    { ...alternative, efforts: ["medium", "unsafe"] },
+    { ...alternative, efforts: ["medium"] },
+    { ...alternative, efforts: ["default", "medium", "high"] },
+    { ...alternative, inputs: ["text", "audio"] },
+  ]) {
+    expect(() => read({ models: [target, bad] })).toThrow();
+  }
   expect(read({}).models).toEqual([target]);
   expect(
     read({ models: [{ ...target, id: "next/model:1" }] }).models[0]?.id,
@@ -1359,6 +1386,25 @@ test("Codex completions describe the enabled native route", () => {
         (id) => id === route.feature,
       ),
     ).toBe(route.hint.en);
+});
+
+test("AGY accepts one planning task or closed JSON request without a Claude session", () => {
+  expect(turn("/mode plan  task", undefined)).toEqual({
+    prompt: " task",
+    choice: { permissionMode: "plan" },
+  });
+  expect(turn("/json n:integer task", undefined)).toEqual({
+    prompt: "task",
+    choice: { outputFields: { n: "integer" } },
+  });
+  for (const draft of [
+    "/mode auto test",
+    "/mode plan   ",
+    "/json n:object task",
+    "/agent Plan task",
+  ]) {
+    expect(turn(draft, undefined)).toBeUndefined();
+  }
 });
 
 test("ACP preserves opaque model IDs with or without a provider", () => {

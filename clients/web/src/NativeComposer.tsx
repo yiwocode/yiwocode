@@ -4,6 +4,7 @@ import { Icon } from "./Workbench";
 import { downloadBranch } from "./branchExport";
 import {
   commandHint,
+  jsonHint,
   reviewUnavailable,
   fetchUnavailable,
 } from "./commandHint";
@@ -214,6 +215,10 @@ export function NativeComposer({
       }
     for (const name of branches)
       offered.push({ id: name, name, source: "native", generation });
+    if (target.provider === "agy" && availability.has("permission.mode"))
+      offered.push({ id: "mode", name: "mode", generation, source: "native" });
+    if (target.provider === "agy" && availability.has("output.structured"))
+      offered.push({ id: "json", name: "json", generation, source: "native" });
     if (target.provider === "claude" && availability.report?.claude)
       for (const { name, feature, gate } of choices) {
         if (!availability.has(feature)) continue;
@@ -354,8 +359,12 @@ export function NativeComposer({
       warn((current) => (current === unavailableCommand ? "" : current));
   }, [resource, unavailableCommand]);
   const mode =
-    target.provider === "claude" &&
     route.kind === "action" &&
+    (target.provider === "claude" ||
+      (target.provider === "agy" &&
+        ((route.entry.id === "json" && availability.has("output.structured")) ||
+          (route.entry.id === "mode" &&
+            availability.has("permission.mode"))))) &&
     choices.some(({ name }) => name === route.entry.id)
       ? route.entry.id
       : undefined;
@@ -966,7 +975,15 @@ export function NativeComposer({
         return;
       }
       warn(
-        piFamily ? piStatusHint : reason(availability.report.status, t, agent),
+        piFamily
+          ? piStatusHint
+          : reason(
+              availability.report.status,
+              t,
+              agent,
+              undefined,
+              availability.report.agyRole?.state,
+            ),
       );
       return;
     }
@@ -1604,6 +1621,17 @@ export function NativeComposer({
                 )}
           </div>
         )}
+        {!readOnly && mode === "mode" && target.provider === "agy" && (
+          <p role="status">
+            {t(
+              "/mode plan followed by a task · AGY planning mode for this turn only. Host rules still apply.",
+              "输入 /mode plan 和任务 · 只在本轮使用 AGY 规划模式。仍遵循主机规则。",
+            )}
+          </p>
+        )}
+        {!readOnly && mode === "json" && target.provider === "agy" && (
+          <p role="status">{jsonHint(output, t)}</p>
+        )}
         {!readOnly && mode && info && (
           <div role="status">
             {hasItems || inputs.effort
@@ -1716,7 +1744,13 @@ export function NativeComposer({
             ? availability.report &&
               availability.report.status !== "ready" && (
                 <div role="alert">
-                  {reason(availability.report.status, t, agent)}
+                  {reason(
+                    availability.report.status,
+                    t,
+                    agent,
+                    undefined,
+                    availability.report.agyRole?.state,
+                  )}
                 </div>
               )
             : notice && <div role="alert">{notice}</div>}
@@ -2112,7 +2146,10 @@ export function NativeComposer({
               </>
             ) : (
               <>
-                {agent} · {target.model} · {target.effort}
+                {agent}
+                {availability.report?.agyRole?.name &&
+                  " · " + availability.report.agyRole.name}{" "}
+                · {target.model} · {target.effort}
                 {target.provider === "pi" ||
                 (target.provider === "rpi" && deviceFiles)
                   ? t(" · Files with @", " · 使用 @ 添加文件")

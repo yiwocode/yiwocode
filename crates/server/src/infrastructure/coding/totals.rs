@@ -11,6 +11,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub(crate) enum NativeTotals {
+    Agy {
+        input: Option<u64>,
+        output: Option<u64>,
+        reasoning: Option<u64>,
+        cache_read: Option<u64>,
+        total: Option<u64>,
+    },
     Claude {
         input: Option<u64>,
         output: Option<u64>,
@@ -207,34 +214,24 @@ impl NativeTotals {
                     cache_write,
                     total,
                 },
-            ) => {
-                let mut items = Vec::new();
-                for (key, tokens) in [
-                    ("usage.input", Some(input)),
-                    ("usage.output", Some(output)),
-                    ("usage.reasoning", Some(reasoning)),
-                    ("usage.cache_read", Some(cache_read)),
-                    ("usage.cache_write", cache_write),
-                    ("usage.total", Some(total)),
-                ] {
-                    let Some(value) = tokens else { continue };
-                    if value > MAX {
-                        return None;
-                    }
-                    items.push(Item {
-                        key: key.into(),
-                        content: Content::Metric {
-                            value: value as f64,
-                            unit: "tokens".into(),
-                            source: Native,
-                            scope: Scope::Binding,
-                            window_ms: None,
-                            label: None,
-                        },
-                    });
-                }
-                items
-            }
+            ) => binding_items([
+                Some(input),
+                Some(output),
+                Some(reasoning),
+                Some(cache_read),
+                cache_write,
+                Some(total),
+            ])?,
+            (
+                "agy",
+                Self::Agy {
+                    input,
+                    output,
+                    reasoning,
+                    cache_read,
+                    total,
+                },
+            ) => binding_items([input, output, reasoning, cache_read, None, total])?,
             _ => return None,
         };
         if items.is_empty() {
@@ -242,4 +239,36 @@ impl NativeTotals {
         }
         project(items.iter())
     }
+}
+
+fn binding_items(counts: [Option<u64>; 6]) -> Option<Vec<Item>> {
+    let mut items = Vec::new();
+    for (key, tokens) in [
+        "usage.input",
+        "usage.output",
+        "usage.reasoning",
+        "usage.cache_read",
+        "usage.cache_write",
+        "usage.total",
+    ]
+    .into_iter()
+    .zip(counts)
+    {
+        let Some(value) = tokens else { continue };
+        if value > MAX {
+            return None;
+        }
+        items.push(Item {
+            key: key.into(),
+            content: Content::Metric {
+                value: value as f64,
+                unit: "tokens".into(),
+                source: Native,
+                scope: Scope::Binding,
+                window_ms: None,
+                label: None,
+            },
+        });
+    }
+    Some(items)
 }

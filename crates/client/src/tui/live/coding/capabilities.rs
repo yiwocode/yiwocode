@@ -45,6 +45,7 @@ impl Drop for Pending {
     }
 }
 struct Report {
+    agent: Option<String>,
     connection_bound: bool,
     resources: Vec<Resource>,
     cycle: Vec<CycleChoice>,
@@ -141,11 +142,47 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         entries.push((FEATURES[index], status));
     }
     entries.sort_by_key(|(_, s)| *s);
+    use yiwocode_protocol::native::host::{AgyAgent, AgyRole};
+    let mut agent = None;
+    let mut repair = None;
+    if let Some(value) = data.get("agyRole") {
+        if !super::agy(state) || !AgyAgent::valid_revision(data["profileRevision"].as_i64()?) {
+            return None;
+        }
+        match serde_json::from_value::<AgyRole>(value.clone()).ok()? {
+            AgyRole::Selected { name }
+                if AgyAgent::valid_name(&name) && data["status"] == "ready" =>
+            {
+                agent = Some(name)
+            }
+            AgyRole::Missing if data["status"] == "unsupported" => {
+                repair = Some(tr(
+                    "AGY role missing. Restore it on the host and press Ctrl+R.",
+                    "AGY 角色缺失。请在主机恢复原角色后按 Ctrl+R。",
+                ))
+            }
+            AgyRole::Unavailable if data["status"] == "unavailable" => {
+                repair = Some(tr(
+                    "Can't verify AGY roles. Check agy agent on the host, then Ctrl+R.",
+                    "无法核实角色。请在主机检查 agy agent 后按 Ctrl+R。",
+                ))
+            }
+            _ => return None,
+        }
+    }
     let message = match data["status"].as_str()? {
         "ready" => tr("Ready", "就绪"),
         "missing" => tr(
             "Install on the server host, then recheck.",
             "请在服务主机上安装后重新检查。",
+        ),
+        "unsupported" if super::agy(state) => tr(
+            "AGY unverified. Restore host login and home, then Ctrl+R or start a new session.",
+            "无法核实 AGY。请恢复主机原登录和主目录后按 Ctrl+R 复查，或新建会话。",
+        ),
+        "signedOut" if super::agy(state) => tr(
+            "Run agy login with the original account on the service host. Ctrl+R to recheck.",
+            "请在服务主机用 agy login 恢复原账号后按 Ctrl+R 复查。",
         ),
         "unsupported" if super::codex(state) => tr(
             "Restore the original Codex service, then Ctrl+R, or start a new session.",
@@ -214,6 +251,87 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
     }
     let mut notices = Vec::new();
     let mut details = Vec::new();
+    if let Some(value) = data.get("agyHost") {
+        if !super::agy(state)
+            || lookup != Lookup::Host
+            || data["status"] != "ready"
+            || turn(state) != "idle"
+        {
+            return None;
+        }
+        use yiwocode_protocol::native::host::{AgyHost, Inventory};
+        let host: AgyHost = serde_json::from_value(value.clone()).ok()?;
+        if !host.valid() || agent.is_some() && agent != host.selected_agent {
+            return None;
+        }
+        if let Some(quota) = host.quota {
+            for b in quota {
+                details.push(format!(
+                    "{} · {} · {} · {:.2}%",
+                    tr("Quota remaining", "剩余额度"),
+                    b.group,
+                    b.window,
+                    f64::from(b.remaining) / 100.
+                ));
+            }
+        } else {
+            details.push(
+                tr(
+                    "Quota unknown · Check agy usage",
+                    "额度未知 · 请检查 agy usage",
+                )
+                .into(),
+            );
+        }
+        let unknown = tr("Unknown", "未知");
+        let count = |v: Option<Inventory>| {
+            v.map_or_else(
+                || unknown.to_owned(),
+                |i| format!("{}/{} {}", i.enabled, i.total, tr("enabled", "已启用")),
+            )
+        };
+        details.push(format!(
+            "{} · {}",
+            tr(
+                "This conversation · First 100 entries",
+                "当前会话 · 前 100 条"
+            ),
+            match host.conversation_listed {
+                Some(true) => tr("Listed", "已列出"),
+                Some(false) => tr("Not listed", "未列出"),
+                None => unknown,
+            }
+        ));
+        details.push(format!(
+            "{} · {}",
+            tr("Remote control daemon", "远程控制服务"),
+            match host.daemon_active {
+                Some(true) => tr("Active", "运行中"),
+                Some(false) => tr("Inactive", "未运行"),
+                None => unknown,
+            }
+        ));
+        details.push(format!("MCP · {}", count(host.mcp)));
+        details.push(format!(
+            "{} · {}",
+            tr("Plugins", "插件"),
+            count(host.plugins)
+        ));
+        if let Some(name) = &host.selected_agent {
+            details.push(format!("{} · {}", tr("AGY agent", "AGY 角色"), name));
+        }
+        details.push(format!(
+            "{} · {}",
+            tr("Agent choices", "Agent 选项"),
+            match host.has_agents {
+                Some(true) => tr("Listed", "已列出"),
+                Some(false) => tr("None listed", "未列出"),
+                None => unknown,
+            }
+        ));
+        details.push(tr("Host · agy server status, plugins, remote pairing and history maintenance. Check the exact conversation before changing it. This session uses a separate process.","主机 · agy server status、插件、远程配对和历史维护。修改历史前请核对会话。本会话使用独立进程。").into());
+        details.push(tr("Host · agy conversations list, agy agent, agy plugin list, agy mcp list, agy remote-control status · Ctrl+R","主机 · agy conversations list、agy agent、agy plugin list、agy mcp list、agy remote-control status · Ctrl+R").into());
+    }
     if let Some(value) = data.get("turnDefaults") {
         use yiwocode_protocol::native::defaults::{DeliveryMode, TurnDefaults};
         if !(pi(state) || super::rpi(state)) || data["status"] != "ready" || data["state"] != "idle"
@@ -514,6 +632,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         vec![]
     };
     Some(Report {
+        agent,
         connection_bound: acp,
         resources,
         cycle,
@@ -525,7 +644,7 @@ fn decode(data: Value, state: &Snapshot, lookup: Lookup) -> Option<Report> {
         details,
         observed,
         ready: data["status"] == "ready",
-        message,
+        message: repair.unwrap_or(message),
         literal: data["literal"].as_bool()?,
         entries,
     })
@@ -535,6 +654,7 @@ impl Menu {
     #[cfg(test)]
     pub(super) fn enable(&mut self, feature: &'static str) {
         self.report = Some(Report {
+            agent: None,
             connection_bound: false,
             claude: None,
             ready: true,
@@ -671,6 +791,9 @@ impl Menu {
             self.has("session.fork") && (!branch.clear || self.has("display.clear"))
         }
     }
+    pub(super) fn agent(&self) -> Option<&str> {
+        self.report.as_ref()?.agent.as_deref()
+    }
     pub(super) fn branch_pending(&self) -> bool {
         self.claude().is_some_and(|s| s.fork_pending)
     }
@@ -708,11 +831,11 @@ impl Menu {
     pub(super) fn open(&mut self) {
         // A background probe can race a prompt transition. Retry once on
         // explicit entry without replacing a live lookup or a denial.
-        // An ACP connection can disappear without a new session revision.
+        // A process or a named role can disappear without a new session revision.
         if self
             .report
             .as_ref()
-            .is_none_or(|report| report.connection_bound)
+            .is_none_or(|report| report.connection_bound || report.agent.is_some())
             && self.pending.is_none()
         {
             self.report = None;
@@ -836,6 +959,11 @@ impl Menu {
             return;
         };
         frame.rows.push(report.message.into());
+        if let Some(agent) = &report.agent {
+            frame
+                .rows
+                .push(ui_format!("AGY agent · {agent}", "AGY 角色 · {agent}"));
+        }
         if let Some(yiwocode_protocol::native::listing::Listing::Config {
             layers: Some(layers),
             ..
@@ -962,6 +1090,11 @@ impl Menu {
                         "此服务器仅支持 Grok 文本对话，工具已停用。",
                     )
                 }
+            } else if super::agy(state) && report.ready && turn(state) == "idle" {
+                tr(
+                    "Ctrl+R · Host and quota. Host rules apply. AGY denies approval requests.",
+                    "Ctrl+R · 检查主机与额度。遵循主机规则，需审批的操作会被拒绝。",
+                )
             } else if policy && !host_tools {
                 tr(
                     "This server supports AGY text only. Tools are disabled.",
@@ -1072,7 +1205,9 @@ impl Room {
         if self.coding.capabilities.scoped.as_ref() == Some(&scope) {
             return;
         }
+        let host = super::agy(state) && turn(state) == "idle" && self.coding.capabilities.details;
         let lookup = std::mem::take(&mut self.coding.capabilities.lookup);
+        let lookup = if host { Lookup::Host } else { lookup };
         let path = format!("sessions/{}/capabilities{}", self.id(), lookup.suffix());
         let token = Zeroizing::new(token.to_owned());
         let wire = wire.clone();
@@ -1100,6 +1235,7 @@ impl Room {
             Err(oneshot::error::TryRecvError::Empty) => return false,
             Ok(Ok(data)) => decode(data, self.replay.snapshot(), pending.lookup),
             Ok(Err(Error::Denied | Error::Status(403))) => Some(Report {
+                agent: None,
                 connection_bound: false,
                 claude: None,
                 message: tr(
@@ -1218,6 +1354,12 @@ impl Room {
                 items.push("effort");
             }
             let menu = &self.coding.capabilities;
+            if super::agy(self.snapshot()) && menu.has("permission.mode") {
+                items.push("mode");
+            }
+            if super::agy(self.snapshot()) && menu.has("output.structured") {
+                items.push("json");
+            }
             if super::codex(self.snapshot()) {
                 if menu.has("agent.delegate") {
                     items.push("subagent");
@@ -1541,14 +1683,26 @@ impl Room {
                 _ => (),
             }
         }
-        if super::claude(self.snapshot())
+        if super::agy(self.snapshot())
+            && self.draft.trim_start().starts_with("/mode ")
+            && self.editor_active()
+        {
+            return Some(
+                tr(
+                    "/mode plan task · AGY planning for this turn. Host rules apply.",
+                    "/mode plan 任务 · 仅本轮使用 AGY 规划模式。仍遵循主机规则。",
+                )
+                .into(),
+            );
+        }
+        if (super::claude(self.snapshot()) || super::agy(self.snapshot()))
             && self.draft.trim_start().starts_with("/json ")
             && self.editor_active()
         {
             return Some(
                 tr(
-                    "Claude · /json count:integer,ok:boolean task · string integer number boolean",
-                    "Claude · /json count:integer,ok:boolean 任务 · string integer number boolean",
+                    "/json count:integer,ok:boolean task · string integer number boolean",
+                    "/json count:integer,ok:boolean 任务 · string integer number boolean",
                 )
                 .into(),
             );
@@ -1694,6 +1848,12 @@ impl Room {
                         "Claude · review code · Read and ReportFindings",
                         "Claude · 代码审查 · Read 和 ReportFindings",
                     ),
+                    "mode" if !super::claude(self.snapshot()) => {
+                        tr("Plan this turn", "规划本轮任务")
+                    }
+                    "json" if !super::claude(self.snapshot()) => {
+                        tr("JSON fields and task", "JSON 字段和任务")
+                    }
                     "agent" | "style" | "autocompact" | "tools" | "mcp-read" | "mcp-reconnect"
                     | "mcp-call" | "mcp-tool" | "watch" | "job" | "read-state" | "root"
                     | "init" | "skill" | "suggest" | "deny-tools" | "checkpoint" | "rewind"
@@ -2285,6 +2445,7 @@ impl Room {
         if let Some(name) = action_name(&self.draft)
             && name.strip_prefix('/').and_then(shortcuts::action).is_some()
             && (super::claude(self.replay.snapshot())
+                || (super::agy(self.replay.snapshot()) && matches!(name, "/json" | "/mode"))
                 || ((pi(self.replay.snapshot()) || super::rpi(self.replay.snapshot()))
                     && name == "/rename"))
             && self.position.delivery.is_none()
@@ -2296,6 +2457,12 @@ impl Room {
                 && (!choice.requires_shell() || menu.has("tools.shell"))
                 && (pi(self.replay.snapshot())
                     || super::rpi(self.replay.snapshot())
+                    || (super::agy(self.replay.snapshot())
+                        && matches!(
+                            choice,
+                            yiwocode_protocol::native::turn::Choice::OutputFields(_)
+                                | yiwocode_protocol::native::turn::Choice::PermissionMode(_)
+                        ))
                     || menu.claude().is_some_and(|info| choice.available(info)))
             {
                 return action;
@@ -2491,8 +2658,14 @@ mod tests {
         menu.scoped = Some(scope.clone());
         menu.enable("extension.ui.select");
         menu.open();
-        assert_eq!(menu.scoped, Some(scope));
+        assert_eq!(menu.scoped, Some(scope.clone()));
         assert!(menu.has("extension.ui.select"));
+        menu.report.as_mut().unwrap().agent = Some("reader".into());
+        menu.open();
+        assert!(menu.scoped.is_none());
+        assert!(menu.report.is_none());
+        menu.scoped = Some(scope);
+        menu.enable("extension.ui.select");
         menu.report.as_mut().unwrap().connection_bound = true;
         menu.open();
         assert!(menu.scoped.is_none());

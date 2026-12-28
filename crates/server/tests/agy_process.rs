@@ -20,6 +20,10 @@ fn agy_worker_reaps_separate_sessions_before_exit() {
     fs::write(
         &program,
         r#"#!/bin/sh
+case " $* " in
+  *" --mode plan "*) ;;
+  *) exit 2 ;;
+esac
 trap 'exit 1' INT
 setsid sh -c 'echo $$; exec sleep 5' &
 read -r line
@@ -31,6 +35,7 @@ exit 0
     for (signal, code) in [(None, 0), (Some(Signal::INT), 1), (Some(Signal::TERM), 2)] {
         let mut worker = Command::new(env!("CARGO_BIN_EXE_yiwocoded"))
             .env_clear()
+            .env("YIWOCODE_AGY_WORKER_MODE", "plan")
             .env(
                 "PATH",
                 std::env::join_paths([dir.as_path(), Path::new("/usr/bin"), Path::new("/bin")])

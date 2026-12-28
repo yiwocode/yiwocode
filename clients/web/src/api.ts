@@ -208,7 +208,12 @@ export async function request(
             "action" in body &&
             body.action === "reopen")
         ? 45000
-        : 8000,
+        : path.endsWith("/commands") ||
+            path.endsWith("/capabilities") ||
+            path.endsWith("/capabilities?inspect=host") ||
+            path.endsWith("provider=agy")
+          ? 23000
+          : 8000,
   );
   const reply = await fetch(apiRoot() + path, {
     credentials: "same-origin",

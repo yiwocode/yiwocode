@@ -3,7 +3,7 @@
 use super::super::{locations, writers};
 use super::{Clock, Error, Failure, PasswordSession, ProjectResult, SessionId, Store};
 use crate::{
-    application::login::capabilities::{Plan, Scope},
+    application::login::capabilities::{Details, Plan, Scope},
     domain::native::Provider,
     infrastructure::roots::inputs::setup::SetupHost,
 };
@@ -235,7 +235,24 @@ pub(super) async fn plan(
     } else {
         None
     };
+    let agy_usage = if provider == Provider::Agy {
+        let last = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT json_extract(e.payload,'$.nativeUsage.agy') FROM events e
+             JOIN commands c ON e.command_id=c.command_id AND c.session_id=e.session_id
+             WHERE e.session_id=? AND e.kind='turn.completed' AND c.binding_id=?
+             ORDER BY e.seq DESC LIMIT 1",
+        )
+        .bind(session.encode())
+        .bind(row.try_get::<&str, _>("binding_id")?)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        agy_counters(last.as_deref())
+    } else {
+        vec![]
+    };
     let scope = Scope {
+        agy_usage,
         pi_compactable,
         read_state,
         rewind,
@@ -293,13 +310,37 @@ pub(super) async fn plan(
             })
         }) as Exporter
     });
-    let inspection = if provider == Provider::Acp {
+    let inspection = if provider == Provider::Agy {
+        let revision = scope.profile_revision;
+        let native: String = row.try_get("native_id")?;
+        Some(Box::new(
+            move |lookup| -> crate::application::login::capabilities::Inspection {
+                Box::pin(async move {
+                    let (probe, agy, flags) = crate::infrastructure::agy::live::probe_for(
+                        Some((&server, &native, revision)),
+                        lookup == yiwocode_protocol::native::listing::Lookup::Host,
+                    )
+                    .await;
+                    (
+                        probe,
+                        Details {
+                            agy,
+                            agy_role: flags.role,
+                            agy_schema: flags.schema,
+                            agy_plan: flags.plan,
+                            ..Default::default()
+                        },
+                    )
+                })
+            },
+        ) as _)
+    } else if provider == Provider::Acp {
         Some(Box::new(
             move |_| -> crate::application::login::capabilities::Inspection {
                 Box::pin(async move {
                     let probe =
                         crate::infrastructure::acp::live::inspect_connection(agreement).await;
-                    (probe, None, Default::default())
+                    (probe, Details::default())
                 })
             },
         ) as _)
@@ -313,7 +354,13 @@ pub(super) async fn plan(
                         directory, native, effort, resume, fork, context, custody,
                     )
                     .await;
-                    (probe, claude, Default::default())
+                    (
+                        probe,
+                        Details {
+                            claude,
+                            ..Default::default()
+                        },
+                    )
                 })
             },
         ) as _)
@@ -325,7 +372,13 @@ pub(super) async fn plan(
                     use crate::infrastructure::rpi::live;
                     let (probe, reading) =
                         tokio::join!(live::probe(), live::branch::inspect_session(branch));
-                    (probe, None, reading)
+                    (
+                        probe,
+                        Details {
+                            pi: reading,
+                            ..Default::default()
+                        },
+                    )
                 })
             },
         ) as _)
@@ -338,7 +391,13 @@ pub(super) async fn plan(
                     let (probe, pi) =
                         crate::infrastructure::pi::live::probe_session(branch, Some(&model), None)
                             .await;
-                    (probe, None, pi)
+                    (
+                        probe,
+                        Details {
+                            pi,
+                            ..Default::default()
+                        },
+                    )
                 })
             },
         ) as _)
@@ -351,4 +410,50 @@ pub(super) async fn plan(
         scope,
         host: Arc::new(SetupHost(parent.clone())),
     })
+}
+
+fn agy_counters(raw: Option<&str>) -> Vec<&'static str> {
+    let Some(serde_json::Value::Object(totals)) = raw.and_then(|s| serde_json::from_str(s).ok())
+    else {
+        return vec![];
+    };
+    let mut features = vec![];
+    for (field, key) in [
+        ("input", "usage.input"),
+        ("output", "usage.output"),
+        ("cache_read", "usage.cacheRead"),
+        ("reasoning", "usage.thinking"),
+        ("total", "usage.total"),
+    ] {
+        if totals
+            .get(field)
+            .and_then(|v| v.as_u64())
+            .is_some_and(|n| n <= crate::domain::display::MAX)
+        {
+            features.push(key);
+        }
+    }
+    if !features.is_empty() {
+        features.push("usage");
+    }
+    features
+}
+
+#[test]
+fn agy_zero_is_observed_but_absent_counters_are_unknown() {
+    assert!(agy_counters(None).is_empty());
+    assert!(agy_counters(Some(r#"{"output":null,"total":-1}"#)).is_empty());
+    assert_eq!(
+        agy_counters(Some(
+            r#"{"input":0,"output":1,"cache_read":0,"reasoning":2,"total":3}"#
+        )),
+        [
+            "usage.input",
+            "usage.output",
+            "usage.cacheRead",
+            "usage.thinking",
+            "usage.total",
+            "usage"
+        ]
+    );
 }

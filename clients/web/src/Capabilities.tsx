@@ -9,6 +9,7 @@ import {
 import type { Copy } from "./Access";
 import { Modal } from "./Navigator";
 import "./capabilities.css";
+import { agyHost, agyRows } from "./agyHost";
 import { promptResources, type PromptResource } from "./promptResource";
 import { sessionTree, treeRows } from "./sessionTree";
 import {
@@ -27,6 +28,9 @@ type TurnDefaults = {
   followUp: "one-at-a-time" | "all";
 };
 type Report = {
+  state: string;
+  agyRole?: { state: string; name?: string } | undefined;
+  agyHost?: ReturnType<typeof agyHost> | undefined;
   defaults?: TurnDefaults | undefined;
   resources?: PromptResource[] | undefined;
   turnCycle?: { id: string; efforts: string[] }[] | undefined;
@@ -87,6 +91,41 @@ export function parseReport(
     );
     features.set(name, { reported, integration, effective });
   }
+  let agyRole;
+  if (data.agyRole !== undefined) {
+    const role = record(data.agyRole);
+    check(
+      state.native.provider === "agy" &&
+        typeof data.profileRevision === "number" &&
+        data.profileRevision >= 2 ** 52 &&
+        Number.isSafeInteger(data.profileRevision),
+    );
+    const stateName = text(role.state);
+    if (stateName === "selected") {
+      const name = text(role.name);
+      check(
+        data.status === "ready" &&
+          Object.keys(role).length === 2 &&
+          /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name) &&
+          (data.agyHost === undefined ||
+            record(data.agyHost).selectedAgent === name),
+      );
+      agyRole = { state: stateName, name };
+    } else {
+      check(
+        Object.keys(role).length === 1 &&
+          ((stateName === "missing" && data.status === "unsupported") ||
+            (stateName === "unavailable" && data.status === "unavailable")),
+      );
+      agyRole = { state: stateName };
+    }
+  }
+  if (data.agyHost !== undefined)
+    check(
+      state.native.provider === "agy" &&
+        data.status === "ready" &&
+        data.state === "idle",
+    );
   if (data.claudeSession !== undefined)
     check(
       state.native.provider === "claude" &&
@@ -204,8 +243,11 @@ export function parseReport(
       data.claudeSession === undefined
         ? undefined
         : claudeSession(data.claudeSession),
+    agyRole,
+    agyHost: data.agyHost === undefined ? undefined : agyHost(data.agyHost),
     observed: observed as string[] | undefined,
     status: text(data.status),
+    state: text(data.state),
     version: data.version == null ? "" : text(data.version),
     literal: data.literal,
     generation: text(data.generation),
@@ -263,7 +305,9 @@ export function useCapabilities(
   const scope = scopeFor(attempt);
   const query =
     requested?.scope === scope &&
-    state.native?.provider === "claude" &&
+    (state.native?.provider === "claude" ||
+      (state.native?.provider === "agy" &&
+        requested.query === "?inspect=host")) &&
     !state.active
       ? requested.query
       : "";
@@ -371,7 +415,28 @@ export function reason(
   t: Copy,
   agent?: string,
   inspection?: string,
+  role?: string,
 ) {
+  if (agent === "AGY" && status === "unsupported" && role === "missing")
+    return t(
+      "AGY role missing. Restore the original role on the host, then check again.",
+      "AGY 角色缺失。请在主机恢复原角色后复查。",
+    );
+  if (agent === "AGY" && status === "unavailable" && role === "unavailable")
+    return t(
+      "Cannot verify AGY roles. Check agy agent on the host, then check again.",
+      "无法核实角色。请在主机检查 agy agent 后复查。",
+    );
+  if (agent === "AGY" && status === "unsupported")
+    return t(
+      "AGY identity or settings unverified. Restore the original host login and home directory, then check again. If the previous binding cannot be verified, start a new session.",
+      "无法核实 AGY 身份或设置。请在服务主机恢复原登录和主目录后复查。若原绑定无法核验，请新建会话。",
+    );
+  if (agent === "AGY" && status === "signedOut")
+    return t(
+      "Use agy login on the service host with the original account, then check again. Keep credentials on the host.",
+      "请在服务主机用 agy login 恢复原账号后复查。凭据留在主机上。",
+    );
   if (
     (agent === "Pi" || agent === "RPi" || agent === "Codex") &&
     status === "unsupported"
@@ -493,36 +558,40 @@ export function CapabilityDetails({
       : [];
   const defaults = report?.defaults;
   const toggle = (on: boolean) => (on ? t("on", "开") : t("off", "关"));
-  const hostRows = defaults
-    ? [
-        t(
-          "Host settings · Next ordinary turn · Edit settings.json on the host and check again.",
-          "主机设置 · 下个普通轮次生效 · 在主机修改 settings.json 后复查。",
-        ),
-        t(
-          `Retry ${toggle(defaults.retry)} · Auto compaction ${toggle(defaults.autoCompact)}`,
-          `重试 ${toggle(defaults.retry)} · 自动压缩 ${toggle(defaults.autoCompact)}`,
-        ),
-        t(
-          `Steer ${defaults.steer} · Follow-up ${defaults.followUp}`,
-          `引导 ${defaults.steer} · 后续输入 ${defaults.followUp}`,
-        ),
-        t(
-          "Cache warming off · No background model requests",
-          "缓存预热关闭 · 无后台预热请求",
-        ),
-        ...(defaults.hostTools ?? []).map((name) =>
-          t(
-            `Host tools · ${name} · Check during turn · Approval required`,
-            `主机工具 · ${name} · 运行时核对 · 需要审批`,
-          ),
-        ),
-      ].filter((row) =>
-        ("host settings " + row.toLowerCase()).includes(
-          search.trim().toLowerCase(),
-        ),
+  const hostRows = report?.agyHost
+    ? agyRows(report.agyHost, t).filter((row) =>
+        row.toLowerCase().includes(search.trim().toLowerCase()),
       )
-    : [];
+    : defaults
+      ? [
+          t(
+            "Host settings · Next ordinary turn · Edit settings.json on the host and check again.",
+            "主机设置 · 下个普通轮次生效 · 在主机修改 settings.json 后复查。",
+          ),
+          t(
+            `Retry ${toggle(defaults.retry)} · Auto compaction ${toggle(defaults.autoCompact)}`,
+            `重试 ${toggle(defaults.retry)} · 自动压缩 ${toggle(defaults.autoCompact)}`,
+          ),
+          t(
+            `Steer ${defaults.steer} · Follow-up ${defaults.followUp}`,
+            `引导 ${defaults.steer} · 后续输入 ${defaults.followUp}`,
+          ),
+          t(
+            "Cache warming off · No background model requests",
+            "缓存预热关闭 · 无后台预热请求",
+          ),
+          ...(defaults.hostTools ?? []).map((name) =>
+            t(
+              `Host tools · ${name} · Check during turn · Approval required`,
+              `主机工具 · ${name} · 运行时核对 · 需要审批`,
+            ),
+          ),
+        ].filter((row) =>
+          ("host settings " + row.toLowerCase()).includes(
+            search.trim().toLowerCase(),
+          ),
+        )
+      : [];
   const policy =
     (agent === "AGY" || agent === "Grok") && report?.status === "ready";
   const hostTools =
@@ -560,6 +629,7 @@ export function CapabilityDetails({
         </header>
         <div>
           {agent} {report?.version} · {model}
+          {report?.agyRole?.name && " · " + report.agyRole.name}
         </div>
         <div role="status">
           {loading
@@ -569,18 +639,29 @@ export function CapabilityDetails({
                 t,
                 agent,
                 inspection,
+                report?.agyRole?.state,
               )}
         </div>
         <button
           aria-disabled={loading}
           onClick={() => {
             if (loading) return;
-            if (inspection && lookupQuery(inspection)) {
+            if (
+              agent === "AGY" &&
+              report?.status === "ready" &&
+              report.state === "idle"
+            )
+              availability.inspect("host");
+            else if (inspection && lookupQuery(inspection)) {
               availability.inspect(inspection);
             } else availability.refresh();
           }}
         >
-          {t("Check again", "重新检查")}
+          {agent === "AGY" &&
+          report?.status === "ready" &&
+          report.state === "idle"
+            ? t("Check host and quota", "检查主机与额度")
+            : t("Check again", "重新检查")}
         </button>
         <input
           type="search"

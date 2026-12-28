@@ -123,8 +123,8 @@ function result(event: Stream, t: Copy, agent: string) {
       if (agent === "AGY")
         return event.refusedRequest
           ? t(
-              "Not sent to AGY. Check host access and start a new session after a restart.",
-              "未发送给 AGY。请检查主机权限，服务重启后请新建会话。",
+              "Not sent to AGY. Check the original host account, model and conversation, then recheck /status.",
+              "未发送给 AGY。请核对原主机账号、模型和会话，再用 /status 复查。",
             )
           : t(
               "AGY failed. Check the host and the partial reply.",

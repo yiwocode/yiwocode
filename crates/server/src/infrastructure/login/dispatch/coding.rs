@@ -126,7 +126,7 @@ async fn target(
         CASE WHEN b.namespace IN ('pi-native','codex-native') AND c.operation='turn.start' THEN
           json_type(CAST(c.canonical AS TEXT),'$.payload.overrides.subagent') IS 'true'
         ELSE 0 END AS subagent,
-        CASE WHEN b.namespace='claude-native' AND c.operation='turn.start' THEN
+        CASE WHEN b.namespace IN ('claude-native','agy-native') AND c.operation='turn.start' THEN
           CASE WHEN json_type(CAST(c.canonical AS TEXT),'$.payload.overrides.reasoning') IS NULL THEN
               json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides') END END AS output,
         EXISTS(SELECT 1 FROM history_imports h WHERE h.session_id=s.session_id) AS imported

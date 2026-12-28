@@ -463,7 +463,14 @@ impl<'a> Context<'a> {
                 LimitFailure::Context => json!({"contextOverflow":true}),
             }
         } else if self.permission_denied {
-            json!({"permissionDenied":true})
+            let mut payload = json!({"permissionDenied":true});
+            if state == "completed"
+                && let Some(usage @ crate::infrastructure::coding::NativeTotals::Agy { .. }) =
+                    &self.native_usage
+            {
+                payload["nativeUsage"] = json!(usage);
+            }
+            payload
         } else if self.mock && state == "completed" {
             super::super::replay::display::completion(tx, self.session, self.command).await?
         } else if state == "completed"

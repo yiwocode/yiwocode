@@ -444,9 +444,11 @@ impl CodingStore for Store {
             Prepared::Grok => crate::infrastructure::grok::live::create(&t.path)
                 .await
                 .map_err(native_error)?,
-            Prepared::Agy => crate::infrastructure::agy::live::create(&t.path)
-                .await
-                .map_err(native_error)?,
+            Prepared::Agy => crate::infrastructure::agy::live::create(
+                &t.path, &t.server, &t.model, &t.effort, t.revision,
+            )
+            .await
+            .map_err(native_error)?,
             Prepared::Clear(live) => live
                 .observe(&t.path, &t.model, &t.effort)
                 .await

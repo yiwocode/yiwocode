@@ -10,8 +10,8 @@ pub(super) async fn prepare(
     session: super::SessionId,
 ) -> ProjectResult<Task> {
     let workspace = target.directory.clone();
-    let workspace_id: String =
-        sqlx::query_scalar("SELECT workspace_id FROM sessions WHERE session_id=?")
+    let (workspace_id,server): (String,String) =
+        sqlx::query_as("SELECT workspace_id,server_id FROM sessions CROSS JOIN server_meta WHERE singleton=1 AND session_id=?")
             .bind(session.encode())
             .fetch_one(&mut store.0)
             .await?;
@@ -21,9 +21,21 @@ pub(super) async fn prepare(
         &workspace_id,
     )
     .await?;
+    use crate::infrastructure::agy::live::Turn;
+    let turn = match &target.output {
+        Some(yiwocode_protocol::native::turn::Choice::OutputFields(fields)) if fields.valid() => {
+            Turn::Structured(fields.clone())
+        }
+        Some(yiwocode_protocol::native::turn::Choice::PermissionMode(mode)) if mode == "plan" => {
+            Turn::Plan
+        }
+        None => Turn::Ordinary,
+        _ => return Err(Error::Unsupported),
+    };
     let thread = target.thread.clone();
-    let valid = crate::infrastructure::models::agy() == Some(target.model.as_str())
-        && target.effort == "default";
+    let model = target.model.clone();
+    let effort = target.effort.clone();
+    let revision = target.profile_revision;
     let (generation,position,resumable)=sqlx::query_as::<_,(i64,i64,bool)>(
         "SELECT n.generation,n.position,n.holder IS NULL AND EXISTS(
          SELECT 1 FROM bindings b JOIN commands c USING(binding_id) JOIN dispatch_attempts a USING(command_id)
@@ -33,13 +45,20 @@ pub(super) async fn prepare(
          FROM native_leases n WHERE n.namespace='agy-native' AND n.native_id=?")
         .bind(&thread).fetch_optional(&mut store.0).await?.unwrap_or((0,0,true));
     Ok(Box::pin(async move {
-        if !valid || !resumable {
+        if !resumable {
             return Err(Error::Conflict);
         }
-        let mut live =
-            crate::infrastructure::agy::live::Live::open(&workspace, &thread, generation, position)
-                .await
-                .map_err(native_error)?;
+        let mut live = crate::infrastructure::agy::live::Live::open(
+            &workspace,
+            &server,
+            &model,
+            &effort,
+            (&thread, generation, position),
+            revision,
+            turn,
+        )
+        .await
+        .map_err(native_error)?;
         live.bind(reader);
         Ok((Live::Agy(Box::new(live)), None))
     }))

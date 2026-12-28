@@ -96,6 +96,30 @@ export function parseNative(
       status === "unsupported" ||
       status === "unavailable",
   );
+  const agyAgents =
+    data.agyAgents === undefined
+      ? []
+      : rows(data.agyAgents).map((row) => {
+          const name = safeText(row.name),
+            revision = sequence(row.revision);
+          check(
+            /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name) &&
+              revision >= 2 ** 52,
+          );
+          return { name, revision };
+        });
+  check(
+    (data.agyRoleCheckFailed === undefined ||
+      (provider === "agy" &&
+        status === "ready" &&
+        data.agyRoleCheckFailed === true &&
+        data.agyAgents === undefined)) &&
+      (data.agyAgents === undefined ||
+        (provider === "agy" && status === "ready")) &&
+      agyAgents.length <= 64 &&
+      new Set(agyAgents.map((a) => a.name)).size === agyAgents.length &&
+      new Set(agyAgents.map((a) => a.revision)).size === agyAgents.length,
+  );
   const models = rows(data.models).map((row) => {
     check(Array.isArray(row.efforts) && Array.isArray(row.inputs));
     const inputs = row.inputs.map((item: unknown) => {
@@ -154,6 +178,20 @@ export function parseNative(
       );
       for (const level of model.efforts) checkRpiTarget(model.id, level);
     }
+  } else if (provider === "agy") {
+    check(
+      profiles.length === 0 &&
+        models.length <= 512 &&
+        (status === "ready" || models.length === 0),
+    );
+    for (const model of models) {
+      check(
+        model.inputs.length === 1 &&
+          model.efforts.length <= 2 &&
+          model.efforts.includes("default"),
+      );
+      for (const level of model.efforts) checkAgyTarget(model.id, level);
+    }
   } else if (provider !== "codex") {
     check(
       profiles.length === 0 && models.length === (status === "ready" ? 1 : 0),
@@ -168,8 +206,6 @@ export function parseNative(
         checkAcpTarget(model.id, model.defaultEffort);
       } else if (provider === "grok") {
         checkGrokTarget(model.id, model.defaultEffort);
-      } else if (provider === "agy") {
-        checkAgyTarget(model.id, model.defaultEffort);
       } else {
         check(model.defaultEffort === "default");
         for (const level of model.efforts) checkClaudeTarget(model.id, level);
@@ -179,6 +215,8 @@ export function parseNative(
   return {
     provider,
     revision,
+    agyAgents,
+    agyRoleCheckFailed: data.agyRoleCheckFailed === true,
     workspaceTools: data.workspaceTools === true,
     host: safeText(data.host),
     root: safeText(data.root),
@@ -211,6 +249,7 @@ export async function createNative(
     native.provider === "codex" && !profile.slot
       ? (profile.serviceRevision ?? 1)
       : profile.slot ||
+          native.provider === "agy" ||
           native.provider === "acp" ||
           native.provider === "pi" ||
           native.provider === "rpi"
@@ -247,6 +286,9 @@ export function available(native: Native, profile: Profile) {
   return (
     native.status === "ready" &&
     (native.provider !== "acp" || native.revision === profile.revision) &&
+    (native.provider !== "agy" ||
+      profile.revision === 0 ||
+      native.agyAgents.some((a) => a.revision === profile.revision)) &&
     native.models.some(
       (m) =>
         m.id === profile.model &&

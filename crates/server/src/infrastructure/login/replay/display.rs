@@ -235,6 +235,14 @@ mod tests {
     -> sqlx::Result<()> {
         let mut db = SqliteConnection::connect("sqlite::memory:").await?;
         for (profile, active, raw, expected) in [
+            (
+                "agy",
+                true,
+                r#"{"agy":{"output":0,"input":4,"total":4,"reasoning":0,"cache_read":1}}"#,
+                true,
+            ),
+            ("agy", false, r#"{"agy":{"output":0}}"#, false),
+            ("agy", true, r#"{"grok":{"output":0}}"#, false),
             ("rpi", true, r#"{"rpi":{"output":0}}"#, true),
             ("rpi", true, r#"{"rpi":{"input":9007199254740992}}"#, false),
             ("rpi", true, r#"{"rpi":{}}"#, false),
@@ -249,7 +257,7 @@ mod tests {
         ] {
             let row = sqlx::query(
                 "SELECT 'turn.completed' AS kind, 'turn' AS turn_id, 'binding' AS binding_id,
-                ? AS profile_id, ? AS current_binding, ? AS native_usage, 1 AS profile_revision,
+                ? AS profile_id, ? AS current_binding, ? AS native_usage, 1 AS profile_revision, 1 AS permission_denied,
                 'request' AS request_id, 'web' AS client, 'owner' AS user_id, 'Test' AS title,
                 '0123456789abcdef0123456789abcdef' AS session_id, '0123456789abcdef0123456789abcdef' AS workspace_id,
                 1 AS revision, 1 AS last_seq, 0 AS archived, NULL AS shared_revision, 'model' AS model, NULL AS turn_model",

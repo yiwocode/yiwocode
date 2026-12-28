@@ -29,6 +29,15 @@ pub(crate) fn hostname() -> io::Result<String> {
 }
 
 impl Host for SetupHost {
+    fn agy_agents(
+        &self,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Option<Vec<yiwocode_protocol::native::host::AgyAgent>>> + Send + '_,
+        >,
+    > {
+        Box::pin(crate::infrastructure::agy::live::agents())
+    }
     fn claude_shell(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         Box::pin(crate::infrastructure::claude::live::shell_available())
     }

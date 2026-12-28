@@ -354,18 +354,19 @@ export function commandHint(
         Math.min(1000000, info.limit)
       );
     case "json":
-      return output && "choice" in output && "outputFields" in output.choice
-        ? t(
-            "Claude Code · Required JSON fields for this turn",
-            "Claude Code · 本轮必填 JSON 字段",
-          ) +
-            " · " +
-            Object.keys(output.choice.outputFields).join(", ")
-        : t(
-            "Use /json count:integer,ok:boolean followed by your task. Types include string, integer, number and boolean.",
-            "输入 /json count:integer,ok:boolean 后加空格和任务。类型可选 string、integer、number、boolean。",
-          );
+      return jsonHint(output, t);
     default:
       return "/" + mode;
   }
+}
+
+export function jsonHint(output: ReturnType<typeof turn>, t: Copy) {
+  return output && "choice" in output && "outputFields" in output.choice
+    ? t("Required JSON fields for this turn", "本轮必填 JSON 字段") +
+        " · " +
+        Object.keys(output.choice.outputFields).join(", ")
+    : t(
+        "Use /json count:integer,ok:boolean followed by your task. Types include string, integer, number and boolean.",
+        "输入 /json count:integer,ok:boolean 后加空格和任务。类型可选 string、integer、number、boolean。",
+      );
 }

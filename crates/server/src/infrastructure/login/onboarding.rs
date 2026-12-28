@@ -161,6 +161,7 @@ pub(super) async fn finish(
         return Err(Error::Conflict);
     }
     let mut catalog = Catalog {
+        agy_agents: observation.agy_agents,
         workspace_tools: observation.workspace_tools,
         grant,
         directory: observation.directory,

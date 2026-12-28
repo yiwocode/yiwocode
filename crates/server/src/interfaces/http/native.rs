@@ -87,6 +87,12 @@ pub(super) fn capabilities(report: crate::application::login::capabilities::Repo
         "status":status,"version":report.version,"state":s.state,"literal":report.literal,
         "capabilityCatalog":report.catalog
     });
+    if let Some(role) = report.agy_role {
+        body["agyRole"] = json!(role);
+    }
+    if let Some(host) = report.agy {
+        body["agyHost"] = json!(host);
+    }
     if let Some(defaults) = &report.defaults {
         body["turnDefaults"] = json!(defaults);
     }

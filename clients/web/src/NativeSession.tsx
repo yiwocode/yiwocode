@@ -1,5 +1,5 @@
 import { ReadGrants, AllowFile } from "./ReadGrants";
-import { useCapabilities } from "./Capabilities";
+import { reason, useCapabilities } from "./Capabilities";
 import { EnterHelp } from "./Preferences";
 import { NativeSetup } from "./NativeSetup";
 import { printable } from "./Markdown";
@@ -735,6 +735,32 @@ export function NativeSession(props: Props) {
             }}
           >
             {t("Refresh resources", "刷新资源")}
+          </button>
+        </>
+      ) : target.provider === "agy" &&
+        notice.refused &&
+        notice.code === "UNSUPPORTED_CAPABILITY" ? (
+        <>
+          {availability.report?.agyRole?.state === "missing" ||
+          availability.report?.agyRole?.state === "unavailable"
+            ? reason(
+                availability.report.status,
+                t,
+                agent,
+                undefined,
+                availability.report.agyRole.state,
+              )
+            : t(
+                "Check the original AGY login, model and role on the host before sending.",
+                "发送前请核对主机上的原 AGY 登录、模型和角色。",
+              )}
+          <button
+            onClick={() => {
+              availability.refresh();
+              inspect(true);
+            }}
+          >
+            {t("Recheck /status", "复查 /status")}
           </button>
         </>
       ) : (target.provider === "pi" ||

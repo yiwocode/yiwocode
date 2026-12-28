@@ -65,6 +65,7 @@ fn native_model_ids_are_not_a_catalog() {
 pub mod cycle;
 pub mod defaults;
 pub mod export;
+pub mod host;
 pub mod inspection;
 pub mod listing;
 /// Explicit built-in command selections.
@@ -369,4 +370,13 @@ pub fn version_label(value: &str) -> bool {
         && value
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b".+-_".contains(&c))
+}
+
+/// AGY accepts these explicit effort values. A model's current catalog
+/// constrains the selected level further. Default omits the override.
+pub fn agy_effort(level: &str) -> bool {
+    matches!(
+        level,
+        "default" | "none" | "low" | "medium" | "high" | "xhigh" | "max"
+    )
 }

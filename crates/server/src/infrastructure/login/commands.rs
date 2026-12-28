@@ -317,6 +317,8 @@ impl CommandStore for Store {
                     ("rpi", Choice::Local(op)) => op.rpi_local(),
                     ("codex" | "codex-1" | "codex-2", Choice::Local(op)) => op.codex_local(),
                     ("claude", Choice::Local(op)) => op.claude_local(),
+                    ("agy", Choice::PermissionMode(mode)) => mode == "plan",
+                    ("agy", Choice::OutputFields(fields)) => fields.valid(),
                     ("claude", _) => true,
                     _ => false,
                 };

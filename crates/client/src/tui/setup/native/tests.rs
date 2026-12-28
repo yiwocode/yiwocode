@@ -46,6 +46,56 @@ fn setup(agent: Agent) -> Setup {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn agy_rechecks_keep_the_requested_role_until_an_explicit_change() {
+    use yiwocode_protocol::native::host::AgyAgent;
+    let target =
+        crate::Target::new("local", "http://127.0.0.1:1", &"a".repeat(32), "admin").unwrap();
+    let wire = Wire::new(&target);
+    let fresh = || {
+        let mut form = setup(Agent::Rpi);
+        form.agent = Agent::Agy;
+        form.data = Catalog::decode(&serde_json::to_vec(&json!({
+            "host":"test","root":"sample","workspaceId":"ws","git":true,"canManage":false,"status":"ready","profiles":[],
+            "models":[{"id":"variant-low","inputs":["text"],"efforts":["default","low"],"defaultEffort":"low"}]
+        })).unwrap(), "ws", Agent::Agy).unwrap();
+        form
+    };
+    let mut original = fresh().data.default_profile(Agent::Agy).unwrap();
+    original.revision = 4503599627370512;
+    let mut empty = fresh();
+    empty.restore_agy(&original);
+    assert!(empty.verified().is_none());
+    let mut changed = fresh();
+    changed.data.agy_agents.push(AgyAgent {
+        name: "other".into(),
+        revision: 4503599627370513,
+    });
+    changed.restore_agy(empty.choice.as_ref().unwrap());
+    assert!(changed.verified().is_none());
+    let mut recovered = fresh();
+    recovered.data.agy_agents.push(AgyAgent {
+        name: "reader".into(),
+        revision: original.revision as i64,
+    });
+    recovered.restore_agy(changed.choice.as_ref().unwrap());
+    assert!(recovered.verified() == Some(&original));
+    recovered.stale("Creation uncertain");
+    recovered
+        .input(&wire, "", &press(Key::Char('d')), true)
+        .await
+        .unwrap();
+    assert!(recovered.verified().is_none());
+    assert!(
+        changed
+            .input(&wire, "", &press(Key::Char('d')), true)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(changed.verified().unwrap().revision, 0);
+}
+
 #[test]
 fn pi_setup_accepts_a_missing_version() {
     let form = setup(Agent::Pi);
@@ -349,4 +399,33 @@ async fn pi_cycles_verified_models_and_only_their_own_levels() {
     }
     input["models"][1]["efforts"][1] = json!("-bad");
     assert!(decode(&input).is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_agent_is_a_session_choice_and_cannot_disappear_silently() {
+    let target =
+        crate::Target::new("local", "http://127.0.0.1:1", &"a".repeat(32), "admin").unwrap();
+    let wire = Wire::new(&target);
+    let mut form = setup(Agent::Rpi);
+    form.agent = Agent::Agy;
+    let input = json!({
+        "host":"local", "root":"project", "workspaceId":"ws", "git":true,
+        "canManage":false, "status":"ready","profiles":[],
+        "agyAgents":[{"name":"atlas-reader","revision":4503599627370508_i64}],
+        "models":[{"id":"sample-low", "inputs":["text"], "efforts":["default","low"], "defaultEffort":"default"}]
+    });
+    form.data = Catalog::decode(&serde_json::to_vec(&input).unwrap(), "ws", Agent::Agy).unwrap();
+    form.choice = form.data.default_profile(Agent::Agy);
+    form.selected = form.choice.clone();
+    assert_eq!(form.verified().unwrap().revision, 0);
+    for key in ['a', ']'] {
+        form.input(&wire, "", &press(Key::Char(key)), true)
+            .await
+            .unwrap();
+    }
+    let selected = form.verified().unwrap();
+    assert_eq!(selected.revision, 4503599627370508);
+    assert_eq!(selected.effort, "low");
+    form.data.agy_agents.clear();
+    assert!(form.verified().is_none());
 }
