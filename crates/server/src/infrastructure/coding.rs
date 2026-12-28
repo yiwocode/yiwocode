@@ -210,6 +210,7 @@ impl Live {
 
 /// A materialized, version-checked turn. Never reopen a user-supplied path in the receiver.
 pub(crate) enum Delivery {
+    Codex { argument: String, operation: String },
     Message(Vec<Input>),
     Compact,
 }

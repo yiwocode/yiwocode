@@ -286,6 +286,7 @@ export type LocalPart =
   | {
       type: "native_command";
       name:
+        | "codex"
         | "bash"
         | "extension"
         | "bug-summary"
@@ -302,7 +303,36 @@ export type LocalPart =
       name: "goal";
       argument?: "clear" | `run ${string}`;
     };
+export const codexCommands = shortcuts.codex;
+export function codexArgument(arg: string) {
+  if (
+    arg.trim() !== arg ||
+    [...arg].length > 512 ||
+    /[\p{Cc}\u2028\u2029\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(
+      arg,
+    )
+  )
+    return;
+  const name = arg.split(" ", 1)[0] ?? "",
+    value = arg.slice(name.length + 1);
+  if (value.startsWith(" ")) return;
+  return codexCommands.find(
+    (e) =>
+      e.name === name &&
+      (e.syntax === "none"
+        ? !value
+        : e.syntax === "optional" ||
+          (e.syntax === "model" &&
+            /^(?!-)[a-zA-Z0-9._/:@+-]{1,128} [a-zA-Z0-9-]{1,32}$/u.test(
+              value,
+            )) ||
+          (e.syntax === "text" && !!value) ||
+          (e.syntax === "set" && /^set [^ ]/u.test(value)) ||
+          (["off", "clear"].includes(e.syntax) && value === e.syntax)),
+  );
+}
 export function validLocal(part: LocalPart) {
+  if (part.name === "codex") return !!codexArgument(part.argument);
   if (
     part.name === "extension" &&
     part.argument !== "list" &&

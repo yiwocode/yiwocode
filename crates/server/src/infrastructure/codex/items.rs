@@ -347,7 +347,14 @@ impl Codex {
         let signature = fingerprint(&json!([
             item["type"],
             item["path"],
-            item["durationMs"],
+            item["tool"],
+            item["senderThreadId"],
+            item["server"],
+            if item["type"] == "sleep" {
+                &item["durationMs"]
+            } else {
+                &Value::Null
+            },
             item["startedAtMs"]
         ]))?;
         if let Some(ordinal) = start {

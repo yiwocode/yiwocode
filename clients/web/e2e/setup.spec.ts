@@ -146,12 +146,16 @@ test("recover a rejected host directory and verify Codex without dispatch", asyn
     await button("atlas").click();
     await expect(page.getByLabel("Project name")).toHaveValue("Garden");
     await button("Confirm registration").click();
-    await expect(page.getByText(/codex login.*ChatGPT/)).toBeVisible();
+    await expect(
+      page.getByText(
+        /Configure the model service or run codex login.*Recheck.*credentials/,
+      ),
+    ).toBeVisible();
     await expect(button("Create private session")).toHaveCount(0);
     status = "unsupportedLogin";
     await button("Recheck").click();
     await expect(
-      page.getByText(/login method.*codex login.*ChatGPT/),
+      page.getByText(/login method.*codex login.*Recheck.*credentials/),
     ).toBeVisible();
     await expect(button("Create private session")).toHaveCount(0);
     await expect(button("Use profile")).toHaveCount(0);
@@ -562,20 +566,25 @@ test("RPi recovery creates only the displayed text target and resumes it", async
     ready = true;
     await button("Recheck").press("Enter");
     await expect(rpi).toBeFocused();
-    await expect(page.getByText(/Effective model/)).toContainText(staleModel);
+    const model = page.getByRole("combobox", { name: "Model", exact: true });
+    const level = page.getByRole("combobox", { name: "Thinking level" });
+    await expect(model).toHaveValue(staleModel);
+    await expect(level).toHaveValue(binding.effort);
     await expect(
       page.getByText(/Chat only.*RPi permission hook on Linux/),
     ).toBeVisible();
-    await expect(page.getByRole("combobox")).toHaveCount(0);
+    await expect(page.getByRole("combobox")).toHaveCount(2);
     await expect(button("Use profile")).toHaveCount(0);
     expect(writes).toHaveLength(0);
     await button("Create private session").click();
     await expect(page.getByRole("alert")).toContainText("changed");
     await expect(button("Create private session")).toBeDisabled();
     await button("Recheck").click();
-    await expect(page.getByText(/Effective model/)).toContainText(
-      binding.model,
-    );
+    await expect(model).toHaveValue(staleModel);
+    await expect(button("Create private session")).toBeDisabled();
+    await model.selectOption(binding.model);
+    await expect(model).toHaveValue(binding.model);
+    await expect(level).toHaveValue(binding.effort);
     expect(writes).toHaveLength(1);
     await expect(
       page.getByText(/tools need approval.*other files and the network/),

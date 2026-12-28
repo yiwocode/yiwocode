@@ -225,10 +225,10 @@ pub(super) fn view(recovery: Recovery) -> Result<Value> {
             );
             result["activeTurn"] = active.map(|t| {
                 let mut item = json!({"turnId":t.turn,"state":t.state,"attribution":attribution(&t.origin)});
-                if coding.is_some() && !archived && matches!(t.state.as_str(), "accepted" | "running" | "waiting_approval" | "waiting_input") {
+                if coding.is_some() && !archived && t.queue_allowed {
                     item["platformQueue"] = json!(true);
                 }
-                if t.follow_up {
+                if t.steer && t.origin.execution.as_ref().is_some_and(|e|e.provider=="codex"){item["liveActions"]=json!(["turn.steer"]);}else if t.follow_up {
                     item["liveActions"] = if t.steer { json!(["turn.steer","turn.follow_up"]) } else { json!(["turn.follow_up"]) };
                 }
                 item

@@ -21,6 +21,8 @@ pub(in crate::tui) struct Model {
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 struct Profile {
+    #[serde(rename = "serviceRevision", skip_serializing_if = "Option::is_none")]
+    service_revision: Option<u64>,
     slot: u8,
     revision: u64,
     name: String,
@@ -162,10 +164,19 @@ impl Catalog {
         let model = self.models.first()?;
         (self.status == Status::Ready).then(|| Profile {
             slot: 0,
-            revision: model
-                .service_revision
-                .or(self.profile_revision)
-                .unwrap_or(0),
+            service_revision: if agent == Agent::Codex {
+                model.service_revision
+            } else {
+                None
+            },
+            revision: if agent == Agent::Codex {
+                0
+            } else {
+                model
+                    .service_revision
+                    .or(self.profile_revision)
+                    .unwrap_or(0)
+            },
             name: agent.name().into(),
             model: model.id.clone(),
             effort: model.default_effort.clone(),
@@ -177,7 +188,11 @@ impl Catalog {
             && self.profile_revision.is_none_or(|r| r == row.revision)
             && self.models.iter().any(|m| {
                 m.id == row.model
-                    && m.service_revision.is_none_or(|r| r == row.revision)
+                    && (if row.slot != 0 || row.revision == 0 {
+                        m.service_revision == row.service_revision
+                    } else {
+                        m.service_revision.is_none_or(|r| r == row.revision)
+                    })
                     && m.efforts.contains(&row.effort)
             })
     }
@@ -275,22 +290,23 @@ impl Catalog {
             };
         }
         match self.status {
+            Status::Ready if agent == Agent::Codex => tr("Ready", "就绪"),
             Status::Ready => tr("Signed in", "已登录"),
             Status::SignedOut => tr(
-                "Sign in to Codex with ChatGPT on the host, then press r to recheck.",
-                "请在执行主机上使用 ChatGPT 登录 Codex，再按 r 重新检测。",
+                "Configure Codex access on the host, then press r to recheck.",
+                "请在执行主机上配置 Codex 访问方式，再按 r 重新检测。",
             ),
             Status::UnsupportedLogin => tr(
-                "Unsupported login. Sign in to Codex with ChatGPT on the host, then press r to recheck.",
-                "当前登录方式不受支持。请在执行主机上使用 ChatGPT 登录 Codex，再按 r 重新检测。",
+                "Unsupported login. Configure Codex access on the host, then press r to recheck.",
+                "当前登录方式不受支持。请在执行主机上配置 Codex 访问方式，再按 r 重新检测。",
             ),
             Status::Missing => tr(
                 "Codex not found. Install Codex on the host and recheck.",
                 "未找到 Codex。请在执行主机安装后重新检测。",
             ),
             Status::Unsupported => tr(
-                "Check the host's Codex launch settings.",
-                "请核对主机上的 Codex 启动配置。",
+                "Check Codex on the host. Use native credentials. Custom environment keys are unavailable. Press r.",
+                "请核对主机上的 Codex 服务。请使用原生凭据，无法继承自定义环境密钥。按 r 复查。",
             ),
             Status::Unavailable | Status::MissingModel => tr(
                 "Detection unavailable. Check Codex on the host and retry.",
@@ -483,7 +499,7 @@ impl Setup {
             (Agent::Agy, 0) => ("agy", 1),
             (Agent::Claude, 0) => ("claude", 1),
             (Agent::Rpi, 0) => ("rpi", row.revision.max(1)),
-            (Agent::Codex, 0) => ("codex", 1),
+            (Agent::Codex, 0) => ("codex", row.service_revision.unwrap_or(1)),
             (Agent::Codex, 1) => ("codex-1", row.revision),
             (Agent::Codex, 2) => ("codex-2", row.revision),
             _ => return Err(Error::Protocol),
@@ -579,7 +595,8 @@ impl Setup {
                     && data.supports(choice)
                     && (choice.slot == 0
                         || data.saved(choice.slot).is_some_and(|p| {
-                            p.name == choice.name
+                            p.service_revision == choice.service_revision
+                                && p.name == choice.name
                                 && p.model == choice.model
                                 && p.effort == choice.effort
                                 && if save {
@@ -690,7 +707,9 @@ impl Setup {
         if model {
             let m = &self.data.models[next(index, self.data.models.len())];
             row.model = m.id.clone();
-            if let Some(revision) = m.service_revision {
+            if self.agent == Agent::Codex {
+                row.service_revision = m.service_revision;
+            } else if let Some(revision) = m.service_revision {
                 row.revision = revision;
             }
             row.effort = m.default_effort.clone();
@@ -718,6 +737,7 @@ impl Setup {
             if let Some(current) = &self.choice
                 && self.data.supports(current)
             {
+                row.service_revision = current.service_revision;
                 row.model = current.model.clone();
                 row.effort = current.effort.clone();
             }
@@ -1397,10 +1417,29 @@ pub(in crate::tui) async fn capabilities(
         return Err(Error::Status(422));
     }
     let mut models = setup.data.models;
-    if matches!(agent, Agent::Pi | Agent::Rpi) {
+    if matches!(agent, Agent::Pi | Agent::Rpi) || b.profile_id.as_str() == "codex" {
         models.retain(|m| m.service_revision.unwrap_or(1) == b.profile_revision);
     }
     let current = b.model.as_ref().ok_or(Error::Status(422))?.as_str();
+    if matches!(agent, Agent::Codex) && !models.is_empty() {
+        let effort = b.effort.as_ref().ok_or(Error::Status(422))?.as_str();
+        if let Some(selected) = models.iter_mut().find(|m| m.id == current) {
+            if !selected.efforts.iter().any(|e| e == effort) {
+                selected.efforts.push(effort.into());
+            }
+        } else {
+            models.insert(
+                0,
+                Model {
+                    service_revision: models[0].service_revision,
+                    id: current.into(),
+                    efforts: vec![effort.into()],
+                    default_effort: effort.into(),
+                    inputs: vec!["text".into()],
+                },
+            );
+        }
+    }
     let index = models
         .iter()
         .position(|m| m.id == current)

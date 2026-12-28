@@ -78,6 +78,7 @@ pub fn command_notice(name: &str) -> Option<&'static Notice> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, bound(deserialize = "'de: 'static"))]
 struct Catalog {
+    codex: Vec<CodexShortcut>,
     pi: Vec<PiShortcut>,
     notices: Vec<Notice>,
     inspections: Vec<Inspection>,
@@ -139,6 +140,70 @@ impl PiShortcut {
             self.invoke.unwrap_or(self.feature)
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodexShortcut {
+    pub name: &'static str,
+    pub feature: &'static str,
+    pub method: &'static str,
+    pub hint: Hint,
+    syntax: Syntax,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Syntax {
+    None,
+    Text,
+    Model,
+    Set,
+    Clear,
+    Off,
+    Optional,
+}
+
+pub fn codex_model(value: &str) -> Option<(&str, &str)> {
+    let (id, effort) = value.split_once(' ')?;
+    (super::model_id(id)
+        && !effort.is_empty()
+        && effort.len() <= 32
+        && effort
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+    .then_some((id, effort))
+}
+
+pub fn codex_commands() -> &'static [CodexShortcut] {
+    &CATALOG.codex
+}
+
+/// Only a selected, closed argument can reach the provider. The client
+/// cannot specify a method, native thread, path or transport parameters.
+pub fn codex_argument(arg: &str) -> Option<(&'static CodexShortcut, &str)> {
+    let (name, value) = arg.split_once(' ').unwrap_or((arg, ""));
+    if !super::local::valid_line(arg) || arg.chars().count() > 512 || value.starts_with(' ') {
+        return None;
+    }
+    for entry in codex_commands().iter().filter(|e| e.name == name) {
+        match entry.syntax {
+            Syntax::None if value.is_empty() => return Some((entry, "")),
+            Syntax::Optional => return Some((entry, value)),
+            Syntax::Model if codex_model(value).is_some() => return Some((entry, value)),
+            Syntax::Text if !value.is_empty() => return Some((entry, value)),
+            Syntax::Set
+                if let Some(goal) = value.strip_prefix("set ")
+                    && !goal.starts_with(' ') =>
+            {
+                return Some((entry, goal));
+            }
+            Syntax::Clear if value == "clear" => return Some((entry, "")),
+            Syntax::Off if value == "off" => return Some((entry, "")),
+            _ => {}
+        }
+    }
+    None
 }
 
 pub fn pi_commands() -> &'static [PiShortcut] {
@@ -236,5 +301,35 @@ fn bundled_shortcuts_have_unique_routes_and_typed_presets() {
             assert_eq!(prompt, "task");
         }
         assert!(turn::parse(&format!("/{} invalid task", a.name)).is_none());
+    }
+}
+
+#[test]
+fn codex_routes_select_one_method_and_reject_raw_requests() {
+    let mut methods = std::collections::BTreeSet::new();
+    for route in codex_commands() {
+        let suffix = match route.syntax {
+            Syntax::None => "",
+            Syntax::Model => " vendor/model high",
+            Syntax::Optional | Syntax::Text => " example",
+            Syntax::Clear => " clear",
+            Syntax::Off => " off",
+            Syntax::Set => " set example",
+        };
+        let (selected, _) = codex_argument(&format!("{}{suffix}", route.name)).unwrap();
+        assert!(std::ptr::eq(selected, route));
+        assert!(methods.insert(route.method));
+        assert!(crate::capabilities::FEATURES.contains(&route.feature));
+    }
+    for invalid in [
+        "thread/delete",
+        "goal clear now",
+        "goal set  two",
+        "memory on",
+        "history other",
+        "search",
+        "review\nrename bad",
+    ] {
+        assert!(codex_argument(invalid).is_none());
     }
 }

@@ -110,8 +110,7 @@ pub(crate) async fn read(
                       SELECT 1 FROM dispatch_attempts sent WHERE sent.command_id=t.command_id)
              ) END AS undispatched_request,
              c.request_id,c.client,c.user_id,b.binding_id,b.profile_id,b.profile_revision,original.operation,a.attempt_id,
-             CASE WHEN b.namespace IN ('rpi-native','pi-native') AND c.operation='turn.start'
-             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model
+             (SELECT m.turn_model FROM coding_command_models m WHERE m.command_id=c.command_id) AS turn_model
              FROM (
                 SELECT session_id,seq,command_id,recorded_at,kind,revision,turn_id,item_id,payload FROM retained_events
                 WHERE session_id=?1 AND seq>?2 AND seq<=?3
@@ -261,16 +260,19 @@ fn origin(session: &Session, row: &SqliteRow) -> ProjectResult<Origin> {
     // The active binding names the usual model, not a per-turn selection.
     let turn_model: Option<String> = if execution
         .as_ref()
-        .is_some_and(|e| matches!(e.provider, "pi" | "rpi"))
+        .is_some_and(|e| matches!(e.provider, "pi" | "rpi" | "codex"))
     {
         row.try_get("turn_model")?
     } else {
         None
     };
-    if turn_model
-        .as_deref()
-        .is_some_and(|id| yiwocode_protocol::native::provider_model(id).is_none())
-    {
+    if turn_model.as_deref().is_some_and(|id| {
+        if execution.as_ref().is_some_and(|e| e.provider == "codex") {
+            !yiwocode_protocol::native::model_id(id)
+        } else {
+            yiwocode_protocol::native::provider_model(id).is_none()
+        }
+    }) {
         return Err(Failure::InvalidState.into());
     }
     Ok(Origin {
@@ -399,7 +401,7 @@ fn body(
     }
     if kind == "turn.failed"
         && activity.is_none()
-        && execution(session, row)?.is_some_and(|e| matches!(e.provider, "pi" | "rpi"))
+        && execution(session, row)?.is_some_and(|e| matches!(e.provider, "pi" | "rpi" | "codex"))
     {
         if row.try_get::<bool, _>("rate_limited")? {
             activity = Some(Activity::RateLimited);
@@ -411,7 +413,7 @@ fn body(
         && activity.is_none()
         && execution(session, row)?.is_some_and(|e| {
             matches!(e.provider, "acp" | "agy" | "grok")
-                || (matches!(e.provider, "pi" | "rpi") && kind == "turn.failed")
+                || (matches!(e.provider, "pi" | "rpi" | "codex") && kind == "turn.failed")
         })
         && row.try_get::<bool, _>("permission_denied")?
     {
@@ -450,8 +452,8 @@ async fn snapshot(
 ) -> ProjectResult<Data> {
     let row = sqlx::query(
         "SELECT b.binding_id,b.profile_id,b.profile_revision,t.turn_id,t.state,c.client,c.user_id,c.operation,a.attempt_id,o.state AS dispatch_state,
-        CASE WHEN b.namespace IN ('rpi-native','pi-native') AND c.operation='turn.start'
-             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model,
+        EXISTS(SELECT 1 FROM native_queue_turns q WHERE q.session_id=b.session_id AND q.binding_id=b.binding_id AND q.turn_id=t.turn_id) AS queue_allowed,
+        (SELECT m.turn_model FROM coding_command_models m WHERE m.command_id=c.command_id) AS turn_model,
         CASE WHEN t.state='running' AND o.state='attempting' AND (
            SELECT count(*) FROM commands child WHERE child.session_id=c.session_id AND child.turn_id=c.turn_id
            AND child.operation IN ('turn.follow_up','turn.steer')) < CASE WHEN b.namespace IN ('pi-native','rpi-native') THEN 64 ELSE 1 END
@@ -472,6 +474,7 @@ async fn snapshot(
     let active = if let Some(turn) = row.try_get::<Option<String>, _>("turn_id")? {
         let live = row.try_get::<Option<bool>, _>("live")?;
         Some(Box::new(Active {
+            queue_allowed: session.shared_revision.is_none() && row.try_get("queue_allowed")?,
             follow_up: session.shared_revision.is_none() && live.is_some(),
             steer: session.shared_revision.is_none() && live == Some(true),
             attempt: if session.shared_revision.is_none() {
@@ -492,8 +495,7 @@ async fn snapshot(
     for complete in [false, true] {
         let rows=sqlx::query("SELECT i.item_id,i.turn_id,i.role,i.body,c.client,c.user_id,
             b.binding_id,b.profile_id,b.profile_revision,
-            CASE WHEN b.namespace IN ('rpi-native','pi-native') AND c.operation='turn.start'
-             THEN json_extract(CAST(c.canonical AS TEXT),'$.payload.overrides.modelForTurn') END AS turn_model
+            (SELECT m.turn_model FROM coding_command_models m WHERE m.command_id=c.command_id) AS turn_model
             FROM items i JOIN commands c ON c.command_id=i.command_id AND c.session_id=i.session_id
             JOIN bindings b ON b.binding_id=c.binding_id AND b.session_id=i.session_id
             WHERE i.session_id=? AND i.complete=? AND i.position<=? ORDER BY i.position DESC LIMIT ?")
@@ -529,7 +531,8 @@ async fn snapshot(
     }
     let mut queue = Vec::new();
     if session.shared_revision.is_none() {
-        let entries=sqlx::query("SELECT q.entry_id,c.binding_id,c.user_id,c.client,c.revision,b.profile_id,b.profile_revision,o.state,NULL AS turn_model,
+        let entries=sqlx::query("SELECT q.entry_id,c.binding_id,c.user_id,c.client,c.revision,b.profile_id,b.profile_revision,o.state,
+             (SELECT m.turn_model FROM coding_command_models m WHERE m.command_id=c.command_id) AS turn_model,
              CASE WHEN b.namespace IN ('rpi-native','codex-native','claude-native','pi-native','grok-native','agy-native','acp-native') AND c.binding_id=? AND c.user_id=? THEN c.canonical END AS message
              FROM queue_entries q JOIN commands c USING(session_id,command_id)
              JOIN bindings b ON b.session_id=q.session_id AND b.binding_id=c.binding_id
@@ -620,7 +623,7 @@ async fn snapshot(
     let coding = if super::coding::namespace(&binding.profile).is_some()
         && session.shared_revision.is_none()
     {
-        let (root,model,effort)=sqlx::query_as("SELECT CASE WHEN w.is_default=1 THEN p.root ELSE 'yiwo-'||w.workspace_id END,o.model,o.effort FROM active_coding o JOIN workspaces w USING(workspace_id)
+        let (root,model,effort)=sqlx::query_as("SELECT CASE WHEN w.is_default=1 THEN p.root ELSE 'yiwo-'||w.workspace_id END,coalesce(cs.selected_model,o.model),coalesce(cs.selected_effort,o.effort) FROM active_coding o JOIN coding_services cs USING(session_id) JOIN workspaces w USING(workspace_id)
             JOIN projects p USING(project_id) WHERE o.session_id=? AND o.owner_id=?")
             .bind(session.id.encode()).bind(user).fetch_one(&mut *db).await?;
         Some(Box::new(crate::application::login::replay::CodingTarget {

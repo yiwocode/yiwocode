@@ -43,6 +43,7 @@ pub(crate) struct Probe {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Profile {
     pub slot: u8,
+    pub service_revision: Option<i64>,
     pub revision: i64,
     pub name: String,
     pub model: String,
@@ -52,6 +53,9 @@ pub(crate) struct Profile {
 impl Profile {
     pub fn valid(&self) -> bool {
         self.slot <= 2
+            && self
+                .service_revision
+                .is_none_or(|n| (2..=9_007_199_254_740_991).contains(&n))
             && (0..=9_007_199_254_740_991).contains(&self.revision)
             && super::profiles::valid_name(&self.name)
             && safe_label(&self.name)
@@ -61,10 +65,11 @@ impl Profile {
 
     pub fn supported(&self, probe: &Probe) -> bool {
         probe.status == Status::Ready
-            && probe
-                .models
-                .iter()
-                .any(|model| self.model == model.id && model.efforts.contains(&self.effort))
+            && probe.models.iter().any(|model| {
+                self.model == model.id
+                    && self.service_revision == model.service_revision
+                    && model.efforts.contains(&self.effort)
+            })
     }
 
     pub fn matches_selection(&self, saved: &[Self]) -> bool {
@@ -103,4 +108,33 @@ pub(crate) fn valid_effort(effort: &str) -> bool {
 
 pub(crate) fn safe_label(value: &str) -> bool {
     !value.chars().any(|c| c.is_control() || matches!(c, '\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
+
+impl Probe {
+    /// Only an acknowledged, binding-local settings change may supply a
+    /// model absent from the visible catalog. It grants text input only.
+    pub(crate) fn include_codex_selection(&mut self, id: &str, effort: &str, service: i64) {
+        if self.status != Status::Ready
+            || self.models.is_empty()
+            || self
+                .models
+                .iter()
+                .any(|m| m.service_revision.unwrap_or(1) != service)
+        {
+            return;
+        }
+        if let Some(existing) = self.models.iter_mut().find(|m| m.id == id) {
+            if !existing.efforts.iter().any(|value| value == effort) {
+                existing.efforts.push(effort.into());
+            }
+        } else {
+            self.models.push(Model {
+                service_revision: (service != 1).then_some(service),
+                id: id.into(),
+                efforts: vec![effort.into()],
+                inputs: vec!["text"],
+                default_effort: effort.into(),
+            });
+        }
+    }
 }

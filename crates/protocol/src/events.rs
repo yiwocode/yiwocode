@@ -115,11 +115,13 @@ fn origin(value: &Value) -> Result<(), ReplayError> {
             check(exec.is_object())?;
             if let Some(model) = exec.get("turnModel") {
                 check(
-                    matches!(exec["provider"].as_str(), Some("pi" | "rpi"))
-                        && model
-                            .as_str()
-                            .and_then(crate::native::provider_model)
-                            .is_some(),
+                    matches!(exec["provider"].as_str(), Some("codex"))
+                        && model.as_str().is_some_and(crate::native::model_id)
+                        || matches!(exec["provider"].as_str(), Some("pi" | "rpi"))
+                            && model
+                                .as_str()
+                                .and_then(crate::native::provider_model)
+                                .is_some(),
                 )?;
             }
         }

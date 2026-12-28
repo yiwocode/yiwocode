@@ -51,8 +51,10 @@ def serve():
         elif method == "initialized":
             continue
         elif method == "account/read":
-            login = "apiKey" if (root / "unsupported").exists() else "chatgpt"
+            login = "unknown" if (root / "unsupported").exists() else "chatgpt"
             emit(id=frame["id"], result=dict(account=dict(type=login), requiresOpenaiAuth=True))
+        elif method == "config/read":
+            emit(id=frame["id"], result=dict(config={}))
         elif method == "model/list":
             if (root / "unsupported").exists():
                 # Account refusal can reach the client before this pending reply.
@@ -78,6 +80,9 @@ def serve():
                           modelProvider="openai", turns=[])
             emit(id=frame["id"], result=dict(thread=thread, cwd=cwd, model="sample", modelProvider="openai",
                  approvalPolicy=params["approvalPolicy"], approvalsReviewer="user", sandbox=sandbox))
+        elif method == "thread/name/set":
+            assert params == dict(threadId="thread", name="YiwoCode")
+            emit(id=frame["id"], result={})
         elif method == "turn/start":
             turn = params["input"][0]["text"]
             record("start " + turn)

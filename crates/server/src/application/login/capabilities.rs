@@ -25,6 +25,8 @@ pub(crate) struct Scope {
     pub binding: String,
     pub profile: String,
     pub profile_revision: i64,
+    pub service_revision: i64,
+    pub session_choice: bool,
     pub provider: Provider,
     pub model: String,
     pub effort: String,
@@ -113,7 +115,8 @@ impl Report {
         let name = match command.intent {
             Intent::Subagent => "agent.delegate",
             Intent::NativeChoice(yiwocode_protocol::native::turn::Choice::Local(ref local))
-                if (self.scope.provider == Provider::Pi && local.pi_local()
+                if (self.scope.provider == Provider::Codex && local.codex_local()
+                    || self.scope.provider == Provider::Pi && local.pi_local()
                     || self.scope.provider == Provider::Rpi && local.rpi_local())
                     && !matches!(local, yiwocode_protocol::native::local::Local::Navigate(_)) =>
             {
@@ -237,9 +240,12 @@ impl Scope {
         let Reading {
             claude,
             pi,
-            probe,
+            mut probe,
             workspace_tools,
         } = reading;
+        if self.provider == Provider::Codex && self.session_choice {
+            probe.include_codex_selection(&self.model, &self.effort, self.service_revision);
+        }
         let mut cycle = pi.cycle;
         if self.provider == Provider::Rpi && !self.imported && self.profile_revision > 1 {
             cycle = probe
@@ -273,10 +279,11 @@ impl Scope {
                 Status::Unsupported
             }
             Status::Ready
-                if matches!(self.provider, Provider::Pi | Provider::Rpi)
-                    && selected.is_some_and(|m| {
-                        m.service_revision.unwrap_or(1) != self.profile_revision
-                    }) =>
+                if matches!(
+                    self.provider,
+                    Provider::Pi | Provider::Rpi | Provider::Codex
+                ) && selected
+                    .is_some_and(|m| m.service_revision.unwrap_or(1) != self.service_revision) =>
             {
                 Status::Unsupported
             }
@@ -986,7 +993,18 @@ impl Scope {
             }
         }
         if self.provider == Provider::Codex {
+            implemented.push("steer");
+            supplied.push("steer");
+            if self.steer {
+                enabled.push("steer");
+            }
+            supplied.push("session.fork");
+            implemented.push("session.fork");
+            if idle && self.forkable {
+                enabled.push("session.fork");
+            }
             let mut features = vec![
+                "agent.delegate",
                 "session.compact.start",
                 "tools.shell",
                 "tools.edit",
@@ -996,6 +1014,11 @@ impl Scope {
                 "input.lines",
                 "reasoning",
             ];
+            features.extend(
+                yiwocode_protocol::native::shortcuts::codex_commands()
+                    .iter()
+                    .map(|entry| entry.feature),
+            );
             if let Some(model) = selected {
                 if model.inputs.contains(&"image") {
                     features.extend(["input.image", "tools.image"]);
@@ -1082,6 +1105,8 @@ mod tests {
             binding: "one".into(),
             profile: "test".into(),
             profile_revision: 2,
+            service_revision: 2,
+            session_choice: false,
             provider,
             model: "model".into(),
             effort: "low".into(),
@@ -1127,6 +1152,21 @@ mod tests {
                     default_effort: "low".into(),
                 }],
             },
+        }
+    }
+    #[test]
+    fn codex_acknowledged_session_effort_requires_the_original_service() {
+        for (acknowledged, service, expected) in [
+            (false, 2, Status::MissingModel),
+            (true, 2, Status::Ready),
+            (true, 3, Status::MissingModel),
+        ] {
+            let mut s = scope(Provider::Codex);
+            s.effort = "high".into();
+            s.session_choice = acknowledged;
+            s.service_revision = service;
+            let report = s.report(reading(Status::Ready));
+            assert_eq!(report.status, expected);
         }
     }
     fn yes(r: &Report, key: &str) -> bool {
@@ -1522,7 +1562,10 @@ mod tests {
                 yes(&active, "session.compact.start"),
                 provider == Provider::Codex
             );
-            assert_eq!(yes(&active, "agent.delegate"), provider == Provider::Pi);
+            assert_eq!(
+                yes(&active, "agent.delegate"),
+                matches!(provider, Provider::Pi | Provider::Codex)
+            );
             if matches!(provider, Provider::Pi | Provider::Rpi) {
                 let compact = active.catalog.features["session.compact.start"];
                 assert_eq!(compact.reported, Decision::Available);

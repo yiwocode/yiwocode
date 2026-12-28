@@ -134,9 +134,7 @@ impl Context {
             body["overrides"] = json!({"reasoning":effort});
         }
         if let Some(model) = &self.turn_model {
-            if self.reasoning.is_none()
-                || yiwocode_protocol::native::provider_model(model).is_none()
-            {
+            if self.reasoning.is_none() || !yiwocode_protocol::native::model_id(model) {
                 return Err(Error::Conflict);
             }
             body["overrides"]["modelForTurn"] = json!(model);

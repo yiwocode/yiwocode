@@ -458,7 +458,14 @@ async fn lost_or_conflicting_start_acknowledgements_do_not_send_a_second_turn() 
         live.open(workspace(), "gpt", None).await.unwrap();
         peer.receive().await;
         peer.send(response()).await;
-        live.opened().await.unwrap();
+        let (opened, _) = tokio::join!(live.opened(), async {
+            assert_eq!(
+                peer.receive().await,
+                json!({"id":11,"method":"thread/name/set","params":{"threadId":"thread","name":"YiwoCode"}})
+            );
+            peer.send(json!({"id":11,"result":{}})).await;
+        });
+        opened.unwrap();
         live.start("one", "low").await.unwrap();
         assert_eq!(peer.receive().await["method"], "turn/start");
         if malformed {
@@ -1033,4 +1040,178 @@ async fn reasoning_boundaries_only_expose_activity() {
         next(&mut live).await,
         Event::Thinking(Signal::End)
     ));
+}
+
+#[tokio::test]
+async fn codex_native_operations_bind_only_this_thread_and_never_forward_raw_results() {
+    let (mut live, mut peer) = ready().await;
+    let op = Delivery::Codex {
+        argument: "search alpha".into(),
+        operation: "rpc-one".into(),
+    };
+    live.deliver(&op, "low").await.unwrap();
+    let request = peer.receive().await;
+    assert_eq!(
+        request,
+        json!({"id":4,"method":"thread/searchOccurrences","params":{"threadId":"thread","searchTerm":"alpha","limit":12}})
+    );
+    peer.send(json!({"id":4,"result":{"data":[{"snippet":"alpha","threadId":"private marker"}],"extra":"private marker"}})).await;
+    assert!(matches!(next(&mut live).await,Event::Started(id) if id=="rpc-one"));
+    assert!(
+        matches!(next(&mut live).await,Event::Text(s) if s.ends_with("alpha")&&!s.contains("private"))
+    );
+    assert!(matches!(next(&mut live).await, Event::Completed(None)));
+}
+
+#[tokio::test]
+async fn codex_inline_review_needs_the_same_thread_and_completed_review_text() {
+    for thread in ["other", "thread"] {
+        let (mut live, mut peer) = ready().await;
+        let op = Delivery::Codex {
+            argument: "review".into(),
+            operation: "rpc-two".into(),
+        };
+        live.deliver(&op, "low").await.unwrap();
+        let request = peer.receive().await;
+        assert_eq!(request["params"]["target"]["type"], "uncommittedChanges");
+        peer.send(json!({"id":4,"result":{"reviewThreadId":thread,"turn":{"id":"root","status":"inProgress"}}})).await;
+        if thread == "other" {
+            assert!(live.next().await.is_err());
+            continue;
+        }
+        assert!(matches!(next(&mut live).await,Event::Started(id) if id=="root"));
+        peer.send(json!({"method":"turn/started","params":{"threadId":"thread","turn":{"rootTurnId":"root","id":"worker","status":"inProgress"}}})).await;
+        peer.send(json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"root","items":[{"type":"agentMessage","text":"unconfirmed"}],"status":"completed"}}})).await;
+        assert!(live.next().await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn codex_steer_waits_for_receipt_and_bound_echo_in_either_order() {
+    use crate::application::login::follow_up::{Key, LiveAction, Submission};
+    for (ack_first, mismatch) in [(false, false), (true, false), (true, true)] {
+        let (mut live, mut peer) = active().await;
+        let key = Key {
+            turn: "platform".into(),
+            attempt: "attempt".into(),
+            generation: 3,
+        };
+        live.steer(
+            LiveAction::Steer,
+            Submission {
+                key: key.clone(),
+                text: Zeroizing::new("guide".into()),
+            },
+        )
+        .await
+        .unwrap();
+        let req = peer.receive().await;
+        assert_eq!(req["method"], "turn/steer");
+        assert_eq!(req["params"]["expectedTurnId"], "turn");
+        assert_eq!(req["params"]["threadId"], "thread");
+        assert_eq!(req["params"]["clientUserMessageId"], "attempt");
+        assert!(!live.accepts_input());
+        let ack = json!({"id":12,"result":{"turnId":"turn"}});
+        if ack_first {
+            peer.send(ack.clone()).await;
+        }
+        let item = json!({"type":"userMessage","id":"new","clientId":if mismatch{"other"}else{"attempt"},"content":[{"type":"text","text":"guide"}]});
+        for method in ["item/started", "item/completed"] {
+            peer.send(json!({"method":method,"params":{"threadId":"thread","turnId":"turn","item":item,"startedAtMs":1,"completedAtMs":2}})).await;
+        }
+        if !ack_first {
+            peer.send(ack).await;
+        }
+        if mismatch {
+            assert!(live.next().await.is_err());
+        } else {
+            assert!(matches!(next(&mut live).await,Event::Consumed(k,LiveAction::Steer) if k==key));
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_operation_refusal_names_the_action_without_forwarding_diagnostics() {
+    for (code, reason) in [
+        (-32601, "method unavailable"),
+        (-32602, "arguments refused"),
+        (-32600, "Operation refused"),
+    ] {
+        let (mut live, mut peer) = ready().await;
+        live.deliver(
+            &Delivery::Codex {
+                argument: "modes".into(),
+                operation: "rpc-check".into(),
+            },
+            "low",
+        )
+        .await
+        .unwrap();
+        assert_eq!(peer.receive().await["method"], "collaborationMode/list");
+        peer.send(json!({"id":4,"error":{"code":code,"message":"private marker"}}))
+            .await;
+        assert!(matches!(next(&mut live).await, Event::Started(_)));
+        assert!(
+            matches!(next(&mut live).await, Event::Text(s) if s.contains("/modes") && s.contains(reason) && s.contains("/status") && !s.contains("private"))
+        );
+        assert!(matches!(next(&mut live).await, Event::Failed));
+    }
+}
+
+#[tokio::test]
+async fn codex_hook_projection_reports_counts_without_commands_or_paths() {
+    let (mut live, mut peer) = ready().await;
+    live.deliver(
+        &Delivery::Codex {
+            argument: "hooks".into(),
+            operation: "rpc-hooks".into(),
+        },
+        "low",
+    )
+    .await
+    .unwrap();
+    assert_eq!(peer.receive().await["method"], "hooks/list");
+    peer.send(json!({"id":4,"result":{"data":[{"hooks":[{"eventName":"preToolUse","enabled":false,"trustStatus":"untrusted","command":"private marker","sourcePath":"private path"}],"errors":[{"message":"private error"}]}]}})).await;
+    assert!(matches!(next(&mut live).await, Event::Started(_)));
+    assert!(
+        matches!(next(&mut live).await, Event::Text(s) if s == "Codex · 1 hooks · preToolUse (disabled, untrusted) · 1 errors")
+    );
+    assert!(matches!(next(&mut live).await, Event::Completed(None)));
+}
+
+#[tokio::test]
+async fn codex_session_model_requires_the_empty_native_acknowledgement() {
+    for accepted in [false, true] {
+        let (mut live, mut peer) = ready().await;
+        live.deliver(
+            &Delivery::Codex {
+                argument: "session-model local-next high".into(),
+                operation: "rpc-model".into(),
+            },
+            "low",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            peer.receive().await,
+            json!({"id":4,"method":"thread/settings/update","params":{"threadId":"thread","model":"local-next","effort":"high"}})
+        );
+        let result = if accepted {
+            json!({})
+        } else {
+            json!({"model":"different"})
+        };
+        peer.send(json!({"id":4,"result":result})).await;
+        if !accepted {
+            assert!(live.next().await.is_err());
+            continue;
+        }
+        assert!(matches!(next(&mut live).await, Event::Started(_)));
+        assert!(matches!(next(&mut live).await,Event::Text(s) if s.contains("local-next · high")));
+        assert!(matches!(next(&mut live).await, Event::Completed(None)));
+        assert_eq!(
+            live.model_change(),
+            Some(&("local-next".into(), "high".into()))
+        );
+    }
 }

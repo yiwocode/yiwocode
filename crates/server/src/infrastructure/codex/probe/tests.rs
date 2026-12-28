@@ -19,6 +19,7 @@ async fn replay(account: Value, models: Value) -> Probe {
         json!({"id":1,"result":{"userAgent":"yiwocode/0.179.0"}}),
         json!({"method":"account/updated","params":{}}),
         json!({"id":3,"result":models}),
+        json!({"id":10,"result":{"config":{}}}),
         json!({"id":2,"result":account}),
     ] {
         peer.write_all(&super::super::line(reply).unwrap())
@@ -28,7 +29,13 @@ async fn replay(account: Value, models: Value) -> Probe {
     peer.shutdown().await.unwrap();
     let result = inspect(&mut None, read, write).await.unwrap();
     let mut sent = BufReader::new(peer).lines();
-    for method in ["initialize", "initialized", "account/read", "model/list"] {
+    for method in [
+        "initialize",
+        "initialized",
+        "account/read",
+        "config/read",
+        "model/list",
+    ] {
         let frame: Value = serde_json::from_str(&sent.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(frame["method"], method);
         if method == "account/read" {
@@ -122,7 +129,7 @@ async fn wrong_handshake_identity_stops_before_reading_account() {
 }
 
 #[tokio::test]
-async fn only_a_supported_chatgpt_login_can_expose_models() {
+async fn native_accounts_and_managed_providers_use_their_own_authentication() {
     for (account, required) in [
         (json!({"type":"apiKey"}), true),
         (json!({"type":"amazonBedrock"}), false),
@@ -135,7 +142,32 @@ async fn only_a_supported_chatgpt_login_can_expose_models() {
             json!({"data":[model("a",true)]}),
         )
         .await;
-        assert_eq!(result.status, Status::UnsupportedLogin);
-        assert!(result.models.is_empty());
+        assert_eq!(result.status, Status::Ready);
+        assert_eq!(result.models.len(), 1);
     }
+}
+
+#[test]
+fn recipient_tracks_service_and_custom_defaults_without_returning_host_config() {
+    let recipient = |port| {
+        Recipient::read(&json!({"config":{"model_provider":"local","model":"local-default","model_providers":{"local":{"base_url":format!("http://127.0.0.1:{port}/v1"),"experimental_bearer_token":"private marker"}}}})).unwrap()
+    };
+    let local = recipient(8101);
+    assert_ne!(local.revision, recipient(8102).revision);
+    let offered = local
+        .apply(models(&json!({"data":[model("test",true)]})).unwrap())
+        .unwrap();
+    assert_eq!(offered[0].id, "local-default");
+    assert_eq!(offered[0].inputs, ["text"]);
+    assert!(offered.iter().all(|m| m.service_revision == local.revision));
+    assert!(!format!("{offered:?}").contains("private marker"));
+}
+
+#[test]
+fn missing_environment_credentials_and_gateway_routes_are_distinct() {
+    let config = |header: &str, key: Value| json!({"config":{"model_provider":"host","model_providers":{"host":{"base_url":"http://localhost/v1","env_key":key,"http_headers":{"Project":header}}}}});
+    let first = Recipient::read(&config("one", Value::Null)).unwrap();
+    let second = Recipient::read(&config("two", Value::Null)).unwrap();
+    assert_ne!(first.revision, second.revision);
+    assert!(Recipient::read(&config("one", json!("UNAVAILABLE"))).is_err());
 }

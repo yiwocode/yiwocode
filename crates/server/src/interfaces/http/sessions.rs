@@ -134,7 +134,10 @@ pub(super) fn decode(request: &Request<()>, path: &str, data: &[u8]) -> Result<O
         (&Method::POST, "sessions") => {
             let input: Input = http::decode(http::VERSION, data).map_err(|_| InvalidArgument)?;
             if (input.fork_from.is_some()
-                && !matches!(input.profile_id.as_str(), "claude" | "pi" | "rpi"))
+                && !matches!(
+                    input.profile_id.as_str(),
+                    "codex" | "codex-1" | "codex-2" | "claude" | "pi" | "rpi"
+                ))
                 || input.profile_id.is_empty()
                 || input
                     .profile_revision

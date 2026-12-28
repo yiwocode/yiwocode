@@ -5,7 +5,7 @@ import { hash, matches, metadata, prepare } from "./inputs";
 import { discover, type Target } from "./native";
 import {
   check,
-  checkRpiTarget,
+  nativeModel,
   draftScope,
   rows,
   safeText,
@@ -91,7 +91,10 @@ export function restoreInputs(value: unknown) {
   limits(items);
   check(typeof raw.invalid === "boolean");
   if (raw.modelForTurn !== undefined)
-    checkRpiTarget(safeText(raw.modelForTurn), safeText(raw.effort));
+    check(
+      nativeModel(safeText(raw.modelForTurn)) &&
+        /^[A-Za-z0-9][A-Za-z0-9-]{0,31}$/.test(safeText(raw.effort)),
+    );
   return {
     items,
     ...(raw.modelForTurn !== undefined && {
@@ -262,15 +265,32 @@ export async function capabilities(
   const probe = await discover(user, project, signal, room.native.provider);
   if (modelForTurn)
     check(
-      (room.native.provider === "pi" || room.native.provider === "rpi") &&
-        modelForTurn.split("/")[0] === room.native.model.split("/")[0],
+      room.native.provider === "codex" ||
+        ((room.native.provider === "pi" || room.native.provider === "rpi") &&
+          modelForTurn.split("/")[0] === room.native.model.split("/")[0]),
     );
+  if (room.native.provider === "codex" && probe.models[0]) {
+    const { model, effort } = room.native;
+    const selected = probe.models.find((m) => m.id === model);
+    if (selected) {
+      if (!selected.efforts.includes(effort)) selected.efforts.push(effort);
+    } else
+      probe.models.unshift({
+        id: model,
+        efforts: [effort],
+        defaultEffort: effort,
+        inputs: ["text"],
+        serviceRevision: probe.models[0].serviceRevision,
+      });
+  }
   const model = probe.models.find(
     (m) => m.id === (modelForTurn ?? room.native?.model),
   );
   if (
     probe.status !== "ready" ||
     !model ||
+    (room.profile === "codex" &&
+      (model.serviceRevision ?? 1) !== room.profileRevision) ||
     ((room.native.provider === "pi" || room.native.provider === "rpi") &&
       (model.serviceRevision ?? 1) !== room.profileRevision) ||
     probe.host !== room.native.host ||

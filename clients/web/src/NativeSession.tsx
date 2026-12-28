@@ -641,11 +641,12 @@ export function NativeSession(props: Props) {
     !active &&
     !shared &&
     !archived &&
-    !composition.delivery &&
     !composition.submitted &&
     !busy &&
     workspace
   ) {
+    if (target.provider === "codex" && availability.has("session.fork"))
+      branches.push("fork");
     if (
       target.provider === "claude" &&
       availability.report?.claude?.resumed &&
@@ -686,7 +687,7 @@ export function NativeSession(props: Props) {
       </section>
     );
   const modelRefused =
-    target.provider === "pi" &&
+    (target.provider === "pi" || target.provider === "codex") &&
     composition.inputs?.modelForTurn &&
     notice?.refused &&
     notice.code === "UNSUPPORTED_CAPABILITY";
@@ -717,7 +718,9 @@ export function NativeSession(props: Props) {
             {t("Refresh resources", "刷新资源")}
           </button>
         </>
-      ) : (target.provider === "pi" || target.provider === "rpi") &&
+      ) : (target.provider === "pi" ||
+          target.provider === "rpi" ||
+          target.provider === "codex") &&
         notice.code === "UNSUPPORTED_CAPABILITY" ? (
         t(
           "Check the original service address, API, login and model, then recheck /status before retrying.",
@@ -923,7 +926,7 @@ export function NativeSession(props: Props) {
             !state.shared &&
             !active &&
             (target.provider === "pi" || target.provider === "rpi") &&
-            !props.saved.data.composition.delivery
+            !composition.submitted
               ? Array.from(
                   new Set([
                     ...(availability.report?.resources?.map((r) => r.kind) ??
@@ -981,9 +984,9 @@ export function NativeSession(props: Props) {
             !state.archived &&
             !state.shared &&
             !active &&
-            target.provider === "pi" &&
+            (target.provider === "pi" || target.provider === "codex") &&
             availability.has("agent.delegate") &&
-            !props.saved.data.composition.delivery
+            !composition.submitted
               ? () => {
                   if (!props.draft.startsWith("/subagent "))
                     props.edit("/subagent " + props.draft);

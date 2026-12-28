@@ -1,6 +1,8 @@
 //! Host-only native discovery. No client-supplied directory, executable,
 //! environment, launch arguments, login material or thread operations.
 pub(super) mod process;
+mod recipient;
+pub(super) use recipient::Recipient;
 #[cfg(test)]
 mod tests;
 
@@ -72,6 +74,7 @@ async fn inspect(
     let mut connected = false;
     let mut signed_in = false;
     let mut catalog = None;
+    let mut config = None;
     for _ in 0..MAX_FRAMES {
         let mut bytes = Zeroizing::new(Vec::new());
         (&mut stream)
@@ -98,12 +101,13 @@ async fn inspect(
                 .and_then(|s| s.strip_prefix("yiwocode/"))
                 .and_then(crate::infrastructure::agent_version::label);
             write.write_all(&adapter.initialized()?).await?;
-            // Both native reads can take time. Correlate by id in either order.
+            // Correlate independent reads by id. Keep configuration inside this process.
             write
                 .write_all(&line(
                     json!({"id":2,"method":"account/read","params":{"refreshToken":false}}),
                 )?)
                 .await?;
+            write.write_all(&line(config_request())?).await?;
             let request = json!({
                 "id": 3, "method": "model/list",
                 "params": {"limit": MAX_MODELS, "includeHidden": false}
@@ -127,18 +131,26 @@ async fn inspect(
             // A signed-out server may reject model/list before account/read
             // completes. Preserve the more useful login recovery in that case.
             Some(3) if catalog.is_none() => catalog = Some(models(result)),
+            Some(10) if config.is_none() => config = Some(Recipient::read(result)),
             _ => return Err(CodexError::Protocol.into()),
         }
-        if signed_in && let Some(models) = catalog.take() {
+        if signed_in
+            && config.is_some()
+            && let Some(models) = catalog.take()
+        {
             return Ok(Probe {
                 profile_revision: None,
                 version: version.take(),
                 status: Status::Ready,
-                models: models?,
+                models: config.take().ok_or(CodexError::Protocol)??.apply(models?)?,
             });
         }
     }
     Err(CodexError::Limit.into())
+}
+
+pub(super) fn config_request() -> Value {
+    json!({"id":10,"method":"config/read","params":{"includeLayers":false}})
 }
 
 pub(super) fn login_status(result: &Value) -> super::Result<Status> {
@@ -147,10 +159,10 @@ pub(super) fn login_status(result: &Value) -> super::Result<Status> {
         .ok_or(CodexError::Protocol)?;
     let account = result.get("account").ok_or(CodexError::Protocol)?;
     match account["type"].as_str() {
-        Some("chatgpt") if required => Ok(Status::Ready),
+        Some("chatgpt" | "apiKey" | "amazonBedrock" | "gcp") => Ok(Status::Ready),
         None if account.is_null() && required => Ok(Status::SignedOut),
-        Some("apiKey" | "chatgpt" | "amazonBedrock" | "gcp") => Ok(Status::UnsupportedLogin),
-        None if account.is_null() => Ok(Status::UnsupportedLogin),
+        None if account.is_null() => Ok(Status::Ready),
+        Some(_) => Ok(Status::UnsupportedLogin),
         _ => Err(CodexError::Protocol),
     }
 }

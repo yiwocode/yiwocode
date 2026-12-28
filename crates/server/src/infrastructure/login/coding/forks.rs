@@ -170,3 +170,70 @@ pub(in crate::infrastructure::login) async fn verified_read(
     .fetch_optional(db)
     .await?)
 }
+
+#[derive(PartialEq, Eq)]
+pub(super) struct CodexSource {
+    pub setting: Option<String>,
+    pub command: String,
+    pub revision: i64,
+    pub thread: String,
+    pub turn: String,
+}
+
+pub(super) async fn codex_source(
+    db: &mut SqliteConnection,
+    actor: &PasswordSession,
+    selection: &Selection,
+) -> ProjectResult<Option<CodexSource>> {
+    let input = &selection.input;
+    let prior = sqlx::query(
+        "SELECT c.session_id,c.binding_id,f.source_revision FROM sessions s
+        LEFT JOIN codex_forks f ON f.session_id=s.session_id
+        LEFT JOIN commands c ON c.command_id=f.command_id WHERE s.owner_id=? AND s.create_key=?",
+    )
+    .bind(&actor.user)
+    .bind(Sha256::digest(input.key.as_bytes()).as_slice())
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some(row) = prior {
+        let previous: Option<&str> = row.try_get("session_id")?;
+        match (&selection.origin, previous) {
+            (None, None) => (),
+            (Some(origin), Some(session))
+                if session == origin.session.encode()
+                    && origin.binding == row.try_get::<&str, _>("binding_id")?
+                    && origin.revision == row.try_get::<i64, _>("source_revision")? => {}
+            _ => return Err(Error::Key),
+        }
+        // Only an idempotent lookup can use this result. A racing insert
+        // causes begin/bind to differ from the original plan.
+        return Ok(None);
+    }
+    let Some(origin) = &selection.origin else {
+        return Ok(None);
+    };
+    let row = sqlx::query(
+        "SELECT native_id,command_id,native_turn,setting_command FROM codex_fork_sources
+        WHERE session_id=? AND binding_id=? AND revision=? AND owner_id=? AND workspace_id=?
+        AND profile_id=? AND profile_revision=? AND model=? AND effort=?",
+    )
+    .bind(origin.session.encode())
+    .bind(&origin.binding)
+    .bind(origin.revision)
+    .bind(&actor.user)
+    .bind(input.workspace.encode())
+    .bind(&input.profile)
+    .bind(input.profile_revision)
+    .bind(&input.model)
+    .bind(&selection.effort)
+    .fetch_optional(db)
+    .await?
+    .ok_or(Error::Conflict)?;
+    Ok(Some(CodexSource {
+        setting: row.try_get("setting_command")?,
+        revision: origin.revision,
+        command: row.try_get("command_id")?,
+        thread: row.try_get("native_id")?,
+        turn: row.try_get("native_turn")?,
+    }))
+}

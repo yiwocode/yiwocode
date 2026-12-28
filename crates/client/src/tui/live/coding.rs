@@ -35,6 +35,16 @@ fn acp(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Acp)
 }
 
+fn codex(state: &Snapshot) -> bool {
+    Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Codex)
+}
+
+fn codex_choice(draft: &str) -> Option<(yiwocode_protocol::native::turn::Choice, &str)> {
+    use yiwocode_protocol::native::{local::Local, turn::Choice};
+    let arg = draft.trim_start().strip_prefix('/')?;
+    Some((Choice::Local(Local::parse("codex", Some(arg))?), draft))
+}
+
 fn pi(state: &Snapshot) -> bool {
     Agent::for_profile(state.binding.profile_id.as_str()) == Some(Agent::Pi)
 }
@@ -366,7 +376,7 @@ impl Room {
             compact: self.coding.capabilities.has("session.compact.start")
                 && turn.is_none()
                 && self.position.delivery.is_none(),
-            subagent: pi(state)
+            subagent: (pi(state) || codex(state))
                 && self.coding.capabilities.has("agent.delegate")
                 && turn.is_none()
                 && self.position.delivery.is_none(),
@@ -593,7 +603,7 @@ impl Room {
                     return Command::Back;
                 }
                 Key::Char('g')
-                    if pi(state)
+                    if (pi(state) || codex(state))
                         && editor.capabilities.has("agent.delegate")
                         && state.active_turn.is_none()
                         && self.position.delivery.is_none() =>
@@ -917,8 +927,9 @@ impl Room {
             request_id: command_id()?,
         };
         let revision = state.revision;
-        let child =
-            matches!(action, Command::Send) && pi(state) && self.draft.starts_with("/subagent ");
+        let child = matches!(action, Command::Send)
+            && (pi(state) || codex(state))
+            && self.draft.starts_with("/subagent ");
         if child && self.position.context.reasoning.is_some() {
             self.notice = tr(
                 "Subagent needs session default. Tab, search effort, choose Session default. Nothing sent.",
@@ -935,7 +946,9 @@ impl Room {
             .into();
             return Ok(());
         }
-        let output = if matches!(action, Command::Send)
+        let output = if matches!(action, Command::Send) && codex(state) {
+            codex_choice(&self.draft)
+        } else if matches!(action, Command::Send)
             && (claude(state)
                 || (pi(state) || rpi(state))
                     && (self.draft.trim_start().starts_with("/rename ")
@@ -1045,7 +1058,7 @@ impl Room {
                 return self.refresh_after_write(wire, token).await;
             }
             Err(Error::Status(422))
-                if pi(self.snapshot())
+                if (pi(self.snapshot()) || codex(self.snapshot()))
                     && matches!(action, Command::Send)
                     && self.position.context.turn_model.is_some() =>
             {
@@ -1057,11 +1070,14 @@ impl Room {
                 .into();
                 return self.refresh_after_write(wire, token).await;
             }
-            Err(Error::Status(422)) if pi(self.snapshot()) && matches!(action, Command::Send) => {
+            Err(Error::Status(422))
+                if (pi(self.snapshot()) || codex(self.snapshot()))
+                    && matches!(action, Command::Send) =>
+            {
                 self.coding.capabilities.invalidate();
                 self.notice = tr(
-                    "Not sent. Check the original Pi service, login and model. Recheck /status.",
-                    "未发送。请核对原 Pi 服务、登录和模型后复查 /status。",
+                    "Not sent. Check the original service, login and model. Recheck /status.",
+                    "未发送。请核对原服务、登录和模型后复查 /status。",
                 )
                 .into();
                 return self.refresh_after_write(wire, token).await;

@@ -33,9 +33,9 @@ pub(super) async fn plan(
     parent: Option<&Arc<Parent>>,
 ) -> ProjectResult<Plan> {
     let parent = parent.ok_or(Error::Forbidden)?;
-    let row=sqlx::query("SELECT b.namespace,b.binding_id,b.native_id,b.profile_revision,b.model,s.workspace_id,p.revision AS project_revision,
-       s.revision,x.effort, coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl
-       FROM sessions s JOIN active_bindings b USING(session_id)
+    let row=sqlx::query("SELECT b.namespace,b.binding_id,b.native_id,cs.selected_model IS NOT NULL AS session_choice,cs.service_revision AS profile_revision,coalesce(cs.selected_model,b.model) AS model,s.workspace_id,p.revision AS project_revision,
+       s.revision,coalesce(cs.selected_effort,x.effort) AS effort, coalesce((SELECT max(acl_revision) FROM membership_audit WHERE project_id=p.project_id),1) AS acl
+       FROM sessions s JOIN active_bindings b USING(session_id) JOIN coding_services cs USING(session_id)
        JOIN active_coding x USING(session_id,workspace_id,owner_id)
        JOIN workspaces w USING(workspace_id) JOIN projects p USING(project_id)
        WHERE s.session_id=? AND p.parent_identity=? AND p.removed=0
@@ -45,6 +45,7 @@ pub(super) async fn plan(
     let reader =
         Arc::new(super::locations::resolve(db, parent, row.try_get("workspace_id")?).await?);
     let scope = Scope {
+        session_choice: row.try_get("session_choice")?,
         profile_revision: row.try_get("profile_revision")?,
         provider: match row.try_get::<&str, _>("namespace")? {
             "codex-native" => Provider::Codex,
@@ -94,10 +95,18 @@ pub(super) fn action(namespace: &str, body: &[u8]) -> ProjectResult<Action> {
         }
         return Ok(action);
     }
-    if !matches!(namespace, "pi-native" | "rpi-native")
-        && matches!(action, Action::Message { model: Some(_), .. })
+    if let Action::Message {
+        model: Some(model),
+        effort: Some(level),
+        ..
+    } = &action
     {
-        return Err(Error::Invalid);
+        match namespace {
+            "codex-native" if yiwocode_protocol::native::model_id(model) => (),
+            "pi-native" | "rpi-native"
+                if crate::domain::native::rpi_target(model, level).is_some() => {}
+            _ => return Err(Error::Invalid),
+        }
     }
     if let Action::Message { prompt, .. } = &action
         && super::commands::ordinary(namespace, prompt).is_none()
@@ -151,7 +160,9 @@ fn parse(body: &[u8]) -> ProjectResult<Action> {
             .ok_or(Error::Invalid)?;
         if let Some(id) = fields.get("modelForTurn") {
             let id = id.as_str().ok_or(Error::Invalid)?;
-            crate::domain::native::rpi_target(id, level).ok_or(Error::Invalid)?;
+            if !yiwocode_protocol::native::model_id(id) {
+                return Err(Error::Invalid);
+            }
             model = Some(id.to_owned());
         }
         if fields
@@ -415,11 +426,21 @@ pub(super) async fn prepare(
     })
 }
 
-pub(super) async fn verify_model(model: &str, effort: &str, image: bool) -> ProjectResult<()> {
-    let report = probe().await;
+pub(super) async fn verify_model(
+    model: &str,
+    effort: &str,
+    image: bool,
+    service: i64,
+    session_choice: bool,
+) -> ProjectResult<()> {
+    let mut report = probe().await;
+    if session_choice {
+        report.include_codex_selection(model, effort, service);
+    }
     if report.status != Status::Ready
         || !report.models.iter().any(|m| {
             m.id == model
+                && m.service_revision.unwrap_or(1) == service
                 && m.efforts.iter().any(|e| e == effort)
                 && m.inputs.contains(&"text")
                 && (!image || m.inputs.contains(&"image"))
@@ -541,7 +562,14 @@ impl Prepared {
                 .uploads
                 .iter()
                 .any(|(_, obj)| obj.media() == "image/png");
-            verify_model(&scope.model, &effort, image).await?;
+            verify_model(
+                model,
+                &effort,
+                image,
+                scope.profile_revision,
+                scope.session_choice && *model == scope.model && effort == scope.effort,
+            )
+            .await?;
         }
         let files = self.plan.inspect(self.action.paths()).await?;
         let delivery = assemble(namespace(scope.provider)?, self.action, files, self.uploads)?;

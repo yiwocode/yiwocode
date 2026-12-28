@@ -1,3 +1,4 @@
+import { codexCommands } from "./structured";
 import type { Copy } from "./Access";
 import { inspections } from "./claudeSession";
 
@@ -169,7 +170,19 @@ const labels = new Map<string, readonly [string, string]>([
   ["subagent", ["Delegate · task required", "委派 · 需输入任务"]],
 ]);
 
-export function describeCommand(name: string, draft: string, t: Copy) {
+export function describeCommand(
+  name: string,
+  draft: string,
+  t: Copy,
+  codexHas?: (feature: string) => boolean,
+) {
+  if (codexHas) {
+    const routes = codexCommands.filter(
+      (e) => e.name === name && codexHas(e.feature),
+    );
+    if (routes.length)
+      return routes.map((e) => t(e.hint.en, e.hint.zh)).join(" · ");
+  }
   if (name === "tree")
     return t("Session tree and current entry", "会话树与当前位置");
   const label = labels.get(name);

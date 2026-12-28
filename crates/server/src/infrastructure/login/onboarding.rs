@@ -84,6 +84,7 @@ pub(super) async fn grant(
 fn read(row: SqliteRow) -> ProjectResult<Profile> {
     let profile = Profile {
         slot: row.try_get("slot")?,
+        service_revision: Some(row.try_get("service_revision")?).filter(|n| *n != 1),
         revision: row.try_get("revision")?,
         name: row.try_get("name")?,
         model: row.try_get("model")?,
@@ -98,7 +99,7 @@ fn read(row: SqliteRow) -> ProjectResult<Profile> {
 async fn profiles(db: &mut SqliteConnection, project: ProjectId) -> ProjectResult<Vec<Profile>> {
     let mut profiles = Vec::new();
     for slot in [1, 2] {
-        let row = sqlx::query("SELECT slot,revision,name,model,effort FROM native_profile_edits WHERE project_id=? AND slot=? ORDER BY revision DESC LIMIT 1")
+        let row = sqlx::query("SELECT slot,revision,name,model,effort,service_revision FROM native_profile_edits LEFT JOIN codex_profile_services USING(project_id,slot,revision) WHERE project_id=? AND slot=? ORDER BY revision DESC LIMIT 1")
             .bind(project.encode()).bind(slot).fetch_optional(&mut *db).await?;
         if let Some(row) = row {
             profiles.push(read(row)?);
@@ -123,7 +124,7 @@ async fn save(
     if !profile.valid() {
         return Err(Error::Conflict);
     }
-    let row = sqlx::query("SELECT slot,revision,name,model,effort FROM native_profile_edits WHERE project_id=? AND user_id=? AND request_key=?")
+    let row = sqlx::query("SELECT slot,revision,name,model,effort,service_revision FROM native_profile_edits LEFT JOIN codex_profile_services USING(project_id,slot,revision) WHERE project_id=? AND user_id=? AND request_key=?")
         .bind(project.encode()).bind(&actor.user).bind(digest.as_slice()).fetch_optional(&mut *db).await?;
     if let Some(row) = row {
         if read(row)? != profile {
@@ -142,6 +143,9 @@ async fn save(
         .bind(project.encode()).bind(profile.slot).bind(profile.revision)
         .bind(profile.name).bind(profile.model).bind(profile.effort).bind(&actor.user)
         .bind(actor.binding.device.as_slice()).bind(&catalog.grant.server).bind(digest.as_slice()).bind(now)
+        .execute(&mut *db).await?.rows_affected())?;
+    one(sqlx::query("INSERT INTO codex_profile_services(project_id,slot,revision,service_revision) VALUES (?,?,?,?)")
+        .bind(project.encode()).bind(profile.slot).bind(profile.revision).bind(profile.service_revision.unwrap_or(1))
         .execute(db).await?.rows_affected())?;
     Ok(())
 }

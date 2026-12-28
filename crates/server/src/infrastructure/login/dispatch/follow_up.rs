@@ -173,7 +173,7 @@ async fn authorized_text(
         return Ok(None);
     }
     let text = super::playback::command_text(row.try_get("canonical")?)?;
-    if let Some(namespace @ ("pi-native" | "rpi-native")) =
+    if let Some(namespace @ ("pi-native" | "rpi-native" | "codex-native")) =
         row.try_get::<Option<&str>, _>("namespace")?
     {
         return Ok(super::super::commands::ordinary(namespace, &text)

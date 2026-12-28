@@ -34,6 +34,7 @@ use std::{path::PathBuf, time::Instant};
 #[derive(PartialEq, Eq)]
 pub(crate) struct Target {
     fork: Option<forks::Source>,
+    codex_branch: Option<forks::CodexSource>,
     pi_branch: Option<pi::Source>,
     server: String,
     project: Option<ProjectId>,
@@ -136,28 +137,32 @@ pub(super) async fn target(
         "codex-2" => Some(2),
         _ => return Err(Error::Invalid),
     };
-    if let Some(slot) = slot {
-        let current: Option<(i64, String, String)> = sqlx::query_as(
-            "SELECT revision,model,effort FROM native_profile_edits
-            WHERE project_id=? AND slot=? ORDER BY revision DESC LIMIT 1",
-        )
-        .bind(project.encode())
-        .bind(slot)
-        .fetch_optional(&mut *db)
-        .await?;
-        if !current.is_some_and(|(r, m, e)| {
-            Some(r) == input.profile_revision && m == model && &e == effort
-        }) {
-            return Err(Error::Conflict);
-        }
-    }
+    // A fork can inherit a later session selection. codex_source below
+    // verifies the exact effective model and effort against the same binding.
+    let service = if let Some(slot) = slot {
+        sqlx::query_scalar::<_,i64>("SELECT service_revision FROM native_profile_edits JOIN codex_profile_services USING(project_id,slot,revision)
+        WHERE project_id=? AND slot=? AND revision=? AND ((model=? AND effort=?) OR ?)
+        AND revision=(SELECT max(revision) FROM native_profile_edits WHERE project_id=? AND slot=?)")
+        .bind(project.encode()).bind(slot).bind(input.profile_revision).bind(model).bind(effort).bind(selection.origin.is_some()).bind(project.encode()).bind(slot)
+        .fetch_optional(&mut *db).await?.ok_or(Error::Conflict)?
+    } else {
+        input.profile_revision.ok_or(Error::Invalid)?
+    };
     let location = locations::resolve(db, parent, &grant.id).await?;
     location.verify_checkout().map_err(Error::Worktree)?;
     let identity = location.identity;
     let path = parent
         .coding_path(&location.root, &identity)
         .map_err(Error::Worktree)?;
-    let (fork, pi_branch) = if matches!(input.profile.as_str(), "pi" | "rpi") {
+    let is_codex = namespace(&input.profile) == Some("codex-native");
+    let codex_branch = if is_codex {
+        forks::codex_source(db, actor, selection).await?
+    } else {
+        None
+    };
+    let (fork, pi_branch) = if is_codex {
+        (None, None)
+    } else if matches!(input.profile.as_str(), "pi" | "rpi") {
         (
             None,
             pi::resolve(db, actor, selection, parent, &path).await?,
@@ -166,6 +171,7 @@ pub(super) async fn target(
         (forks::resolve(db, actor, selection).await?, None)
     };
     Ok(Target {
+        codex_branch,
         fork,
         pi_branch,
         server,
@@ -175,7 +181,7 @@ pub(super) async fn target(
         model: model.into(),
         effort: effort.clone(),
         acl: row.try_get("acl")?,
-        revision: input.profile_revision.ok_or(Error::Invalid)?,
+        revision: service,
         provider: match input.profile.as_str() {
             "rpi" => Provider::Rpi,
             "acp" => Provider::Acp,
@@ -262,13 +268,22 @@ impl CodingStore for Store {
                 Some(source) => source.inspect(t).await?,
                 None => crate::infrastructure::claude::live::probe_new(&t.effort).await,
             },
-            Provider::Codex => probe().await,
+            Provider::Codex => {
+                let mut result = probe().await;
+                if t.codex_branch
+                    .as_ref()
+                    .is_some_and(|source| source.setting.is_some())
+                {
+                    result.include_codex_selection(&t.model, &t.effort, t.revision);
+                }
+                result
+            }
         };
         if result.status != crate::domain::native::Status::Ready
             || !result.models.iter().any(|m| {
                 m.id == t.model
                     && m.efforts.contains(&t.effort)
-                    && (!matches!(t.provider, Provider::Pi | Provider::Rpi)
+                    && (!matches!(t.provider, Provider::Pi | Provider::Rpi | Provider::Codex)
                         || m.service_revision.unwrap_or(1) == t.revision)
             })
         {
@@ -309,12 +324,12 @@ impl CodingStore for Store {
                 ))
             }
             Provider::Rpi => Ok(Prepared::Rpi(std::path::PathBuf::new())),
-            Provider::Codex => Ok(Prepared::Codex(Box::new(Codex::prepare().await.map_err(
-                |e| match e {
+            Provider::Codex => Ok(Prepared::Codex(Box::new(
+                Codex::prepare(t.revision).await.map_err(|e| match e {
                     probe::Error::Protocol(CodexError::Unsupported) => Error::Conflict,
                     other => native_error(other),
-                },
-            )?))),
+                })?,
+            ))),
         }
     }
 
@@ -370,10 +385,20 @@ impl CodingStore for Store {
         let id = SessionId::decode(&raw).ok_or(Failure::InvalidState)?;
         tx.commit().await.map_err(super::commit_failure)?;
         match &mut process {
-            Prepared::Codex(live) => live
-                .open(&expected.path, &expected.model, None)
-                .await
-                .map_err(native_error)?,
+            Prepared::Codex(live) => {
+                if let Some(source) = &expected.codex_branch {
+                    live.fork(
+                        &expected.path,
+                        &expected.model,
+                        &source.thread,
+                        &source.turn,
+                    )
+                    .await
+                } else {
+                    live.open(&expected.path, &expected.model, None).await
+                }
+                .map_err(native_error)?;
+            }
             Prepared::Acp(live) => {
                 let slot = slot.ok_or(Failure::InvalidState)?;
                 self.4.track_acp(id, &slot)?;
@@ -493,6 +518,18 @@ impl CodingStore for Store {
             sqlx::query("INSERT INTO pi_branches(session_id,command_id,source_revision,position,digest) VALUES(?,?,?,?,?)")
                 .bind(id.encode()).bind(source.command).bind(source.revision)
                 .bind(source.position).bind(digest).execute(&mut *tx).await?;
+        }
+        if let Some(source) = expected.codex_branch {
+            one(sqlx::query(
+                "INSERT INTO codex_forks(session_id,command_id,source_revision,setting_command) VALUES(?,?,?,?)",
+            )
+            .bind(id.encode())
+            .bind(source.command)
+            .bind(source.revision)
+            .bind(source.setting)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected())?;
         }
         if let Some(source) = expected.fork {
             sqlx::query(

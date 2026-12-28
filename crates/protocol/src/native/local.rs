@@ -4,6 +4,8 @@ use serde_json::{Value, json};
 /// A command is never reconstructed from an ordinary message.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Local {
+    /// A closed command on the bound Codex receiver.
+    Codex(String),
     /// Mark only the selected Claude history archived.
     Archive,
     /// Clear the archive mark on that history.
@@ -39,7 +41,7 @@ pub enum Local {
     /// Drop the active goal.
     ClearGoal,
 }
-fn valid_line(command: &str) -> bool {
+pub(super) fn valid_line(command: &str) -> bool {
     !command.is_empty()
         && command.len() <= 4096
         && command.trim_matches(super::slash::space) == command
@@ -49,6 +51,12 @@ fn valid_line(command: &str) -> bool {
 }
 
 impl Local {
+    pub fn codex_local(&self) -> bool {
+        matches!(self, Self::Codex(_))
+    }
+    pub fn claude_local(&self) -> bool {
+        !self.pi_only() && !self.codex_local()
+    }
     /// Operations that must never be dispatched to a different provider.
     pub fn pi_only(&self) -> bool {
         matches!(
@@ -69,6 +77,7 @@ impl Local {
     /// Exact built-in command name.
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Codex(_) => "codex",
             Self::Archive => "native-archive",
             Self::Unarchive => "native-unarchive",
             Self::Title(_) => "native-title",
@@ -89,6 +98,9 @@ impl Local {
     /// Distinct catalog requirements even for a shared name.
     pub fn feature(&self) -> &'static str {
         match self {
+            Self::Codex(arg) => {
+                super::shortcuts::codex_argument(arg).map_or("", |(entry, _)| entry.feature)
+            }
             Self::Archive => "session.archive",
             Self::Unarchive => "session.unarchive",
             Self::Tag(_) | Self::Untag => "session.metadata.update",
@@ -112,6 +124,7 @@ impl Local {
     /// Canonical native argument.
     pub fn argument(&self) -> &str {
         match self {
+            Self::Codex(s) => s,
             Self::Archive | Self::Unarchive | Self::Untag => "",
             Self::Review(s)
             | Self::Extension(s)
@@ -154,6 +167,7 @@ impl Local {
     /// Require an explicit title to avoid native automatic generation.
     pub fn valid(&self) -> bool {
         match self {
+            Self::Codex(arg) => super::shortcuts::codex_argument(arg).is_some(),
             Self::Archive | Self::Unarchive | Self::Untag => true,
             Self::Extension(command) => {
                 let name = command.split(' ').next().and_then(|s| s.strip_prefix('/'));
@@ -225,6 +239,7 @@ impl Local {
     /// Parse exact tokens from a selected action.
     pub fn parse(name: &str, arg: Option<&str>) -> Option<Self> {
         let op = match (name, arg) {
+            ("codex", Some(arg)) => Self::Codex(arg.into()),
             ("native-archive", None) => Self::Archive,
             ("native-unarchive", None) => Self::Unarchive,
             ("native-title", Some(s)) => Self::Title(s.into()),
@@ -263,6 +278,9 @@ impl Local {
     }
     /// Native spelling for a verified selection, also used in private history.
     pub fn line(&self) -> String {
+        if let Self::Codex(arg) = self {
+            return format!("/{arg}");
+        }
         if self.argument().is_empty() {
             return format!("/{}", self.name());
         }
@@ -376,5 +394,35 @@ fn extension_commands_preserve_explicit_arguments_and_scope() {
         &format!("/{}", "a".repeat(129)),
     ] {
         assert!(Local::parse("extension", Some(invalid)).is_none());
+    }
+}
+
+#[test]
+fn codex_operations_are_closed_and_separate() {
+    for query in [
+        "history",
+        "rename Atlas",
+        "goal set Check logs",
+        "goal",
+        "goal clear",
+        "review",
+        "review Focus tests",
+        "memory off",
+    ] {
+        let op = Local::parse("codex", Some(query)).unwrap();
+        assert!(!op.pi_local() && !op.rpi_local());
+        assert!(Local::part(&op.payload()["content"][0]) == Some(op));
+    }
+    for query in [
+        "",
+        "history extra",
+        "rename",
+        "goal set ",
+        "rename a\nb",
+        "memory on extra",
+        "review  ",
+        "thread/delete",
+    ] {
+        assert!(Local::parse("codex", Some(query)).is_none());
     }
 }

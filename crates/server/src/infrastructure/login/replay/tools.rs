@@ -50,7 +50,7 @@ async fn unattempted_interruption_recovers_only_the_original_owner_request() -> 
         let row = sqlx::query(
             "SELECT 'turn.interrupted' AS kind, ? AS undispatched_request, NULL AS attempt_id,
              'stop' AS request_id, 'turn' AS turn_id, 2 AS revision, 'web' AS client,
-             'owner' AS user_id, 'binding' AS binding_id, 'codex' AS profile_id, 1 AS profile_revision,
+             'owner' AS user_id, 'binding' AS binding_id, 'codex' AS profile_id, 1 AS profile_revision, NULL AS turn_model,
              '0123456789abcdef0123456789abcdef' AS session_id, '0123456789abcdef0123456789abcdef' AS workspace_id,
              'Test' AS title, 2 AS last_seq, 0 AS archived, NULL AS shared_revision, 'model' AS model",
         ).bind(start).fetch_one(&mut db).await?;
@@ -91,7 +91,7 @@ async fn unsupported_questions_disclose_no_prompt_or_shared_details() -> sqlx::R
     let row = sqlx::query(
         "SELECT 'turn.cancelling' AS kind, 1 AS unsupported_question,
         'request' AS request_id, 'turn' AS turn_id, 1 AS revision, 'web' AS client,
-        'owner' AS user_id, 'binding' AS binding_id, 'codex' AS profile_id, 1 AS profile_revision,
+        'owner' AS user_id, 'binding' AS binding_id, 'codex' AS profile_id, 1 AS profile_revision, NULL AS turn_model,
         '0123456789abcdef0123456789abcdef' AS session_id, '0123456789abcdef0123456789abcdef' AS workspace_id,
         'Test' AS title, 1 AS last_seq, 0 AS archived, NULL AS shared_revision, 'model' AS model"
     ).fetch_one(&mut db).await?;

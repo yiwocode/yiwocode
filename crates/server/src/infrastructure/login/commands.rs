@@ -315,7 +315,8 @@ impl CommandStore for Store {
                 let allowed = match (profile.as_str(), choice) {
                     ("pi", Choice::Local(op)) => op.pi_local(),
                     ("rpi", Choice::Local(op)) => op.rpi_local(),
-                    ("claude", Choice::Local(op)) => !op.pi_only(),
+                    ("codex" | "codex-1" | "codex-2", Choice::Local(op)) => op.codex_local(),
+                    ("claude", Choice::Local(op)) => op.claude_local(),
                     ("claude", _) => true,
                     _ => false,
                 };
@@ -324,7 +325,7 @@ impl CommandStore for Store {
                 }
             }
             if matches!(input.intent, Intent::Subagent) {
-                if profile != "pi" {
+                if !matches!(profile.as_str(), "pi" | "codex" | "codex-1" | "codex-2") {
                     return Err(Error::Unsupported);
                 }
                 let prompt = super::dispatch::command_text(body)?;

@@ -419,9 +419,11 @@ async function runRoom(
         await expect(
           panel.getByRole("button", { name: "Check again" }),
         ).toBeEnabled();
-        await expect(page.getByText(/Pi sends the expanded/)).toHaveCount(
-          enabled ? 1 : 0,
-        );
+        await expect(
+          page.getByText(
+            /Send the expanded host instructions and your arguments to this model/,
+          ),
+        ).toHaveCount(enabled ? 1 : 0);
         await panel.getByRole("button", { name: "Close" }).click();
       };
       await checkTemplate(false);
@@ -558,7 +560,9 @@ async function runRoom(
       await expect(draft).toHaveValue("next message");
       await choose("Platform queue");
       await expect(button("Add to queue")).toBeDisabled();
-      await expect(page.getByText(/Wait for Pi to confirm/)).toBeVisible();
+      await expect(
+        page.getByText(/Wait for the agent to confirm the live input/),
+      ).toBeVisible();
       await page.getByText("Unsent message", { exact: true }).click();
       await expect(button("Restore and keep current draft")).toBeDisabled();
       await choose("Steer");

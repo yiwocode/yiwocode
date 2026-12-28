@@ -23,7 +23,12 @@ function defaults(native: Native): Profile | undefined {
   if (model && native.status === "ready")
     return {
       slot: 0,
-      revision: native.models[0]!.serviceRevision ?? native.revision,
+      revision:
+        native.provider === "codex"
+          ? 0
+          : (model.serviceRevision ?? native.revision),
+      serviceRevision:
+        native.provider === "codex" ? model.serviceRevision : undefined,
       name: agentNames[native.provider],
       model: model.id,
       effort: model.defaultEffort,
@@ -42,38 +47,44 @@ function Models({
   change: (p: Profile) => void;
 }) {
   const model = native.models.find((m) => m.id === profile.model);
+  const changed =
+    model &&
+    (native.provider === "codex"
+      ? model.serviceRevision !== profile.serviceRevision
+      : model.serviceRevision !== undefined &&
+        model.serviceRevision !== profile.revision);
   return (
     <div className="model-fields">
       <label>
         {t("Model", "模型")}
         <select
-          value={
-            model &&
-            model.serviceRevision !== undefined &&
-            model.serviceRevision !== profile.revision
-              ? ""
-              : profile.model
-          }
+          value={changed ? "" : profile.model}
           onChange={(e) => {
             const next = native.models.find((m) => m.id === e.target.value);
             if (next)
               change({
                 ...profile,
                 model: next.id,
-                revision: next.serviceRevision ?? profile.revision,
+                revision:
+                  native.provider === "codex"
+                    ? profile.revision
+                    : (next.serviceRevision ?? profile.revision),
+                serviceRevision:
+                  native.provider === "codex"
+                    ? next.serviceRevision
+                    : undefined,
                 effort: next.defaultEffort,
               });
           }}
         >
-          {model?.serviceRevision !== undefined &&
-            model.serviceRevision !== profile.revision && (
-              <option disabled value="">
-                {t(
-                  "Service changed. Select a model again.",
-                  "服务已变更，请重新选择模型。",
-                )}
-              </option>
-            )}
+          {changed && (
+            <option disabled value="">
+              {t(
+                "Service changed. Select a model again.",
+                "服务已变更，请重新选择模型。",
+              )}
+            </option>
+          )}
           {!model && (
             <option disabled value={profile.model}>
               {profile.model} · {t("Unavailable", "不可用")}
@@ -430,12 +441,12 @@ export function NativeSetup({
                 "请让服务管理员在主机上配置 Claude Code 令牌或 API 密钥，再重新检测。凭据留在主机上。",
               )
             : t(
-                "Run codex login on the execution host as the service account, sign in with ChatGPT, then select Recheck here. Keep credentials on that host.",
-                "请以服务账号在执行主机运行 codex login，选择使用 ChatGPT 登录，然后回到此处点击“重新检测”。凭据留在主机上。",
+                "Configure the model service or run codex login as the service account on the execution host, then select Recheck. Keep credentials on that host.",
+                "请以服务账号在执行主机配置模型服务或运行 codex login，然后回到此处点击“重新检测”。凭据留在主机上。",
               );
   const status = {
     ready:
-      rpi || provider === "grok" || provider === "acp"
+      rpi || provider === "codex" || provider === "grok" || provider === "acp"
         ? t("Ready", "就绪")
         : t("Signed in", "已登录"),
     missingModel: t(
@@ -458,10 +469,16 @@ export function NativeSetup({
         `This ${name} login method is unsupported. `,
         `不支持当前的 ${name} 登录方式。`,
       ) + loginHelp,
-    unsupported: t(
-      `This ${name} configuration is unsupported. Ask the host administrator to check the launch settings.`,
-      `此 ${name} 配置不受支持。请主机管理员检查启动设置。`,
-    ),
+    unsupported:
+      provider === "codex"
+        ? t(
+            "Check the Codex provider on the host. Use native sign-in or host credential storage. The service cannot inherit custom environment keys. Then recheck.",
+            "请在主机上核对 Codex 服务，使用原生登录或主机凭据存储。服务无法继承自定义环境密钥。请修复后重新检测。",
+          )
+        : t(
+            `This ${name} configuration is unsupported. Ask the host administrator to check the launch settings.`,
+            `此 ${name} 配置不受支持。请主机管理员检查启动设置。`,
+          ),
     unavailable: rpi
       ? t(
           `${name} is unavailable. Check the model and host connection, then recheck.`,

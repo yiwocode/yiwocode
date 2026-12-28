@@ -372,7 +372,10 @@ export function reason(
   agent?: string,
   inspection?: string,
 ) {
-  if ((agent === "Pi" || agent === "RPi") && status === "unsupported")
+  if (
+    (agent === "Pi" || agent === "RPi" || agent === "Codex") &&
+    status === "unsupported"
+  )
     return t(
       `${agent} service unverified. Restore the original API and address, then recheck, or start a new session.`,
       `无法核实 ${agent} 服务。请恢复原 API 和地址后复查，或新建会话。`,

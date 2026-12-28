@@ -322,8 +322,8 @@ fn actions(flags: Flags, delivery: bool) -> Vec<Item> {
             Editor('g'),
             "",
             tr(
-                "Pi /subagent · Delegate this draft",
-                "Pi /subagent · 委派这份草稿",
+                "/subagent · Delegate this draft",
+                "/subagent · 委派这份草稿",
             ),
         );
     }

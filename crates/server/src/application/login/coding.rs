@@ -26,14 +26,17 @@ impl Selection {
     pub fn validate(&self) -> ProjectResult<()> {
         let c = &self.input;
         let valid = match c.profile.as_str() {
-            "codex" | "claude" | "agy" | "grok" => c.profile_revision == Some(1),
-            "pi" | "rpi" | "acp" | "codex-1" | "codex-2" => c
+            "claude" | "agy" | "grok" => c.profile_revision == Some(1),
+            "pi" | "rpi" | "acp" | "codex" | "codex-1" | "codex-2" => c
                 .profile_revision
                 .is_some_and(|r| (1..=9_007_199_254_740_991).contains(&r)),
             _ => false,
         };
         if self.origin.as_ref().is_some_and(|source| {
-            !(c.profile == "claude" && source.position.is_none()
+            !(matches!(c.profile.as_str(), "codex" | "codex-1" | "codex-2")
+                && !source.clear
+                && source.position.is_none()
+                || c.profile == "claude" && source.position.is_none()
                 || matches!(c.profile.as_str(), "pi" | "rpi")
                     && !source.clear
                     && source.position != Some(0))

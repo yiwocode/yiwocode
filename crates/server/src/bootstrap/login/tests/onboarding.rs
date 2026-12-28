@@ -84,6 +84,7 @@ async fn native_setup_rechecks_grant_and_slot_before_returning() -> sqlx::Result
     };
     let workspace = WorkspaceId::decode(&project.workspace).unwrap();
     let choice = |slot, revision, effort: &str| Profile {
+        service_revision: None,
         slot,
         revision,
         name: "Team".into(),
