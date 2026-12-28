@@ -27,6 +27,8 @@ Use the [Rust review checklist](https://github.com/yiwocode/yiwocode-docs/blob/m
 
 ## Build and check
 
+Local `python3 -B build.py check` and `python3 -B build.py web` print a result and a private log path under `build/reports/`. Follow that file during the run or add `--verbose` for live output. CI keeps streaming. Check warnings and failures in the log. Redact before sharing any excerpt. Never publish raw logs.
+
 Use a trusted Git checkout, Python 3.9+ with TLS and LZMA support, and the host linker and SDK (Linux glibc development files and `cc`, Apple Command Line Tools, or MSVC x64 with the Windows SDK). Git, Python and the host SDK are prerequisites. The builder does not install them. On Windows use `python` if that is the Python 3 command. Server process tests use Python's `sqlite3` module with SQLite 3.37+ to read STRICT tables. The server bundles its own SQLite.
 
 ```sh
@@ -75,9 +77,7 @@ In the pull request, explain the user-visible change, reference the task, list c
 
 Start with the [task template](https://github.com/yiwocode/yiwocode-docs/blob/main/development/task-template.md) and the [product acceptance rules](https://github.com/yiwocode/yiwocode-docs/blob/main/development/product-acceptance.md). Identify the user, ordinary entry, target and result. For example, when testing file context, choose two files with the same name and different markers, remove a third and verify the exact contents delivered to the selected agent. An upload receipt proves only the service accepted a file.
 
-1. Test each required client from its own clean state, then test continuity. Keep full-screen keyboard use separate from scripted CLI checks. Record build identity, real effects, denial, cancellation and recovery. Link temporary restrictions to a downstream task with a removal test. Fix any missing result required by this task.
-2. After all development and self-tests, arrange one independent product trial for user-facing tasks before engineering review. Record each required client and outcome separately. Give the tester the outcome and authorized environment without an author walkthrough. Record first attempts and compare screens, focus, detours and recovery against the agreed interaction. Keep design, fixture and ordinary-build evidence distinct.
-3. Include both decisions in the linked review log when applicable. From the documentation checkout, run `python3 -B development/check_tasks.py --trace J2` for the file journey and `python3 -B development/check_tasks.py --evidence T-M5-108` once its trial is recorded. Structural checks cannot verify the observation or grant approval.
+From docs, start with `python3 -B development/check_tasks.py --packet <ID>`. Use the [handoff and preflight guide](https://github.com/yiwocode/yiwocode-docs/blob/main/development/task-packets.md) to map self-tests to criteria, check evidence and assemble the review. Run one uncoached independent trial for applicable tasks after all author checks. Verify each client and design state independently. Keep fixtures and CLI automation separate.
 
 ### Keep normal use simple
 
@@ -85,12 +85,7 @@ Try a small local edit with the ordinary defaults, then reopen with valid access
 
 ## Independent Agent review
 
-Every task in all three repositories requires independent Agent review before merge and before completion. This includes changes by humans, documentation-only work and releases. Self-review and passing CI alone do not qualify.
-
-1. Use author self-tests throughout implementation. Once the entire task, its checks and any required product trial are complete, request [one full task review](https://github.com/yiwocode/yiwocode-docs/blob/main/development/independent-review.md). Give a separate Agent with a fresh context the original requirements, acceptance criteria, each repository's base and proposed changes including new files, and sanitized evidence.
-2. The reviewer must have had no part in authoring the changes. They inspect the actual diff and supporting files, verify the evidence and report findings without editing the work. Security, authentication, authorization, data migration and external execution require an additional focused assessment.
-3. Report all findings together. Tie required fixes to a criterion or concrete risk, evidence and a closure test. Keep suggestions non-blocking. The author addresses findings and reruns affected checks. Focus independent rechecks on open findings and affected changes. Obtain a decision on the final revision.
-4. Record the decision and evidence in the [task ledger](https://github.com/yiwocode/yiwocode-docs/blob/main/development/tasks.md). Only an explicit `Approved` covering every affected repository permits merge. Mark the task Done after the required merges and acceptance checks. If review is unavailable, record the blocker.
+Follow the [independent review standard](https://github.com/yiwocode/yiwocode-docs/blob/main/development/independent-review.md) for every task across all repositories. Submit the entire change once after self-tests and applicable trials. The independent read-only engineering reviewer checks the actual files, evidence and affected paths, separately assesses sensitive risks and explicitly decides the final revision after any focused rechecks. Record the decision in the linked task log. Missing approval blocks delivery.
 
 See [workflow](https://github.com/yiwocode/yiwocode-docs/blob/main/development/workflow.md), [coding standards](https://github.com/yiwocode/yiwocode-docs/blob/main/development/coding-standards.md), [disk management](https://github.com/yiwocode/yiwocode-docs/blob/main/development/storage.md) and [performance measurement](https://github.com/yiwocode/yiwocode-docs/blob/main/development/performance.md).
 

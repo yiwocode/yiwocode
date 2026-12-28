@@ -278,3 +278,37 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(child["CARGO_ENCODED_RUSTFLAGS"], flags)
             self.assertNotIn("AWS_LC_SYS_PREBUILT_NASM", child)
             self.assertEqual(child["PATH"], env["PATH"])
+
+
+class SummaryTests(unittest.TestCase):
+    def test_private_output_and_status(self):
+        from build import summarize
+        from contextlib import redirect_stdout
+        for status in (0, 7):
+            output = io.StringIO()
+            command = [sys.executable, "-B", "-c",
+                       f"import sys; print('  1) e2e/example.ts:1:2 private fixture', file=sys.stderr); sys.exit({status})"]
+            with tempfile.TemporaryDirectory(dir=boot.BUILD / "tmp") as folder:
+                with redirect_stdout(output):
+                    self.assertEqual(summarize("check", command, Path(folder)), status)
+                report, = Path(folder).glob("*.log")
+                self.assertIn("private fixture", report.read_text())
+                self.assertNotIn("private fixture", output.getvalue())
+                self.assertIn(report.name, output.getvalue())
+                self.assertEqual("e2e/example.ts:1:2" in output.getvalue(), bool(status))
+                self.assertIn("failed" if status else "passed", output.getvalue())
+
+    def test_local_summary_selection(self):
+        import build
+        for task in ("check", "web"):
+            with patch.dict(os.environ, {}, clear=True), patch.object(sys, "argv", ["build.py", task]), \
+                    patch.object(build, "summarize", return_value=9) as run:
+                with self.assertRaises(SystemExit) as error:
+                    build.main()
+                self.assertEqual(error.exception.code, 9)
+                self.assertIn("--verbose", run.call_args.args[1])
+        for args, env in [(["check", "--verbose"], {}), (["check"], {"CI": "true"}), (["ci"], {})]:
+            with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["build.py", *args]), \
+                    patch.object(boot, "host", side_effect=ValueError("normal path")):
+                with self.assertRaisesRegex(ValueError, "normal path"):
+                    build.main()

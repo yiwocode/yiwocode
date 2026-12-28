@@ -4,10 +4,12 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 if sys.version_info < (3, 9):
@@ -85,6 +87,33 @@ def source_tree(env):
     return execute(env, "git", "write-tree", capture=True).decode("ascii").strip()
 
 
+def summarize(task, command, reports):
+    """Keep verbose local checks available without streaming private tool output."""
+    bootstrap.reject_links(reports.parent)
+    bootstrap.reject_links(reports)
+    reports.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=reports, prefix=task + "-", suffix=".log",
+                                     delete=False) as log:
+        print(f"Running {task}. Local output in {log.name}", flush=True)
+        result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
+    if result.returncode:
+        # Show only test locations from known formats, never arbitrary diagnostic lines.
+        locations = set()
+        with open(log.name, "rb") as stream:
+            while chunk := stream.readline(8192):
+                match = re.match(rb" *(?:[0-9]+\) )?((?:e2e|src|integration)/[\w./-]+:[0-9]+:[0-9]+)", chunk)
+                if match:
+                    locations.add(match[1].decode("ascii"))
+                    if len(locations) == 8:
+                        break
+        if locations:
+            print("Check locations", *sorted(locations))
+        print(f"{task} failed (exit {result.returncode}). Inspect {log.name} or rerun with --verbose.")
+    else:
+        print(f"{task} passed.")
+    return result.returncode
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task", choices=("web", "rpi-probe", "build", "check", "package", "ci", "perf", "sign-test"))
@@ -93,9 +122,13 @@ def main():
     parser.add_argument("--release-version")
     parser.add_argument("--product-commit")
     parser.add_argument("--inventory-sha256")
+    parser.add_argument("--verbose", action="store_true", help="Stream local check and web output")
     args = parser.parse_args()
     if args.task != "sign-test" and any((args.release_version, args.product_commit, args.inventory_sha256)):
         parser.error("Release selection is only supported by sign-test")
+    if args.task in ("web", "check") and not args.verbose and not os.environ.get("CI"):
+        command = [sys.executable, "-B", str(Path(__file__).resolve()), *sys.argv[1:], "--verbose"]
+        sys.exit(summarize(args.task, command, BUILD / "reports"))
     triple = bootstrap.host()
     print(f"Building for {triple}", flush=True)
     start = time.monotonic()
